@@ -168,6 +168,7 @@ export const settingsUpdateSchema = z.looseObject({
   memory_background_timeout_ms: settingNonNegativeIntegerSchema.optional(),
   theme: z.enum(['light', 'dark']).optional(),
   show_timestamps: z.boolean().optional(),
+  render_markdown: z.boolean().optional(),
   limit_inject: z.boolean().optional(),
   language: z.enum(['zh', 'en']).optional(),
   font_style: z.enum(['wenkai', 'system', 'serif']).optional(),

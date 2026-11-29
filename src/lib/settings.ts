@@ -30,6 +30,7 @@ const BOOLEAN_SETTING_KEYS: (keyof Settings)[] = [
   'memory_trigger_time_enabled',
   'memory_trigger_keyword_enabled',
   'show_timestamps',
+  'render_markdown',
   'limit_inject',
 ];
 

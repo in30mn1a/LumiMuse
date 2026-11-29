@@ -37,6 +37,7 @@ import { countSummaryContextTokens } from '@/lib/summary-context-tokens';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { getVersionInfo } from '@/lib/chat-view-utils';
 import { stripInlinePrompt } from '@/lib/inline-image-prompt';
+import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { expectOkResponse, getErrorMessage, HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
@@ -103,6 +104,7 @@ export default function ChatView({
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
+  const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
   const [currentModel, setCurrentModel] = useState('');
   // 思考强度：'default' 时请求体不发送 reasoning_effort 字段
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('default');
@@ -597,6 +599,8 @@ export default function ChatView({
       .then(r => parseJsonResponse<Partial<Settings>>(r))
       .then(s => {
         setShowTimestamps(s.show_timestamps ?? true);
+        setRenderMarkdown(s.render_markdown ?? false);
+        writeRenderMarkdownCache(s.render_markdown ?? false);
         const model = s.model || '';
         const storedEffort = s.reasoning_effort ?? 'default';
         const byModel = sanitizeReasoningEffortByModel(s.reasoning_effort_by_model);
@@ -997,6 +1001,7 @@ export default function ChatView({
         characterName={activeCharacter.name}
         avatarUrl={activeCharacter.avatar_url}
         showTimestamps={false}
+        renderMarkdown={renderMarkdown}
         isStreaming
         isLoading={isActiveStream ? !streamingText : true}
         loadingLabel={webSearchingConvId !== null && webSearchingConvId === activeConvId ? t('chat.webSearching') : undefined}
@@ -1063,6 +1068,7 @@ export default function ChatView({
               hasOlderMessages={hasOlderMessages}
               loadingOlderMessages={loadingOlderMessages}
               showTimestamps={showTimestamps}
+              renderMarkdown={renderMarkdown}
               loadingThread={loadingThread || initialMessagesLoading || creating}
               loadFailed={Boolean(conversationLoadError || initialMessagesError)}
               streamingText={streamingText}

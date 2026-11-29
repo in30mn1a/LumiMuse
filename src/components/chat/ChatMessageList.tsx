@@ -36,6 +36,7 @@ interface Props {
   hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
   showTimestamps: boolean;
+  renderMarkdown: boolean;
   loadingThread?: boolean;
   loadFailed?: boolean;
   streamingText: string;
@@ -88,6 +89,7 @@ function ChatMessageList(
     hasOlderMessages,
     loadingOlderMessages,
     showTimestamps,
+    renderMarkdown,
     loadingThread = false,
     loadFailed = false,
     streamingText,
@@ -312,6 +314,7 @@ function ChatMessageList(
                       characterName={character.name}
                       avatarUrl={character.avatar_url}
                       showTimestamps={showTimestamps}
+                      renderMarkdown={renderMarkdown}
                       versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
                       highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
                       onEdit={onEdit}

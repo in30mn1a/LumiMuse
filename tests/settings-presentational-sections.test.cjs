@@ -294,7 +294,14 @@ test('provider presentation forwards list, editor, and persistence callbacks', a
   assert.deepEqual(harness.providerCalls.setEditing.calls.at(-1), [null]);
 });
 
-test('API, model, chat, and display controls preserve fetch and save payloads', async () => {
+test('API, model, chat, and display controls preserve fetch and save payloads', async t => {
+  const storage = Object.getOwnPropertyDescriptor(global, 'localStorage');
+  Object.defineProperty(global, 'localStorage', { configurable: true, writable: true, value: window.localStorage });
+  t.after(() => {
+    window.localStorage.clear();
+    if (storage) Object.defineProperty(global, 'localStorage', storage);
+    else delete global.localStorage;
+  });
   const harness = createPageHarness();
   const view = render(React.createElement(harness.SettingsPage));
   await waitFor(() => assert.equal(view.container.querySelector('#settings-api-base').value, 'https://initial.example/v1'));
@@ -336,6 +343,9 @@ test('API, model, chat, and display controls preserve fetch and save payloads', 
   assert.deepEqual(harness.fontCalls, ['system']);
   fireEvent.click(view.getByRole('button', { name: /settings\.fontSizeLarge/ }));
   assert.deepEqual(harness.fontSizeCalls, ['large']);
+  const renderMarkdown = view.getByRole('checkbox', { name: /settings\.renderMarkdown/ });
+  assert.equal(renderMarkdown.checked, false, 'markdown rendering is opt-in');
+  fireEvent.click(renderMarkdown);
 
   await act(async () => {
     fireEvent.click(view.getByRole('button', { name: 'settings.save' }));
@@ -358,6 +368,12 @@ test('API, model, chat, and display controls preserve fetch and save payloads', 
   assert.equal(saveRequest.body.language, 'en');
   assert.equal(saveRequest.body.font_style, 'system');
   assert.equal(saveRequest.body.font_size, 'large');
+  assert.equal(saveRequest.body.render_markdown, true);
+  await waitFor(() => assert.equal(
+    window.localStorage.getItem('lumimuse_render_markdown'),
+    '1',
+    'the chat page must not flash raw text right after the setting is saved',
+  ));
   assert.deepEqual(harness.themeStorageCalls, ['dark']);
   assert.deepEqual(harness.fontCalls, ['system', 'system']);
   assert.deepEqual(harness.fontSizeCalls, ['large', 'large']);

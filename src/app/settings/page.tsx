@@ -12,6 +12,7 @@ import {
 } from '@/types';
 import { applyFontSize, applyFontStyle } from '@/lib/font-stacks';
 import { writeThemeStorage } from '@/lib/theme-provider';
+import { writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { API_KEY_MASK } from '@/lib/constants';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { formatTemplate } from '@/lib/i18n';
@@ -382,6 +383,7 @@ export default function SettingsPage() {
       setLang(persisted.language);
       document.documentElement.classList.toggle('dark', current.theme === 'dark');
       writeThemeStorage(current.theme);
+      writeRenderMarkdownCache(persisted.render_markdown);
       applyFontStyle((current.font_style || 'wenkai') as FontStyle);
       applyFontSize((current.font_size || 'medium') as FontSize);
       showToast(t('settings.saveSuccess'), 'success');

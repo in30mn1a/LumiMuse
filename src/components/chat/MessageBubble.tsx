@@ -13,6 +13,7 @@ import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersio
 import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
+import MessageMarkdown from '@/components/chat/MessageMarkdown';
 
 interface VersionInfo {
   total: number;
@@ -25,6 +26,8 @@ interface Props {
   /** 等待阶段在三点旁显示的说明（如「正在联网搜索」） */
   loadingLabel?: string;
   showTimestamps?: boolean;
+  /** 正文按 Markdown 渲染（设置里默认关闭） */
+  renderMarkdown?: boolean;
   message: Message;
   characterName: string;
   avatarUrl: string | null;
@@ -288,6 +291,7 @@ function MessageBubbleInner({
   isLoading,
   loadingLabel,
   showTimestamps,
+  renderMarkdown,
   versionInfo,
   highlightRanges,
   onEdit,
@@ -321,7 +325,7 @@ function MessageBubbleInner({
 
   // 搜索跳转命中的关键词高亮。流式期间正文还在追加，跳过；无命中时返回 null 走原文渲染。
   const highlightedContent = useMemo(() => {
-    if (!highlightRanges || isStreaming) return null;
+    if (!highlightRanges || isStreaming || renderMarkdown) return null;
     const segments = splitByHighlightRanges(message.content, highlightRanges);
     if (!segments.some(segment => segment.isMatch)) return null;
     return segments.map((segment, index) => (
@@ -329,7 +333,7 @@ function MessageBubbleInner({
         ? <mark key={index} className="search-hit">{segment.text}</mark>
         : <Fragment key={index}>{segment.text}</Fragment>
     ));
-  }, [highlightRanges, isStreaming, message.content]);
+  }, [highlightRanges, isStreaming, renderMarkdown, message.content]);
 
   // 编辑框高度自适应内容：长消息进入编辑时不再被压成固定 3 行的小框，而是撑到原内容高度（与 ChatInput 同款 auto-grow），超长封顶 60vh 内部滚动
   useEffect(() => {
@@ -624,7 +628,14 @@ function MessageBubbleInner({
             <div className={`leading-relaxed ${isUser ? 'text-white' : 'text-text-primary'}`}
               style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere' }}
             >
-              {isStreaming ? message.content + '▍' : highlightedContent ?? message.content}
+              {renderMarkdown ? (
+                <MessageMarkdown
+                  // 编辑、切换版本后换掉整个实例，上一版正文渲染出错的状态不会留下来
+                  key={isStreaming ? 'streaming' : message.content}
+                  content={isStreaming ? message.content + '▍' : message.content}
+                  highlightRanges={isStreaming ? null : highlightRanges}
+                />
+              ) : isStreaming ? message.content + '▍' : highlightedContent ?? message.content}
             </div>
           </>
         )}

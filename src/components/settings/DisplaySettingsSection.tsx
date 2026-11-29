@@ -121,6 +121,19 @@ export function DisplaySettingsSection({
             ))}
           </div>
         </div>
+
+        <label className="flex items-start gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-4 text-sm text-text-secondary md:col-span-2">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={settings.render_markdown}
+            onChange={e => update('render_markdown', e.target.checked)}
+          />
+          <span>
+            <span className="block">{t('settings.renderMarkdown')}</span>
+            <span className="mt-0.5 block text-xs text-text-muted">{t('settings.renderMarkdownHint')}</span>
+          </span>
+        </label>
       </div>
     </section>
   );

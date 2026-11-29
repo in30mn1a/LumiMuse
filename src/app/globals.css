@@ -514,6 +514,122 @@
     font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, monospace;
   }
 
+  /* ── 聊天气泡正文的 Markdown ──
+     边框和底色都从 currentColor 混出来，白字的用户气泡和角色气泡共用一套。 */
+  .message-markdown {
+    white-space: normal;
+  }
+
+  .message-markdown > * + *,
+  .message-markdown :is(blockquote, li) > * + :is(p, ul, ol, blockquote, pre, table) {
+    margin-top: 1em;
+  }
+
+  .message-markdown li > * + :is(ul, ol),
+  .message-markdown li > :is(ul, ol),
+  .message-markdown li + li {
+    margin-top: 0.25em;
+  }
+
+  .message-markdown :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .message-markdown h1 {
+    font-size: 1.3em;
+  }
+
+  .message-markdown h2 {
+    font-size: 1.18em;
+  }
+
+  .message-markdown h3 {
+    font-size: 1.08em;
+  }
+
+  .message-markdown :is(ul, ol) {
+    padding-left: 1.5em;
+  }
+
+  .message-markdown ul {
+    list-style: disc;
+  }
+
+  .message-markdown ol {
+    list-style: decimal;
+  }
+
+  .message-markdown ul.contains-task-list {
+    padding-left: 0;
+    list-style: none;
+  }
+
+  .message-markdown blockquote {
+    border-left: 3px solid color-mix(in srgb, currentColor 35%, transparent);
+    padding-left: 0.8em;
+  }
+
+  .message-markdown hr {
+    border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  }
+
+  .message-markdown a {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .message-assistant .message-markdown a {
+    color: var(--color-accent-dark);
+  }
+
+  .message-markdown :is(pre, code) {
+    font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, monospace;
+    font-size: 0.875em;
+  }
+
+  .message-markdown code {
+    border-radius: 0.35em;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    padding: 0.1em 0.35em;
+  }
+
+  .message-markdown pre {
+    overflow-x: auto;
+    border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, currentColor 7%, transparent);
+    padding: 0.7em 0.9em;
+    line-height: 1.6;
+  }
+
+  .message-markdown pre code {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+
+  /* 宽表格在气泡内横向滚动，不撑破气泡 */
+  .message-markdown table {
+    display: block;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: 0.9em;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+
+  .message-markdown :is(th, td) {
+    border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+    padding: 0.3em 0.6em;
+  }
+
+  .message-markdown th {
+    font-weight: 600;
+  }
+
   .memory-snippet {
     display: -webkit-box;
     overflow: hidden;

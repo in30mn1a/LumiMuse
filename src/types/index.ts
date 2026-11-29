@@ -603,6 +603,8 @@ export interface Settings {
   memory_background_timeout_ms: number;
   theme: 'light' | 'dark';
   show_timestamps: boolean;
+  /** 聊天气泡按 Markdown 渲染；只影响显示，不改消息原文和发给模型的内容。 */
+  render_markdown: boolean;
   /**
    * 用户浏览器上报的 IANA 时区（如 Asia/Tokyo），由聊天请求自动写入。
    * 后台任务（记忆提取 / 画像更新）没有客户端上下文，靠它把消息时间戳
@@ -666,6 +668,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memory_background_timeout_ms: 1_800_000,
   theme: 'light',
   show_timestamps: true,
+  render_markdown: false,
   client_timezone: '',
   limit_inject: false,
   language: 'zh',

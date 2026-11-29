@@ -13,7 +13,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 1 });
 Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 1 });
 
-const { act, cleanup, render, waitFor, within } = require('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = require('@testing-library/react');
 const userEvent = require('@testing-library/user-event').default;
 
 const root = path.resolve(__dirname, '..');
@@ -59,13 +59,13 @@ function icon() {
   return React.createElement('span', { 'aria-hidden': 'true' });
 }
 
-function loadImageManagerModal(imageBlobCache, { useRealModal = false } = {}) {
+function loadImageManagerModal(imageBlobCache, { useRealModal = false, images = [image] } = {}) {
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === '@/lib/image-blob-cache') return imageBlobCache;
     if (request === '@/lib/character-image-list-cache') {
       return {
-        getCharacterImageListCache: () => [image],
-        loadCharacterImageList: async () => [image],
+        getCharacterImageListCache: () => images,
+        loadCharacterImageList: async () => images,
         setCharacterImageListCache() {},
         subscribeCharacterImageList: () => () => {},
       };
@@ -218,6 +218,139 @@ test('gallery preview jumps to the image message and closes the whole gallery', 
     within(document.body).queryByRole('dialog', { name: 'chat.imagePreviewTitle' }) === null,
     'the preview must close so the chat is visible',
   );
+});
+
+test('phone-sized previews hide their controls until the image is tapped, and reopen hidden', async () => {
+  const user = userEvent.setup({ document });
+  const ImageManagerModal = loadImageManagerModal({
+    peekImageBlobUrl: () => 'blob:http://localhost/cached-image',
+    warmImageBlob: async () => 'blob:http://localhost/cached-image',
+    forgetImageBlobs: async () => {},
+  }, { useRealModal: true });
+  render(React.createElement(ImageManagerModal, {
+    open: true,
+    character: { id: 'character-1', name: 'Alice' },
+    onClose() {},
+    onJumpToImage() {},
+    showToast() {},
+  }));
+  const body = () => within(document.body);
+  const openPreview = () => user.click(body().getByRole('button', { name: 'chat.imageViewLarge' }));
+  const tapImage = () => user.click(body().getByRole('img', { name: 'chat.imagePreviewAlt' }));
+  // 每个控件自身或其容器都必须带隐藏态；媒体查询前缀保证桌面不受影响
+  const hiddenStates = () => ['chat.imagePreviewClose', 'chat.imageJumpToMessage'].map(name => {
+    const control = body().getByRole('button', { name });
+    const classes = [...control.classList, ...control.parentElement.classList];
+    const hiding = classes.filter(value => /(^|:)opacity-0$/.test(value));
+    assert.ok(
+      hiding.every(value => value.startsWith('[@media(max-width:767px)_or_(max-height:500px)]:')),
+      'controls must never be hidden on large screens',
+    );
+    return hiding.length > 0;
+  });
+
+  await openPreview();
+  assert.deepEqual(hiddenStates(), [true, true]);
+  await tapImage();
+  assert.deepEqual(hiddenStates(), [false, false]);
+  await tapImage();
+  assert.deepEqual(hiddenStates(), [true, true]);
+
+  await tapImage();
+  await user.click(body().getByRole('button', { name: 'chat.imagePreviewClose' }));
+  await openPreview();
+  assert.deepEqual(hiddenStates(), [true, true], 'a newly opened preview starts clean');
+});
+
+test('swiping the preview image switches images without toggling the controls', async t => {
+  const user = userEvent.setup({ document });
+  const urls = ['a', 'b', 'c'].map(name => `/api/files/generated/${name}.png`);
+  const previousViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  const viewport = Object.assign(new window.EventTarget(), { scale: 1 });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  t.after(() => {
+    cleanup();
+    if (previousViewport) Object.defineProperty(window, 'visualViewport', previousViewport);
+    else delete window.visualViewport;
+  });
+  const zoomTo = scale => act(() => {
+    viewport.scale = scale;
+    viewport.dispatchEvent(new window.Event('resize'));
+  });
+  const ImageManagerModal = loadImageManagerModal({
+    peekImageBlobUrl: url => url,
+    warmImageBlob: async url => url,
+    forgetImageBlobs: async () => {},
+  }, { useRealModal: true, images: urls.map(url => ({ ...image, url })) });
+  render(React.createElement(ImageManagerModal, {
+    open: true,
+    character: { id: 'character-1', name: 'Alice' },
+    onClose() {},
+    showToast() {},
+  }));
+  const body = () => within(document.body);
+  const preview = () => body().getByRole('img', { name: 'chat.imagePreviewAlt' });
+  const shown = () => urls.indexOf(preview().getAttribute('src'));
+  const at = (clientX, clientY) => ({ identifier: 1, clientX, clientY });
+  const swipe = (dx, dy = 0) => {
+    const target = preview();
+    fireEvent.touchStart(target, { touches: [at(200, 200)] });
+    fireEvent.touchEnd(target, { touches: [], changedTouches: [at(200 + dx, 200 + dy)] });
+  };
+  const controlsHidden = () => body().getByRole('button', { name: 'chat.imagePreviewClose' })
+    .parentElement.className.includes(':opacity-0');
+
+  await user.click(body().getAllByRole('button', { name: 'chat.imageViewLarge' })[1]);
+  assert.equal(shown(), 1);
+
+  swipe(-80);
+  assert.equal(shown(), 2, 'swiping left goes to the next image');
+  swipe(-80);
+  assert.equal(shown(), 2, 'the last image has no next');
+  swipe(80);
+  swipe(80);
+  assert.equal(shown(), 0, 'swiping right goes back');
+  swipe(80);
+  assert.equal(shown(), 0, 'the first image has no previous');
+  assert.equal(controlsHidden(), true, 'swiping must not reveal the controls');
+
+  swipe(-30);
+  assert.equal(shown(), 0, 'a short drag is not a swipe');
+  swipe(-60, 80);
+  assert.equal(shown(), 0, 'a mostly vertical drag is not a swipe');
+
+  // 双指缩放：第二根手指落下后整个手势作废，先后抬起都不翻页
+  fireEvent.touchStart(preview(), { touches: [at(200, 200)] });
+  fireEvent.touchStart(preview(), { touches: [at(200, 200), { identifier: 2, clientX: 260, clientY: 200 }] });
+  fireEvent.touchEnd(preview(), { touches: [at(100, 200)], changedTouches: [at(360, 200)] });
+  fireEvent.touchEnd(preview(), { touches: [], changedTouches: [at(100, 200)] });
+  assert.equal(shown(), 0, 'pinching is not a swipe');
+
+  // 两根手指同时抬起：只有一次 touchend
+  fireEvent.touchStart(preview(), { touches: [at(200, 200), { identifier: 2, clientX: 260, clientY: 200 }] });
+  fireEvent.touchEnd(preview(), { touches: [], changedTouches: [at(100, 200), { identifier: 2, clientX: 360, clientY: 200 }] });
+  assert.equal(shown(), 0, 'lifting both fingers at once is not a swipe');
+
+  fireEvent.touchStart(preview(), { touches: [at(200, 200)] });
+  fireEvent.touchCancel(preview(), { touches: [] });
+  fireEvent.touchEnd(preview(), { touches: [], changedTouches: [at(100, 200)] });
+  assert.equal(shown(), 0, 'a cancelled gesture is not a swipe');
+
+  // 另一根手指还按在图片外面
+  fireEvent.touchStart(preview(), { touches: [at(200, 200)] });
+  fireEvent.touchEnd(preview(), { touches: [at(10, 10)], changedTouches: [at(100, 200)] });
+  assert.equal(shown(), 0, 'a finger still resting elsewhere is not a swipe');
+
+  const claimsHorizontalGestures = () => preview().classList.contains('touch-pan-y');
+  assert.equal(claimsHorizontalGestures(), true, 'otherwise Chromium treats the swipe as history back');
+  assert.ok(preview().classList.contains('touch-pinch-zoom'), 'pinch zoom must stay available');
+  zoomTo(2);
+  swipe(-80);
+  assert.equal(shown(), 0, 'dragging a zoomed-in page pans it instead of switching images');
+  assert.equal(claimsHorizontalGestures(), false, 'a zoomed-in page must be pannable in every direction');
+  zoomTo(1);
+  swipe(-80);
+  assert.equal(shown(), 1);
 });
 
 test('gallery preview keeps a visible loading viewport while cache warming is pending', async () => {

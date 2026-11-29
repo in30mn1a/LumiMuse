@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
 import type { Character } from '@/types';
 import type { UniqueGeneratedImageItem } from '@/lib/generated-image-assets';
 import {
@@ -17,6 +18,14 @@ import Modal from '@/components/ui/Modal';
 
 const PAGE_SIZE = 12;
 const DOWNLOAD_CONCURRENCY = 5;
+
+/** 大图控件的隐藏态：只在手机尺寸（含横屏）生效，桌面和平板屏幕大，控件始终显示 */
+const PREVIEW_CONTROLS_HIDDEN_CLASS =
+  '[@media(max-width:767px)_or_(max-height:500px)]:pointer-events-none [@media(max-width:767px)_or_(max-height:500px)]:opacity-0';
+
+function isPageZoomed(): boolean {
+  return (window.visualViewport?.scale ?? 1) > 1.01;
+}
 
 function CachedGalleryImage({
   url,
@@ -169,6 +178,10 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
   });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  // 手机上大图控件会挡住画面：默认隐藏，点一下图片切换显示
+  const [previewControlsShown, setPreviewControlsShown] = useState(false);
+  const previewTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const [pageZoomed, setPageZoomed] = useState(isPageZoomed);
   const [page, setPage] = useState(0);
   const [downloading, setDownloading] = useState(false);
 
@@ -202,6 +215,14 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
     if (!characterId) return;
     return subscribeCharacterImageList(characterId, setImages);
   }, [characterId]);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const onResize = () => setPageZoomed(isPageZoomed());
+    viewport.addEventListener('resize', onResize);
+    return () => viewport.removeEventListener('resize', onResize);
+  }, []);
 
   const close = () => {
     setPreviewIndex(null);
@@ -287,6 +308,26 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
   const canPrev = previewIndex !== null && previewIndex > 0;
   const canNext = previewIndex !== null && previewIndex < images.length - 1;
 
+  // 左右滑动切换图片。横向手势要从浏览器手里拿过来，否则 Chromium 会把右滑当成
+  // 「滑动后退」离开聊天页；页面放大后不拿，留给用户横向拖动看细节。
+  const previewTouchClass = pageZoomed ? '' : 'touch-pan-y touch-pinch-zoom';
+  const handlePreviewTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    previewTouchRef.current = e.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : null;
+  };
+  const handlePreviewTouchEnd = (e: React.TouchEvent) => {
+    const start = previewTouchRef.current;
+    previewTouchRef.current = null;
+    if (!start || e.touches.length > 0 || pageZoomed) return;
+    const deltaX = e.changedTouches[0].clientX - start.x;
+    const deltaY = e.changedTouches[0].clientY - start.y;
+    // 阈值与聊天大图 ImageLightbox 一致
+    if (Math.abs(deltaX) < 45 || Math.abs(deltaX) < Math.abs(deltaY) * 1.2) return;
+    if (deltaX < 0 && canNext) setPreviewIndex(i => i !== null ? i + 1 : i);
+    if (deltaX > 0 && canPrev) setPreviewIndex(i => i !== null ? i - 1 : i);
+  };
+  const previewControlsClass = `transition-opacity duration-200 ${previewControlsShown ? '' : PREVIEW_CONTROLS_HIDDEN_CLASS}`;
+
   return (
     <>
       <Modal
@@ -371,7 +412,10 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                     <div key={key} className="group relative aspect-square overflow-hidden rounded-xl">
                       <button
                         className="block h-full w-full"
-                        onClick={() => setPreviewIndex(globalIndex)}
+                        onClick={() => {
+                          setPreviewControlsShown(false);
+                          setPreviewIndex(globalIndex);
+                        }}
                         aria-label={t('chat.imageViewLarge')}
                       >
                         <CachedGalleryImage
@@ -456,33 +500,41 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
           {canPrev && (
             <button
               onClick={() => setPreviewIndex(i => i !== null ? i - 1 : i)}
-              className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60"
+              className={`absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewControlsClass}`}
               aria-label={t('chat.imagePreviewPrev')}
             >
               <span className="block text-xl leading-none">‹</span>
             </button>
           )}
-          <CachedGalleryImage
-            url={previewImage.url}
-            className="max-h-[90dvh] max-w-[90vw] rounded-2xl shadow-2xl"
-            alt={formatTemplate(t('chat.imagePreviewAlt'), {
-              current: previewIndex! + 1,
-              total: images.length,
-            })}
-            placeholderClassName="flex h-[70dvh] w-[90vw] max-w-5xl items-center justify-center rounded-2xl bg-black/20 text-sm text-white/80"
-            loadingLabel={t('common.loading')}
-            loading="eager"
-          />
+          <div
+            className="contents"
+            onClick={() => setPreviewControlsShown(shown => !shown)}
+            onTouchStart={handlePreviewTouchStart}
+            onTouchEnd={handlePreviewTouchEnd}
+            onTouchCancel={() => { previewTouchRef.current = null; }}
+          >
+            <CachedGalleryImage
+              url={previewImage.url}
+              className={`max-h-[90dvh] max-w-[90vw] rounded-2xl shadow-2xl ${previewTouchClass}`}
+              alt={formatTemplate(t('chat.imagePreviewAlt'), {
+                current: previewIndex! + 1,
+                total: images.length,
+              })}
+              placeholderClassName={`flex h-[70dvh] w-[90vw] max-w-5xl items-center justify-center rounded-2xl bg-black/20 text-sm text-white/80 ${previewTouchClass}`}
+              loadingLabel={t('common.loading')}
+              loading="eager"
+            />
+          </div>
           {canNext && (
             <button
               onClick={() => setPreviewIndex(i => i !== null ? i + 1 : i)}
-              className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60"
+              className={`absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewControlsClass}`}
               aria-label={t('chat.imagePreviewNext')}
             >
               <span className="block text-xl leading-none">›</span>
             </button>
           )}
-          <div className="absolute right-3 top-3 flex items-center gap-2">
+          <div className={`absolute right-3 top-3 flex items-center gap-2 ${previewControlsClass}`}>
             <span className="rounded-full bg-black/40 px-3 py-1 text-xs text-white/85 backdrop-blur-sm">
               {previewIndex! + 1} / {images.length}
             </span>
@@ -496,7 +548,8 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
               </svg>
             </button>
           </div>
-          <div className="absolute inset-x-3 bottom-3 flex items-center justify-center gap-2 text-xs text-white/85">
+          {/* 整条横跨图片，自身不接收点击，否则底部这一带点不到图片 */}
+          <div className={`pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-center gap-2 text-xs text-white/85 ${previewControlsClass}`}>
             <span className="min-w-0 truncate rounded-full bg-black/40 px-3 py-1 backdrop-blur-sm">
               {previewImage.conversationTitle}
             </span>
@@ -506,7 +559,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                   close();
                   onJumpToImage(previewImage);
                 }}
-                className="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-black/40 px-3 text-white/90 backdrop-blur-sm hover:bg-black/60"
+                className={`pointer-events-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-black/40 px-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewControlsClass}`}
               >
                 <ChatIcon className="h-3.5 w-3.5" />
                 <span>{t('chat.imageJumpToMessage')}</span>

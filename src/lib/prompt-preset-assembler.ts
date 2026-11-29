@@ -15,6 +15,7 @@
 
 import { ChatMessage } from '@/lib/api-client';
 import {
+  appendToLastUserMessage,
   BEHAVIOR_INSTRUCTION,
   buildHistoryMessages,
   normalizeMemoryContextText,
@@ -223,6 +224,7 @@ interface PreparedInjectionGroup {
 function prepareInjectionGroups(
   inChatEntries: PresetEntry[],
   getContent: (entry: PresetEntry) => string,
+  onGroupMessage?: (message: ChatMessage, sourceEntries: PresetEntry[]) => void,
 ): PreparedInjectionGroup[] {
   const groups: PreparedInjectionGroup[] = [];
   const depths = Array.from(new Set(inChatEntries.map(e => e.injection_depth))).sort((a, b) => a - b);
@@ -250,7 +252,11 @@ function prepareInjectionGroups(
           .map(e => getContent(e).trim())
           .filter(Boolean)
           .join('\n');
-        if (body) roleMessages.push({ role, content: body });
+        if (body) {
+          const message: ChatMessage = { role, content: body };
+          roleMessages.push(message);
+          onGroupMessage?.(message, byRole);
+        }
       }
     }
 
@@ -283,6 +289,8 @@ export interface AssemblePresetPromptOptions {
   ignoreRequestProcessor?: boolean;
   /** 已渲染的作品片单，跟在记忆包后面占同一个位置；不注入时为空。 */
   worksCatalogText?: string;
+  /** 已渲染的行为药丸，只进本轮请求副本；不挂时为空。 */
+  behaviorPillText?: string;
 }
 
 function hasAttachments(messages: Message[]): boolean {
@@ -371,6 +379,9 @@ export async function assemblePresetPrompt(
   // 这样 setvar 等不输出内容的宏不会被重复计费，in-chat、行为/时间和 inline 指令也不会漏记。
   const stMacroState = createStMacroState();
   let usesLastUserMessageMacro = false;
+  let currentEntryCarriesLastUser = false;
+  const macroUserCarriers = new Set<ChatMessage>();
+  const inChatLastUserEntries = new Set<string>();
   // SPreset（类脑）预设把「工具调用」当输出通道，控制指令 `<<<|catgodml|...>>>` 与
   // `<|sep|>` / `<|merge|>` / `<run_tool_replacement>` 都是插件语法。
   //   - 有 FinalRequestProcessing 时必须原样保留：
@@ -382,14 +393,19 @@ export async function assemblePresetPrompt(
     && Boolean(parseSpresetConfig(preset.extensions)?.finalRequest);
   const usesSpresetProtocol = !usesRequestProcessor
     && enabledEntries.some(entry => entry.content.includes('<<<|catgodml|'));
+  const behaviorPillText = usesSpresetProtocol
+    ? stripSpresetControl(options?.behaviorPillText ?? '')
+    : options?.behaviorPillText ?? '';
   const renderContent = (content: string): string => {
     const rendered = renderStMacros(
       usesSpresetProtocol ? stripSpresetControl(content) : content,
       stMacroState,
       macroValues,
     );
-    usesLastUserMessageMacro ||= rendered.usesLastUserMessage && Boolean(lastUserRaw)
-      && rendered.content.includes(lastUserRaw);
+    if (rendered.usesLastUserMessage && Boolean(lastUserRaw) && rendered.content.includes(lastUserRaw)) {
+      usesLastUserMessageMacro = true;
+      currentEntryCarriesLastUser = true;
+    }
     return rendered.content;
   };
   const segments: RelativeSegment[] = [];
@@ -403,8 +419,17 @@ export async function assemblePresetPrompt(
   const inChatContent = new Map<string, string>();
   // Prompt Manager 按全部 prompt_order 求值；布局阶段只读缓存，不重复执行变量指令。
   for (const entry of [...enabledEntries].sort((a, b) => a.sort_order - b.sort_order)) {
-    if (entry.injection_position === 0) relativeContent.set(entry.id, renderEntry(entry, renderCtx));
-    else inChatContent.set(entry.id, renderContent(entry.content));
+    currentEntryCarriesLastUser = false;
+    if (entry.injection_position === 0) {
+      const rendered = renderEntry(entry, renderCtx);
+      relativeContent.set(entry.id, rendered);
+      if (currentEntryCarriesLastUser) {
+        for (const message of rendered) macroUserCarriers.add(message);
+      }
+    } else {
+      inChatContent.set(entry.id, renderContent(entry.content));
+      if (currentEntryCarriesLastUser) inChatLastUserEntries.add(entry.id);
+    }
   }
   for (const entry of relativeEntries) {
     if (entry.marker_key === 'chatHistory') {
@@ -426,6 +451,11 @@ export async function assemblePresetPrompt(
   const injectionGroups = prepareInjectionGroups(
     inChatEntries,
     entry => inChatContent.get(entry.id) ?? '',
+    (message, sourceEntries) => {
+      if (sourceEntries.some(entry => inChatLastUserEntries.has(entry.id))) {
+        macroUserCarriers.add(message);
+      }
+    },
   );
   let inlinePromptInstruction = '';
   if (settings.image_gen?.enabled && settings.image_gen?.inline_prompt) {
@@ -468,6 +498,7 @@ export async function assemblePresetPrompt(
   if (inlinePromptInstruction && !inlinePromptInSystem) {
     baseTokens += estimateTokens(inlinePromptInstruction);
   }
+  if (behaviorPillText) baseTokens += estimateTokens(behaviorPillText);
 
   const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
 
@@ -508,10 +539,12 @@ export async function assemblePresetPrompt(
     appendSegment(result, memoryMessages);
     if (useRongSingleBlockHistory) {
       const block = renderHistoryForChatHistoryMarker(history);
-      appendSegment(result, [{
+      const historyBlockMessage: ChatMessage = {
         role: segment.role,
         content: block ? `<story_history>\n${block}\n</story_history>` : '<story_history>\n</story_history>',
-      }]);
+      };
+      if (block) macroUserCarriers.add(historyBlockMessage);
+      appendSegment(result, [historyBlockMessage]);
     } else {
       appendSegment(result, historyForPrompt);
     }
@@ -522,6 +555,15 @@ export async function assemblePresetPrompt(
     appendSegment(result, historyForPrompt);
   }
 
+  // {{lastUserMessage}} 会把原话搬进别的条目，历史里的原消息随之被摘掉。最后一条 user 之后若还有
+  // 承载原话的宏条目或更早的历史，它就不属于本轮，药丸不能挂上去（否则会变成对旧消息的要求）。
+  // 这里按渲染期精确追踪的消息对象判断，不用子串 includes：否则主人发「好」「继续」等短词时，
+  // 后续无关的 system/assistant 条目恰好包含该字会被误判。
+  const lastUserIsStale = Boolean(behaviorPillText) && usesLastUserMessageMacro
+    && result.findLastIndex(message => message.role === 'user') < result.findLastIndex(message => (
+      history.includes(message) || macroUserCarriers.has(message)
+    ));
+
   // 末尾强制追加隐藏 system：行为要求 + Current Time（Q5 决定）
   result.push({
     role: 'system',
@@ -530,6 +572,12 @@ export async function assemblePresetPrompt(
 
   // 合并连续同 role（与 assemblePrompt 一致）
   const merged = mergeConsecutiveRoles(result);
+
+  // 行为药丸：跟在主人原话之后，并先于生图指令；没有 user 可挂时单独成为末尾的 user。
+  if (behaviorPillText) {
+    if (lastUserIsStale) merged.push({ role: 'user', content: behaviorPillText });
+    else appendToLastUserMessage(merged, behaviorPillText);
+  }
 
   // 内联生图提示词：与 assemblePrompt 同等对待，仅在 image_gen.enabled && image_gen.inline_prompt
   // 且 inline_prompt_position 为默认 'last_user' 时，追加到 **最后一条 user** 消息尾部（约束力最强）。

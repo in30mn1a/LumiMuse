@@ -354,7 +354,8 @@ export default function SettingsPage() {
         const response = await fetch('/api/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(snapshot),
+          // 药盒只由聊天页维护：带上本页打开时的旧快照，会把别处刚存的药丸整份盖掉（值为 undefined 的键不会进 JSON）
+          body: JSON.stringify({ ...snapshot, behavior_pills: undefined }),
         });
         const saved = await parseJsonResponse<Partial<SettingsWithMemoryEngine> & {
           memory_index_backfill?: { queued?: number; processing_started?: boolean; reason?: string | null };

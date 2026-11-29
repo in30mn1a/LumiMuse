@@ -572,6 +572,14 @@ export interface PresetImportWarningDetail {
 
 export type PresetImportWarning = string | PresetImportWarningDetail;
 
+/** 行为药丸：主人存下来的一小段临时提示，挂上后只作用于下一条角色回复。 */
+export interface BehaviorPill {
+  id: string;
+  /** 可为空，界面用内容开头代替。 */
+  name: string;
+  content: string;
+}
+
 export interface Settings {
   api_base: string;
   api_key: string;
@@ -626,6 +634,8 @@ export interface Settings {
   reasoning_effort_by_model: Record<string, ReasoningEffort>;
   // 聊天框模型列表中置顶的模型名（全局，跨供应商共用）
   pinned_models: string[];
+  // 药盒：保存的行为药丸（全局共用）
+  behavior_pills: BehaviorPill[];
   // 生图设置
   image_gen: ImageGenSettings;
   memory_engine: MemoryEngineSettings;
@@ -675,6 +685,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reasoning_effort: 'default',
   reasoning_effort_by_model: {},
   pinned_models: [],
+  behavior_pills: [],
   image_gen: { ...DEFAULT_IMAGE_GEN_SETTINGS },
   memory_engine: { ...DEFAULT_MEMORY_ENGINE_SETTINGS },
   artist_strings: [],

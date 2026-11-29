@@ -7,6 +7,7 @@ import {
 import { RETIRED_BACKGROUND_SETTING_KEYS } from '@/lib/character-task-settings-migration';
 import { normalizeMemoryEngineSettings } from '@/lib/memory-runtime-policy';
 import { resolveReasoningEffortForModel, sanitizeReasoningEffortByModel } from '@/lib/reasoning-effort';
+import { sanitizeBehaviorPills } from '@/lib/behavior-pill';
 import { sanitizePinnedModels } from '@/lib/pinned-models';
 import {
   DEFAULT_SETTINGS,
@@ -179,6 +180,7 @@ export function loadSettings(): Settings {
   merged.web_search = normalizeWebSearchSettings(map.web_search);
   merged.reasoning_effort_by_model = sanitizeReasoningEffortByModel(map.reasoning_effort_by_model);
   merged.pinned_models = sanitizePinnedModels(map.pinned_models);
+  merged.behavior_pills = sanitizeBehaviorPills(map.behavior_pills);
   for (const key of RETIRED_BACKGROUND_SETTING_KEYS) {
     delete (merged as unknown as Record<string, unknown>)[key];
   }

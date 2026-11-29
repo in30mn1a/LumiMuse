@@ -10,6 +10,7 @@ import {
   scopeMessageToConversationView,
   type MessagesResponse,
 } from '@/lib/chat-stream-client';
+import { restoreArmedPill, takeArmedPill } from './useBehaviorPill';
 import { isWebSearchEnabled } from './useWebSearchToggle';
 
 type UpdateMessagesForConversation = (
@@ -221,6 +222,10 @@ export function useChatMessageActions({
       }
     };
 
+    // 药丸只管这一条回复：发请求前就取下，生成期间再挂的算下一条的
+    const pill = takeArmedPill(convId);
+    let replyCompleted = false;
+
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
@@ -235,6 +240,7 @@ export function useChatMessageActions({
           ...(mode !== 'new' ? { skip_user_insert: true } : {}),
           // 发送和重新生成都按当前开关决定是否联网
           ...(isWebSearchEnabled() ? { web_search: true } : {}),
+          ...(pill ? { behavior_pill: pill.content } : {}),
         }),
         signal: controller.signal,
       });
@@ -274,6 +280,7 @@ export function useChatMessageActions({
         },
         getErrorMessage: () => t('chat.errorGeneral'),
       });
+      replyCompleted = true;
 
       if (mode === 'regenerate') markSkipNextScroll();
       const refreshed = await refreshMessagesForConversation(streamConversationId);
@@ -293,6 +300,8 @@ export function useChatMessageActions({
         settleStream();
         triggerAutoImage(refreshed);
       } else {
+        // 回复已生成、只是后面刷新列表失败时，药丸已经用掉，不挂回去
+        if (pill && !replyCompleted) restoreArmedPill(convId, pill);
         if (error instanceof TypeError) {
           showToast(t('chat.errorNetwork'), 'error');
         } else {

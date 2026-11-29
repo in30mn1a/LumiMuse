@@ -282,7 +282,10 @@ test('ChatView consumes a search target for every real user-driven internal conv
   assert.match(wrapper, /if \(id === activeConvIdRef\.current\) return;/);
   assert.match(wrapper, /selectActiveConvId\(id\)/);
   assert.match(wrapper, /onSearchTargetConsumed\?\.\(targetRequestId\)/);
-  assert.match(source, /selectActiveConvId: selectUserConversation/);
+  // 新建对话多一步「草稿药丸跟过去」，再交给同一个 wrapper
+  const newChatSelect = source.slice(source.indexOf('const selectNewConversation = useCallback'), source.indexOf('= useNewChat('));
+  assert.match(source, /selectActiveConvId: selectNewConversation/);
+  assert.match(newChatSelect, /selectUserConversation\(id\)/);
   assert.match(source, /selectUserConversation\(next\?\.id \|\| null\)/);
   assert.match(source, /selectUserConversation\(previousActiveConvId\)/);
   assert.match(source, /selectUserConversation\(conversation\.id\)/);

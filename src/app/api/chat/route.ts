@@ -42,6 +42,7 @@ export async function POST(request: NextRequest) {
     client_timezone,
     client_utc_offset_minutes,
     web_search,
+    behavior_pill,
   } = parsed.data;
 
   if (!regenerate_assistant_id && !content && (!attachments || attachments.length === 0)) {
@@ -215,7 +216,12 @@ export async function POST(request: NextRequest) {
             safeClose();
           },
         // 联网要先在设置里开启；客户端残留的开关状态不能绕过它。
-        }, { ...options, timeContext, ...(web_search && settings.web_search.enabled ? { webSearch: true } : {}) });
+        }, {
+          ...options,
+          timeContext,
+          ...(web_search && settings.web_search.enabled ? { webSearch: true } : {}),
+          ...(behavior_pill ? { behaviorPill: behavior_pill } : {}),
+        });
 
         setTimeout(() => safeClose(), STREAM_CLOSE_DELAY_MS);
       } catch (err) {

@@ -10,6 +10,7 @@ import { retrieveRelevantMemories } from '@/lib/memory-engine';
 import { retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
 import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
 import { loadWorksCatalogText } from '@/lib/works-catalog';
+import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, ChatTimeContext, formatChatTimestamp, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
@@ -469,7 +470,7 @@ export async function buildHistoryMessages(
  * 找不到 user 消息时追加成独立 user 消息，保证 ## Current Time 不会被静默丢掉——
  * 模型拿不到当前时间就会自己编日期。
  */
-function appendToLastUserMessage(messages: ChatMessage[], text: string): void {
+export function appendToLastUserMessage(messages: ChatMessage[], text: string): void {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (msg.role !== 'user') continue;
@@ -519,6 +520,8 @@ export async function assemblePrompt(
   memoryIsStable = true,
   /** 已渲染的作品片单；调用方按 memory_inject 决定是否读取，不注入时传空串。 */
   worksCatalogText = '',
+  /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
+  behaviorPillText = '',
 ): Promise<ChatMessage[]> {
   const memoryText = settings.memory_inject
     ? (typeof memories === 'string' ? memories.trim() : renderLegacyMemoryContext(memories, settings))
@@ -575,6 +578,9 @@ export async function assemblePrompt(
   if (inlinePromptInstruction && !inlinePromptInSystem) {
     baseTokens += estimateTokens(inlinePromptInstruction);
   }
+  if (behaviorPillText) {
+    baseTokens += estimateTokens(behaviorPillText);
+  }
 
   const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
   result.push(...history);
@@ -584,6 +590,10 @@ export async function assemblePrompt(
   const merged = mergeConsecutiveRoles(result);
   if (tailBlock) {
     prependToLastUserMessage(merged, tailBlock);
+  }
+  // 先药丸后生图指令：生图指令要求模型在回复尾部产出 [IMG]，必须留在最末尾。
+  if (behaviorPillText) {
+    appendToLastUserMessage(merged, behaviorPillText);
   }
   if (inlinePromptInstruction && !inlinePromptInSystem) {
     appendToLastUserMessage(merged, inlinePromptInstruction);
@@ -623,6 +633,8 @@ export async function runChat(
     timeContext?: ChatTimeContext;
     /** 手动联网开关：回复前先搜索，资料存到触发本轮回复的那条用户消息上。 */
     webSearch?: boolean;
+    /** 行为药丸原文：只进本轮请求副本，不落库，也不参与记忆检索和联网搜索。 */
+    behaviorPill?: string;
   },
 ): Promise<void> {
   const db = getDb();
@@ -928,6 +940,9 @@ export async function runChat(
   // memory_inject 关闭时没有 lastMemoryInjection，记忆包为空，走哪条都一样。
   const memoryIsStable = !lastMemoryInjection || lastMemoryInjection.mode === 'full';
 
+  // 到组装前才渲染：上面的检索 query、联网搜索和落库都拿不到药丸。
+  const behaviorPillText = renderBehaviorPill(options?.behaviorPill ?? '', { charName: character.name, userName: '用户' });
+
   // 预设提示词分支：惰性导入避免在旧路径触发 db 模块加载（保留测试 mock 边界）。
   //   - 当前模型命中角色的模型绑定，或角色默认 active_preset_id 为具体预设 id → 走预设组装管线
   //   - 绑定/默认为 null / '' / '__none__' → 走原 assemblePrompt 骨架
@@ -955,6 +970,7 @@ export async function runChat(
         generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
         ignoreRequestProcessor,
         worksCatalogText,
+        behaviorPillText,
       },
     );
     chatMessages = await assemble(false);
@@ -974,6 +990,7 @@ export async function runChat(
       effectiveTimeContext,
       memoryIsStable,
       worksCatalogText,
+      behaviorPillText,
     );
   }
 

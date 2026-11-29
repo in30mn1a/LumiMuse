@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Character, Message, ReasoningEffort, Settings } from '@/types';
+import { BehaviorPill, Character, Message, ReasoningEffort, Settings } from '@/types';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -28,6 +28,7 @@ import { useMemoryTaskPolling } from '@/hooks/chat/useMemoryTaskPolling';
 import { useChatImageGeneration } from '@/hooks/chat/useChatImageGeneration';
 import { useChatMessageActions } from '@/hooks/chat/useChatMessageActions';
 import { useWebSearchToggle } from '@/hooks/chat/useWebSearchToggle';
+import { armPill, behaviorPillKey, moveArmedPill, useBehaviorPill } from '@/hooks/chat/useBehaviorPill';
 import { parseConversation, useNewChat } from '@/hooks/chat/useNewChat';
 import { canBeginChatSend } from '@/hooks/chat/chat-send-guard';
 import { formatTemplate } from '@/lib/i18n';
@@ -64,6 +65,7 @@ const ResetExtractionModal = dynamic(() => import('./ResetExtractionModal'));
 const ImageManagerModal = dynamic(() => import('./ImageManagerModal'));
 const TokenBreakdownModal = dynamic(() => import('./TokenBreakdownModal'));
 const CharacterMemoriesModal = dynamic(() => import('./CharacterMemoriesModal'));
+const BehaviorPillModal = dynamic(() => import('./BehaviorPillModal'));
 const prefetchImageManagerModal = () => import('./ImageManagerModal');
 
 interface Props {
@@ -187,6 +189,10 @@ export default function ChatView({
     clearMessagesRef,
     clearStreamingTextRef,
   });
+  // 行为药丸：挂在当前对话上，只管下一条回复
+  const pillKey = behaviorPillKey(activeConvId, character?.id);
+  const { armed: armedPill, lastUsed: lastUsedPill } = useBehaviorPill(pillKey);
+  const [pillsOpen, setPillsOpen] = useState(false);
   const selectUserConversation = useCallback((id: string | null) => {
     if (id === activeConvIdRef.current) return;
     selectActiveConvId(id);
@@ -248,10 +254,15 @@ export default function ChatView({
     onInitialMessagesLoaded: () => scrollControllerRef.current?.markScrollToBottomOnLoad(),
     onError: message => showToast(`${t('chat.messageLoadFailed')}: ${message}`, 'error'),
   });
+  const selectNewConversation = useCallback((id: string | null) => {
+    // 还没有对话时挂的药丸只跟到新建的对话；选已有对话、删除失败回滚走 selectUserConversation，不带过去
+    if (id && activeConvIdRef.current === null) moveArmedPill(behaviorPillKey(null, character?.id), id);
+    selectUserConversation(id);
+  }, [activeConvIdRef, character?.id, selectUserConversation]);
   const { creating, handleNewChat } = useNewChat({
     character,
     setConversations,
-    selectActiveConvId: selectUserConversation,
+    selectActiveConvId: selectNewConversation,
     applyMessagesResponse,
     clearMessages,
     clearStreamingText,
@@ -294,6 +305,7 @@ export default function ChatView({
     requestScrollToBottom,
     markTargetForScroll,
     markScrollToBottomOnLoad,
+    isMessageListNearBottom,
     scrollToBottom,
   } = useChatScrollController({
     visibleMessages,
@@ -854,6 +866,13 @@ export default function ChatView({
     }
   };
 
+  const handleArmPill = (pill: BehaviorPill | null) => {
+    // 小胶囊会把列表顶矮一截：原本停在底部就跟回底部，免得盖住最后一条；搜索跳转定位期间不插手
+    const followBottom = pill !== null && armedPill === null && activeScrollTargetId === null && isMessageListNearBottom();
+    armPill(pillKey, pill);
+    if (followBottom) requestAnimationFrame(() => scrollToBottom('instant'));
+  };
+
   const handleSend = async (content: string, attachments?: import('@/lib/chat-engine').AttachmentItem[]) => {
     if (!character) return;
     // 当前对话正在生成时不允许重复发送（但其他对话可以）
@@ -875,6 +894,7 @@ export default function ChatView({
         // 与 useNewChat 一致：先校验状态码与响应形状，再写入状态 / beginStream。
         const conversation = parseConversation(await parseJsonResponse<unknown>(response));
         prependCharacterConversation(character.id, conversation);
+        moveArmedPill(behaviorPillKey(null, character.id), conversation.id);
         if (!isCurrentCreation() || activeConvIdRef.current !== activeConvId) {
           if (isCurrentCreation()) creatingConversationRef.current = false;
           return;
@@ -1073,6 +1093,9 @@ export default function ChatView({
             isGenerating={isStreamingHere}
             webSearchEnabled={webSearchEnabled}
             onWebSearchChange={webSearchAvailable ? setWebSearchEnabled : undefined}
+            armedPill={armedPill}
+            onOpenPills={() => setPillsOpen(true)}
+            onRemovePill={() => armPill(pillKey, null)}
             currentModel={currentModel}
             onModelChange={(model: string) => {
               if (model === currentModel) return;
@@ -1209,6 +1232,16 @@ export default function ChatView({
             characterId={activeCharacter.id}
             characterName={activeCharacter.name}
             onClose={handleCloseMemories}
+          />
+        )}
+
+        {/* 行为药丸面板 */}
+        {pillsOpen && (
+          <BehaviorPillModal
+            armed={armedPill}
+            lastUsed={lastUsedPill}
+            onArm={handleArmPill}
+            onClose={() => setPillsOpen(false)}
           />
         )}
 

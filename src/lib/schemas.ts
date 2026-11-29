@@ -124,6 +124,13 @@ const artistStringSettingsSchema = z.looseObject({
   tags: settingMediumTextSchema,
 });
 
+// 药盒条数不设上限，只约束单条长度。
+const behaviorPillSettingsSchema = z.object({
+  id: z.string().max(64),
+  name: z.string().max(MAX_NAME),
+  content: z.string().max(MAX_MESSAGE_CONTENT),
+});
+
 // 设置项会继续演进：已知字段强类型校验，未知字段仍允许通过以保持前后端兼容。
 export const settingsUpdateSchema = z.looseObject({
   api_base: settingApiBaseSchema.optional(),
@@ -147,6 +154,7 @@ export const settingsUpdateSchema = z.looseObject({
     z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
   ).refine((value) => Object.keys(value).length <= 256).optional(),
   pinned_models: z.array(settingModelSchema.min(1)).max(256).optional(),
+  behavior_pills: z.array(behaviorPillSettingsSchema).optional(),
   streaming: z.boolean().optional(),
   example_dialogue: z.boolean().optional(),
   memory_inject: z.boolean().optional(),
@@ -343,6 +351,8 @@ export const chatBodySchema = z.object({
   client_utc_offset_minutes: z.number().int().min(-1440).max(1440).optional(),
   // 手动联网开关：本轮回复前先搜索。缺省即不搜索。
   web_search: z.boolean().optional(),
+  // 行为药丸内容：只作用于本轮回复的临时要求，不落库。
+  behavior_pill: z.string().max(MAX_MESSAGE_CONTENT).optional(),
 });
 export type ChatBody = z.infer<typeof chatBodySchema>;
 

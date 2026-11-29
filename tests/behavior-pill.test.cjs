@@ -462,6 +462,42 @@ test('preset path: short words appearing in trailing system or prefill entries d
   }
 });
 
+test('preset path: RONG layout with {{lastUserMessage}} before the history block keeps the pill on that user message', async t => {
+  const db = setup(t);
+  usePreset(db, [
+    { role: 'user', content: '<input>{{lastUserMessage}}</input>' },
+    { role: 'system', content: '隔' },
+    { role: 'user', content: '<story_history>' },
+    HISTORY_MARKER,
+    { role: 'user', content: '</story_history>' },
+    { role: 'system', content: '收尾' },
+  ]);
+  addMessage(db, 1, 'user', '旧问题');
+  addMessage(db, 2, 'assistant', '旧回答');
+
+  await chat({ content: WORDS, behavior_pill: PILL });
+
+  const messages = lastMessages();
+  assertOrder(lastUser(messages).content, `<input>${WORDS}</input>`, NOTE_OPEN, PILL);
+  assert.equal(messages.at(-1).role, 'system');
+});
+
+test('preset path: in-chat system entry carrying {{lastUserMessage}} with timestamps still places the pill after the words', async t => {
+  const db = setup(t, { settings: { show_timestamps: true } });
+  usePreset(db, [
+    HISTORY_MARKER,
+    { role: 'system', content: '<input>{{lastUserMessage}}</input>', injection_position: 1, injection_depth: 0 },
+    { role: 'system', content: '收尾' },
+  ]);
+  addMessage(db, 1, 'user', '旧问题');
+  addMessage(db, 2, 'assistant', '旧回答');
+
+  await chat({ content: WORDS, behavior_pill: PILL });
+
+  const messages = lastMessages();
+  assertOrder(messages.map(textOf).join('\n'), `<input>${WORDS}</input>`, NOTE_OPEN, PILL);
+});
+
 test('preset path: when assembly leaves no user message the pill becomes the final user message', async t => {
   const db = setup(t, { settings: INLINE_IMAGE });
   usePreset(db, [HISTORY_MARKER, { role: 'system', content: '<input>{{lastUserMessage}}</input>' }]);

@@ -781,6 +781,8 @@ test('面板：保存中不重复提交、不能关闭，失败后还能继续�
   assert.equal(server.puts.length, 1);
   assert.equal(calls.closed, 0);
   await act(async () => { gate.resolve(json({ error: 'x' }, 500)); await pause(5); });
+  await act(() => pause(20));
+  assert.equal(server.puts.length, 1);
   assert.equal(contentBox(view).value, '多撒娇');
   assert.equal(button(view, zh['common.save']).disabled, false);
   await click(view, zh['common.close']);

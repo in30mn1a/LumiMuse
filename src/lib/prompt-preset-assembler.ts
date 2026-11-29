@@ -539,12 +539,10 @@ export async function assemblePresetPrompt(
     appendSegment(result, memoryMessages);
     if (useRongSingleBlockHistory) {
       const block = renderHistoryForChatHistoryMarker(history);
-      const historyBlockMessage: ChatMessage = {
+      appendSegment(result, [{
         role: segment.role,
         content: block ? `<story_history>\n${block}\n</story_history>` : '<story_history>\n</story_history>',
-      };
-      if (block) macroUserCarriers.add(historyBlockMessage);
-      appendSegment(result, [historyBlockMessage]);
+      }]);
     } else {
       appendSegment(result, historyForPrompt);
     }

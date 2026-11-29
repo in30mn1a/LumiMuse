@@ -17,15 +17,27 @@ const { DEFAULT_IMAGE_GEN_SETTINGS } = require(path.resolve(__dirname, '../src/t
 
 test('isNaiV5Model matches V5 ids and not V4.5', () => {
   assert.equal(naiImage.isNaiV5Model('nai-diffusion-5-full'), true);
+  assert.equal(naiImage.isNaiV5Model('nai-diffusion-5-full-medium'), true);
   assert.equal(naiImage.isNaiV5Model('nai-diffusion-5-curated'), true);
   assert.equal(naiImage.isNaiV5Model('nai-diffusion-5-full-inpainting'), true);
+  assert.equal(naiImage.isNaiV5Model('nai-diffusion-5-full-medium-inpainting'), true);
   assert.equal(naiImage.isNaiV5Model('nai-diffusion-4-5-full'), false);
   assert.equal(naiImage.isNaiV5Model('nai-diffusion-4-full'), false);
   assert.equal(naiImage.isNaiV5Model('nai-diffusion-3'), false);
 });
 
+test('isNaiV5MediumModel matches only V5 medium ids', () => {
+  assert.equal(naiImage.isNaiV5MediumModel('nai-diffusion-5-full-medium'), true);
+  assert.equal(naiImage.isNaiV5MediumModel('nai-diffusion-5-full-medium-inpainting'), true);
+  assert.equal(naiImage.isNaiV5MediumModel('nai-diffusion-5-full'), false);
+  assert.equal(naiImage.isNaiV5MediumModel('nai-diffusion-5-curated'), false);
+  assert.equal(naiImage.isNaiV5MediumModel('nai-diffusion-4-5-full'), false);
+  assert.equal(naiImage.isNaiV5MediumModel(undefined), false);
+});
+
 test('usesNaiV4PromptApi covers V4 family and V5, not V3', () => {
   assert.equal(naiImage.usesNaiV4PromptApi('nai-diffusion-5-full'), true);
+  assert.equal(naiImage.usesNaiV4PromptApi('nai-diffusion-5-full-medium'), true);
   assert.equal(naiImage.usesNaiV4PromptApi('nai-diffusion-4-5-full'), true);
   assert.equal(naiImage.usesNaiV4PromptApi('nai-diffusion-4-full'), true);
   assert.equal(naiImage.usesNaiV4PromptApi('nai-diffusion-3'), false);
@@ -52,6 +64,11 @@ test('resolveImagePromptStyle is nai-v5 only when NAI engine is enabled on a V5 
     enabled: true,
     engine: 'nai',
     nai_model: 'nai-diffusion-5-full',
+  }), 'nai-v5');
+  assert.equal(naiImage.resolveImagePromptStyle({
+    enabled: true,
+    engine: 'nai',
+    nai_model: 'nai-diffusion-5-full-medium',
   }), 'nai-v5');
 });
 
@@ -113,6 +130,49 @@ test('buildNaiGenerateRequest uses v4_prompt for V5 and puts appearance in char_
     use_coords: false,
     use_order: true,
   });
+});
+
+test('buildNaiGenerateRequest locks Medium effort parameters while keeping scale, size, and captions', () => {
+  const cfg = {
+    ...DEFAULT_IMAGE_GEN_SETTINGS,
+    nai_model: 'nai-diffusion-5-full-medium',
+    nai_artist_tags: 'artist:foo',
+    quality_tags: 'very aesthetic',
+    nai_negative_prompt: 'custom-saved-neg',
+    nai_sampler: 'k_dpmpp_2m',
+    nai_noise_schedule: 'native',
+    nai_steps: 28,
+    nai_scale: 6.5,
+    nai_cfg_rescale: 0.4,
+    nai_width: 1024,
+    nai_height: 1024,
+  };
+  const body = naiImage.buildNaiGenerateRequest(
+    'Prompt:\n1girl, from side\n\nCharacter 1:\ngirl, silver hair, blue eyes\n\nUC:\ncustom-uc',
+    'request-neg',
+    cfg,
+    { seed: 1, extra_noise_seed: 2 },
+  );
+
+  assert.equal(body.model, 'nai-diffusion-5-full-medium');
+  assert.equal(body.parameters.params_version, 4);
+  assert.equal(body.parameters.autoSmea, false);
+  assert.equal(body.parameters.steps, 14);
+  assert.equal(body.parameters.sampler, 'k_euler_ancestral');
+  assert.equal(body.parameters.noise_schedule, 'karras');
+  assert.equal(body.parameters.cfg_rescale, 0);
+  assert.equal(body.parameters.scale, 6.5);
+  assert.equal(body.parameters.width, 1024);
+  assert.equal(body.parameters.height, 1024);
+  assert.equal(body.parameters.negative_prompt, naiImage.NAI_V5_MEDIUM_HEAVY_UC);
+  assert.doesNotMatch(body.parameters.negative_prompt, /\bnsfw\b/i);
+  assert.equal(body.parameters.v4_negative_prompt.caption.base_caption, naiImage.NAI_V5_MEDIUM_HEAVY_UC);
+  assert.deepEqual(body.parameters.v4_negative_prompt.caption.char_captions, [{
+    char_caption: '',
+    centers: [{ x: 0.5, y: 0.5 }],
+  }]);
+  assert.equal(body.parameters.v4_prompt.caption.base_caption, 'artist:foo, very aesthetic, 1girl, from side');
+  assert.equal(body.parameters.v4_prompt.caption.char_captions[0].char_caption, 'girl, silver hair, blue eyes');
 });
 
 test('buildNaiGenerateRequest keeps V4.5 on params_version 3 and autoSmea true', () => {

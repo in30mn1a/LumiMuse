@@ -619,6 +619,61 @@ test('/api/image-gen sends NovelAI V5 v4_prompt with character captions', async 
   assert.equal(harness.writes.length, 1);
 });
 
+test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overrides', async () => {
+  let capturedBody;
+  const harness = createImageGenHarness({
+    imageGenSettings: naiSettings({
+      nai_model: 'nai-diffusion-5-full-medium',
+      nai_artist_tags: 'artist:foo',
+      quality_tags: 'very aesthetic',
+      nai_negative_prompt: 'saved-neg',
+      nai_width: 832,
+      nai_height: 1216,
+      nai_scale: 7,
+      nai_cfg_rescale: 0.3,
+      nai_sampler: 'k_dpmpp_2m',
+      nai_noise_schedule: 'native',
+      nai_steps: 28,
+    }),
+    safeFetchImpl: async (url, init) => {
+      assert.equal(url, 'https://image.novelai.net/ai/generate-image');
+      capturedBody = JSON.parse(init.body);
+      return new Response(pngBytes(), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    },
+  });
+
+  const response = await harness.route.POST(jsonRequest({
+    prompt: 'Prompt:\n1girl, smile\n\nCharacter 1:\ngirl, silver hair',
+    negative_prompt: 'custom-neg',
+    override: {
+      nai_steps: 32,
+      nai_sampler: 'k_euler',
+      nai_noise_schedule: 'exponential',
+      nai_cfg_rescale: 0.5,
+      nai_scale: 5.5,
+      nai_negative_prompt: 'override-neg',
+    },
+  }));
+
+  assert.equal(response.status, 200);
+  assert.equal(capturedBody.model, 'nai-diffusion-5-full-medium');
+  assert.equal(capturedBody.parameters.params_version, 4);
+  assert.equal(capturedBody.parameters.steps, 14);
+  assert.equal(capturedBody.parameters.sampler, 'k_euler_ancestral');
+  assert.equal(capturedBody.parameters.noise_schedule, 'karras');
+  assert.equal(capturedBody.parameters.cfg_rescale, 0);
+  assert.equal(capturedBody.parameters.scale, 5.5);
+  assert.doesNotMatch(capturedBody.parameters.negative_prompt, /saved-neg|custom-neg|override-neg/);
+  assert.equal(
+    capturedBody.parameters.v4_negative_prompt.caption.base_caption,
+    capturedBody.parameters.negative_prompt,
+  );
+  assert.equal(harness.writes.length, 1);
+});
+
 test('/api/image-gen aborts a stalled SD WebUI request at generate_timeout_ms', async () => {
   let upstreamSignal;
   const harness = createImageGenHarness({

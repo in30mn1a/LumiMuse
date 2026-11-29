@@ -2,6 +2,14 @@
 
 import { useState } from 'react';
 import { ArtistString, DEFAULT_IMAGE_GEN_SETTINGS, ImageGenSettings, Settings } from '@/types';
+import {
+  isNaiV5MediumModel,
+  NAI_V5_MEDIUM_CFG_RESCALE,
+  NAI_V5_MEDIUM_MODEL_ID,
+  NAI_V5_MEDIUM_NOISE_SCHEDULE,
+  NAI_V5_MEDIUM_SAMPLER,
+  NAI_V5_MEDIUM_STEPS,
+} from '@/lib/nai-image';
 import { ImageIcon } from '@/components/ui/icons';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import PromptModal from '@/components/ui/PromptModal';
@@ -18,6 +26,7 @@ export function ImageGenSettingsSection({
   t: (key: string) => string;
 }) {
   const imgGen = settings.image_gen || DEFAULT_IMAGE_GEN_SETTINGS;
+  const isNaiV5Medium = isNaiV5MediumModel(imgGen.nai_model);
 
   const updateImg = <K extends keyof ImageGenSettings>(key: K, value: ImageGenSettings[K]) => {
     update('image_gen', { ...imgGen, [key]: value });
@@ -193,6 +202,7 @@ export function ImageGenSettingsSection({
                     <label htmlFor="settings-image-nai-model" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIModel')}</label>
                     <select id="settings-image-nai-model" value={imgGen.nai_model} onChange={e => updateImg('nai_model', e.target.value)} className="select-rich">
                       <option value="nai-diffusion-5-full">NAI Diffusion V5 Full</option>
+                      <option value={NAI_V5_MEDIUM_MODEL_ID}>NAI Diffusion V5 Full (Medium)</option>
                       <option value="nai-diffusion-5-curated">NAI Diffusion V5 Curated</option>
                       <option value="nai-diffusion-4-5-full">NAI Diffusion 4.5 Full</option>
                       <option value="nai-diffusion-4-5-curated">NAI Diffusion 4.5 Curated</option>
@@ -204,7 +214,13 @@ export function ImageGenSettingsSection({
                   </div>
                   <div>
                     <label htmlFor="settings-image-nai-sampler" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAISampler')}</label>
-                    <select id="settings-image-nai-sampler" value={imgGen.nai_sampler} onChange={e => updateImg('nai_sampler', e.target.value)} className="select-rich">
+                    <select
+                      id="settings-image-nai-sampler"
+                      value={isNaiV5Medium ? NAI_V5_MEDIUM_SAMPLER : imgGen.nai_sampler}
+                      onChange={e => updateImg('nai_sampler', e.target.value)}
+                      disabled={isNaiV5Medium}
+                      className="select-rich disabled:cursor-not-allowed disabled:opacity-60"
+                    >
                       <option value="k_euler_ancestral">Euler Ancestral</option>
                       <option value="k_euler">Euler</option>
                       <option value="k_dpmpp_2s_ancestral">DPM++ 2S Ancestral</option>
@@ -214,9 +230,20 @@ export function ImageGenSettingsSection({
                     </select>
                   </div>
                 </div>
+                {isNaiV5Medium && (
+                  <p className="rounded-xl border border-border-light bg-surface/60 px-3 py-2 text-xs leading-relaxed text-text-muted">
+                    {t('settings.imageGenNAIMediumHint')}
+                  </p>
+                )}
                 <div>
                   <label htmlFor="settings-image-nai-noise-schedule" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAINoiseSchedule')}</label>
-                  <select id="settings-image-nai-noise-schedule" value={imgGen.nai_noise_schedule} onChange={e => updateImg('nai_noise_schedule', e.target.value)} className="select-rich">
+                  <select
+                    id="settings-image-nai-noise-schedule"
+                    value={isNaiV5Medium ? NAI_V5_MEDIUM_NOISE_SCHEDULE : imgGen.nai_noise_schedule}
+                    onChange={e => updateImg('nai_noise_schedule', e.target.value)}
+                    disabled={isNaiV5Medium}
+                    className="select-rich disabled:cursor-not-allowed disabled:opacity-60"
+                  >
                     <option value="karras">Karras</option>
                     <option value="exponential">Exponential</option>
                     <option value="polyexponential">Polyexponential</option>
@@ -226,7 +253,15 @@ export function ImageGenSettingsSection({
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label htmlFor="settings-image-nai-steps" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAISteps')}</label>
-                    <NumberInput id="settings-image-nai-steps" min="1" max="50" value={imgGen.nai_steps} onValueChange={v => updateImg('nai_steps', v)} className="input-rich" />
+                    <NumberInput
+                      id="settings-image-nai-steps"
+                      min="1"
+                      max="50"
+                      value={isNaiV5Medium ? NAI_V5_MEDIUM_STEPS : imgGen.nai_steps}
+                      onValueChange={v => updateImg('nai_steps', v)}
+                      disabled={isNaiV5Medium}
+                      className="input-rich disabled:cursor-not-allowed disabled:opacity-60"
+                    />
                   </div>
                   <div>
                     <label htmlFor="settings-image-nai-scale" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIScale')}</label>
@@ -234,7 +269,16 @@ export function ImageGenSettingsSection({
                   </div>
                   <div>
                     <label htmlFor="settings-image-nai-cfg-rescale" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAICfgRescale')}</label>
-                    <NumberInput id="settings-image-nai-cfg-rescale" min="0" max="1" step="0.01" value={imgGen.nai_cfg_rescale} onValueChange={v => updateImg('nai_cfg_rescale', v)} className="input-rich" />
+                    <NumberInput
+                      id="settings-image-nai-cfg-rescale"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      value={isNaiV5Medium ? NAI_V5_MEDIUM_CFG_RESCALE : imgGen.nai_cfg_rescale}
+                      onValueChange={v => updateImg('nai_cfg_rescale', v)}
+                      disabled={isNaiV5Medium}
+                      className="input-rich disabled:cursor-not-allowed disabled:opacity-60"
+                    />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -312,7 +356,14 @@ export function ImageGenSettingsSection({
                 </div>
                 <div>
                   <label htmlFor="settings-image-nai-negative" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAINeg')}</label>
-                  <textarea id="settings-image-nai-negative" value={imgGen.nai_negative_prompt} onChange={e => updateImg('nai_negative_prompt', e.target.value)} rows={2} className="textarea-rich w-full resize-none rounded-xl border border-border-light bg-surface/70 px-3 py-2 text-sm" />
+                  <textarea
+                    id="settings-image-nai-negative"
+                    value={imgGen.nai_negative_prompt}
+                    onChange={e => updateImg('nai_negative_prompt', e.target.value)}
+                    disabled={isNaiV5Medium}
+                    rows={2}
+                    className="textarea-rich w-full resize-none rounded-xl border border-border-light bg-surface/70 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                  />
                 </div>
               </div>
             )}

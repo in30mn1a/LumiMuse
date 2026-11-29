@@ -250,6 +250,63 @@ test('image generation labels resolve across every conditional engine', () => {
   }
 });
 
+test('NovelAI V5 Medium locks unsupported settings in the UI while keeping scale and size editable', () => {
+  const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
+  const { ImageGenSettingsSection } = loadSettingsComponents();
+
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    image_gen: {
+      ...DEFAULT_SETTINGS.image_gen,
+      enabled: true,
+      engine: 'nai',
+      nai_model: 'nai-diffusion-5-full-medium',
+      nai_sampler: 'k_dpmpp_2m',
+      nai_noise_schedule: 'native',
+      nai_steps: 28,
+      nai_scale: 6.5,
+      nai_cfg_rescale: 0.4,
+      nai_negative_prompt: 'saved-neg',
+    },
+  };
+  const view = render(React.createElement(ImageGenSettingsSection, {
+    settings,
+    update: noop,
+    t,
+  }));
+
+  const modelSelect = view.getByLabelText('settings.imageGenNAIModel');
+  assert.equal(modelSelect.value, 'nai-diffusion-5-full-medium');
+  assert.ok(view.getByText('settings.imageGenNAIMediumHint'));
+
+  const samplerSelect = view.getByLabelText('settings.imageGenNAISampler');
+  assert.equal(samplerSelect.disabled, true);
+  assert.equal(samplerSelect.value, 'k_euler_ancestral');
+
+  const scheduleSelect = view.getByLabelText('settings.imageGenNAINoiseSchedule');
+  assert.equal(scheduleSelect.disabled, true);
+  assert.equal(scheduleSelect.value, 'karras');
+
+  const stepsInput = view.getByLabelText('settings.imageGenNAISteps');
+  assert.equal(stepsInput.disabled, true);
+  assert.equal(stepsInput.value, '14');
+
+  const rescaleInput = view.getByLabelText('settings.imageGenNAICfgRescale');
+  assert.equal(rescaleInput.disabled, true);
+  assert.equal(rescaleInput.value, '0');
+
+  const negInput = view.getByLabelText('settings.imageGenNAINeg');
+  assert.equal(negInput.disabled, true);
+  assert.equal(negInput.value, 'saved-neg');
+
+  assert.equal(view.getByLabelText('settings.imageGenNAIScale').disabled, false);
+  assert.equal(view.getByLabelText('settings.imageGenNAIWidth').disabled, false);
+  assert.equal(view.getByLabelText('settings.imageGenNAIHeight').disabled, false);
+  assert.equal(view.getByLabelText('settings.imageGenNAIArtist').disabled, false);
+  assertNoOrphanLabels(view.container);
+  view.unmount();
+});
+
 test('memory model labels keep one target id for input and select variants', () => {
   const { DEFAULT_MEMORY_ENGINE_SETTINGS, DEFAULT_SETTINGS } = require('../src/types/index.ts');
   const { MemoryEngineSection } = loadSettingsComponents();

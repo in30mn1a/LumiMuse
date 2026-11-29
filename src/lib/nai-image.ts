@@ -30,11 +30,33 @@ function characterIndexFromHeader(header: string): number | null {
 }
 
 /**
- * V5 模型 ID 形如 nai-diffusion-5-full / nai-diffusion-5-curated。
+ * V5 模型 ID 形如 nai-diffusion-5-full / nai-diffusion-5-full-medium / nai-diffusion-5-curated。
  * 不能用 includes('5')：nai-diffusion-4-5-full 也会误中。
  */
 export function isNaiV5Model(model: string | undefined): boolean {
   return typeof model === 'string' && model.includes('nai-diffusion-5');
+}
+
+export const NAI_V5_MEDIUM_MODEL_ID = 'nai-diffusion-5-full-medium';
+export const NAI_V5_MEDIUM_STEPS = 14;
+export const NAI_V5_MEDIUM_SAMPLER = 'k_euler_ancestral';
+export const NAI_V5_MEDIUM_NOISE_SCHEDULE = 'karras';
+export const NAI_V5_MEDIUM_CFG_RESCALE = 0;
+
+/**
+ * NovelAI Diffusion V5 Full Medium 模式的固定 Heavy Undesired Content 预设。
+ * Medium 蒸馏模型固定使用官方 Heavy 负面预设，不支持自定义负面词或切换预设；
+ * 不默认附加 nsfw，避免影响角色聊天里的 NSFW 生图场景。
+ */
+export const NAI_V5_MEDIUM_HEAVY_UC =
+  'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page';
+
+/**
+ * V5 Full Medium 模式 ID 形如 nai-diffusion-5-full-medium（及 -inpainting）。
+ * 蒸馏版本固定 14 步、Euler Ancestral、Karras、CFG Rescale 0 与官方 Heavy 负面预设。
+ */
+export function isNaiV5MediumModel(model: string | undefined): boolean {
+  return isNaiV5Model(model) && typeof model === 'string' && model.includes('-medium');
 }
 
 export function isNaiV4FamilyModel(model: string | undefined): boolean {
@@ -287,18 +309,21 @@ export function buildNaiGenerateRequest(
 } {
   const fields = compactNaiCharacterSlots(parseNaiPromptFields(prompt));
   const baseCaption = composeCaptionPrefix(cfg, fields.prompt || (fields.structured ? '' : prompt));
-  const fullNeg = mergeNegativePrompts(cfg.nai_negative_prompt, negativePrompt, fields.uc);
   const model = cfg.nai_model;
+  const isV5Medium = isNaiV5MediumModel(model);
+  const fullNeg = isV5Medium
+    ? NAI_V5_MEDIUM_HEAVY_UC
+    : mergeNegativePrompts(cfg.nai_negative_prompt, negativePrompt, fields.uc);
   const charCaptions = toCharCaptions(fields.characters);
 
   const parameters: Record<string, unknown> = {
     width: cfg.nai_width,
     height: cfg.nai_height,
     scale: cfg.nai_scale,
-    cfg_rescale: cfg.nai_cfg_rescale,
-    sampler: cfg.nai_sampler,
-    noise_schedule: cfg.nai_noise_schedule,
-    steps: cfg.nai_steps,
+    cfg_rescale: isV5Medium ? NAI_V5_MEDIUM_CFG_RESCALE : cfg.nai_cfg_rescale,
+    sampler: isV5Medium ? NAI_V5_MEDIUM_SAMPLER : cfg.nai_sampler,
+    noise_schedule: isV5Medium ? NAI_V5_MEDIUM_NOISE_SCHEDULE : cfg.nai_noise_schedule,
+    steps: isV5Medium ? NAI_V5_MEDIUM_STEPS : cfg.nai_steps,
     n_samples: 1,
     ucPreset: 0,
     negative_prompt: fullNeg,

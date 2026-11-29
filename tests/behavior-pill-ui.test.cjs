@@ -452,33 +452,61 @@ test('ChatInput：不传药丸 props 就没有入口和小胶囊', () => {
   assert.equal(view.queryAllByRole('button', { name: /行为药丸|取下/ }).length, 0);
 });
 
-test('ChatInput：入口在模型 / 思考强度那一排的开头，不挤占输入框那一行（AC-UI-01/02）', () => {
+test('ChatInput：入口与附件 / 联网收在底行左侧同一排，打字区独立全宽，发送键落右下角（AC-UI-01/02）', () => {
   const calls = { open: 0, remove: 0 };
   const { view } = renderInput({ ...pillProps(calls), armedPill: null, onWebSearchChange: noop });
+  const attach = view.getByRole('button', { name: zh['input.attachFileLabel'] });
+  const web = view.getByRole('button', { name: zh['input.webSearch'] });
   const entry = view.getByRole('button', { name: '行为药丸' });
-  const modelRow = view.getByRole('button', { name: 'model-a' }).parentElement.parentElement;
-  assert.equal(entry.parentElement === modelRow, true);
-  // 不能放末尾：手机上那个位置正好贴在发送键正下方
-  assert.equal(modelRow.firstElementChild === entry, true);
-  assert.equal(modelRow.lastElementChild === entry, false);
-  assert.equal(modelRow.contains(view.getByRole('textbox')), false);
+  const modelButton = view.getByRole('button', { name: 'model-a' });
+  const send = view.getByRole('button', { name: zh['input.send'] });
+  const textbox = view.getByRole('textbox');
+
+  const actionGroup = entry.parentElement;
+  const composer = actionGroup.parentElement;
+  const modelGroup = modelButton.parentElement.parentElement;
+
+  // 第一行是独立全宽打字区；第二行左列收纳附件 / 联网 / 药丸三枚图标
+  assert.equal(textbox.parentElement.classList.contains('col-span-3'), true);
+  assert.equal(actionGroup.classList.contains('row-start-2'), true);
+  assert.equal(actionGroup.classList.contains('col-start-1'), true);
+  assert.equal(attach.parentElement === actionGroup, true);
+  assert.equal(web.parentElement === actionGroup, true);
+  assert.equal(actionGroup.contains(textbox), false);
+  // 中列承载模型与思考强度（允许截断收缩），右列放置发送键且同处底行
+  assert.equal(modelGroup.classList.contains('row-start-2'), true);
+  assert.equal(modelGroup.classList.contains('min-w-0'), true);
+  assert.equal(modelButton.parentElement.classList.contains('min-w-0'), true);
+  assert.equal(modelButton.parentElement.classList.contains('md:relative'), true);
+  assert.equal(composer.classList.contains('relative'), true);
+  assert.equal(send.classList.contains('row-start-2'), true);
+  assert.equal(send.classList.contains('col-start-3'), true);
   assert.equal(entry.getAttribute('aria-haspopup'), 'dialog');
-  // 尺寸与同排触发器一致（手机 36px、桌面 40px）；模型名收缩，按钮不被挤出
-  const classes = entry.className.split(/\s+/);
-  for (const name of ['h-9', 'w-9', 'md:h-10', 'md:w-10', 'shrink-0']) assert.equal(classes.includes(name), true, name);
-  assert.equal(entry.nextElementSibling.className.split(/\s+/).includes('min-w-0'), true);
+
+  // 底行图标与发送圆钮同高（手机 36px、桌面 40px），不会挤出或拉成椭圆
+  for (const btn of [attach, web, entry]) {
+    for (const name of ['h-9', 'w-9', 'md:h-10', 'md:w-10', 'shrink-0']) {
+      assert.equal(btn.classList.contains(name), true, name);
+    }
+  }
+  for (const name of ['h-9', 'min-h-9', 'w-9', 'md:h-10', 'md:min-h-10', 'shrink-0']) {
+    assert.equal(send.classList.contains(name), true, name);
+  }
   assert.equal(view.queryAllByRole('button', { name: /取下/ }).length, 0, '没挂就没有小胶囊');
   fireEvent.click(entry);
   assert.deepEqual(calls, { open: 1, remove: 0 });
 });
 
-test('ChatInput：入口与上一行的附件按钮同宽，图标对成一列（AC-UI-01）', () => {
-  for (const [web, attachWidth, entryWidth] of [[noop, 'min-w-9', 'w-9'], [undefined, 'min-w-11', 'w-11']]) {
+test('ChatInput：无论是否启用联网，附件与药丸入口始终同排同尺寸（AC-UI-01）', () => {
+  for (const web of [noop, undefined]) {
     const { view } = renderInput({ ...pillProps({}), onWebSearchChange: web });
     const attach = view.getByRole('button', { name: zh['input.attachFileLabel'] });
     const entry = view.getByRole('button', { name: '行为药丸' });
-    assert.equal(attach.classList.contains(attachWidth), true, attachWidth);
-    assert.equal(entry.classList.contains(entryWidth), true, entryWidth);
+    assert.equal(attach.parentElement === entry.parentElement, true);
+    for (const name of ['h-9', 'w-9', 'md:h-10', 'md:w-10']) {
+      assert.equal(attach.classList.contains(name), true, name);
+      assert.equal(entry.classList.contains(name), true, name);
+    }
     view.unmount();
   }
 });

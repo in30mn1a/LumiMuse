@@ -87,7 +87,7 @@ export default function AgentComposer({ busy, canStop, onSend, onStop, model, co
           </div>
         )}
         {/* 外框与工具行规则同聊天页输入框：圆角与内边距、按钮半径同心，工具行控件同高居中；输入文字与选择器文字左对齐 */}
-        <div className="grid grid-cols-[minmax(0,1fr)_2.75rem] items-end gap-x-1 gap-y-0 rounded-[1.75rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:gap-y-1 md:p-2">
+        <div className="relative grid grid-cols-[minmax(0,1fr)_2.75rem] items-end gap-x-1 gap-y-0 rounded-[1.75rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:gap-y-1 md:p-2">
           <div className="col-start-1 row-start-1 min-w-0 px-1.5 md:col-span-2 md:px-2 md:pt-1">
             <textarea
               ref={textareaRef}

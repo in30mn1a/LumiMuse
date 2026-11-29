@@ -157,9 +157,14 @@ test('explicit mobile chat icon controls expose 44px touch targets', () => {
     onModelChange() {},
     modelList: ['model-a'],
   }));
+  // 移动端输入框底行将动作图标、模型选择器与发送圆钮统一到 36px 同高居中
   const attachButton = within(inputView.container).getByRole('button', { name: 'input.attachFileLabel' });
-  assert.match(attachButton.className, /min-h-11/);
-  assert.match(attachButton.className, /min-w-11/);
+  assert.match(attachButton.className, /\bh-9\b/);
+  assert.match(attachButton.className, /\bw-9\b/);
+  const sendButton = within(inputView.container).getByRole('button', { name: 'input.send' });
+  assert.match(sendButton.className, /\bh-9\b/);
+  assert.match(sendButton.className, /\bmin-h-9\b/);
+  assert.match(sendButton.className, /\bw-9\b/);
 
   const headerView = render(React.createElement(ChatHeader, {
     character: { id: 'char-a', name: 'Alice', avatar_url: null },

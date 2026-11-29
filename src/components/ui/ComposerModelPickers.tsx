@@ -14,7 +14,7 @@ const REASONING_EFFORT_OPTIONS: ReasoningEffort[] = ['default', 'low', 'medium',
  * 模型 / 思考强度触发按钮：与输入框里的图标按钮同高（手机 36px、桌面 40px），共用一条中线；
  * 全圆角与输入框外框同心。英文（模型名、强度值）用 Quicksand，中文跟随正文字体设置。
  */
-const PICKER_TRIGGER = 'flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2.5 font-[family-name:Quicksand,var(--font-sans)] text-[0.8125rem] font-medium text-text-secondary transition-colors hover:bg-accent/8 hover:text-accent-dark md:h-10 md:px-3';
+const PICKER_TRIGGER = 'flex h-9 max-w-full cursor-pointer items-center gap-1 rounded-full px-2 font-[family-name:Quicksand,var(--font-sans)] text-[0.8125rem] font-medium text-text-secondary transition-colors hover:bg-accent/8 hover:text-accent-dark md:h-10 md:gap-1.5 md:px-3';
 
 function ChevronDownIcon({ className }: { className?: string }) {
   return (
@@ -165,7 +165,7 @@ export function ModelPicker({
   };
 
   return (
-    <div className="relative min-w-0" ref={modelPickerRef}>
+    <div className="min-w-0 md:relative" ref={modelPickerRef}>
       <button
         ref={modelTriggerRef}
         onClick={handleOpenModelPicker}
@@ -183,7 +183,7 @@ export function ModelPicker({
           tabIndex={-1}
           aria-label={t('input.modelSelect')}
           aria-activedescendant={currentModel ? `model-option-${currentModel}` : undefined}
-          className="absolute bottom-full left-0 z-50 mb-1 w-72 max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
+          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
         >
           <div className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
             {modelLoading ? t('common.loading') : t('input.modelSelect')}
@@ -301,7 +301,7 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
   };
 
   return (
-    <div className="relative shrink-0" ref={effortPickerRef}>
+    <div className="shrink-0 md:relative" ref={effortPickerRef}>
       <button
         ref={effortTriggerRef}
         onClick={() => setEffortPickerOpen(open => !open)}
@@ -322,7 +322,7 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
           tabIndex={-1}
           aria-label={t('input.reasoningEffort')}
           aria-activedescendant={`effort-option-${reasoningEffort}`}
-          className="absolute bottom-full right-0 z-50 mb-1 w-44 max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:left-0 md:right-auto dark:bg-[rgba(25,20,37,0.95)]"
+          className="absolute bottom-full right-0 z-50 mb-1.5 w-44 max-w-full max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:left-0 md:right-auto md:mb-1 dark:bg-[rgba(25,20,37,0.95)]"
         >
           <div className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
             {t('input.reasoningEffort')}

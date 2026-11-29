@@ -247,9 +247,10 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
           <p className="mb-2 text-xs text-red-500">{attachError}</p>
         )}
 
-        {/* 外框圆角 = 内边距 + 按钮半径（手机 0.375 + 1.375、桌面 0.5 + 1.25 = 1.75rem），转角同心；桌面工具行控件同高并居中对齐 */}
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_2.75rem] items-end gap-x-1 gap-y-0 rounded-[1.75rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:grid-cols-[auto_minmax(0,1fr)_auto] md:items-center md:gap-y-1 md:p-2">
-          <div className="col-start-2 row-start-1 min-w-0 md:col-span-3 md:col-start-1 md:px-2 md:pt-1">
+        {/* 外框圆角 = 内边距 + 按钮半径（手机 0.375 + 1.125 = 1.5rem、桌面 0.5 + 1.25 = 1.75rem），转角同心；工具行控件同高并居中对齐 */}
+        <div className="relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 rounded-[1.5rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:rounded-[1.75rem] md:p-2">
+          {/* 第一行：全宽输入区，左边缘与底行首枚图标视觉对齐 */}
+          <div className="col-span-3 min-w-0 px-1.5 pt-0.5 md:px-2 md:pt-1">
             <textarea
               ref={textareaRef}
               value={text}
@@ -258,19 +259,18 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
               onCompositionEnd={() => { composingRef.current = false; }}
               onKeyDown={handleKeyDown}
               rows={1}
-              className="textarea-rich block min-h-[2.75rem] max-h-[min(11rem,30dvh)] resize-none border-none bg-transparent px-1 py-2 shadow-none focus:ring-0"
+              className="textarea-rich block min-h-[2.5rem] max-h-[min(11rem,30dvh)] resize-none border-none bg-transparent px-1 py-1.5 shadow-none focus:ring-0 md:min-h-[2.75rem] md:py-2"
               disabled={disabled}
             />
           </div>
 
-          {/* 手机首行保留输入和发送，模型工具在下一行；桌面维持独立工具行。 */}
-          {/* 第一列：附件按钮；启用联网时两枚按钮各收窄一档，并排放在同一格里。 */}
-          <div className="col-start-1 row-start-1 flex items-center md:row-start-2">
+          {/* 第二行第一列：所有快捷动作图标（附件 / 联网 / 行为药丸）收在同一排，与模型选择器和发送按钮同高居中 */}
+          <div className="col-start-1 row-start-2 flex items-center">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled}
-              className={`flex min-h-11 ${onWebSearchChange ? 'min-w-9' : 'min-w-11'} shrink-0 items-center justify-center rounded-full p-2 text-text-muted transition-colors hover:bg-accent/8 hover:text-accent-dark disabled:cursor-not-allowed disabled:opacity-40 md:min-h-10 md:min-w-10`}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-accent/8 hover:text-accent-dark disabled:cursor-not-allowed disabled:opacity-40 md:h-10 md:w-10"
               title={t('input.attachFileTitle')}
               aria-label={t('input.attachFileLabel')}
             >
@@ -283,7 +283,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
                 aria-pressed={webSearchEnabled}
                 title={t('input.webSearchTitle')}
                 aria-label={t('input.webSearch')}
-                className={`flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full p-2 transition-colors md:min-h-10 md:min-w-10 ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors md:h-10 md:w-10 ${
                   webSearchEnabled
                     ? 'bg-accent/12 text-accent-dark'
                     : 'text-text-muted hover:bg-accent/8 hover:text-accent-dark'
@@ -292,19 +292,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
                 <GlobeIcon className="h-4.5 w-4.5" />
               </button>
             )}
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".jpg,.jpeg,.png,.txt,.md,.markdown,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.toml,.ini,.env"
-            onChange={handleFileChange}
-            className="hidden"
-          />
-
-          <div className="col-span-3 col-start-1 row-start-2 flex min-w-0 items-center gap-1 md:col-span-1 md:col-start-2">
-            {/* 排在开头：放末尾时手机上会贴在发送键正下方，容易误触；宽度跟随上一行的附件按钮，图标对成一列。
-                生成中也可以为下一条回复挂药丸，所以不跟随 disabled。 */}
+            {/* 生成中也可以为下一条回复挂药丸，所以不跟随 disabled。 */}
             {onOpenPills && (
               <button
                 ref={pillEntryRef}
@@ -313,7 +301,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
                 aria-haspopup="dialog"
                 title={pillEntryLabel}
                 aria-label={pillEntryLabel}
-                className={`flex h-9 ${onWebSearchChange ? 'w-9' : 'w-11'} shrink-0 items-center justify-center rounded-full transition-colors md:h-10 md:w-10 ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors md:h-10 md:w-10 ${
                   armedPill
                     ? 'bg-accent/12 text-accent-dark'
                     : 'text-text-muted hover:bg-accent/8 hover:text-accent-dark'
@@ -322,7 +310,18 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
                 <PillIcon className="h-4.5 w-4.5" />
               </button>
             )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".jpg,.jpeg,.png,.txt,.md,.markdown,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.toml,.ini,.env"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+          </div>
 
+          {/* 第二行第二列：模型与思考强度选择器（模型名自适应省略，保证强度与发送按钮不被挤出） */}
+          <div className="col-start-2 row-start-2 flex min-w-0 items-center gap-0.5 md:gap-1">
             <ModelPicker
               currentModel={currentModel}
               onModelChange={onModelChange}
@@ -334,15 +333,17 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
             {/* 思考强度选择：default 不发送 reasoning_effort 字段 */}
             <ReasoningEffortPicker reasoningEffort={reasoningEffort} onReasoningEffortChange={onReasoningEffortChange} />
           </div>
+
+          {/* 第二行第三列：发送 / 停止按钮，落在右下角与外框圆角同心 */}
           {isGenerating ? (
             <>
               <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{t('status.streaming')}</span>
               <button
                 onClick={onStop}
                 aria-label={t('input.stop')}
-                className="soft-button soft-button-secondary col-start-3 row-start-1 h-11 w-11 shrink-0 rounded-full border-accent/20 p-0 text-accent-dark hover:border-accent/40 hover:bg-accent/8 md:row-start-2 md:h-10 md:min-h-10 md:w-auto md:min-w-[6.6rem] md:px-4 md:text-sm"
+                className="soft-button soft-button-secondary col-start-3 row-start-2 h-9 min-h-9 w-9 shrink-0 rounded-full border-accent/20 p-0 text-accent-dark hover:border-accent/40 hover:bg-accent/8 md:h-10 md:min-h-10 md:w-auto md:min-w-[6.6rem] md:px-4 md:text-sm"
               >
-                <StopIcon className="h-4 w-4" />
+                <StopIcon className="h-3.5 w-3.5 md:h-4 md:w-4" />
                 <span className="hidden md:inline">{t('input.stop')}</span>
               </button>
             </>
@@ -351,9 +352,9 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
               onClick={handleSubmit}
               aria-label={t('input.send')}
               disabled={!canSend}
-              className="soft-button soft-button-primary col-start-3 row-start-1 h-11 w-11 shrink-0 rounded-full p-0 md:row-start-2 md:h-10 md:min-h-10 md:w-auto md:min-w-[6.6rem] md:px-4 md:text-sm"
+              className="soft-button soft-button-primary col-start-3 row-start-2 h-9 min-h-9 w-9 shrink-0 rounded-full p-0 md:h-10 md:min-h-10 md:w-auto md:min-w-[6.6rem] md:px-4 md:text-sm"
             >
-              <SendIcon className="h-5 w-5 md:h-4 md:w-4" />
+              <SendIcon className="h-4.5 w-4.5 md:h-4 md:w-4" />
               <span className="hidden md:inline">{t('input.send')}</span>
             </button>
           )}

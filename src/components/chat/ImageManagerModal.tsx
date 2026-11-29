@@ -10,7 +10,7 @@ import {
   subscribeCharacterImageList,
 } from '@/lib/character-image-list-cache';
 import { forgetImageBlobs, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
-import { ImageIcon, TrashIcon } from '@/components/ui/icons';
+import { ChatIcon, ImageIcon, TrashIcon } from '@/components/ui/icons';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import Modal from '@/components/ui/Modal';
@@ -108,6 +108,8 @@ interface Props {
   open: boolean;
   character: Character | null;
   onClose: () => void;
+  /** 跳到图片所在的对话消息；不传则大图里不显示跳转按钮 */
+  onJumpToImage?: (image: CharacterImage) => void;
   /** 删除完成后通知父组件刷新主消息列表的 metadata */
   onAfterBatchDelete?: () => void | Promise<void>;
   /** 显示 toast，由父组件提供（沿用原有提示机制） */
@@ -153,7 +155,7 @@ type InnerProps = Omit<Props, 'open'>;
  * 角色图库管理弹窗内层。
  * 内部完全自管：加载、分页、选中、批量删除、Lightbox 预览。
  */
-function ImageManagerModalInner({ character, onClose, onAfterBatchDelete, showToast }: InnerProps) {
+function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatchDelete, showToast }: InnerProps) {
   const { t } = useTranslation();
   const characterId = character?.id ?? null;
   // 有缓存时秒开上次列表；无缓存才显示加载中（stale-while-revalidate）
@@ -494,8 +496,22 @@ function ImageManagerModalInner({ character, onClose, onAfterBatchDelete, showTo
               </svg>
             </button>
           </div>
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/40 px-3 py-1 text-xs text-white/85 backdrop-blur-sm">
-            {previewImage.conversationTitle}
+          <div className="absolute inset-x-3 bottom-3 flex items-center justify-center gap-2 text-xs text-white/85">
+            <span className="min-w-0 truncate rounded-full bg-black/40 px-3 py-1 backdrop-blur-sm">
+              {previewImage.conversationTitle}
+            </span>
+            {onJumpToImage && (
+              <button
+                onClick={() => {
+                  close();
+                  onJumpToImage(previewImage);
+                }}
+                className="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-black/40 px-3 text-white/90 backdrop-blur-sm hover:bg-black/60"
+              >
+                <ChatIcon className="h-3.5 w-3.5" />
+                <span>{t('chat.imageJumpToMessage')}</span>
+              </button>
+            )}
           </div>
         </Modal>
       )}

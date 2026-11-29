@@ -77,7 +77,7 @@ function loadImageManagerModal(imageBlobCache, { useRealModal = false } = {}) {
       return { formatTemplate: template => template };
     }
     if (request === '@/components/ui/icons') {
-      return { ImageIcon: icon, TrashIcon: icon };
+      return { ChatIcon: icon, ImageIcon: icon, TrashIcon: icon };
     }
     if (!useRealModal && request === '@/components/ui/Modal') {
       return {
@@ -186,6 +186,38 @@ test('gallery preview is the only active dialog and Escape closes only the previ
   assert.equal(closeCalls, 0, 'Escape must not close the underlying gallery');
   assert.ok(within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' }));
   assert.ok(document.activeElement === previewTrigger, 'focus should return to the preview trigger');
+});
+
+test('gallery preview jumps to the image message and closes the whole gallery', async () => {
+  const user = userEvent.setup({ document });
+  const calls = [];
+  const imageBlobCache = {
+    peekImageBlobUrl: () => 'blob:http://localhost/cached-image',
+    warmImageBlob: async () => 'blob:http://localhost/cached-image',
+    forgetImageBlobs: async () => {},
+  };
+  const ImageManagerModal = loadImageManagerModal(imageBlobCache, { useRealModal: true });
+  const element = onJumpToImage => React.createElement(ImageManagerModal, {
+    open: true,
+    character: { id: 'character-1', name: 'Alice' },
+    onClose: () => calls.push(['close']),
+    onJumpToImage,
+    showToast() {},
+  });
+  const view = render(element(undefined));
+  const jumpButton = () => within(document.body).queryByRole('button', { name: 'chat.imageJumpToMessage' });
+
+  await user.click(within(document.body).getByRole('button', { name: 'chat.imageViewLarge' }));
+  assert.ok(jumpButton() === null, 'without a jump handler the preview must not offer the button');
+
+  view.rerender(element(target => calls.push(['jump', target.conversationId, target.messageId])));
+  await user.click(jumpButton());
+
+  assert.deepEqual(calls, [['close'], ['jump', 'conversation-1', 'message-1']]);
+  assert.ok(
+    within(document.body).queryByRole('dialog', { name: 'chat.imagePreviewTitle' }) === null,
+    'the preview must close so the chat is visible',
+  );
 });
 
 test('gallery preview keeps a visible loading viewport while cache warming is pending', async () => {

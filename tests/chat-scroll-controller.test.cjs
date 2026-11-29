@@ -88,7 +88,8 @@ test('useChatScrollController owns target jump, initial bottom, ResizeObserver, 
   assert.match(hook, /export function useChatScrollController/);
   assert.match(hook, /pendingScrollRef/);
   assert.match(hook, /setHighlightedId/);
-  assert.match(hook, /scrollIntoView\(\{ behavior: 'smooth', block: 'center' \}\)/);
+  // 跳转定位必须瞬时到位：平滑动画途中虚拟列表改写滚动位置会把它打断，落点随机跑偏
+  assert.match(hook, /scrollIntoView\(\{ behavior: 'instant' as ScrollBehavior, block: 'center' \}\)/);
   assert.match(hook, /scrollToBottomOnLoadRef\.current = false/);
   assert.match(hook, /new ResizeObserver/);
   assert.match(hook, /addEventListener\('load', onAssetLoad, true\)/);

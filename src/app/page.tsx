@@ -15,6 +15,8 @@ interface HomeSelection {
   character: Character | null;
   conversationId: string | null;
   targetMessageId: string | null;
+  /** 从图片管理跳转时，目标消息里要居中的那张图；搜索跳转没有 */
+  targetImageId?: string | null;
   /** 区分同一消息的多次搜索跳转；普通对话选择没有请求 id */
   targetRequestId: number | null;
   /** 由搜索结果快照带入，只高亮后端确认命中的原文区间 */
@@ -63,6 +65,7 @@ export default function Home() {
     character: selectedCharacter,
     conversationId: selectedConversationId,
     targetMessageId,
+    targetImageId,
     targetRequestId,
     searchHighlightRanges,
   } = selection;
@@ -167,6 +170,7 @@ export default function Home() {
     conversationId: string,
     messageId?: string,
     highlightRanges?: readonly TextHighlightRange[],
+    imageId?: string,
   ) => {
     const generation = ++selectionGenerationRef.current;
     const nextTargetMessageId = messageId ?? null;
@@ -180,6 +184,7 @@ export default function Home() {
         character: selectedCharacter,
         conversationId,
         targetMessageId: nextTargetMessageId,
+        targetImageId: imageId,
         targetRequestId: nextTargetRequestId,
         searchHighlightRanges: nextSearchHighlightRanges,
       });
@@ -194,6 +199,7 @@ export default function Home() {
         character: full,
         conversationId,
         targetMessageId: nextTargetMessageId,
+        targetImageId: imageId,
         targetRequestId: nextTargetRequestId,
         searchHighlightRanges: nextSearchHighlightRanges,
       });
@@ -208,6 +214,7 @@ export default function Home() {
       return {
         ...current,
         targetMessageId: null,
+        targetImageId: null,
         targetRequestId: null,
         searchHighlightRanges: [],
       };
@@ -317,11 +324,16 @@ export default function Home() {
           character={selectedCharacter}
           conversationId={selectedConversationId}
           targetMessageId={targetMessageId}
+          targetImageId={targetImageId}
           targetRequestId={targetRequestId}
           searchHighlightRanges={searchHighlightRanges}
           onSearchTargetConsumed={handleSearchTargetConsumed}
           onOpenSidebar={() => setSidebarOpen(true)}
           onOpenSearch={() => openSearch(selectedCharacterId)}
+          onJumpToImage={(conversationId, messageId, imageId) => {
+            if (!selectedCharacterId) return;
+            void handleConversationSelect(selectedCharacterId, conversationId, messageId, undefined, imageId);
+          }}
           onSidebarChatChange={handleSidebarChatChange}
         />
       </main>

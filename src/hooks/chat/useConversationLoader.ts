@@ -58,6 +58,8 @@ function resolveActiveConversationId(
 type UseConversationLoaderOptions = {
   character: Character | null;
   conversationId: string | null;
+  /** 每次跳转递增的请求 id；没有待处理的跳转时为空 */
+  targetRequestId?: number | null;
   clearMessagesRef: MutableRefObject<() => void>;
   clearStreamingTextRef: MutableRefObject<() => void>;
 };
@@ -65,6 +67,7 @@ type UseConversationLoaderOptions = {
 export function useConversationLoader({
   character,
   conversationId,
+  targetRequestId,
   clearMessagesRef,
   clearStreamingTextRef,
 }: UseConversationLoaderOptions) {
@@ -182,6 +185,13 @@ export function useConversationLoader({
     if (!conversationId) return;
     queueMicrotask(() => selectActiveConvId(conversationId));
   }, [conversationId, selectActiveConvId]);
+
+  // 再次跳到同一段对话：conversationId 没变，上面的 effect 不会重跑，而用户可能已手动切到别的对话。
+  // 请求 id 归空只表示跳转已被消费，此时不得把用户刚切走的对话拉回来。
+  useEffect(() => {
+    if (!conversationId || targetRequestId === null || targetRequestId === undefined) return;
+    queueMicrotask(() => selectActiveConvId(conversationId));
+  }, [conversationId, selectActiveConvId, targetRequestId]);
 
   useEffect(() => {
     if (!character) {

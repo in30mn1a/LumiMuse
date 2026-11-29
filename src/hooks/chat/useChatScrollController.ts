@@ -51,6 +51,12 @@ type UseScrollTargetVirtualizerOptions<T extends IdentifiedMessage> = {
    * 从而卡在「DOM 已滚到目标、渲染窗口却停在开头」的死锁里。
    */
   syncScrollOffset?: () => void;
+  /**
+   * 定位结束（完成、超时或被用户滚动打断）时让虚拟列表停手。
+   * scrollToIndex 之后它会在数秒内持续追「整行居中」的位置，而最终落点可能是行内的图片：
+   * 不停手的话，用户跳转后往上翻、新行被测量时会被拽回目标。
+   */
+  releaseScroll?: () => void;
 };
 
 /**
@@ -64,9 +70,17 @@ const SCROLL_TO_INDEX_MAX_ATTEMPTS = 60;
  * 必须比 SCROLL_TO_INDEX_MAX_ATTEMPTS 宽裕：要先等上面那轮把目标滚进视口，这一步才有节点可用。
  */
 const PENDING_SCROLL_MAX_ATTEMPTS = 180;
+/**
+ * 目标连续多少帧不再被挪动才算定位完成。
+ * 目标行挂上 DOM 之后，虚拟列表还会继续测量行高并改写滚动位置，过早收手就会停在错的地方。
+ * iOS 上虚拟列表会把这类修正攒到滚动停止约 150ms 之后才写入，所以窗口必须明显长于它。
+ */
+const TARGET_STABLE_FRAMES = 20;
 
 type ActiveScrollTarget = {
   id: string;
+  /** 消息里要居中的图片；为空时居中整条消息 */
+  imageId: string | null;
   requestId: number;
 };
 
@@ -151,6 +165,7 @@ export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
   scrollToIndex,
   isTargetSettled,
   syncScrollOffset,
+  releaseScroll,
 }: UseScrollTargetVirtualizerOptions<T>): void {
   // 尝试次数跨 render 累计（本 effect 的依赖含内联回调，每次 render 都会重跑），
   // 切换目标时归零，避免一次跳转的重试预算被后续跳转继承。
@@ -160,6 +175,7 @@ export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
   useEffect(() => {
     if (!targetMessageId) {
       // null 是一次定位生命周期的明确结束；之后即使再次定位同一 ID，也必须重新获得完整预算。
+      if (attemptedTargetRef.current !== null) releaseScroll?.();
       attemptedTargetRef.current = null;
       attemptsRef.current = 0;
       return;
@@ -186,7 +202,7 @@ export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
     scrollUntilTargetSettled();
 
     return () => cancelAnimationFrame(raf);
-  }, [isTargetSettled, items, scrollToIndex, syncScrollOffset, targetMessageId]);
+  }, [isTargetSettled, items, releaseScroll, scrollToIndex, syncScrollOffset, targetMessageId]);
 }
 
 export function useChatScrollController({
@@ -259,12 +275,12 @@ export function useChatScrollController({
     setActiveScrollTarget(null);
   }, [activeConvId, clearHighlightTimer]);
 
-  const markTargetForScroll = useCallback((messageId: string) => {
+  const markTargetForScroll = useCallback((messageId: string, imageId: string | null = null) => {
     clearHighlightTimer();
     const requestId = scrollTargetRequestIdRef.current + 1;
     scrollTargetRequestIdRef.current = requestId;
     pendingScrollRef.current = messageId;
-    setActiveScrollTarget({ id: messageId, requestId });
+    setActiveScrollTarget({ id: messageId, imageId, requestId });
     setHighlightedId(messageId);
   }, [clearHighlightTimer]);
 
@@ -275,16 +291,33 @@ export function useChatScrollController({
   useEffect(() => {
     const target = activeScrollTarget;
     if (target) {
-      const { id, requestId } = target;
+      const { id, imageId, requestId } = target;
       // 目标行由虚拟列表异步挂载（见 useScrollTargetVirtualizer），首帧通常还取不到节点。
-      // 逐帧重试到节点出现为止；超出上限就放弃并清空 pending，避免长时间后才突然跳转。
+      // 逐帧重试到节点出现、并居中到不再被挪动为止；超出上限就放弃并清空 pending，避免长时间后才突然跳转。
+      const scroller = scrollContainerRef.current;
       let raf = 0;
       let attempts = 0;
+      let stableFrames = 0;
+      let centeredTop: number | null = null;
+      let interrupted = false;
+      // 用户自己开始滚动就立刻收手，不能每帧把他拉回来
+      const interrupt = () => { interrupted = true; };
       const scrollToTargetWhenRendered = () => {
         if (scrollTargetRequestIdRef.current !== requestId) return;
         const el = document.getElementById(`msg-${id}`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (el && !interrupted) {
+          // 图片在气泡下方，长回复居中整条消息时图片可能仍在视口外，所以直接居中图片；
+          // 图片正在编辑提示词等没有卡片的状态下退回整条消息。
+          const anchor = (imageId && document.getElementById(`msg-${id}-img-${imageId}`)) || el;
+          const moved = centeredTop === null || Math.abs(anchor.getBoundingClientRect().top - centeredTop) >= 1;
+          stableFrames = moved ? 0 : stableFrames + 1;
+          // 不能用 smooth：动画途中虚拟列表改写滚动位置会直接打断它
+          anchor.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
+          centeredTop = anchor.getBoundingClientRect().top;
+        } else {
+          centeredTop = null;
+        }
+        if (el && (interrupted || stableFrames >= TARGET_STABLE_FRAMES || attempts >= PENDING_SCROLL_MAX_ATTEMPTS)) {
           pendingScrollRef.current = null;
           setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
           clearHighlightTimer();
@@ -296,7 +329,7 @@ export function useChatScrollController({
           highlightTimerRef.current = timer;
           return;
         }
-        if (attempts >= PENDING_SCROLL_MAX_ATTEMPTS) {
+        if (interrupted || attempts >= PENDING_SCROLL_MAX_ATTEMPTS) {
           pendingScrollRef.current = null;
           setHighlightedId(current => current === id ? null : current);
           setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
@@ -306,7 +339,13 @@ export function useChatScrollController({
         raf = requestAnimationFrame(scrollToTargetWhenRendered);
       };
       raf = requestAnimationFrame(scrollToTargetWhenRendered);
-      return () => cancelAnimationFrame(raf);
+      scroller?.addEventListener('wheel', interrupt, { passive: true });
+      scroller?.addEventListener('pointerdown', interrupt);
+      return () => {
+        cancelAnimationFrame(raf);
+        scroller?.removeEventListener('wheel', interrupt);
+        scroller?.removeEventListener('pointerdown', interrupt);
+      };
     }
 
     if (!scrollToBottomOnLoadRef.current) return;

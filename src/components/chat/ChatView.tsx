@@ -70,6 +70,8 @@ interface Props {
   character: Character | null;
   conversationId: string | null;
   targetMessageId?: string | null;
+  /** 目标消息里要居中的那张图；不传则居中整条消息 */
+  targetImageId?: string | null;
   /** 区分同一消息的多次搜索跳转 */
   targetRequestId?: number | null;
   /** 搜索结果快照给出的精确原文命中区间 */
@@ -77,6 +79,8 @@ interface Props {
   onSearchTargetConsumed?: (requestId: number) => void;
   onOpenSidebar?: () => void;
   onOpenSearch?: () => void;
+  /** 从图片管理跳到图片所在的消息（可能属于同角色的另一段对话） */
+  onJumpToImage?: (conversationId: string, messageId: string, imageId: string) => void;
   /** 把当前角色的对话列表与操作交给侧栏展示；没有角色时回传 null。必须是稳定引用。 */
   onSidebarChatChange?: (chat: SidebarChat | null) => void;
 }
@@ -85,11 +89,13 @@ export default function ChatView({
   character,
   conversationId,
   targetMessageId,
+  targetImageId,
   targetRequestId,
   searchHighlightRanges,
   onSearchTargetConsumed,
   onOpenSidebar,
   onOpenSearch,
+  onJumpToImage,
   onSidebarChatChange,
 }: Props) {
   const { t } = useTranslation();
@@ -177,6 +183,7 @@ export default function ChatView({
   } = useConversationLoader({
     character,
     conversationId,
+    targetRequestId,
     clearMessagesRef,
     clearStreamingTextRef,
   });
@@ -237,7 +244,7 @@ export default function ChatView({
     targetMessageId,
     targetRequestId,
     pageSize: PAGE_SIZE,
-    onTargetMessageLoaded: id => scrollControllerRef.current?.markTargetForScroll(id),
+    onTargetMessageLoaded: id => scrollControllerRef.current?.markTargetForScroll(id, targetImageId),
     onInitialMessagesLoaded: () => scrollControllerRef.current?.markScrollToBottomOnLoad(),
     onError: message => showToast(`${t('chat.messageLoadFailed')}: ${message}`, 'error'),
   });
@@ -1184,6 +1191,11 @@ export default function ChatView({
             open={imageManagerOpen}
             character={character}
             onClose={() => setImageManagerOpen(false)}
+            onJumpToImage={onJumpToImage && (image => {
+              // 复制出来的对话会引用同一张图：当前对话里有就留在当前对话
+              const target = image.references.find(ref => ref.conversationId === activeConvId) ?? image;
+              onJumpToImage(target.conversationId, target.messageId, target.imageId);
+            })}
             onAfterBatchDelete={async () => {
               if (activeConvId) await refreshMessages();
             }}

@@ -300,6 +300,55 @@ test('touchConversation bumps updated_at in place without reordering or fetching
   }
 });
 
+test('a repeated jump into the same conversation re-selects it after a manual switch', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async input => {
+    const url = new URL(String(input), 'http://test.local');
+    if (url.pathname === '/api/memories') return jsonResponse([]);
+    if (url.pathname === '/api/conversations') {
+      return jsonResponse(
+        ['conv-a', 'conv-b'].map(id => ({ id, character_id: 'char-jump', title: id })),
+        { headers: { 'X-Has-More': 'false' } },
+      );
+    }
+    throw new Error(`unexpected fetch: ${input}`);
+  };
+
+  try {
+    const character = { id: 'char-jump', name: 'Jump' };
+    const clearMessagesRef = { current: () => {} };
+    const clearStreamingTextRef = { current: () => {} };
+    let targetRequestId = null;
+    const runtime = createHookRuntime(
+      reactMock => requireFreshWithMocks('../src/hooks/chat/useConversationLoader.ts', {
+        react: reactMock,
+      }).useConversationLoader,
+      () => ({ character, conversationId: 'conv-a', targetRequestId, clearMessagesRef, clearStreamingTextRef }),
+    );
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+    runtime.render();
+    await settle();
+    runtime.current.selectActiveConvId('conv-b');
+    assert.equal(runtime.current.activeConvId, 'conv-b');
+
+    // 父组件的 conversationId 一直是 conv-a，只有请求 id 是新的
+    targetRequestId = 1;
+    runtime.render();
+    await settle();
+    assert.equal(runtime.current.activeConvId, 'conv-a', 'a new jump request must win over the manual switch');
+
+    // 用户再次手动切走会消费掉请求（id 归零），不得因此被拉回 conv-a
+    runtime.current.selectActiveConvId('conv-b');
+    targetRequestId = null;
+    runtime.render();
+    await settle();
+    assert.equal(runtime.current.activeConvId, 'conv-b', 'consuming the request must not undo the manual switch');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 function createConversationOrderHarness(t, { withCache = true } = {}) {
   const originalFetch = global.fetch;
   const cache = require(path.resolve(__dirname, '../src/lib/character-context-cache.ts'));

@@ -124,7 +124,7 @@ export function ImageGenCard({
 
   return (
     <>
-      <div className="generated-image-card group/img relative block w-full max-w-[20rem] overflow-hidden rounded-xl border border-border-light shadow-sm">
+      <div id={`msg-${messageId}-img-${img.id}`} className="generated-image-card group/img relative block w-full max-w-[20rem] overflow-hidden rounded-xl border border-border-light shadow-sm">
         {hasFallbackUrl && (
           <div className="flex items-center gap-2 rounded-t-xl border-b border-red-200/60 bg-red-50/90 px-3 py-1.5 text-xs text-red-600 backdrop-blur-sm">
             <span className="min-w-0 flex-1 truncate">{img.error || t('message.imageRegenFailed')}</span>

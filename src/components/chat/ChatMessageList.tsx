@@ -197,6 +197,11 @@ function ChatMessageList(
         if (scroller.isConnected) scroller.dispatchEvent(new Event('scroll'));
       });
     },
+    // 以当前位置为新目标，替换掉还在追踪整行居中的那次 scrollToIndex
+    releaseScroll: () => {
+      const scroller = scrollContainerRef.current;
+      if (scroller) virtualizer.scrollToOffset(scroller.scrollTop);
+    },
   });
 
   // 流式生成时最后一条 bubble 高度会持续变化。ResizeObserver 已经能捕获绝大多数变化，

@@ -282,6 +282,16 @@ test('resets the retry budget after target -> null -> the same target', () => {
   }
 });
 
+/** 推进到定位完成：目标要连续若干帧不再被挪动才收手 */
+function flushUntilSettled(raf, probe, maxFrames = 60) {
+  let frames = 0;
+  while (probe.current.activeScrollTargetId !== null && frames < maxFrames) {
+    act(() => raf.flush());
+    frames += 1;
+  }
+  return frames;
+}
+
 function renderScrollControllerProbe({ getActiveConvId, getMessages, renderTarget = true, scrollCalls }) {
   let current;
   const emptyMessages = [];
@@ -341,7 +351,7 @@ test('keeps the new visual highlight when an older highlight timer fires', () =>
     });
 
     act(() => probe.current.markTargetForScroll('target'));
-    act(() => raf.flush());
+    flushUntilSettled(raf, probe);
     const [firstTimer] = timers.entries().filter(([, entry]) => entry.delay === 2500);
     assert.ok(firstTimer, '首次定位完成后应创建光环定时器');
 
@@ -368,7 +378,7 @@ test('clears the visual highlight timer when the scroll controller unmounts', ()
       scrollCalls,
     });
     act(() => probe.current.markTargetForScroll('target'));
-    act(() => raf.flush());
+    flushUntilSettled(raf, probe);
     const [highlightTimer] = timers.entries().filter(([, entry]) => entry.delay === 2500);
     assert.ok(highlightTimer);
 
@@ -396,7 +406,7 @@ test('clears the active virtualizer target as soon as precise positioning comple
     assert.equal(probe.current.activeScrollTargetId, 'target');
     assert.equal(probe.current.highlightedId, 'target');
 
-    act(() => raf.flush());
+    flushUntilSettled(raf, probe);
 
     assert.equal(probe.current.activeScrollTargetId, null, '完成定位后虚拟列表不应继续追踪光环');
     assert.equal(probe.current.highlightedId, 'target', '视觉光环仍保留到自己的计时结束');
@@ -404,6 +414,137 @@ test('clears the active virtualizer target as soon as precise positioning comple
   } finally {
     cleanup();
     timers.restore();
+    raf.restore();
+  }
+});
+
+test('centers the requested image and falls back to the message when the image card is missing', () => {
+  const raf = installManualRaf();
+  const timers = installManualTimers();
+  const scrollCalls = [];
+  const image = document.createElement('div');
+  image.id = 'msg-target-img-image-1';
+  image.scrollIntoView = options => scrollCalls.push({ node: 'image', options });
+  document.body.append(image);
+  try {
+    const probe = renderScrollControllerProbe({
+      getActiveConvId: () => 'conv-a',
+      scrollCalls,
+    });
+
+    const scrolledNodes = () => [...new Set(scrollCalls.splice(0).map(call => call.node))];
+
+    act(() => probe.current.markTargetForScroll('target', 'image-1'));
+    flushUntilSettled(raf, probe);
+    assert.deepEqual(scrolledNodes(), ['image']);
+    assert.equal(probe.current.highlightedId, 'target', '光环仍套在整条消息上');
+
+    act(() => probe.current.markTargetForScroll('target', 'image-missing'));
+    flushUntilSettled(raf, probe);
+    assert.deepEqual(scrolledNodes(), ['target']);
+
+    act(() => probe.current.markTargetForScroll('target'));
+    flushUntilSettled(raf, probe);
+    assert.deepEqual(scrolledNodes(), ['target'], '搜索跳转不得沿用上一次的图片');
+  } finally {
+    cleanup();
+    image.remove();
+    timers.restore();
+    raf.restore();
+  }
+});
+
+/** 让 msg-target 的位置可控：centeredTop 是居中后的位置，drift 模拟虚拟列表在两帧之间把它挪走 */
+function trackTargetPosition(scrollCalls) {
+  const target = document.getElementById('msg-target');
+  const position = { top: 0 };
+  target.getBoundingClientRect = () => ({ top: position.top });
+  target.scrollIntoView = options => {
+    scrollCalls.push({ node: 'target', options });
+    position.top = 0;
+  };
+  return position;
+}
+
+test('keeps correcting until the virtual list stops moving the target', () => {
+  const raf = installManualRaf();
+  const timers = installManualTimers();
+  const scrollCalls = [];
+  try {
+    const probe = renderScrollControllerProbe({ getActiveConvId: () => 'conv-a', scrollCalls });
+
+    act(() => probe.current.markTargetForScroll('target'));
+    const position = trackTargetPosition(scrollCalls);
+    for (let frame = 0; frame < 10; frame += 1) act(() => raf.flush());
+    // 行高测量晚到，虚拟列表把目标挪出去：必须重新居中，并重新等它稳定
+    position.top = 560;
+    act(() => raf.flush());
+    assert.equal(position.top, 0, '被挪走的目标应立刻重新居中');
+    for (let frame = 0; frame < 15; frame += 1) act(() => raf.flush());
+    assert.equal(probe.current.activeScrollTargetId, 'target', '挪动之后稳定帧数要重新累计');
+
+    flushUntilSettled(raf, probe);
+    assert.equal(probe.current.activeScrollTargetId, null);
+    assert.equal(raf.pendingCount(), 0);
+  } finally {
+    cleanup();
+    timers.restore();
+    raf.restore();
+  }
+});
+
+for (const eventType of ['wheel', 'pointerdown']) {
+  test(`stops correcting as soon as the user takes over (${eventType})`, () => {
+    const raf = installManualRaf();
+    const timers = installManualTimers();
+    const scrollCalls = [];
+    try {
+      const probe = renderScrollControllerProbe({ getActiveConvId: () => 'conv-a', scrollCalls });
+
+      act(() => probe.current.markTargetForScroll('target'));
+      const position = trackTargetPosition(scrollCalls);
+      act(() => raf.flush());
+      const callsBefore = scrollCalls.length;
+      act(() => { probe.current.scrollContainerRef.current.dispatchEvent(new window.Event(eventType)); });
+      position.top = -300;
+      act(() => raf.flush());
+
+      assert.equal(scrollCalls.length, callsBefore, '用户开始滚动后不得再把他拉回目标');
+      assert.equal(probe.current.activeScrollTargetId, null);
+      assert.equal(raf.pendingCount(), 0);
+    } finally {
+      cleanup();
+      timers.restore();
+      raf.restore();
+    }
+  });
+}
+
+test('releases the virtual list exactly once when a positioning attempt ends', () => {
+  const raf = installManualRaf();
+  let released = 0;
+  try {
+    function Probe({ targetMessageId }) {
+      useScrollTargetVirtualizer({
+        targetMessageId,
+        items: [{ id: 'target' }],
+        scrollToIndex: () => {},
+        isTargetSettled: () => true,
+        releaseScroll: () => { released += 1; },
+      });
+      return null;
+    }
+
+    let view;
+    act(() => { view = render(React.createElement(Probe, { targetMessageId: null })); });
+    assert.equal(released, 0, '从未定位过就没有需要停手的滚动');
+    act(() => view.rerender(React.createElement(Probe, { targetMessageId: 'target' })));
+    assert.equal(released, 0);
+    act(() => view.rerender(React.createElement(Probe, { targetMessageId: null })));
+    act(() => view.rerender(React.createElement(Probe, { targetMessageId: null })));
+    assert.equal(released, 1, '否则虚拟列表会在数秒内继续追整行居中，把往上翻的用户拽回来');
+  } finally {
+    cleanup();
     raf.restore();
   }
 });

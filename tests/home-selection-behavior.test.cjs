@@ -433,6 +433,31 @@ test('reselecting the same search result creates a distinct jump request that ca
   }
 });
 
+test('jumping to an image targets its card, and a later search jump drops the image target', async () => {
+  const fetchHarness = createFetchHarness();
+  const originalFetch = global.fetch;
+  global.fetch = fetchHarness.fetch;
+
+  try {
+    const { getChatViewProps, getSidebarProps, view } = await renderInitializedHome(fetchHarness);
+    const previousRequestId = getChatViewProps().targetRequestId;
+    const requestCount = fetchHarness.requests.length;
+
+    act(() => { getChatViewProps().onJumpToImage('conv-A', 'message-image', 'image-1'); });
+    assert.equal(readSelection(view).characterId, 'A');
+    assert.equal(readSelection(view).targetMessageId, 'message-image');
+    assert.equal(getChatViewProps().targetImageId, 'image-1');
+    assert.notEqual(getChatViewProps().targetRequestId, previousRequestId);
+    assert.equal(fetchHarness.requests.length, requestCount, 'the gallery belongs to the open character, no refetch');
+
+    act(() => { getSidebarProps().onConversationSelect('A', 'conv-A', 'message-image'); });
+    assert.equal(getChatViewProps().targetImageId, undefined, 'a search jump must center the message, not the old image');
+  } finally {
+    cleanup();
+    global.fetch = originalFetch;
+  }
+});
+
 async function withLastChatStorage(run, { desktop = true } = {}) {
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;

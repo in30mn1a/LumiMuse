@@ -33,6 +33,8 @@ const cases = [
   ['429', new UpstreamApiError(429, `API error 429: slow down ${BODY_MARKER}`), 'rate_limit', 429],
   ['500', new UpstreamApiError(500, `API error 500: boom ${BODY_MARKER}`), 'upstream_server', 500],
   ['400', new UpstreamApiError(400, `API error 400: bad body ${BODY_MARKER}`), 'upstream_client', 400],
+  ['streamed refusal', new Error(`API error: claude refusal (reasoning_extraction): ${BODY_MARKER}`), 'refusal', undefined],
+  ['refusal as HTTP 400', new UpstreamApiError(400, `API error 400: {"error":{"message":"claude refusal: ${BODY_MARKER}"}}`), 'refusal', 400],
   ['network', fetchFailed('ECONNRESET'), 'network', undefined],
   ['bare fetch failed', new TypeError('fetch failed'), 'network', undefined],
   ['timeout', new DOMException('The operation timed out', 'TimeoutError'), 'timeout', undefined],
@@ -61,7 +63,7 @@ test('categories that diagnosis must tell apart stay distinct', () => {
 
 test('errors that are not LLM failures stay unknown', () => {
   const sqlite = Object.assign(new Error('database is locked'), { name: 'SqliteError', code: 'SQLITE_BUSY' });
-  for (const error of [sqlite, new Error('Conversation not found'), 'plain string', undefined]) {
+  for (const error of [sqlite, new Error('Conversation not found'), new Error('claude refusal in unrelated text'), 'plain string', undefined]) {
     assert.deepEqual(classifyLlmError(error), { category: 'unknown' });
   }
 });

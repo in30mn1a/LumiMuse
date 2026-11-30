@@ -62,7 +62,7 @@ function toIsoBound(value: string | undefined, name: string): { ok: true; value:
 
 export const listAppEventsTool = defineReadTool({
   name: 'list_app_events',
-  description: '查询错误与警告记录（最近的在前），可按时间范围、级别、事件名、角色、对话过滤。记录不含消息正文和上游原文，error_category 区分鉴权、限流、上游故障、网络、超时。记录保留 30 天。',
+  description: '查询错误与警告记录（最近的在前），可按时间范围、级别、事件名、角色、对话过滤。记录不含消息正文和上游原文，error_category 区分鉴权、限流、上游故障、模型拒答、网络、超时。记录保留 30 天。',
   schema: z.object({
     ...inactiveShape,
     since: z.string().min(1).optional().describe('起始时间（ISO 格式，含）'),

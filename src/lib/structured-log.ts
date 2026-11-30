@@ -17,6 +17,7 @@ export type StructuredLogSink = (record: StructuredLogRecord) => void;
 const SAFE_FIELDS = new Set([
   'requestId',
   'taskId',
+  'sessionId',
   'characterId',
   'conversationId',
   'messageId',

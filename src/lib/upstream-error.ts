@@ -10,6 +10,7 @@ export type LlmErrorCategory =
   | 'rate_limit'
   | 'upstream_server'
   | 'upstream_client'
+  | 'refusal'
   | 'timeout'
   | 'network'
   | 'unknown';
@@ -69,6 +70,9 @@ function categoryForStatus(status: number): LlmErrorCategory {
   return 'unknown';
 }
 
+/** 中转站转述的 Claude 拒答：流里报错没有 HTTP 状态，只能从固定前缀认出来。 */
+const REFUSAL_MESSAGE = /^API error(?: \d+)?: [\s\S]*\bclaude refusal\b/;
+
 /** fetch 把真正的网络原因放在 `cause` 里，外层只有一句 `fetch failed`，所以要沿 cause 查。 */
 function classifyCauseChain(error: Error): LlmErrorCategory | undefined {
   let current: unknown = error;
@@ -83,10 +87,12 @@ function classifyCauseChain(error: Error): LlmErrorCategory | undefined {
 }
 
 export function classifyLlmError(error: unknown): LlmErrorClassification {
+  const refused = error instanceof Error && REFUSAL_MESSAGE.test(error.message);
   if (error instanceof UpstreamApiError) {
-    return { category: categoryForStatus(error.status), httpStatus: error.status };
+    return { category: refused ? 'refusal' : categoryForStatus(error.status), httpStatus: error.status };
   }
   if (!(error instanceof Error)) return { category: 'unknown' };
+  if (refused) return { category: 'refusal' };
 
   const fromCause = classifyCauseChain(error);
   if (fromCause) return { category: fromCause };

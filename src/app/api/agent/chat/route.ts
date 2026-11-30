@@ -8,6 +8,7 @@ import { finishAgentRun, startAgentRun } from '@/lib/agent/runs';
 import { getAgentSession } from '@/lib/agent/store';
 import { agentToolsFor } from '@/lib/agent/tools';
 import { loadSettings } from '@/lib/settings';
+import { structuredLog } from '@/lib/structured-log';
 import { AGENT_SKILLS } from '@/lib/agent/skills/memory-review';
 
 /**
@@ -76,6 +77,7 @@ export async function POST(request: NextRequest) {
         if (result.status === 'error') send('error', { error: result.error });
         send('done', { status: result.status, rounds: result.rounds });
       } catch (error) {
+        structuredLog('error', 'agent.turn_failed', { sessionId }, error);
         send('error', { error: publicErrorMessage(error, 'Agent 运行失败') });
         send('done', { status: 'error', rounds: 0 });
       } finally {

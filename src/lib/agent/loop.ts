@@ -10,8 +10,10 @@ import {
 } from '@/lib/api-client';
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
 import { publicErrorMessage } from '@/lib/public-error';
-import { loadSettings, resolveAgentConfig } from '@/lib/settings';
+import { loadSettings, resolveAgentConfig, type AgentConfig } from '@/lib/settings';
+import { structuredLog } from '@/lib/structured-log';
 import { estimateTokens } from '@/lib/token-counter';
+import { getLlmRequestModel } from '@/lib/upstream-error';
 import type { Settings } from '@/types';
 import { compactAgentHistory } from './compaction';
 import {
@@ -425,6 +427,17 @@ function buildContextSetup(
   };
 }
 
+/** 失败日志的关联字段。错误正文会被日志脱敏；一轮失败的完整原因另存在会话的 event 记录里。 */
+function agentLogFields(session: AgentSession, config: AgentConfig, error?: unknown) {
+  return {
+    sessionId: session.id,
+    characterId: session.character_id ?? undefined,
+    conversationId: session.conversation_id ?? undefined,
+    providerId: config.provider_id || undefined,
+    model: getLlmRequestModel(error) ?? config.model,
+  };
+}
+
 function createTokenCounter() {
   const cache = new Map<number, number>();
   return (entry: ContextEntry) => {
@@ -498,6 +511,11 @@ export async function compactAgentSession(input: {
     streaming: settings.streaming !== false,
     timeoutMs: settings.memory_background_timeout_ms,
     signal,
+  }).catch((error: unknown) => {
+    if (!signal?.aborted) {
+      structuredLog('error', 'agent.compaction_failed', { ...agentLogFields(session, config, error), operation: 'manual' }, error);
+    }
+    throw error;
   });
   if (signal?.aborted) throw new Error('aborted');
   const now = input.now ?? (() => new Date().toISOString());
@@ -597,6 +615,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
     })();
   };
   const fail = (error: unknown, rounds: number): AgentTurnResult => {
+    structuredLog('error', 'agent.turn_failed', agentLogFields(session, config, error), error);
     const message = publicErrorMessage(error, 'Agent 运行失败');
     writeEvent({ kind: 'error', message });
     return { status: 'error', rounds, error: message };
@@ -638,11 +657,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
           events.onCompaction?.({ phase: 'done', through_id: pending.throughId, summary, tokens_before: tokensBefore });
           rows = listAgentMessages(db, sessionId);
           entries = buildHistoryEntries(rows);
-        } catch {
+        } catch (error) {
           if (signal?.aborted) {
             saveInterruptedText('');
             return { status: 'aborted', rounds: round };
           }
+          structuredLog('warn', 'agent.compaction_failed', { ...agentLogFields(session, config, error), operation: 'auto' }, error);
           // 压缩失败不让本轮失败：退回折叠，本轮不再重试，免得每个回合都多一次失败的请求
           compactionFailed = true;
           events.onCompaction?.({ phase: 'failed' });
@@ -706,6 +726,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
     }
 
     if (result.completed === false || result.finishReason === 'length') {
+      structuredLog('warn', 'agent.turn_incomplete', {
+        ...agentLogFields(session, config), status: result.finishReason === 'length' ? 'length' : 'incomplete',
+      });
       saveInterruptedText(result.text);
       return { status: 'aborted', rounds: round };
     }

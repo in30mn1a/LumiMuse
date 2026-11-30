@@ -459,6 +459,50 @@ test('/api/settings PUT stores a new custom_api_key sent together with a new cus
   assert.equal(harness.settingsState.image_gen.custom_api_key, 'other-secret');
 });
 
+test('/api/settings PUT applies the same key protection to the NovelAI-format custom API', async () => {
+  const { API_KEY_MASK } = require('../src/lib/constants.ts');
+  const url = 'https://relay.example/ai/generate-image';
+  const otherUrl = 'https://other-relay.example/ai/generate-image';
+  const put = async update => {
+    const harness = createSettingsHarness({
+      image_gen: {
+        enabled: true,
+        engine: 'nai_custom',
+        nai_api_key: 'nai-secret',
+        custom_url: 'https://image.example/v1/images',
+        custom_api_key: 'custom-secret',
+        nai_custom_url: url,
+        nai_custom_api_key: 'relay-secret',
+      },
+    });
+    const response = await harness.route.PUT(jsonRequest({ image_gen: update }));
+    assert.equal(response.status, 200);
+    const stored = harness.settingsState.image_gen;
+    // 两种自定义 API 与官方 NovelAI 的密钥互不影响
+    assert.equal(stored.nai_api_key, 'nai-secret');
+    assert.equal(stored.custom_api_key, 'custom-secret');
+    const { image_gen: returned } = await response.json();
+    return { stored, returned };
+  };
+
+  const unchanged = await put({ engine: 'nai_custom', nai_custom_url: url, nai_custom_api_key: API_KEY_MASK });
+  assert.equal(unchanged.stored.nai_custom_api_key, 'relay-secret');
+  assert.equal(unchanged.returned.nai_custom_api_key, API_KEY_MASK);
+
+  const moved = await put({ nai_custom_url: otherUrl, nai_custom_api_key: API_KEY_MASK });
+  assert.equal(moved.stored.nai_custom_url, otherUrl);
+  assert.equal(moved.stored.nai_custom_api_key, '');
+
+  const replaced = await put({ nai_custom_url: otherUrl, nai_custom_api_key: 'other-secret' });
+  assert.equal(replaced.stored.nai_custom_api_key, 'other-secret');
+  assert.equal(replaced.returned.nai_custom_api_key, API_KEY_MASK);
+
+  // 部署前打开的旧页面不会提交新字段，保存时不能冲掉已有配置
+  const legacyPage = await put({ engine: 'nai' });
+  assert.equal(legacyPage.stored.nai_custom_url, url);
+  assert.equal(legacyPage.stored.nai_custom_api_key, 'relay-secret');
+});
+
 test('/api/settings PUT keeps masked api_key when api_base is unchanged', async () => {
   const { API_KEY_MASK } = require('../src/lib/constants.ts');
   const harness = createSettingsHarness();

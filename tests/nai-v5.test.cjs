@@ -72,6 +72,37 @@ test('resolveImagePromptStyle is nai-v5 only when NAI engine is enabled on a V5 
   }), 'nai-v5');
 });
 
+test('resolveImagePromptStyle treats the NAI-format custom API like the NAI engine', () => {
+  assert.equal(naiImage.resolveImagePromptStyle({
+    enabled: true,
+    engine: 'nai_custom',
+    nai_model: 'nai-diffusion-5-full',
+  }), 'nai-v5');
+  assert.equal(naiImage.resolveImagePromptStyle({
+    enabled: true,
+    engine: 'nai_custom',
+    nai_model: 'nai-diffusion-4-5-full',
+  }), 'danbooru');
+  assert.equal(naiImage.resolveImagePromptStyle({
+    enabled: true,
+    engine: 'custom',
+    nai_model: 'nai-diffusion-5-full',
+  }), 'danbooru');
+});
+
+test('resolveNaiCustomGenerateUrl completes bare domains and keeps explicit paths', () => {
+  const resolve = naiImage.resolveNaiCustomGenerateUrl;
+  assert.equal(resolve('https://relay.example'), 'https://relay.example/ai/generate-image');
+  assert.equal(resolve('https://relay.example/'), 'https://relay.example/ai/generate-image');
+  assert.equal(resolve('  http://relay.example:8080  '), 'http://relay.example:8080/ai/generate-image');
+  assert.equal(resolve('https://relay.example/ai/generate-image'), 'https://relay.example/ai/generate-image');
+  assert.equal(resolve('https://relay.example/ai/generate-image/'), 'https://relay.example/ai/generate-image');
+  assert.equal(resolve('https://relay.example/nai/generate?token=a'), 'https://relay.example/nai/generate?token=a');
+  assert.equal(resolve('https://relay.example?token=a'), 'https://relay.example/ai/generate-image?token=a');
+  assert.throws(() => resolve('   '), /请先在设置中填写/);
+  assert.throws(() => resolve('relay.example'), /地址无效/);
+});
+
 test('parseNaiPromptFields splits Prompt / Character / UC and treats POSITIVE as unstructured', () => {
   const structured = naiImage.parseNaiPromptFields(`
 Prompt:

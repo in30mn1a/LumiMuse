@@ -23,6 +23,7 @@ function maskSettings(settings: Settings): Settings {
     image_gen: settings.image_gen ? {
       ...settings.image_gen,
       nai_api_key: settings.image_gen.nai_api_key ? API_KEY_MASK : '',
+      nai_custom_api_key: settings.image_gen.nai_custom_api_key ? API_KEY_MASK : '',
       custom_api_key: settings.image_gen.custom_api_key ? API_KEY_MASK : '',
     } : settings.image_gen,
     memory_engine: settings.memory_engine ? {
@@ -76,14 +77,6 @@ export async function PUT(request: NextRequest) {
   if (updates.image_gen) {
     const currentImgGen = currentSettings.image_gen;
     const incomingImgGen = updates.image_gen;
-    // 与 api_base / embedding / reranker 同一策略：custom_url 换了又没给新密钥时清空旧密钥，
-    // 否则旧密钥会以 Bearer 头发往新地址
-    const isCustomUrlChanging =
-      typeof incomingImgGen.custom_url === 'string' &&
-      incomingImgGen.custom_url !== currentImgGen?.custom_url;
-    const providesNewCustomKey =
-      typeof incomingImgGen.custom_api_key === 'string' &&
-      incomingImgGen.custom_api_key !== API_KEY_MASK;
 
     updates.image_gen = {
       ...currentImgGen,
@@ -92,10 +85,23 @@ export async function PUT(request: NextRequest) {
     if (updates.image_gen.nai_api_key === API_KEY_MASK) {
       updates.image_gen.nai_api_key = currentImgGen?.nai_api_key || '';
     }
-    if (isCustomUrlChanging && !providesNewCustomKey) {
-      updates.image_gen.custom_api_key = '';
-    } else if (updates.image_gen.custom_api_key === API_KEY_MASK) {
-      updates.image_gen.custom_api_key = currentImgGen?.custom_api_key || '';
+    // 与 api_base / embedding / reranker 同一策略：自定义地址换了又没给新密钥时清空旧密钥，
+    // 否则旧密钥会以 Bearer 头发往新地址
+    for (const [urlField, keyField] of [
+      ['custom_url', 'custom_api_key'],
+      ['nai_custom_url', 'nai_custom_api_key'],
+    ] as const) {
+      const isUrlChanging =
+        typeof incomingImgGen[urlField] === 'string' &&
+        incomingImgGen[urlField] !== currentImgGen?.[urlField];
+      const providesNewKey =
+        typeof incomingImgGen[keyField] === 'string' &&
+        incomingImgGen[keyField] !== API_KEY_MASK;
+      if (isUrlChanging && !providesNewKey) {
+        updates.image_gen[keyField] = '';
+      } else if (updates.image_gen[keyField] === API_KEY_MASK) {
+        updates.image_gen[keyField] = currentImgGen?.[keyField] || '';
+      }
     }
   }
   if (updates.memory_engine) {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'crypto';
 import { loadSettings } from '@/lib/settings';
 import { ImageGenSettings, DEFAULT_IMAGE_GEN_SETTINGS } from '@/types';
-import { buildNaiGenerateRequest } from '@/lib/nai-image';
+import { buildNaiGenerateRequest, NAI_OFFICIAL_GENERATE_URL, resolveNaiCustomGenerateUrl } from '@/lib/nai-image';
 import { safeFetch } from '@/lib/ssrf-guard';
 import { formatZodFieldErrors, imageGenBodySchema } from '@/lib/schemas';
 import { writeFile, mkdir } from 'fs/promises';
@@ -13,7 +13,7 @@ import { scheduleLongTimeout } from '@/lib/long-timeout';
 import path from 'path';
 
 /**
- * 生图 API — 支持 SD WebUI / NovelAI / ComfyUI / 自定义（DALL-E 兼容）
+ * 生图 API — 支持 SD WebUI / NovelAI（官方或同格式自定义 API）/ ComfyUI / 自定义（DALL-E 兼容）
  * POST body: { prompt: string; negative_prompt?: string; override?: Partial<ImageGenSettings> }
  * 返回: { url: string } 或 { error: string }
  */
@@ -332,7 +332,7 @@ async function generateSD(
   }
 }
 
-// ========== NovelAI ==========
+// ========== NovelAI（官方 / 同格式自定义 API）==========
 async function generateNAI(
   prompt: string,
   negativePrompt: string,
@@ -340,27 +340,33 @@ async function generateNAI(
   characterId?: string,
   clientSignal?: AbortSignal,
 ): Promise<string> {
+  const isCustom = cfg.engine === 'nai_custom';
+  const label = isCustom ? 'NovelAI 格式自定义 API' : 'NovelAI';
+  const url = isCustom ? resolveNaiCustomGenerateUrl(cfg.nai_custom_url) : NAI_OFFICIAL_GENERATE_URL;
+  const apiKey = isCustom ? cfg.nai_custom_api_key : cfg.nai_api_key;
   const body = buildNaiGenerateRequest(prompt, negativePrompt, cfg);
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`;
+  }
 
   const { signal, clear } = withTimeoutSignal(resolveGenerateTimeout(cfg), clientSignal);
   try {
-    const response = await safeFetch('https://image.novelai.net/ai/generate-image', {
+    const response = await safeFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.nai_api_key}`,
-      },
+      headers,
       body: JSON.stringify(body),
       signal,
     });
 
     if (!response.ok) {
-      throw upstreamHttpError('NovelAI', response.status);
+      throw upstreamHttpError(label, response.status);
     }
 
     // 大小预检：NAI 可能返回 zip（多张图）或单张 png，zip 体积通常 < 10MB，
     // 这里仍然按 MAX_IMAGE_SIZE 限制响应体本身，避免恶意/异常上游打爆内存
-    const buffer = await readBoundedResponseBuffer(response, MAX_IMAGE_SIZE, 'NovelAI 响应', undefined, signal);
+    const buffer = await readBoundedResponseBuffer(response, MAX_IMAGE_SIZE, `${label} 响应`, undefined, signal);
     const contentType = response.headers.get('content-type') || '';
 
     if (contentType.includes('application/json')) {
@@ -381,7 +387,7 @@ async function generateNAI(
       // NAI 返回的 zip 通常只含一张 png；取第一个非目录条目
       const firstEntry = Object.values(zip.files).find(f => !f.dir);
       if (!firstEntry) {
-        throw new Error('NovelAI zip 中未找到图片文件');
+        throw new Error(`${label} zip 中未找到图片文件`);
       }
       const fileData = await firstEntry.async('nodebuffer');
       console.log('[image-gen/nai] 从 zip 解压成功, 文件名:', firstEntry.name, '解压后大小:', fileData.length);
@@ -393,7 +399,7 @@ async function generateNAI(
     // 无法识别时抛出明确错误，不再静默兜底写入未知二进制（防止把错误页/HTML 当图片落地）
     return persistImageBuffer(buffer, characterId);
   } catch (err) {
-    throw wrapTimeoutError(err, 'NovelAI');
+    throw wrapTimeoutError(err, label);
   } finally {
     clear();
   }
@@ -629,6 +635,7 @@ export async function POST(request: NextRequest) {
         url = await generateSD(prompt, negative_prompt || '', imgCfg, character_id, request.signal);
         break;
       case 'nai':
+      case 'nai_custom':
         url = await generateNAI(prompt, negative_prompt || '', imgCfg, character_id, request.signal);
         break;
       case 'comfyui':

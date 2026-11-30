@@ -228,7 +228,7 @@ test('image generation labels resolve across every conditional engine', () => {
   const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
   const { ImageGenSettingsSection } = loadSettingsComponents();
 
-  for (const engine of ['sd', 'nai', 'comfyui', 'custom']) {
+  for (const engine of ['sd', 'nai', 'nai_custom', 'comfyui', 'custom']) {
     const settings = {
       ...DEFAULT_SETTINGS,
       image_gen: { ...DEFAULT_SETTINGS.image_gen, enabled: true, engine },
@@ -243,6 +243,18 @@ test('image generation labels resolve across every conditional engine', () => {
     assert.equal(view.getByLabelText('settings.imageGenEngine').tagName, 'SELECT');
     if (engine === 'sd') assert.equal(view.getByLabelText('settings.imageGenSDUrl').tagName, 'INPUT');
     if (engine === 'nai') assert.equal(view.getByLabelText('settings.imageGenNAIArtist').tagName, 'TEXTAREA');
+    if (engine === 'nai') {
+      assert.equal(view.getByLabelText('settings.imageGenNAIKey').id, 'settings-image-nai-key');
+      assert.equal(view.queryByLabelText('settings.imageGenCustomUrl') === null, true);
+    }
+    if (engine === 'nai_custom') {
+      assert.equal(view.getByLabelText('settings.imageGenCustomUrl').id, 'settings-image-nai-custom-url');
+      assert.equal(view.getByLabelText('settings.imageGenCustomKey').id, 'settings-image-nai-custom-key');
+      assert.equal(view.queryByLabelText('settings.imageGenNAIKey') === null, true);
+      assert.equal(view.getByLabelText('settings.imageGenNAIModel').tagName, 'SELECT');
+      assert.equal(view.getByLabelText('settings.imageGenNAIArtist').tagName, 'TEXTAREA');
+      assert.equal(view.getByLabelText('settings.imageGenNAINeg').tagName, 'TEXTAREA');
+    }
     if (engine === 'comfyui') assert.equal(view.getByLabelText('settings.imageGenComfyWorkflow').tagName, 'TEXTAREA');
     if (engine === 'custom') assert.equal(view.getByLabelText('settings.imageGenCustomUrl').tagName, 'INPUT');
     assertNoOrphanLabels(view.container);

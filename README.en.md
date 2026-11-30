@@ -188,12 +188,13 @@ The Agent has its own instruction document and long-term notes, both editable (w
 
 ## Image generation
 
-Enable it under **Settings → Image & Maintenance**. Four backends are supported:
+Enable it under **Settings → Image & Maintenance**. Five backends are supported:
 
 | Backend | Notes |
 |:--|:--|
 | Stable Diffusion WebUI | Defaults to `http://127.0.0.1:7860`; the WebUI must have its API enabled |
 | NovelAI | Requires an API key; supports Diffusion V5, where prompts switch to natural language with per-character sections |
+| Custom API (NovelAI format) | Third-party services that speak the NovelAI API; enter their URL and key, every other parameter is shared with NovelAI |
 | ComfyUI | Defaults to `http://127.0.0.1:8188`; you supply the workflow JSON |
 | Custom endpoint | Any service compatible with the OpenAI image API format |
 

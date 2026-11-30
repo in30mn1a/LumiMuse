@@ -56,7 +56,7 @@ const settingPositiveIntegerSchema = z.number().int().min(1);
 
 const imageGenSettingsSchema = z.looseObject({
   enabled: z.boolean().optional(),
-  engine: z.enum(['sd', 'nai', 'comfyui', 'custom']).optional(),
+  engine: z.enum(['sd', 'nai', 'nai_custom', 'comfyui', 'custom']).optional(),
   sd_url: settingUrlSchema.optional(),
   sd_model: settingModelSchema.optional(),
   sd_sampler: z.string().max(MAX_SHORT_SETTING).optional(),
@@ -76,6 +76,8 @@ const imageGenSettingsSchema = z.looseObject({
   nai_height: settingNonNegativeIntegerSchema.optional(),
   nai_negative_prompt: settingMediumTextSchema.optional(),
   nai_artist_tags: settingMediumTextSchema.optional(),
+  nai_custom_url: settingUrlSchema.optional(),
+  nai_custom_api_key: settingApiKeySchema.optional(),
   comfyui_url: settingUrlSchema.optional(),
   comfyui_workflow: z.string().max(MAX_COMFYUI_WORKFLOW).optional(),
   custom_url: settingUrlSchema.optional(),

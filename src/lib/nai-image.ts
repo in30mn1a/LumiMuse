@@ -1,4 +1,4 @@
-import { ImageGenSettings } from '@/types';
+import { ImageGenEngine, ImageGenSettings } from '@/types';
 
 export type ImagePromptStyle = 'danbooru' | 'nai-v5';
 
@@ -68,8 +68,34 @@ export function usesNaiV4PromptApi(model: string | undefined): boolean {
   return isNaiV4FamilyModel(model) || isNaiV5Model(model);
 }
 
+/** 官方 NovelAI 与 NovelAI 格式的自定义 API 共用同一套参数、提示词与请求格式。 */
+export function isNaiEngine(engine: ImageGenEngine | undefined): boolean {
+  return engine === 'nai' || engine === 'nai_custom';
+}
+
+const NAI_GENERATE_PATH = '/ai/generate-image';
+export const NAI_OFFICIAL_GENERATE_URL = `https://image.novelai.net${NAI_GENERATE_PATH}`;
+
+/**
+ * NovelAI 格式自定义 API 的出图地址：只填到域名时补上官方路径，
+ * 已带路径则按填写的来（中转服务的路径不一定与官方一致）。
+ */
+export function resolveNaiCustomGenerateUrl(rawUrl: string): string {
+  if (!rawUrl.trim()) {
+    throw new Error('请先在设置中填写 NovelAI 格式自定义 API 的地址');
+  }
+  let url: URL;
+  try {
+    url = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('NovelAI 格式自定义 API 的地址无效，需要以 http:// 或 https:// 开头');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '') || NAI_GENERATE_PATH;
+  return url.toString();
+}
+
 export function resolveImagePromptStyle(imageGen?: Partial<ImageGenSettings> | null): ImagePromptStyle {
-  if (!imageGen?.enabled || imageGen.engine !== 'nai') return 'danbooru';
+  if (!imageGen?.enabled || !isNaiEngine(imageGen.engine)) return 'danbooru';
   return isNaiV5Model(imageGen.nai_model) ? 'nai-v5' : 'danbooru';
 }
 

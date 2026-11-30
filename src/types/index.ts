@@ -310,7 +310,7 @@ export const MEMORY_CATEGORIES: MemoryCategory[] = [
   '四季日常',
 ];
 
-export type ImageGenEngine = 'sd' | 'nai' | 'comfyui' | 'custom';
+export type ImageGenEngine = 'sd' | 'nai' | 'nai_custom' | 'comfyui' | 'custom';
 
 export interface ImageGenSettings {
   enabled: boolean;
@@ -336,6 +336,9 @@ export interface ImageGenSettings {
   nai_height: number;
   nai_negative_prompt: string;
   nai_artist_tags: string;
+  // NovelAI 格式的自定义 API：只有地址与密钥独立，其余参数复用上面的 nai_*
+  nai_custom_url: string;
+  nai_custom_api_key: string;
   // ComfyUI
   comfyui_url: string;
   comfyui_workflow: string;
@@ -387,6 +390,8 @@ export const DEFAULT_IMAGE_GEN_SETTINGS: ImageGenSettings = {
   nai_height: 1216,
   nai_negative_prompt: 'lowres, bad anatomy, bad hands, text, error, missing fingers',
   nai_artist_tags: '',
+  nai_custom_url: '',
+  nai_custom_api_key: '',
   comfyui_url: 'http://127.0.0.1:8188',
   comfyui_workflow: '',
   custom_url: '',

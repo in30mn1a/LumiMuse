@@ -188,12 +188,13 @@ Agent 有自己的指令文档和长期笔记，可以在页面的设置抽屉�
 
 ## AI 生图
 
-在 **设置 → 生图与维护** 里开启，支持四种后端：
+在 **设置 → 生图与维护** 里开启，支持五种后端：
 
 | 后端 | 说明 |
 |:--|:--|
 | Stable Diffusion WebUI | 默认 `http://127.0.0.1:7860`，需要 WebUI 开启 API |
 | NovelAI | 需要 API Key；支持 Diffusion V5，此时提示词改用自然语言加角色栏写法 |
+| 自定义 API（NovelAI 格式） | 接口格式与 NovelAI 相同的第三方服务；单独填写 API 地址和 Key，其余参数与 NovelAI 共用 |
 | ComfyUI | 默认 `http://127.0.0.1:8188`，需要提供工作流 JSON |
 | 自定义接口 | 兼容 OpenAI 图片接口格式的服务 |
 

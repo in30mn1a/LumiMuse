@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { ArtistString, DEFAULT_IMAGE_GEN_SETTINGS, ImageGenSettings, Settings } from '@/types';
 import {
+  isNaiEngine,
   isNaiV5MediumModel,
   NAI_V5_MEDIUM_CFG_RESCALE,
   NAI_V5_MEDIUM_MODEL_ID,
@@ -147,6 +148,7 @@ export function ImageGenSettingsSection({
               >
                 <option value="sd">{t('settings.imageGenSD')}</option>
                 <option value="nai">{t('settings.imageGenNAI')}</option>
+                <option value="nai_custom">{t('settings.imageGenNAICustom')}</option>
                 <option value="comfyui">{t('settings.imageGenComfyUI')}</option>
                 <option value="custom">{t('settings.imageGenCustom')}</option>
               </select>
@@ -190,13 +192,27 @@ export function ImageGenSettingsSection({
               </div>
             )}
 
-            {/* NovelAI 配置 */}
-            {imgGen.engine === 'nai' && (
+            {/* NovelAI 配置（官方与同格式自定义 API 只有地址和密钥不同，其余参数共用） */}
+            {isNaiEngine(imgGen.engine) && (
               <div className="space-y-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-4">
-                <div>
-                  <label htmlFor="settings-image-nai-key" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIKey')}</label>
-                  <input id="settings-image-nai-key" type="password" value={imgGen.nai_api_key} onChange={e => updateImg('nai_api_key', e.target.value)} className="input-rich" />
-                </div>
+                {imgGen.engine === 'nai_custom' ? (
+                  <>
+                    <div>
+                      <label htmlFor="settings-image-nai-custom-url" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenCustomUrl')}</label>
+                      <input id="settings-image-nai-custom-url" value={imgGen.nai_custom_url} onChange={e => updateImg('nai_custom_url', e.target.value)} className="input-rich" placeholder="https://example.com/ai/generate-image" />
+                      <p className="mt-1.5 text-xs leading-relaxed text-text-muted">{t('settings.imageGenNAICustomUrlHint')}</p>
+                    </div>
+                    <div>
+                      <label htmlFor="settings-image-nai-custom-key" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenCustomKey')}</label>
+                      <input id="settings-image-nai-custom-key" type="password" value={imgGen.nai_custom_api_key} onChange={e => updateImg('nai_custom_api_key', e.target.value)} className="input-rich" />
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <label htmlFor="settings-image-nai-key" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIKey')}</label>
+                    <input id="settings-image-nai-key" type="password" value={imgGen.nai_api_key} onChange={e => updateImg('nai_api_key', e.target.value)} className="input-rich" />
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="settings-image-nai-model" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIModel')}</label>

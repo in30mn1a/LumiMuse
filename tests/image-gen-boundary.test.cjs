@@ -176,6 +176,15 @@ function naiSettings(extra = {}) {
   };
 }
 
+function naiCustomSettings(extra = {}) {
+  return naiSettings({
+    engine: 'nai_custom',
+    nai_custom_url: 'https://relay.example/nai/generate',
+    nai_custom_api_key: 'relay-secret',
+    ...extra,
+  });
+}
+
 function comfySettings(extra = {}) {
   return {
     enabled: true,
@@ -289,6 +298,12 @@ for (const scenario of [
     expectedError: 'NovelAI 请求失败（HTTP 502）',
   },
   {
+    name: 'NovelAI 格式自定义 API',
+    settings: naiCustomSettings(),
+    expectedUrl: 'https://relay.example/nai/generate',
+    expectedError: 'NovelAI 格式自定义 API 请求失败（HTTP 502）',
+  },
+  {
     name: 'ComfyUI',
     settings: comfySettings(),
     expectedUrl: 'https://comfy.example/prompt',
@@ -374,6 +389,7 @@ test('/api/image-gen rejects unsafe override configuration fields', async () => 
     override: {
       api_base: 'https://attacker.example',
       nai_api_key: 'attacker-key',
+      nai_custom_url: 'https://attacker.example/ai/generate-image',
       custom_url: 'https://attacker.example/v1/images',
     },
   }));
@@ -617,6 +633,87 @@ test('/api/image-gen sends NovelAI V5 v4_prompt with character captions', async 
     'girl, silver hair',
   );
   assert.equal(harness.writes.length, 1);
+});
+
+test('/api/image-gen sends the same NovelAI request to the custom API with only its own key', async () => {
+  const shared = {
+    nai_model: 'nai-diffusion-5-full',
+    nai_artist_tags: 'artist:foo',
+    quality_tags: 'very aesthetic',
+    nai_negative_prompt: 'saved-neg',
+    nai_steps: 23,
+  };
+  const requestBody = { prompt: 'Prompt:\n1girl\n\nCharacter 1:\ngirl, silver hair', negative_prompt: 'neg' };
+  const run = async imageGenSettings => {
+    const harness = createImageGenHarness({
+      imageGenSettings,
+      safeFetchImpl: async () => new Response(pngBytes(), { status: 200, headers: { 'content-type': 'image/png' } }),
+    });
+    const response = await harness.route.POST(jsonRequest(requestBody));
+    assert.equal(response.status, 200);
+    assert.equal(harness.writes.length, 1);
+    assert.equal(harness.safeFetchCalls.length, 1);
+    const { url, init } = harness.safeFetchCalls[0];
+    const body = JSON.parse(init.body);
+    // 随机种子每次不同，其余字段必须一致
+    delete body.parameters.seed;
+    delete body.parameters.extra_noise_seed;
+    return { url, headers: init.headers, body };
+  };
+
+  const official = await run(naiSettings(shared));
+  const custom = await run(naiCustomSettings(shared));
+
+  assert.equal(official.url, 'https://image.novelai.net/ai/generate-image');
+  assert.equal(official.headers.Authorization, 'Bearer nai-secret');
+  assert.equal(custom.url, 'https://relay.example/nai/generate');
+  assert.equal(custom.headers.Authorization, 'Bearer relay-secret');
+  assert.deepEqual(custom.body, official.body);
+
+  const keyless = await run(naiCustomSettings({ ...shared, nai_custom_api_key: '' }));
+  assert.equal('Authorization' in keyless.headers, false);
+});
+
+test('/api/image-gen unpacks zip responses from the NovelAI-format custom API', async () => {
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  zip.file('image_0.png', pngBytes());
+  const archive = await zip.generateAsync({ type: 'nodebuffer' });
+  const harness = createImageGenHarness({
+    imageGenSettings: naiCustomSettings({ nai_custom_url: 'https://relay.example' }),
+    safeFetchImpl: async url => {
+      assert.equal(url, 'https://relay.example/ai/generate-image');
+      return new Response(archive, { status: 200, headers: { 'content-type': 'application/x-zip-compressed' } });
+    },
+  });
+
+  const originalLog = console.log;
+  console.log = () => {};
+  let response;
+  try {
+    response = await harness.route.POST(jsonRequest({ prompt: 'cat' }));
+  } finally {
+    console.log = originalLog;
+  }
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(harness.writes.map(write => write.size), [pngBytes().length]);
+});
+
+test('/api/image-gen reports a missing NovelAI-format custom API URL without calling upstream', async () => {
+  const harness = createImageGenHarness({
+    imageGenSettings: naiCustomSettings({ nai_custom_url: '' }),
+    safeFetchImpl: () => {
+      throw new Error('safeFetch should not be called without a custom URL');
+    },
+  });
+
+  const response = await withSilencedConsoleError(() => harness.route.POST(jsonRequest({ prompt: 'cat' })));
+  const body = await response.json();
+
+  assert.equal(response.status, 500);
+  assert.equal(body.error, '请先在设置中填写 NovelAI 格式自定义 API 的地址');
+  assert.deepEqual(harness.safeFetchCalls, []);
 });
 
 test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overrides', async () => {

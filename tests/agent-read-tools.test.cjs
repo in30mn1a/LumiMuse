@@ -466,6 +466,43 @@ test('list_characters pages with counts; get_character returns task config witho
   assert.match(missing.error, /nobody/);
 });
 
+test('get_character lists only the length of per-model system prompts, and query_table still returns the full text', async t => {
+  const { db, ctx } = createFixture(t);
+  const before = await callOk('get_character', { character_id: 'char-a' }, ctx);
+  assert.equal('system_prompts_note' in before.task_config, false, 'no note when there are no prompts');
+
+  db.pragma('query_only = OFF');
+  const background = '<system-reminder>虚构的后台提示词'.repeat(20);
+  const image = '虚构的生图提示词';
+  db.prepare(`
+    UPDATE characters SET background_system_prompt_by_model = ?, image_prompt_system_prompt_by_model = ?, system_prompt = '角色卡自己的系统提示'
+    WHERE id = 'char-a'
+  `).run(JSON.stringify({ 'model-x': background, 'model-y': '' }), JSON.stringify({ 'model-x': image }));
+  const result = await callOk('get_character', { character_id: 'char-a' }, ctx);
+  assert.deepEqual(result.task_config.background_system_prompt_by_model, {
+    'model-x': { length: background.length }, 'model-y': { length: 0 },
+  });
+  assert.deepEqual(result.task_config.image_prompt_system_prompt_by_model, { 'model-x': { length: image.length } });
+  assert.match(result.task_config.system_prompts_note, /query_table/);
+  const text = JSON.stringify(result);
+  assert.equal(text.includes('虚构的后台提示词'), false);
+  assert.equal(text.includes(image), false);
+  // 其它设定照旧：角色卡自己的系统提示和思考强度不受影响
+  assert.equal(result.character.system_prompt, '角色卡自己的系统提示');
+  assert.deepEqual(result.task_config.background_reasoning_by_model, { 'model-x': 'high' });
+
+  const full = await callOk('query_table', {
+    table: 'characters', columns: ['id', 'background_system_prompt_by_model'], filters: [{ column: 'id', value: 'char-a' }],
+  }, ctx);
+  assert.equal(JSON.parse(full.rows[0].background_system_prompt_by_model)['model-x'], background);
+
+  // 坏数据也不能原样带出来
+  db.prepare("UPDATE characters SET background_system_prompt_by_model = ? WHERE id = 'char-a'").run(`{"model-x": "${background}`);
+  const broken = await callOk('get_character', { character_id: 'char-a' }, ctx);
+  assert.equal(JSON.stringify(broken).includes('虚构的后台提示词'), false);
+  assert.ok(broken.task_config.background_system_prompt_by_model.length > 0);
+});
+
 test('search_memories: fake embedder recalls a lexically dissimilar memory, unioned with keyword hits', async t => {
   const { ctx } = createFixture(t);
   const embedder = fakeEmbedder([1, 0]);

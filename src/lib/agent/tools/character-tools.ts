@@ -21,6 +21,24 @@ const JSON_MAP_COLUMNS = new Set<string>([
   'image_prompt_system_prompt_by_model',
 ]);
 
+const PROMPT_MAP_COLUMNS = new Set<string>([
+  'background_system_prompt_by_model',
+  'image_prompt_system_prompt_by_model',
+]);
+
+const PROMPTS_NOTE = '各模型的系统提示词只列字数；需要全文时用 query_table 查 characters 表的同名列，并按 id 筛选。';
+
+/**
+ * 各模型的系统提示词一份可达数万字，里面还有写给别的模型的指令，默认只报字数：
+ * 混进对话后既占上下文，压缩时也会被当成要总结的内容。
+ */
+function promptLengths(value: unknown): unknown {
+  // 解析不了的原文同样只报字数
+  if (typeof value === 'string') return { length: value.length };
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([model, text]) => [model, { length: String(text).length }]));
+}
+
 export const listCharactersTool = defineReadTool({
   name: 'list_characters',
   description: '列出角色：ID、名称、活跃记忆数、对话数。按侧边栏顺序分页。',
@@ -45,7 +63,7 @@ export const listCharactersTool = defineReadTool({
 
 export const getCharacterTool = defineReadTool({
   name: 'get_character',
-  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型。',
+  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型的系统提示词只列字数，全文用 query_table 查。',
   schema: z.object({
     character_id: z.string().min(1).describe('角色 ID'),
   }),
@@ -59,8 +77,12 @@ export const getCharacterTool = defineReadTool({
     const taskConfig: Record<string, unknown> = {};
     for (const column of columns) {
       const value = JSON_MAP_COLUMNS.has(column) ? parseJsonColumn(row[column]) : row[column];
-      if (TASK_CONFIG_COLUMNS.has(column)) taskConfig[column] = value;
+      if (PROMPT_MAP_COLUMNS.has(column)) taskConfig[column] = promptLengths(value);
+      else if (TASK_CONFIG_COLUMNS.has(column)) taskConfig[column] = value;
       else character[column] = value;
+    }
+    if ([...PROMPT_MAP_COLUMNS].some(column => Object.keys(taskConfig[column] ?? {}).length > 0)) {
+      taskConfig.system_prompts_note = PROMPTS_NOTE;
     }
 
     const modelPresetBindings = ctx.db.prepare(`

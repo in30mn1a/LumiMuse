@@ -249,6 +249,22 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
     }
   }, [load]);
 
+  /** 撤回最近一次压缩；成功与否都按库里的历史刷新。 */
+  const undoCompaction = useCallback(async (targetId: string, messageId: number): Promise<void> => {
+    try {
+      await parseJsonResponse<{ success: boolean }>(await fetch(
+        `/api/agent/sessions/${encodeURIComponent(targetId)}/compact`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message_id: messageId }),
+        },
+      ));
+    } finally {
+      if (currentIdRef.current === targetId) await load(targetId);
+    }
+  }, [load]);
+
   /**
    * 停止总是请服务端中止：断开连接不会让这一轮停下。本页持有当前会话的流时同时放掉它，
    * 由发送收尾时的读取和 running 轮询等服务端写完中断记录。
@@ -290,6 +306,7 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
     serverRunning,
     send,
     compact,
+    undoCompaction,
     stop,
     reload: () => (sessionId ? load(sessionId) : Promise.resolve()),
   };

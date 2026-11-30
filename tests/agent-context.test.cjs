@@ -20,6 +20,7 @@ const {
   saveAgentLastUsage,
 } = require('../src/lib/agent/context.ts');
 const { COMPACTION_SYSTEM_PROMPT, compactAgentHistory } = require('../src/lib/agent/compaction.ts');
+const { hasSummaryContent } = require('../src/lib/agent/messages.ts');
 const {
   COMPACT_FAILED_NOTE,
   CONTEXT_OVER_LIMIT_NOTE,
@@ -360,8 +361,51 @@ test('a failed compaction falls back to folding, notes once and does not retry w
   assert.equal(JSON.parse(firstTool.content).folded, true);
 });
 
-test('an empty or truncated summary counts as a failure', async t => {
-  for (const reply of [{ text: '   ' }, { text: '半截', finishReason: 'length' }, { text: '半截', completed: false }]) {
+test('a stored summary without real content is ignored and the previous compaction still applies', t => {
+  const { db, sessionId } = setup(t);
+  const ids = seedHistory(db, sessionId, 200);
+  const record = (through, summary) => appendAgentMessage(db, sessionId, {
+    role: 'event', content: JSON.stringify({ kind: 'compaction', through_id: through, summary, tokens_before: 157344 }),
+  }, now());
+  record(ids[3], '䷀<thinking>');
+  appendAgentMessage(db, sessionId, { role: 'user', content: '继续' }, now());
+  const restored = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
+  assert.equal(JSON.stringify(restored).includes('<thinking>'), false);
+  assert.equal(restored[0].content, '先看看星野的记忆', 'the original records are sent again');
+  assert.equal(restored.at(-1).content, '继续');
+
+  record(ids[0], '较早的有效摘要');
+  const withPrevious = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
+  assert.match(withPrevious[0].content, /较早的有效摘要/);
+  assert.equal(JSON.stringify(withPrevious).includes('<thinking>'), false);
+});
+
+test('summary content ignores thinking blocks but keeps summaries that merely mention the tag', () => {
+  for (const text of ['', '  ', '䷀<thinking>', '<thinking>', '<thinking>只有思考', '<think>只有思考</think>\n', '</thinking>', '<thinking>x</thinking>', '…——']) {
+    assert.equal(hasSummaryContent(text), false, JSON.stringify(text));
+  }
+  for (const text of ['摘要', '已查看 mem-1', '<think>想一想</think>主人要整理记忆', '主人要求去掉预设里的 <thinking> 标签', '12']) {
+    assert.equal(hasSummaryContent(text), true, JSON.stringify(text));
+  }
+});
+
+test('a summary far too short for a long input is rejected, while short inputs may have short summaries', async () => {
+  const compact = (tokens, text) => compactAgentHistory({
+    blocks: [filler('block', tokens)], previousSummary: null, settings: SMALL,
+    complete: async () => ({ text, toolCalls: [], completed: true }),
+    inputBudget: 60000, maxTokens: 16384, streaming: false, timeoutMs: 0,
+  });
+  await assert.rejects(compact(30000, '抱歉，我不能处理这段内容。'), /过短/);
+  assert.equal(await compact(5000, '已查看 mem-1。'), '已查看 mem-1。');
+  const full = '已查看 mem-1，结论是重复，提案 #152 已批准。'.repeat(10);
+  assert.equal(await compact(30000, full), full);
+});
+
+test('an unusable or truncated summary counts as a failure', async t => {
+  for (const reply of [
+    { text: '   ' }, { text: '半截', finishReason: 'length' }, { text: '半截', completed: false },
+    { text: '䷀<thinking>', finishReason: 'stop' }, { text: '被拦截前的半截摘要', finishReason: 'content_filter' },
+  ]) {
     await t.test(JSON.stringify(reply), async t2 => {
       const { db, sessionId } = setup(t2);
       seedHistory(db, sessionId);
@@ -563,7 +607,7 @@ test('compaction requests use the same real-usage calibration as the main reques
       const input = body.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
       requests.push({ compaction: isCompactionRequest(body), input });
       if (input * 2 + body.max_tokens > BASE_SETTINGS.agent_context_window) throw new Error('fixture context length exceeded');
-      return { text: '已检查虚构记录。', toolCalls: [], completed: true };
+      return { text: '已检查虚构记录。'.repeat(20), toolCalls: [], completed: true };
     },
   });
   assert.equal(result.status, 'done');

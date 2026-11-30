@@ -3,8 +3,10 @@ import { getDb } from '@/lib/db';
 import { publicErrorMessage } from '@/lib/public-error';
 import { loadSettings } from '@/lib/settings';
 import type { Settings } from '@/types';
-import { compactAgentSession } from '@/lib/agent/loop';
-import { finishAgentRun, startAgentRun } from '@/lib/agent/runs';
+import { readJsonObject } from '@/lib/request-json';
+import { agentCompactionUndoSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { compactAgentSession, undoAgentCompaction } from '@/lib/agent/loop';
+import { finishAgentRun, isAgentRunActive, startAgentRun } from '@/lib/agent/runs';
 import { getAgentSession } from '@/lib/agent/store';
 import { agentToolsFor } from '@/lib/agent/tools';
 import { redactCredentials } from '@/lib/agent/tools/credentials';
@@ -58,4 +60,29 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     request.signal.removeEventListener('abort', abortRun);
     finishAgentRun(id, run);
   }
+}
+
+/** 撤回最近一次压缩。原始消息一直都在，不调用模型。 */
+export async function DELETE(request: NextRequest, { params }: RouteContext) {
+  const { id } = await params;
+  const body = await readJsonObject(request);
+  if (!body.ok) return body.response;
+  const parsed = agentCompactionUndoSchema.safeParse(body.data);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { status: 400 },
+    );
+  }
+  const db = getDb();
+  if (!getAgentSession(db, id)) {
+    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+  }
+  if (isAgentRunActive(id)) {
+    return NextResponse.json({ error: '这个会话正在运行，请等它结束或先停止', code: 'agent_busy' }, { status: 409 });
+  }
+  if (!undoAgentCompaction(db, id, parsed.data.message_id, new Date().toISOString())) {
+    return NextResponse.json({ error: '这不是最近一次压缩，请刷新后再试', code: 'agent_compaction_outdated' }, { status: 409 });
+  }
+  return NextResponse.json({ success: true });
 }

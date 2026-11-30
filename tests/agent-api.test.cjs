@@ -328,6 +328,50 @@ test('manual compaction reports sanitized upstream failure and can retry without
   assert.deepEqual(await (await compactRoute.POST(jsonRequest(path, 'POST'), routeContext({ id: session.id }))).json(), { compacted: true });
 });
 
+test('undoing a compaction deletes only the latest record of this session and respects the run lock', async t => {
+  const { db, upstream } = setup(t);
+  const session = await createSession();
+  const other = await createSession({});
+  const at = '2026-11-06T02:00:00.000Z';
+  const first = appendAgentMessage(db, session.id, { role: 'user', content: '虚构任务' }, at);
+  appendAgentMessage(db, session.id, { role: 'assistant', content: '本轮成果' }, at);
+  const compaction = (through, summary) => appendAgentMessage(db, session.id, {
+    role: 'event', content: JSON.stringify({ kind: 'compaction', through_id: through, summary, tokens_before: 9000 }),
+  }, at);
+  const olderId = compaction(first, '较早摘要');
+  const latestId = compaction(first + 1, '䷀<thinking>');
+  const before = listAgentMessages(db, session.id);
+  const undo = (id, body) => compactRoute.DELETE(
+    jsonRequest(`/api/agent/sessions/${id}/compact`, 'DELETE', body), routeContext({ id }),
+  );
+
+  for (const body of [{}, { message_id: 'x' }, { message_id: 1.5 }, { message_id: 0 }]) assert.equal((await undo(session.id, body)).status, 400);
+  assert.equal((await undo('missing', { message_id: latestId })).status, 404);
+  for (const [id, messageId] of [[session.id, olderId], [session.id, first], [other.id, latestId]]) {
+    const response = await undo(id, { message_id: messageId });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'agent_compaction_outdated');
+  }
+  assert.deepEqual(listAgentMessages(db, session.id), before);
+
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  upstream.handlers.push(hangingCompletion(markStarted));
+  const chat = chatRoute.POST(jsonRequest('/api/agent/chat', 'POST', { session_id: session.id, content: '继续' })).then(readSse);
+  await started;
+  const busy = await undo(session.id, { message_id: latestId });
+  assert.equal(busy.status, 409);
+  assert.equal((await busy.json()).code, 'agent_busy');
+  await stopRoute.POST(jsonRequest(`/api/agent/sessions/${session.id}/stop`, 'POST'), routeContext({ id: session.id }));
+  await chat;
+
+  const response = await undo(session.id, { message_id: latestId });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true });
+  assert.deepEqual(listAgentMessages(db, session.id).filter(row => row.id <= latestId), before.filter(row => row.id !== latestId));
+  assert.equal(upstream.calls.length, 1, 'undo never calls the model');
+});
+
 test('upstream failures arrive as an error event before done', async t => {
   const { upstream } = setup(t);
   const session = await createSession();

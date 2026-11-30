@@ -33,6 +33,17 @@ export interface StoredToolCall {
   extra_content?: unknown;
 }
 
+/** 完整的思考块、没有闭合的思考块（到结尾为止）和落单的闭合标签。 */
+const THINKING_MARKUP = /<(?:antml:)?think(?:ing)?\b[^>]*>[\s\S]*?(?:<\/(?:antml:)?think(?:ing)?>|$)|<\/(?:antml:)?think(?:ing)?>/gi;
+
+/**
+ * 压缩摘要去掉思考块后是否还有文字或数字。2026-11-30 实跑：模型的正文只有「䷀<thinking>」，
+ * 被当成摘要存下后替换了整段历史，下一次请求又因此被上游拒绝，会话再也无法继续。
+ */
+export function hasSummaryContent(summary: string): boolean {
+  return /[\p{L}\p{N}]/u.test(summary.replace(THINKING_MARKUP, ''));
+}
+
 export function parseEventPayload(content: string): AgentEventPayload | null {
   try {
     const value = JSON.parse(content) as { kind?: unknown };

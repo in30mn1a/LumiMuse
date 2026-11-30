@@ -630,6 +630,10 @@ export const agentSessionUpdateSchema = z.object({
   title: z.string().trim().min(1).max(MAX_TITLE),
 });
 
+export const agentCompactionUndoSchema = z.object({
+  message_id: z.number().int().positive(),
+});
+
 export const agentDocumentUpdateSchema = z.union([
   z.object({ content: z.string().max(MAX_LARGE_TEXT), expected_content: z.string().optional() }),
   z.object({ restore_version_id: z.number().int().positive(), expected_content: z.string().optional() }),

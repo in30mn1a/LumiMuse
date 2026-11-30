@@ -1734,6 +1734,54 @@ test('failed manual compaction keeps the history and exposes a usable retry', as
   assert.equal(view.queryByText('agent.event.compactionShort'), null);
 });
 
+test('only the latest stored compaction can be undone, after confirming, and the history refreshes', async t => {
+  withContextLabels(t);
+  const older = storedMessage(6, 'event', { event: { kind: 'compaction', through_id: 3, summary: '较早的摘要', tokens_before: 90000 } });
+  const broken = storedMessage(8, 'event', { event: { kind: 'compaction', through_id: 7, summary: '䷀<thinking>', tokens_before: 157344 } });
+  let stored = [...HISTORY, older, storedMessage(7, 'assistant', { content: '继续检查。' }), broken];
+  let attempts = 0;
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}/compact`) {
+      attempts += 1;
+      if (attempts === 1) return json({ error: '虚构的撤回失败' }, 500);
+      stored = stored.filter(message => message.id !== 8);
+      return json({ success: true });
+    }
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) return json({ session: SESSION, messages: stored, running: false, context: CONTEXT });
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const brokenDivider = () => view.getByText('agent.event.compactionInvalid').closest('details');
+  await view.findByText('agent.event.compactionInvalid');
+  const olderDivider = () => view.getByText('上下文已压缩（压缩前约 90k token）').closest('details');
+  assert.ok(within(olderDivider()).queryByRole('button', { name: 'agent.compaction.undo' }) === null);
+  const openDialog = async () => {
+    fireEvent.click(within(brokenDivider()).getByRole('button', { name: 'agent.compaction.undo' }));
+    return view.findByRole('dialog', { name: 'agent.compaction.undo' });
+  };
+
+  fireEvent.click(within(await openDialog()).getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('dialog', { name: 'agent.compaction.undo' }) === null));
+  assert.equal(attempts, 0, 'cancelling sends nothing');
+
+  fireEvent.click(within(await openDialog()).getByRole('button', { name: 'agent.compaction.undo' }));
+  await waitFor(() => assert.ok(toasts.some(toast => toast.message.includes('虚构的撤回失败'))));
+  await waitFor(() => assert.ok(view.queryByRole('dialog', { name: 'agent.compaction.undo' }) === null));
+  assert.ok(brokenDivider(), 'a failed undo keeps the record');
+
+  fireEvent.click(within(await openDialog()).getByRole('button', { name: 'agent.compaction.undo' }));
+  await waitFor(() => assert.ok(view.queryByText('agent.event.compactionInvalid') === null));
+  const request = calls.findLast(call => call.url.endsWith('/compact'));
+  assert.equal(request.method, 'DELETE');
+  assert.equal(request.headers.get('content-type'), 'application/json');
+  assert.deepEqual(request.body, { message_id: 8 });
+  await waitFor(() => assert.ok(toasts.some(toast => toast.message === 'agent.compaction.undone')));
+  assert.ok(within(olderDivider()).getByRole('button', { name: 'agent.compaction.undo' }), 'the previous compaction becomes the latest');
+  assert.equal(calls.filter(call => call.url === '/api/agent/chat').length, 0);
+});
+
 test('a late compaction response stays with its session and an A to B to A navigation suppresses stale notices', async t => {
   withContextLabels(t);
   const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };

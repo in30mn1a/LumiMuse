@@ -15,7 +15,7 @@ const { appendAgentMessage, createAgentSession, listAgentMessages } = require('.
 const { agentCompactThreshold, saveAgentLastUsage } = require('../src/lib/agent/context.ts');
 const { estimateTokens } = require('../src/lib/token-counter.ts');
 const { COMPACTION_SYSTEM_PROMPT } = require('../src/lib/agent/compaction.ts');
-const { compactAgentSession, getAgentContextStatus, runAgentTurn } = require('../src/lib/agent/loop.ts');
+const { buildAgentHistoryMessages, compactAgentSession, getAgentContextStatus, runAgentTurn, undoAgentCompaction } = require('../src/lib/agent/loop.ts');
 
 const SETTINGS = {
   ...DEFAULT_SETTINGS,
@@ -125,6 +125,39 @@ test('manual compaction merges the previous summary and only newly completed rec
   assert.equal(compactions(ctx.db, ctx.sessionId).at(-1).through_id, newIds.at(-1));
 });
 
+test('undoing compactions newest first restores the previous summary and then the original records', async t => {
+  const ctx = setup(t);
+  const compactWith = text => compactAgentSession({
+    ...ctx, tools: [], settings: SETTINGS, now, complete: async () => ({ text, toolCalls: [], completed: true }),
+  });
+  const latestId = () => listAgentMessages(ctx.db, ctx.sessionId).findLast(row => row.role === 'event').id;
+  const sent = () => JSON.stringify(buildAgentHistoryMessages(listAgentMessages(ctx.db, ctx.sessionId)));
+  const oldIds = seedTurn(ctx.db, ctx.sessionId, '旧轮');
+  await compactWith('旧轮成果摘要');
+  const firstId = latestId();
+  const newIds = seedTurn(ctx.db, ctx.sessionId, '新轮');
+  const original = listAgentMessages(ctx.db, ctx.sessionId).filter(row => [...oldIds, ...newIds].includes(row.id));
+  await compactWith('合并后的成果摘要');
+  const secondId = latestId();
+
+  assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, firstId, now()), false, 'an older summary is already merged into the latest');
+  assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, newIds[0], now()), false, 'only compaction records can be undone');
+  assert.equal(undoAgentCompaction(ctx.db, 'another-session', secondId, now()), false);
+  assert.equal(compactions(ctx.db, ctx.sessionId).length, 2);
+  assert.match(sent(), /合并后的成果摘要/);
+
+  assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, secondId, now()), true);
+  assert.match(sent(), /旧轮成果摘要/);
+  assert.match(sent(), /新轮检查两条记忆/);
+  assert.equal(sent().includes('合并后的成果摘要'), false);
+
+  assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, firstId, now()), true);
+  assert.equal(sent().includes('成果摘要'), false);
+  assert.match(sent(), /旧轮检查两条记忆/);
+  assert.deepEqual(listAgentMessages(ctx.db, ctx.sessionId), original, 'the original records are untouched');
+  assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, firstId, now()), false, 'undoing twice changes nothing');
+});
+
 test('empty history and already compacted history are no-ops without upstream calls', async t => {
   const ctx = setup(t);
   let calls = 0;
@@ -142,7 +175,7 @@ test('empty history and already compacted history are no-ops without upstream ca
 });
 
 test('manual compaction failure, empty and incomplete summaries leave history untouched and allow retry', async t => {
-  for (const reply of [new Error('fixture upstream failed'), { text: '  ' }, { text: '半截', completed: false }, { text: '半截', finishReason: 'length' }]) {
+  for (const reply of [new Error('fixture upstream failed'), { text: '  ' }, { text: '半截', completed: false }, { text: '半截', finishReason: 'length' }, { text: '䷀<thinking>' }, { text: '半截', finishReason: 'content_filter' }]) {
     await t.test(reply instanceof Error ? reply.message : JSON.stringify(reply), async child => {
       const ctx = setup(child);
       seedTurn(ctx.db, ctx.sessionId);

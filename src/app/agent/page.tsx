@@ -50,6 +50,7 @@ function AgentPageInner() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<AgentSession | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [pendingUndo, setPendingUndo] = useState<{ sessionId: string; messageId: number } | null>(null);
   const [sendPending, setSendPending] = useState(false);
   const sendPendingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -172,6 +173,24 @@ function AgentPageInner() {
     }
   };
 
+  const confirmUndoCompaction = async () => {
+    if (!pendingUndo || sendPendingRef.current) return;
+    sendPendingRef.current = true;
+    setSendPending(true);
+    try {
+      await chat.undoCompaction(pendingUndo.sessionId, pendingUndo.messageId);
+      showToast(t('agent.compaction.undone'), 'success');
+    } catch (error) {
+      showToast(`${t('agent.compaction.undoFailed')}: ${getErrorMessage(error)}`, 'error');
+    } finally {
+      sendPendingRef.current = false;
+      if (mountedRef.current) {
+        setSendPending(false);
+        setPendingUndo(null);
+      }
+    }
+  };
+
   // 决定结果已作为事件写入会话；「批准并继续」接着开始下一轮
   const handleProposalDecided = async (continueNext: boolean) => {
     const target = locationRef.current;
@@ -279,6 +298,7 @@ function AgentPageInner() {
         proposalBusy={sendPending || chat.sending || chat.serverRunning}
         runningOnServer={chat.serverRunning}
         onProposalDecided={continueNext => void handleProposalDecided(continueNext)}
+        onUndoCompaction={messageId => activeId && setPendingUndo({ sessionId: activeId, messageId })}
       />
     );
   }
@@ -399,6 +419,16 @@ function AgentPageInner() {
         busy={deleting}
         onConfirm={() => void confirmDelete()}
         onCancel={() => setPendingDelete(null)}
+      />
+
+      <ConfirmModal
+        open={pendingUndo !== null}
+        title={t('agent.compaction.undo')}
+        message={t('agent.compaction.undoConfirm')}
+        confirmLabel={t('agent.compaction.undo')}
+        busy={sendPending}
+        onConfirm={() => void confirmUndoCompaction()}
+        onCancel={() => setPendingUndo(null)}
       />
     </div>
   );

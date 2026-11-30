@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AgentEventPayload, AgentMessageView } from '@/lib/agent/messages';
+import { hasSummaryContent, type AgentEventPayload, type AgentMessageView } from '@/lib/agent/messages';
 import type { LiveSegment, LiveTurn } from '@/hooks/agent/useAgentChat';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -18,7 +18,7 @@ type DisplayItem =
   | { kind: 'user'; key: string; content: string }
   | { kind: 'assistant'; key: string; content: string }
   | { kind: 'tool'; key: string; callId: string; name: string; arguments: string; result: string | null; ok: boolean | null }
-  | { kind: 'event'; key: string; event: AgentEventPayload }
+  | { kind: 'event'; key: string; messageId: number; event: AgentEventPayload }
   | { kind: 'memory'; key: string; note: AgentMemoryNoteData; undone: boolean }
   | { kind: 'proposal'; key: string; proposalId: number }
   | { kind: 'round_summary'; key: string; progress: string; nextRound: string };
@@ -171,7 +171,7 @@ export function buildAgentDisplayItems(messages: AgentMessageView[], options: { 
       const summary = summaries.get(message.id);
       if (summary) items.push({ kind: 'round_summary', key: `summary-${message.id}`, ...summary });
     } else if (message.role === 'event' && message.event && message.event.kind !== 'task_plan') {
-      items.push({ kind: 'event', key: `m${message.id}`, event: message.event });
+      items.push({ kind: 'event', key: `m${message.id}`, messageId: message.id, event: message.event });
     }
   }
   return items;
@@ -435,15 +435,24 @@ function ToolGroup({ calls, open, onToggle, appear }: {
   );
 }
 
-/** 压缩分隔线：说明从这里起较早的对话以摘要发给模型，展开可看摘要全文。 */
-function CompactionDivider({ summary, tokensBefore, appear = false }: { summary: string; tokensBefore: number; appear?: boolean }) {
+/** 压缩分隔线：说明从这里起较早的对话以摘要发给模型，展开可看摘要全文；最近一次压缩可以撤回。 */
+function CompactionDivider({ summary, tokensBefore, onUndo, undoDisabled = false, appear = false }: {
+  summary: string;
+  tokensBefore: number;
+  onUndo?: () => void;
+  undoDisabled?: boolean;
+  appear?: boolean;
+}) {
   const { t } = useTranslation();
+  const valid = hasSummaryContent(summary);
   return (
     <details className={`group mx-auto w-full max-w-full text-xs text-text-muted ${appear ? 'message-appear' : ''}`}>
       <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg px-1 hover:text-text-secondary [&::-webkit-details-marker]:hidden">
         <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
         <span className="shrink-0">
-          {tokensBefore > 0
+          {!valid
+            ? t('agent.event.compactionInvalid')
+            : tokensBefore > 0
             ? formatTemplate(t('agent.event.compaction'), { tokens: formatTokenCount(tokensBefore) })
             : t('agent.event.compactionShort')}
         </span>
@@ -451,8 +460,20 @@ function CompactionDivider({ summary, tokensBefore, appear = false }: { summary:
         <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
       </summary>
       <div className="mt-2 rounded-xl border border-border-light bg-surface-2 px-3 py-2 text-left">
-        <p className="mb-1 font-medium text-text-secondary">{t('agent.event.compactionSummary')}</p>
+        <p className="mb-1 font-medium text-text-secondary">
+          {t(valid ? 'agent.event.compactionSummary' : 'agent.event.compactionInvalidHint')}
+        </p>
         <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{summary}</p>
+        {onUndo && (
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={undoDisabled}
+            className="soft-button soft-button-secondary mt-2 min-h-11 border-border-light bg-surface px-3 text-xs hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t('agent.compaction.undo')}
+          </button>
+        )}
       </div>
     </details>
   );
@@ -518,16 +539,22 @@ interface Props {
   /** 本轮在服务端后台运行，历史里的最后一轮还没结束 */
   runningOnServer?: boolean;
   onProposalDecided?: (continueNext: boolean) => void;
+  onUndoCompaction?: (messageId: number) => void;
 }
 
 /** 消息流。贴近底部时新内容自动滚到底；主人往上翻时不打扰。 */
-export default function AgentMessageList({ messages, live, emptyState, proposalBusy = false, runningOnServer = false, onProposalDecided }: Props) {
+export default function AgentMessageList({ messages, live, emptyState, proposalBusy = false, runningOnServer = false, onProposalDecided, onUndoCompaction }: Props) {
   const { t } = useTranslation();
   const history = useMemo(() => {
     const counts = new Map<string, number>();
     const blocks = groupAgentDisplayItems(buildAgentDisplayItems(messages, { lastRoundOpen: runningOnServer }), counts);
     const latestSummary = blocks.findLast(block => block.kind === 'item' && block.item.kind === 'round_summary');
-    return { blocks, counts, latestSummaryKey: latestSummary?.kind === 'item' ? latestSummary.item.key : null };
+    return {
+      blocks,
+      counts,
+      latestSummaryKey: latestSummary?.kind === 'item' ? latestSummary.item.key : null,
+      latestCompactionId: messages.findLast(message => message.event?.kind === 'compaction')?.id ?? null,
+    };
   }, [messages, runningOnServer]);
   const liveBlocks = useMemo(
     () => (live ? groupLiveSegments(live.segments, new Map(history.counts)) : []),
@@ -567,7 +594,15 @@ export default function AgentMessageList({ messages, live, emptyState, proposalB
     if (item.kind === 'event') {
       if (item.event.kind === 'task_plan') return null;
       return item.event.kind === 'compaction'
-        ? <CompactionDivider key={item.key} summary={item.event.summary} tokensBefore={item.event.tokens_before} />
+        ? (
+          <CompactionDivider
+            key={item.key}
+            summary={item.event.summary}
+            tokensBefore={item.event.tokens_before}
+            onUndo={onUndoCompaction && item.messageId === history.latestCompactionId ? () => onUndoCompaction(item.messageId) : undefined}
+            undoDisabled={proposalBusy}
+          />
+        )
         : <EventNote key={item.key} event={item.event} />;
     }
     if (item.kind === 'memory') return <AgentMemoryNote key={item.key} note={item.note} undone={item.undone} disabled={proposalBusy} />;

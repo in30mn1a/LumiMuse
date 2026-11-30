@@ -6,6 +6,7 @@ import {
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
 import { estimateTokens } from '@/lib/token-counter';
 import type { Settings } from '@/types';
+import { hasSummaryContent } from './messages';
 
 export const COMPACTION_SYSTEM_PROMPT = `你是内置 Agent 的上下文压缩器。下面是 Agent 与主人较早的对话记录，可能还附带一份已有摘要。请把它们合并成一份新的完整摘要，Agent 之后会用它代替这些原始记录继续工作。
 
@@ -26,6 +27,9 @@ export const COMPACTION_SYSTEM_PROMPT = `你是内置 Agent 的上下文压缩�
 
 /** 已有摘要挤占记录空间时，尝试先精简摘要，为记录腾出的目标 token。 */
 const MIN_BLOCK_TOKENS = 1024;
+/** 输入达到这么多 token 时，摘要至少要有 MIN_SUMMARY_TOKENS，否则多半是拒答或中途停笔。 */
+const LONG_INPUT_TOKENS = 20_000;
+const MIN_SUMMARY_TOKENS = 100;
 const TRUNCATED_MARK = '\n…（这条记录过长，摘要输入中只保留了开头）';
 
 export type CompactionCompleteFn = (
@@ -87,8 +91,8 @@ function fittingChunkEnd(blocks: readonly string[], start: number, fits: (chunk:
 
 /**
  * 把较早的对话总结成一份摘要。内容超过单次预算时分段滚动：先总结前一段，
- * 再把结果作为「已有摘要」与下一段一起总结。中止、超时、上游失败、空回复或被截断都抛错，
- * 由调用方决定如何退回。
+ * 再把结果作为「已有摘要」与下一段一起总结。中止、超时、上游失败，以及空、被截断、被拦截、
+ * 没有实际内容或短得离谱的摘要都抛错，由调用方决定如何退回。
  */
 export async function compactAgentHistory(input: CompactAgentHistoryInput): Promise<string> {
   const systemTokens = estimateTokens(COMPACTION_SYSTEM_PROMPT);
@@ -111,7 +115,13 @@ export async function compactAgentHistory(input: CompactAgentHistoryInput): Prom
     );
     const text = result.text.trim();
     if (result.completed === false || result.finishReason === 'length') throw new Error('压缩摘要被截断');
+    if (result.finishReason === 'content_filter') throw new Error('压缩摘要被上游拦截');
     if (!text) throw new Error('压缩摘要为空');
+    if (!hasSummaryContent(text)) throw new Error('压缩摘要没有实际内容');
+    if (estimateTokens(text) < MIN_SUMMARY_TOKENS
+      && estimateTokens(userContent(previousSummary, blocks)) >= LONG_INPUT_TOKENS) {
+      throw new Error('压缩摘要过短，可能是模型没有完成总结');
+    }
     return text;
   };
 

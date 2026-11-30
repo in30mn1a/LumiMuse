@@ -28,6 +28,7 @@ import {
 } from './context';
 import { readAgentDocument } from './documents';
 import {
+  hasSummaryContent,
   parseEventPayload,
   parseStoredToolCalls,
   type AgentEventPayload,
@@ -164,14 +165,14 @@ interface CompactionRecord {
   summary: string;
 }
 
-/** 最近一次压缩。它的 through_id 最大，更早的压缩已被它包含。 */
+/** 最近一次有效的压缩。它的 through_id 最大，更早的压缩已被它包含；没有实际内容的摘要当作没压缩过。 */
 function latestCompaction(rows: readonly AgentMessageRow[]): CompactionRecord | null {
   let latest: CompactionRecord | null = null;
   for (const row of rows) {
     if (row.role !== 'event') continue;
     const payload = parseEventPayload(row.content);
     if (payload?.kind !== 'compaction') continue;
-    if (!Number.isInteger(payload.through_id) || typeof payload.summary !== 'string' || !payload.summary.trim()) continue;
+    if (!Number.isInteger(payload.through_id) || typeof payload.summary !== 'string' || !hasSummaryContent(payload.summary)) continue;
     if (!latest || payload.through_id >= latest.throughId) {
       latest = { rowId: row.id, throughId: payload.through_id, summary: payload.summary };
     }
@@ -508,6 +509,20 @@ export async function compactAgentSession(input: {
     touchAgentSession(db, sessionId, now());
   })();
   return { compacted: true };
+}
+
+/**
+ * 撤回最近一次压缩：删掉它的记录，之后按更早的摘要或原始消息发给模型。
+ * 只认最近一条，更早的摘要已并入它，单独删掉不改变上下文。调用方必须确认会话不在运行。
+ */
+export function undoAgentCompaction(db: Database.Database, sessionId: string, messageId: number, now: string): boolean {
+  return db.transaction(() => {
+    const latest = listAgentMessages(db, sessionId).findLast(isCompactionRow);
+    if (latest?.id !== messageId) return false;
+    db.prepare('DELETE FROM agent_messages WHERE id = ?').run(messageId);
+    touchAgentSession(db, sessionId, now);
+    return true;
+  })();
 }
 
 function stableCallKey(tool: AgentTool | undefined, call: ChatToolCall): string {

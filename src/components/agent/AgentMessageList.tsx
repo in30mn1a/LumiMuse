@@ -302,7 +302,7 @@ function prettyJson(text: string): string {
 function UserBubble({ content, appear = false }: { content: string; appear?: boolean }) {
   return (
     <div className={`flex justify-end ${appear ? 'message-appear' : ''}`}>
-      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-[var(--bubble-user-bg)] px-4 py-2.5 text-sm leading-relaxed text-white [overflow-wrap:anywhere]">
+      <div className="message-user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed [overflow-wrap:anywhere]">
         {content}
       </div>
     </div>

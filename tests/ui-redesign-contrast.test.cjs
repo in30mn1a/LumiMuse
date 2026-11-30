@@ -62,7 +62,37 @@ for (const [theme, colors] of [['light', tokens(lightBlock)], ['dark', tokens(da
     for (const surface of ['page', 'surface']) {
       assert.ok(ratio(rgb(colors['accent-dark']), mix(accent, rgb(colors[surface]), 0.14)) >= 4.5, `${theme} active chip/${surface}`);
     }
-    const bubble = (theme === 'light' ? lightBlock : darkBlock).match(/--bubble-user-bg:\s*(#[\da-f]{6});/i)?.[1];
+    const block = theme === 'light' ? lightBlock : darkBlock;
+    const bubble = block.match(/--bubble-user-bg:\s*(#[\da-f]{6});/i)?.[1];
     assert.ok(ratio(rgb('#ffffff'), rgb(bubble)) >= 4.5, `${theme} user bubble`);
+
+    const selectionBg = block.match(/--bubble-user-selection-bg:\s*(#[\da-f]{6});/i)?.[1];
+    const selectionText = block.match(/--bubble-user-selection-text:\s*(#[\da-f]{6});/i)?.[1];
+    assert.ok(
+      ratio(rgb(selectionBg), rgb(bubble)) >= 4.5,
+      `${theme} user bubble selection background must stand out from bubble background`,
+    );
+    assert.ok(
+      ratio(rgb(selectionBg), mix(rgb('#ffffff'), rgb(bubble), 0.2)) >= 3,
+      `${theme} user bubble selection background must remain visible inside the edit textarea`,
+    );
+    assert.ok(
+      ratio(rgb(selectionText), rgb(selectionBg)) >= 4.5,
+      `${theme} user bubble selected text must meet AA contrast`,
+    );
   });
 }
+
+test('user bubble selection rules apply to both bubble text and nested elements', () => {
+  assert.match(
+    css,
+    /\.message-user::selection,\s*\.message-user \*::selection\s*\{[\s\S]*?background:\s*var\(--bubble-user-selection-bg\);[\s\S]*?color:\s*var\(--bubble-user-selection-text\);[\s\S]*?\}/,
+    'globals.css should override ::selection for .message-user and its descendants',
+  );
+  const agentList = fs.readFileSync(path.join(__dirname, '../src/components/agent/AgentMessageList.tsx'), 'utf8');
+  assert.match(
+    agentList,
+    /function UserBubble[\s\S]*?className="[^"]*\bmessage-user\b/,
+    'agent UserBubble should reuse .message-user so it inherits selection contrast',
+  );
+});

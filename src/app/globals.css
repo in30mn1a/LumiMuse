@@ -30,6 +30,8 @@
 
   /* 语义化颜色：用于消息气泡 / 浮层 / 分隔等场景 */
   --bubble-user-bg: #7354d8;
+  --bubble-user-selection-bg: #faf7ff;
+  --bubble-user-selection-text: #221b33;
   --bubble-assistant-bg: #ffffff;
   --overlay-light: rgba(255, 255, 255, 0.7);
   --overlay-strong: rgba(255, 255, 255, 0.9);
@@ -61,6 +63,8 @@
   --color-danger: #f08db5;
 
   --bubble-user-bg: #6a4fc9;
+  --bubble-user-selection-bg: #efe8ff;
+  --bubble-user-selection-text: #1b152c;
   --bubble-assistant-bg: #231c35;
   --overlay-light: rgba(41, 32, 58, 0.6);
   --overlay-strong: rgba(41, 32, 58, 0.9);
@@ -440,6 +444,13 @@
   .message-user {
     background: var(--bubble-user-bg);
     color: white;
+  }
+
+  /* 紫色用户气泡上的全局紫色 ::selection 会和底色融为一体，这里反色高亮以保证选区边界和文字清晰 */
+  .message-user::selection,
+  .message-user *::selection {
+    background: var(--bubble-user-selection-bg);
+    color: var(--bubble-user-selection-text);
   }
 
   .message-assistant {

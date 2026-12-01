@@ -14,6 +14,7 @@ import { getDb } from '@/lib/db';
 import { Message } from '@/types';
 import { loadSettings } from '@/lib/settings';
 import { enqueueMemoryProfilePatchExtraction, triggerMemoryProfileQueue } from '@/lib/memory-profile';
+import { parseStoredTimestamp } from '@/lib/memory-time-cutoff';
 import { enqueueWorksCatalogUpdate, triggerWorksCatalogQueue } from '@/lib/works-catalog-update';
 import { structuredLog } from '@/lib/structured-log';
 import { formatExtractionTimestamp } from '@/lib/chat-time';
@@ -390,7 +391,14 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
         // 画像 patch 是较慢的后台 LLM 调用，trigger 为 fire-and-forget；失败不得影响提取主流程。
         // 已提交恢复路径也允许再入队：画像队列自身有去重/幂等保护，丢一次补一次更安全。
         try {
-          enqueueMemoryProfilePatchExtraction(task.character_id, convText, 'memory_extraction', db);
+          // 画像的信息时刻取本批对话的最晚消息时间，重新生成历史回复时据此挑选当时的画像。
+          const sourceTime = messages.reduce<string | null>(
+            (latest, message) => (parseStoredTimestamp(message.created_at) ?? -Infinity) > (parseStoredTimestamp(latest) ?? -Infinity)
+              ? message.created_at
+              : latest,
+            null,
+          );
+          enqueueMemoryProfilePatchExtraction(task.character_id, convText, 'memory_extraction', db, { sourceTime });
           triggerMemoryProfileQueue();
         } catch (profileErr) {
           structuredLog('error', 'memory.profile.enqueue_failed', {

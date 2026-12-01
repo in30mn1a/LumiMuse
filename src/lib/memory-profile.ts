@@ -8,6 +8,7 @@ import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundL
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
 import { structuredLog } from '@/lib/structured-log';
 import { extractBalancedJsonAt } from '@/lib/balanced-json';
+import { parseStoredTimestamp, type MemoryTimeCutoff } from '@/lib/memory-time-cutoff';
 
 /** 画像更新任务队列：租约/认领/完成走统一 DbTaskQueue，业务 process 仍在本文件 */
 const profileTaskQueue = createDbTaskQueue({
@@ -51,6 +52,8 @@ export interface MemoryProfileUpdateTask {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+  /** 来源对话的最晚消息时间（ISO）；手动修改、从记忆初始化等没有来源对话的任务为 null。 */
+  source_time: string | null;
 }
 
 export type MemoryProfileTaskSummary = Pick<
@@ -73,6 +76,10 @@ export interface MemoryProfileVersion {
   reason: string;
   task_id: number | null;
   created_at: string;
+  /** 快照所含信息的最晚发生时刻（ISO）；旧版本为 null，读取时退回 created_at。 */
+  source_time: string | null;
+  /** 1：回滚到更早版本时被跳过，不再算作当前画像的历史。 */
+  superseded: number;
 }
 
 export interface ProcessMemoryProfileUpdateResult {
@@ -97,6 +104,7 @@ interface MemoryProfileRow {
   user_profile_summary: string;
   pinned_summary: string;
   updated_at: string;
+  source_time?: string | null;
 }
 
 interface MemoryProfileUpdateTaskRow {
@@ -111,9 +119,10 @@ interface MemoryProfileUpdateTaskRow {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+  source_time: string | null;
 }
 
-type MemoryProfileTaskSummaryRow = Omit<MemoryProfileUpdateTaskRow, 'patch_json' | 'claim_token' | 'lease_expires_at'>;
+type MemoryProfileTaskSummaryRow = Omit<MemoryProfileUpdateTaskRow, 'patch_json' | 'claim_token' | 'lease_expires_at' | 'source_time'>;
 
 interface MemoryProfileVersionRow {
   id: number;
@@ -123,6 +132,8 @@ interface MemoryProfileVersionRow {
   reason: string;
   task_id: number | null;
   created_at: string;
+  source_time: string | null;
+  superseded: number;
 }
 
 const PROFILE_CONTENT_FIELDS = [
@@ -297,6 +308,55 @@ function hasProfileContent(profile: CharacterMemoryProfile): boolean {
   });
 }
 
+// ── 画像的信息时刻（source_time）──
+// 画像是滚动更新的整体，内容里混着到某一刻为止的全部信息。source_time 记录这个「某一刻」：
+// 来源对话的最晚消息时间，而不是写库时间（提取是批量、延后的，写库时间总比对话晚）。
+// 每次更新取「旧值」与「本次来源时间」的较晚者：LLM 生成 patch 时看过当前画像，新内容可能沿用旧信息。
+// 重新生成 / 插入历史回复时据此挑选那一刻之前就已成形的画像（readMemoryProfileAsOf）。
+
+/** 统一存成 ISO（兼容 SQLite 的 "YYYY-MM-DD HH:MM:SS" UTC）；解析不了返回 null。 */
+function normalizeSourceTime(value: unknown): string | null {
+  const ms = parseStoredTimestamp(value);
+  return ms === null ? null : new Date(ms).toISOString();
+}
+
+function laterSourceTime(a: string | null, b: string | null): string | null {
+  const aMs = parseStoredTimestamp(a);
+  const bMs = parseStoredTimestamp(b);
+  if (aMs === null) return bMs === null ? null : b;
+  if (bMs === null) return a;
+  return bMs > aMs ? b : a;
+}
+
+/**
+ * 画像行的信息时刻。旧数据没有 source_time：有内容时退回最后写入时刻（只会比真实时刻晚，偏保守）；
+ * 空画像不含任何信息，返回 null（不构成限制）。
+ */
+function profileRowSourceTime(row: MemoryProfileRow): string | null {
+  const explicit = normalizeSourceTime(row.source_time);
+  if (explicit) return explicit;
+  return hasProfileContent(normalizeRow(row)) ? normalizeSourceTime(row.updated_at) : null;
+}
+
+/** 版本快照的信息时刻，旧版本的退回规则同 profileRowSourceTime（写入时刻用 created_at）。 */
+function versionSourceTime(row: MemoryProfileVersionRow, snapshot: () => CharacterMemoryProfile): string | null {
+  const explicit = normalizeSourceTime(row.source_time);
+  if (explicit) return explicit;
+  return hasProfileContent(snapshot()) ? normalizeSourceTime(row.created_at) : null;
+}
+
+function readProfileSourceTime(characterId: string, db: Database.Database): string | null {
+  const row = db
+    .prepare('SELECT * FROM character_memory_profiles WHERE character_id = ?')
+    .get(characterId) as MemoryProfileRow | undefined;
+  return row ? profileRowSourceTime(row) : null;
+}
+
+function writeProfileSourceTime(characterId: string, sourceTime: string | null, db: Database.Database): void {
+  db.prepare('UPDATE character_memory_profiles SET source_time = ? WHERE character_id = ?')
+    .run(sourceTime, characterId);
+}
+
 export function parseMemoryProfilePatchResponse(response: string): MemoryProfilePatch {
   let text = response.trim();
   if (text.startsWith('```')) text = text.split('\n').slice(1).join('\n');
@@ -448,6 +508,48 @@ export function readMemoryProfile(
   return selectProfile(characterId, db);
 }
 
+/**
+ * 重新生成 / 插入历史回复用：返回截止时刻之前就已成形的画像，避免角色在过去的场景里按「现在」的
+ * 关系与剧情说话。当前画像够早就用当前的；否则取信息时刻够早的最近一个版本快照（跳过被回滚掉的版本）；
+ * 都不够早（那时还没有画像，或对应版本已被清理 / 删除）返回 null，本轮不注入画像。
+ * 截止时刻本身无法解析时不过滤，与记忆的时间截断一致。
+ */
+export function readMemoryProfileAsOf(
+  characterId: string,
+  { cutoff, inclusive }: Pick<MemoryTimeCutoff, 'cutoff' | 'inclusive'>,
+  db: Database.Database = getDb(),
+): CharacterMemoryProfile | null {
+  ensureMemoryProfileTables(db);
+  const row = db
+    .prepare('SELECT * FROM character_memory_profiles WHERE character_id = ?')
+    .get(characterId) as MemoryProfileRow | undefined;
+  if (!row) return null;
+
+  const cutoffMs = parseStoredTimestamp(cutoff);
+  if (cutoffMs === null) return normalizeRow(row);
+  const isBeforeCutoff = (sourceTime: string | null) => {
+    const ms = parseStoredTimestamp(sourceTime);
+    // 没有信息时刻（空画像，或时间完全无法判断）不构成限制
+    if (ms === null) return true;
+    return inclusive ? ms <= cutoffMs : ms < cutoffMs;
+  };
+  if (isBeforeCutoff(profileRowSourceTime(row))) return normalizeRow(row);
+
+  const versions = db.prepare(`
+    SELECT * FROM character_memory_profile_versions
+    WHERE character_id = ? AND superseded = 0
+    ORDER BY version_number DESC, id DESC
+  `).all(characterId) as MemoryProfileVersionRow[];
+  for (const versionRow of versions) {
+    let snapshot: CharacterMemoryProfile | undefined;
+    const loadSnapshot = () => (snapshot ??= normalizeVersionRow(versionRow).snapshot);
+    if (isBeforeCutoff(versionSourceTime(versionRow, loadSnapshot))) {
+      return { ...loadSnapshot(), character_id: characterId };
+    }
+  }
+  return null;
+}
+
 export function patchMemoryProfile(
   characterId: string,
   patch: MemoryProfilePatch,
@@ -496,10 +598,17 @@ export function createMemoryProfileVersion(
 
   const result = db.prepare(`
     INSERT INTO character_memory_profile_versions (
-      character_id, version_number, snapshot_json, reason, task_id, created_at
+      character_id, version_number, snapshot_json, reason, task_id, created_at, source_time
     )
-    VALUES (?, ?, ?, ?, ?, datetime('now'))
-  `).run(characterId, nextVersion, JSON.stringify(profile), reason, taskId ?? null);
+    VALUES (?, ?, ?, ?, ?, datetime('now'), ?)
+  `).run(
+    characterId,
+    nextVersion,
+    JSON.stringify(profile),
+    reason,
+    taskId ?? null,
+    readProfileSourceTime(characterId, db),
+  );
 
   const row = db
     .prepare('SELECT * FROM character_memory_profile_versions WHERE id = ?')
@@ -578,6 +687,8 @@ export function enqueueMemoryProfilePatchExtraction(
   sourceText: string,
   reason = 'memory_extraction',
   db: Database.Database = getDb(),
+  /** sourceTime：sourceText 所述对话的最晚消息时间。不传时按任务应用时刻算（偏保守）。 */
+  options: { sourceTime?: string | null } = {},
 ): MemoryProfileUpdateTask {
   ensureMemoryProfileTables(db);
   const enqueued = profileTaskQueue.enqueue(db, {
@@ -586,6 +697,7 @@ export function enqueueMemoryProfilePatchExtraction(
       reason,
       patch_json: JSON.stringify({ source_text: sourceText }),
       retry_count: 0,
+      source_time: normalizeSourceTime(options.sourceTime),
     },
   });
   if (enqueued.id == null) {
@@ -723,8 +835,15 @@ export async function processMemoryProfileUpdateTasks(options: {
           }
         }
         const applied = hasPatchChanges(applicablePatch);
+        // 必须在 patch 之前读：旧数据的信息时刻退回 updated_at，patch 会把它刷成现在。
+        const previousSourceTime = applied ? readProfileSourceTime(task.character_id, db) : null;
         const updated = applied ? patchMemoryProfile(task.character_id, applicablePatch, db) : latestProfile;
-        if (applied) createMemoryProfileVersion(task.character_id, task.reason, task.id, db);
+        if (applied) {
+          // 没有来源对话的任务（手动修改、从记忆初始化等）内容可能涉及到现在为止的任何事，按应用时刻算。
+          const taskSourceTime = normalizeSourceTime(task.source_time) ?? new Date().toISOString();
+          writeProfileSourceTime(task.character_id, laterSourceTime(previousSourceTime, taskSourceTime), db);
+          createMemoryProfileVersion(task.character_id, task.reason, task.id, db);
+        }
         profileTaskQueue.complete(db, task, conflicted ? {
           errorMessage: 'profile fields changed during generation; conflicting fields preserved',
         } : {});
@@ -812,7 +931,7 @@ export function rollbackMemoryProfile(
     if (!hasProfileContent(version.snapshot)) {
       return getOrCreateMemoryProfile(characterId, db);
     }
-    return patchMemoryProfile(characterId, {
+    const restored = patchMemoryProfile(characterId, {
       profile_name: version.snapshot.profile_name,
       relationship_state: version.snapshot.relationship_state,
       recent_story_state: version.snapshot.recent_story_state,
@@ -821,6 +940,15 @@ export function rollbackMemoryProfile(
       user_profile_summary: version.snapshot.user_profile_summary,
       pinned_summary: version.snapshot.pinned_summary,
     }, db);
+    // 内容回到该版本，信息时刻也随之回到该版本。回滚不新建版本，
+    // 改为把跳过的更新版本标为 superseded：按时间挑历史画像时不能再挑回主人已经撤销的内容。
+    writeProfileSourceTime(characterId, versionSourceTime(row, () => version.snapshot), db);
+    db.prepare(`
+      UPDATE character_memory_profile_versions
+      SET superseded = CASE WHEN version_number > ? THEN 1 ELSE 0 END
+      WHERE character_id = ? AND version_number >= ?
+    `).run(version.version_number, characterId, version.version_number);
+    return restored;
   })();
 }
 

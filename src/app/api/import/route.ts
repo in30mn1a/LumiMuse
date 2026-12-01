@@ -835,9 +835,9 @@ function importPayload({
   const upsertProfile = db.prepare(`
     INSERT INTO character_memory_profiles (
       character_id, profile_name, relationship_state, recent_story_state,
-      emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at
+      emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at, source_time
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(character_id) DO UPDATE SET
       profile_name = excluded.profile_name,
       relationship_state = excluded.relationship_state,
@@ -846,16 +846,17 @@ function importPayload({
       open_threads = excluded.open_threads,
       user_profile_summary = excluded.user_profile_summary,
       pinned_summary = excluded.pinned_summary,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      source_time = excluded.source_time
   `);
   const findProfileVersion = db.prepare(
     'SELECT id FROM character_memory_profile_versions WHERE character_id = ? AND version_number = ?',
   );
   const insertProfileVersion = db.prepare(`
     INSERT INTO character_memory_profile_versions (
-      character_id, version_number, snapshot_json, reason, task_id, created_at
+      character_id, version_number, snapshot_json, reason, task_id, created_at, source_time, superseded
     )
-    VALUES (?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const upsertEmbedding = db.prepare(`
     INSERT INTO memory_embeddings (
@@ -1244,6 +1245,8 @@ function importPayload({
         asString(profile.user_profile_summary),
         asString(profile.pinned_summary),
         asString(profile.updated_at) || now,
+        // 画像的信息时刻（旧备份没有）：缺失时读取端退回 updated_at
+        asString(profile.source_time) || null,
       );
       results.profilesImported++;
     }
@@ -1279,6 +1282,8 @@ function importPayload({
         asString(version.reason) || 'imported',
         asNumber(version.task_id) ?? null,
         asString(version.created_at) || now,
+        asString(version.source_time) || null,
+        version.superseded === 1 || version.superseded === true ? 1 : 0,
       );
       results.profileVersionsImported++;
     }

@@ -3,7 +3,8 @@ import { estimateTokens } from '@/lib/token-counter';
 import { Memory, Settings } from '@/types';
 import { inferMemoryDefaults } from '@/lib/memory-category';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
-import { CharacterMemoryProfile, readMemoryProfile, renderMemoryProfile } from '@/lib/memory-profile';
+import { CharacterMemoryProfile, readMemoryProfile, readMemoryProfileAsOf, renderMemoryProfile } from '@/lib/memory-profile';
+import type { MemoryTimeCutoff } from '@/lib/memory-time-cutoff';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import {
   EmbeddingAdapterConfig,
@@ -102,7 +103,7 @@ interface RetrievalDeps {
   embedText?: (text: string, config: EmbeddingAdapterConfig) => Promise<ArrayLike<number>>;
   rerank?: (query: string, documents: Array<{ id: string; text: string }>, config: RerankerAdapterConfig) => Promise<RerankResult[]>;
   tokenCounter?: (text: string) => number;
-  loadMemoryProfile?: (characterId: string) => CharacterMemoryProfile | null;
+  loadMemoryProfile?: (characterId: string, cutoff?: MemoryProfileCutoff) => CharacterMemoryProfile | null;
   markMemoriesUsed?: (ids: string[]) => Promise<void> | void;
 }
 
@@ -116,6 +117,17 @@ export interface RetrieveWorkingMemoryOptions {
    * 在各路召回取前 N 之前生效，被剔除的记忆不会占掉相关记忆的名额。正常聊天不传，行为不变。
    */
   memoryFilter?: (memory: Memory) => boolean;
+  /**
+   * 与 memoryFilter 同一个截止点：记忆画像改用那一刻之前就已成形的版本（见 readMemoryProfileAsOf）。
+   * 正常聊天不传，读当前画像。
+   */
+  profileCutoff?: MemoryProfileCutoff;
+}
+
+type MemoryProfileCutoff = Pick<MemoryTimeCutoff, 'cutoff' | 'inclusive'>;
+
+function loadDefaultMemoryProfile(characterId: string, cutoff?: MemoryProfileCutoff): CharacterMemoryProfile | null {
+  return cutoff ? readMemoryProfileAsOf(characterId, cutoff) : readMemoryProfile(characterId);
 }
 
 const DEFAULT_MEMORY_ENGINE_CONFIG: MemoryEngineConfig = {
@@ -852,10 +864,11 @@ function resolveProfileText(
   config: MemoryEngineConfig,
   deps: RetrievalDeps,
   tokenCounter: (text: string) => number,
+  cutoff?: MemoryProfileCutoff,
 ): string {
-  const loadProfile = deps.loadMemoryProfile || readMemoryProfile;
+  const loadProfile = deps.loadMemoryProfile || loadDefaultMemoryProfile;
   return trimProfileText(
-    renderMemoryProfile(loadProfile(characterId) || {
+    renderMemoryProfile(loadProfile(characterId, cutoff) || {
       character_id: characterId,
       profile_name: '',
       relationship_state: '',
@@ -881,7 +894,7 @@ async function buildLocalFallbackPackage(
   const loadedPriorityMemories = (deps.loadPriorityMemories || loadDefaultPriorityMemories)(options.characterId);
   const priorityMemories = options.memoryFilter ? loadedPriorityMemories.filter(options.memoryFilter) : loadedPriorityMemories;
   const tokenCounter = deps.tokenCounter || estimateTokens;
-  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter);
+  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter, options.profileCutoff);
   const candidates = new Map<string, RetrievedMemory>();
 
   for (const memory of priorityMemories) {
@@ -931,7 +944,7 @@ async function buildWorkingMemoryPackage(
   const loadedPriorityMemories = (deps.loadPriorityMemories || loadDefaultPriorityMemories)(options.characterId);
   const priorityMemories = options.memoryFilter ? loadedPriorityMemories.filter(options.memoryFilter) : loadedPriorityMemories;
   const tokenCounter = deps.tokenCounter || estimateTokens;
-  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter);
+  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter, options.profileCutoff);
   const candidates = new Map<string, RetrievedMemory>();
   const diagnostics: WorkingMemoryPackage['diagnostics'] = { candidateCount: 0 };
   let mode: WorkingMemoryPackage['mode'] = 'local';

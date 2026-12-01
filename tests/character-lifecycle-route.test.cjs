@@ -166,7 +166,8 @@ function createCharacterDb() {
       open_threads TEXT NOT NULL DEFAULT '[]',
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      source_time TEXT
     );
 
     CREATE TABLE character_memory_profile_versions (
@@ -176,7 +177,9 @@ function createCharacterDb() {
       snapshot_json TEXT NOT NULL,
       reason TEXT NOT NULL,
       task_id INTEGER,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      source_time TEXT,
+      superseded INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE character_model_preset_bindings (
@@ -431,8 +434,8 @@ function createCharacterDb() {
   db.prepare(`
     INSERT INTO character_memory_profiles (
       character_id, profile_name, relationship_state, recent_story_state,
-      emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at
-    ) VALUES ('char-source', ?, ?, ?, ?, ?, ?, ?, ?)
+      emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at, source_time
+    ) VALUES ('char-source', ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')
   `).run(
     '陪伴画像',
     '彼此信任',
@@ -462,8 +465,8 @@ function createCharacterDb() {
   `).run(1, JSON.stringify(profileSnapshot), 'memory_extraction', 41, sourceCreatedAt);
   db.prepare(`
     INSERT INTO character_memory_profile_versions (
-      character_id, version_number, snapshot_json, reason, task_id, created_at
-    ) VALUES ('char-source', ?, ?, ?, ?, ?)
+      character_id, version_number, snapshot_json, reason, task_id, created_at, source_time, superseded
+    ) VALUES ('char-source', ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z', 1)
   `).run(2, JSON.stringify({ ...profileSnapshot, relationship_state: '更加亲密' }), 'manual_edit', 42, sourceUpdatedAt);
 
   db.prepare(`
@@ -769,9 +772,10 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(copiedProfile.profile_name, '陪伴画像');
     assert.equal(copiedProfile.relationship_state, '彼此信任');
     assert.equal(copiedProfile.open_threads, JSON.stringify(['一起听歌', '准备旅行']));
+    assert.equal(copiedProfile.source_time, '2026-01-01T00:00:00.000Z');
 
     const copiedVersions = db.prepare(`
-      SELECT version_number, snapshot_json, reason, task_id, created_at
+      SELECT version_number, snapshot_json, reason, task_id, created_at, source_time, superseded
       FROM character_memory_profile_versions
       WHERE character_id = ?
       ORDER BY version_number ASC
@@ -781,6 +785,11 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.deepEqual(copiedVersions.map(row => row.reason), ['memory_extraction', 'manual_edit']);
     assert.ok(copiedVersions.every(row => row.task_id === null));
     assert.ok(copiedVersions.every(row => JSON.parse(row.snapshot_json).character_id === payload.id));
+    // 副本按时间挑历史画像的依据要与原角色一致
+    assert.deepEqual(copiedVersions.map(row => [row.source_time, row.superseded]), [
+      [null, 0],
+      ['2026-01-01T00:00:00.000Z', 1],
+    ]);
 
     const copiedConfig = db.prepare(
       'SELECT * FROM character_memory_configs WHERE character_id = ?'

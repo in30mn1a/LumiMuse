@@ -181,7 +181,8 @@ function createImportDb() {
       open_threads TEXT NOT NULL DEFAULT '[]',
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      source_time TEXT
     );
 
     CREATE TABLE character_memory_profile_versions (
@@ -191,7 +192,9 @@ function createImportDb() {
       snapshot_json TEXT NOT NULL,
       reason TEXT NOT NULL,
       task_id INTEGER,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      source_time TEXT,
+      superseded INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE memory_embeddings (
@@ -1013,6 +1016,7 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
       user_profile_summary: '主人喜欢猫',
       pinned_summary: '承诺养猫',
       updated_at: '2026-06-01T00:00:00.000Z',
+      source_time: '2026-05-31T23:00:00.000Z',
     },
     memory_profile_versions: [
       {
@@ -1030,6 +1034,8 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
         reason: 'profile_update',
         task_id: 42,
         created_at: '2026-06-02T00:00:00.000Z',
+        source_time: '2026-06-01T23:00:00.000Z',
+        superseded: 1,
       },
     ],
     memory_embeddings: [
@@ -1068,6 +1074,7 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.equal(profile.relationship_state, '信任');
   assert.equal(profile.user_profile_summary, '主人喜欢猫');
   assert.deepEqual(parseJson(profile.open_threads), ['未完成约定']);
+  assert.equal(profile.source_time, '2026-05-31T23:00:00.000Z');
 
   // 验证画像版本历史：character_id 重映射，version_number 保留，snapshot_json 透传
   const versions = db.prepare(
@@ -1080,6 +1087,11 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.equal(versions[1].reason, 'profile_update');
   assert.equal(versions[1].task_id, 42);
   assert.deepEqual(parseJson(versions[1].snapshot_json), { ...profileSnapshot, relationship_state: '深厚信任' });
+  // 画像信息时刻与回滚标记跟着迁移；旧备份没有这两个字段时留空 / 0，读取端退回写入时刻
+  assert.equal(versions[0].source_time, null);
+  assert.equal(versions[0].superseded, 0);
+  assert.equal(versions[1].source_time, '2026-06-01T23:00:00.000Z');
+  assert.equal(versions[1].superseded, 1);
 
   // 验证 embedding：memory_id 重映射到新记忆 id，character_id 重映射到 target-char
   const newMemory = db.prepare('SELECT * FROM memories WHERE content = ?').get('一起养了猫');

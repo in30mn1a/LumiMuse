@@ -198,6 +198,7 @@ test('getDb 迁移会创建 character_memory_profiles 表与 11.1 字段', () =>
         'user_profile_summary',
         'pinned_summary',
         'updated_at',
+        'source_time',
       ]);
 
       const taskColumns = db
@@ -221,6 +222,7 @@ test('getDb 迁移会创建 character_memory_profiles 表与 11.1 字段', () =>
         'error_message',
         'created_at',
         'updated_at',
+        'source_time',
       ]);
       assert.deepEqual(versionColumns, [
         'id',
@@ -230,6 +232,8 @@ test('getDb 迁移会创建 character_memory_profiles 表与 11.1 字段', () =>
         'reason',
         'task_id',
         'created_at',
+        'source_time',
+        'superseded',
       ]);
       db.close();
     } finally {

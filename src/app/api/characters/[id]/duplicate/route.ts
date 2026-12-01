@@ -137,6 +137,7 @@ type MemoryProfileRow = {
   user_profile_summary: string;
   pinned_summary: string;
   updated_at: string;
+  source_time: string | null;
 };
 
 type MemoryProfileVersionRow = {
@@ -147,6 +148,8 @@ type MemoryProfileVersionRow = {
   reason: string;
   task_id: number | null;
   created_at: string;
+  source_time: string | null;
+  superseded: number;
 };
 
 type CharacterMemoryConfigRow = {
@@ -639,8 +642,8 @@ export async function POST(
         db.prepare(`
           INSERT INTO character_memory_profiles (
             character_id, profile_name, relationship_state, recent_story_state,
-            emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at, source_time
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           newCharacterId,
           profile.profile_name,
@@ -651,13 +654,14 @@ export async function POST(
           profile.user_profile_summary,
           profile.pinned_summary,
           profile.updated_at,
+          profile.source_time ?? null,
         );
       }
 
       const insertProfileVersion = db.prepare(`
         INSERT INTO character_memory_profile_versions (
-          character_id, version_number, snapshot_json, reason, task_id, created_at
-        ) VALUES (?, ?, ?, ?, NULL, ?)
+          character_id, version_number, snapshot_json, reason, task_id, created_at, source_time, superseded
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
       `);
       for (const version of profileVersions) {
         insertProfileVersion.run(
@@ -666,6 +670,8 @@ export async function POST(
           remapProfileSnapshotCharacterId(version.snapshot_json, newCharacterId),
           version.reason,
           version.created_at,
+          version.source_time ?? null,
+          version.superseded ? 1 : 0,
         );
       }
 

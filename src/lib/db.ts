@@ -288,7 +288,8 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       open_threads TEXT NOT NULL DEFAULT '[]',
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      source_time TEXT
     );
 
     CREATE TABLE IF NOT EXISTS character_memory_profile_update_tasks (
@@ -302,7 +303,8 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       retry_count INTEGER NOT NULL DEFAULT 0,
       error_message TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      source_time TEXT
     );
 
     CREATE TABLE IF NOT EXISTS character_memory_profile_versions (
@@ -312,7 +314,9 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       snapshot_json TEXT NOT NULL,
       reason TEXT NOT NULL,
       task_id INTEGER,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      source_time TEXT,
+      superseded INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_memory_profile_update_tasks_character_status
@@ -325,6 +329,11 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
   if (profileCols.length > 0 && !profileCols.some(c => c.name === 'profile_name')) {
     db.exec(`ALTER TABLE character_memory_profiles ADD COLUMN profile_name TEXT NOT NULL DEFAULT ''`);
   }
+  // source_time：画像内容所含信息的最晚发生时刻（来源消息时间，非写入时间），重新生成历史消息时据此挑选画像版本。
+  // 旧行为 NULL，读取时退回 updated_at / created_at（写入时刻只会更晚，偏保守）。
+  if (profileCols.length > 0 && !profileCols.some(c => c.name === 'source_time')) {
+    db.exec(`ALTER TABLE character_memory_profiles ADD COLUMN source_time TEXT`);
+  }
 
   const taskCols = db.prepare("PRAGMA table_info(character_memory_profile_update_tasks)").all() as { name: string }[];
   if (taskCols.length > 0 && !taskCols.some(c => c.name === 'claim_token')) {
@@ -332,6 +341,18 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
   }
   if (taskCols.length > 0 && !taskCols.some(c => c.name === 'lease_expires_at')) {
     db.exec(`ALTER TABLE character_memory_profile_update_tasks ADD COLUMN lease_expires_at TEXT`);
+  }
+  if (taskCols.length > 0 && !taskCols.some(c => c.name === 'source_time')) {
+    db.exec(`ALTER TABLE character_memory_profile_update_tasks ADD COLUMN source_time TEXT`);
+  }
+
+  const versionCols = db.prepare("PRAGMA table_info(character_memory_profile_versions)").all() as { name: string }[];
+  if (versionCols.length > 0 && !versionCols.some(c => c.name === 'source_time')) {
+    db.exec(`ALTER TABLE character_memory_profile_versions ADD COLUMN source_time TEXT`);
+  }
+  // superseded：回滚到更早版本后，被跳过的那些版本置 1，不再算作当前画像的历史。
+  if (versionCols.length > 0 && !versionCols.some(c => c.name === 'superseded')) {
+    db.exec(`ALTER TABLE character_memory_profile_versions ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0`);
   }
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memory_profile_update_tasks_claim

@@ -664,6 +664,50 @@ test('memory-queue removes active-task message IDs across linked views and dedup
   await waitForNoActiveTasks(db);
 });
 
+test('memory-queue dates the profile update by the latest source message, not by extraction time', async () => {
+  const db = createMemoryTasksDb();
+  addQueueSupportTables(db);
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, metadata, created_at, seq)
+    VALUES
+      ('profile-user', 'conv-profile', 'user', '虚构的周末计划', '{}', '2026-08-23T00:00:00.000Z', 1),
+      ('profile-answer', 'conv-profile', 'assistant', '虚构的回复', '{}', '2026-08-23 00:00:05', 2)
+  `).run();
+
+  const profileEnqueues = [];
+  const queue = requireFreshWithMocks('../src/lib/memory-queue.ts', {
+    '@/lib/db': { getDb: () => db },
+    '@/lib/settings': { loadSettings: () => ({}) },
+    '@/lib/memory-engine': {
+      getCommittedExtractionResult: () => null,
+      extractMemories: async () => ({ insertCount: 1, mergeCount: 0 }),
+    },
+    '@/lib/memory-profile': {
+      enqueueMemoryProfilePatchExtraction: (characterId, _sourceText, reason, _db, options) => {
+        profileEnqueues.push({ characterId, reason, sourceTime: options?.sourceTime });
+      },
+      triggerMemoryProfileQueue: () => {},
+    },
+    '@/lib/works-catalog-update': {
+      enqueueWorksCatalogUpdate: () => null,
+      triggerWorksCatalogQueue: () => {},
+    },
+  });
+
+  queue.enqueueExtraction('char-a', 'conv-profile', [
+    { id: 'profile-user', role: 'user' },
+    { id: 'profile-answer', role: 'assistant' },
+  ]);
+  await waitForNoActiveTasks(db);
+
+  // SQLite 格式的时间戳也要按 UTC 比较：00:00:05 比 ISO 的 00:00:00 晚
+  assert.deepEqual(profileEnqueues, [{
+    characterId: 'char-a',
+    reason: 'memory_extraction',
+    sourceTime: '2026-08-23 00:00:05',
+  }]);
+});
+
 test('memory-queue keeps new message IDs when the same conversation already has an active task', async () => {
   const db = createMemoryTasksDb();
   addQueueSupportTables(db);

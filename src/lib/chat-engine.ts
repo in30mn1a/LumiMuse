@@ -845,8 +845,9 @@ export async function runChat(
   // 上一轮记忆注入统计：注入条数 + 实际 token 数（来自 workingMemoryPackage 或 fallback）
   // 存入 assistant 消息 metadata.last_memory_injection，供前端 TokenBreakdownModal 展示
   let lastMemoryInjection: { count: number; tokens: number; mode?: string } | undefined;
-  // 重新生成 / 插入历史回复：只注入那一刻之前就有的记忆，避免角色在过去的场景里「预知未来」。
-  // 正常聊天两者都为空，memoryFilter 为 undefined，检索行为与之前逐字节一致。
+  // 重新生成 / 插入历史回复：只注入那一刻之前就有的记忆，记忆画像也换成那一刻之前的版本，
+  // 避免角色在过去的场景里「预知未来」。
+  // 正常聊天两者都为空，memoryFilter / memoryCutoff 为 undefined，检索行为与之前逐字节一致。
   const historicalMessage = regenerateTargetMessage ?? insertAfterUserMessage;
   const memoryCutoff = historicalMessage && historyUpperBound
     ? { cutoff: historicalMessage.created_at, ...historyUpperBound }
@@ -877,6 +878,7 @@ export async function runChat(
         queryText,
         settings: retrievalSettings,
         memoryFilter,
+        profileCutoff: memoryCutoff,
       });
       if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
         structuredLog('warn', 'memory.full_inject_oversize', {

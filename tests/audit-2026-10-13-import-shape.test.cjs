@@ -128,7 +128,8 @@ function createImportDb() {
       open_threads TEXT NOT NULL DEFAULT '[]',
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      source_time TEXT
     );
 
     CREATE TABLE character_memory_profile_versions (
@@ -138,7 +139,9 @@ function createImportDb() {
       snapshot_json TEXT NOT NULL,
       reason TEXT NOT NULL,
       task_id INTEGER,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      source_time TEXT,
+      superseded INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE memory_embeddings (

@@ -14,7 +14,7 @@ const config = [
   {
     files: [
       'src/app/characters/*/page.tsx',
-      'src/components/chat/ChatInput.tsx',
+      'src/components/ui/ComposerActions.tsx',
       'src/components/chat/ChatView.tsx',
       'src/components/chat/ImageGenPanel.tsx',
       'src/components/chat/MessageBubble.tsx',

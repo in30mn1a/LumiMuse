@@ -1302,6 +1302,12 @@ function migrate(db: Database.Database): void {
     db.exec('ALTER TABLE agent_sessions ADD COLUMN last_usage_json TEXT');
   }
 
+  // 主人消息的附件。与正文分开存：附件内容不算主人原话，也不放行其中的网址
+  const agentMessageCols = db.prepare("PRAGMA table_info(agent_messages)").all() as { name: string }[];
+  if (!agentMessageCols.some(col => col.name === 'attachments_json')) {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN attachments_json TEXT');
+  }
+
   // settings.prompt_preset 已废弃；每次启动清掉历史行，避免 GET /api/settings 经 loadSettings 再带出该键
   db.prepare("DELETE FROM settings WHERE key = 'prompt_preset'").run();
 

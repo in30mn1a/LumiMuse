@@ -6,7 +6,7 @@ import type { Settings } from '@/types';
 import { runReadTool } from './shared';
 import { defineReadTool, type AgentReadTool, type AgentToolContext } from './types';
 
-// 联网工具：复用聊天联网搜索的来源设置（设置页「联网搜索」）。只在功能启用且当前来源有密钥时交给 Agent，
+// 联网工具：复用聊天联网搜索的来源设置（设置页「联网搜索」）。主人打开联网、功能启用且当前来源有密钥时才交给 Agent，
 // 见 agentToolsFor()。请求经所选搜索服务转发，本服务只连搜索服务自己的接口。
 
 const RESULTS_PER_SEARCH = 8;

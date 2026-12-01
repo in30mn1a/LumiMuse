@@ -59,12 +59,12 @@ export const AGENT_WRITE_TOOLS: AgentWriteTool[] = [
   createWorksProposalTool, createPresetProposalTool, rememberTool, updateTaskPlanTool,
 ];
 
-/** 交给 Agent 循环的完整工具表（不含按设置启用的联网工具，见 agentToolsFor）。 */
+/** 交给 Agent 循环的完整工具表（不含由主人按轮打开的联网工具，见 agentToolsFor）。 */
 export const AGENT_TOOLS: AgentTool[] = [...AGENT_READ_TOOLS, ...AGENT_WRITE_TOOLS];
 
 const AGENT_TOOLS_WITH_WEB: AgentTool[] = [...AGENT_READ_TOOLS, ...WEB_TOOLS, ...AGENT_WRITE_TOOLS];
 
-/** 按当前设置决定工具表：联网搜索启用且有密钥时多出 search_web / fetch_url，否则与 AGENT_TOOLS 相同。 */
-export function agentToolsFor(settings: Settings): AgentTool[] {
-  return webToolsAvailable(settings) ? AGENT_TOOLS_WITH_WEB : AGENT_TOOLS;
+/** 主人这一轮打开了联网、且联网搜索启用并有密钥时，多出 search_web / fetch_url；否则与 AGENT_TOOLS 相同。 */
+export function agentToolsFor(settings: Settings, webSearch = false): AgentTool[] {
+  return webSearch && webToolsAvailable(settings) ? AGENT_TOOLS_WITH_WEB : AGENT_TOOLS;
 }

@@ -2,6 +2,7 @@ import { copyFile, mkdir, unlink } from 'fs/promises';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import type { Database } from 'better-sqlite3';
+import { parseStoredAttachments } from '@/lib/attachment-payload';
 
 const LOCAL_ASSET_DIRS = ['avatars', 'generated', 'attachments'] as const;
 type LocalAssetDir = typeof LOCAL_ASSET_DIRS[number];
@@ -232,6 +233,21 @@ export function collectConversationLocalAssetUrls(db: Database, conversationId: 
   return urls;
 }
 
+/** Agent 会话消息里的图片附件；不传 sessionId 时取全部会话。 */
+export function collectAgentAttachmentUrls(db: Database, sessionId?: string): Set<string> {
+  const urls = new Set<string>();
+  const rows = db.prepare(`
+    SELECT attachments_json FROM agent_messages
+    WHERE attachments_json IS NOT NULL AND (@sessionId IS NULL OR session_id = @sessionId)
+  `).iterate({ sessionId: sessionId ?? null }) as Iterable<{ attachments_json: string }>;
+  for (const row of rows) {
+    for (const attachment of parseStoredAttachments(row.attachments_json)) {
+      if (attachment.type === 'image' && attachment.url && resolveLocalAssetUrl(attachment.url)) urls.add(attachment.url);
+    }
+  }
+  return urls;
+}
+
 /**
  * 判断候选 URL 是否仍被任意行引用，返回"已无引用"的资源子集。
  * 所有候选以资源身份去重，剩余表各迭代一次，避免候选数量放大全表扫描次数。
@@ -275,6 +291,8 @@ export function filterUnreferencedLocalAssetUrls(db: Database, candidates: Itera
       if (remaining.size === 0) return [];
     }
   }
+
+  for (const url of collectAgentAttachmentUrls(db)) markReferenced(url);
 
   return [...remaining.values()];
 }

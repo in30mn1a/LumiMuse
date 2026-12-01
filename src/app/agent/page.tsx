@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { AgentSession } from '@/lib/agent/store';
+import type { AttachmentItem } from '@/lib/chat-engine';
 import { useTranslation } from '@/lib/i18n-context';
 import { getErrorMessage } from '@/lib/http';
 import { useToast } from '@/components/ui/Toast';
@@ -17,6 +18,7 @@ import AgentSessionList from '@/components/agent/AgentSessionList';
 import AgentSettingsDrawer from '@/components/agent/AgentSettingsDrawer';
 import AgentStatusBar from '@/components/agent/AgentStatusBar';
 import AgentTaskPlan from '@/components/agent/AgentTaskPlan';
+import { useAgentWebSearchToggle } from '@/hooks/chat/useWebSearchToggle';
 import { useAgentChat } from '@/hooks/agent/useAgentChat';
 import { useAgentModel } from '@/hooks/agent/useAgentModel';
 import { useAgentSessions } from '@/hooks/agent/useAgentSessions';
@@ -109,6 +111,7 @@ function AgentPageInner() {
     if (!chat.sending) void chat.reload();
   };
   const agentModel = useAgentModel(modelKey, refreshStatus);
+  const [webSearchEnabled, setWebSearchEnabled] = useAgentWebSearchToggle();
 
   useEffect(() => {
     if (conversationParam && locationRef.current.conversationId === conversationParam) void ensureSession();
@@ -130,7 +133,7 @@ function AgentPageInner() {
     navigateSession(id);
   };
 
-  const handleSend = async (content: string): Promise<boolean> => {
+  const handleSend = async (content: string, attachments?: AttachmentItem[]): Promise<boolean> => {
     if (sendPendingRef.current) return false;
     sendPendingRef.current = true;
     setSendPending(true);
@@ -138,7 +141,10 @@ function AgentPageInner() {
       const sessionReady = ensureSession();
       const [target, modelSaved] = await Promise.all([sessionReady, agentModel.waitForModelWrites(sessionReady)]);
       if (!modelSaved || !target || !mountedRef.current || locationRef.current.revision !== target.revision) return false;
-      const failure = await chat.send(target.id, content);
+      const failure = await chat.send(target.id, content, {
+        attachments,
+        webSearch: webSearchEnabled && agentModel.webSearchAvailable,
+      });
       if (failure?.kind === 'busy') showToast(t('agent.busy'), 'error');
       else if (failure) {
         const label = t(failure.kind === 'interrupted' ? 'agent.streamInterrupted' : 'agent.sendFailed');
@@ -389,6 +395,8 @@ function AgentPageInner() {
           onSend={handleSend}
           onStop={chat.stop}
           model={agentModel}
+          webSearchEnabled={webSearchEnabled}
+          onWebSearchChange={agentModel.webSearchAvailable ? setWebSearchEnabled : undefined}
           context={chat.context}
           onCompact={() => void handleCompact()}
           compacting={chat.compacting}

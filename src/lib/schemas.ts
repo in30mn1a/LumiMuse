@@ -617,10 +617,29 @@ export type ProviderUpdate = z.infer<typeof providerUpdateSchema>;
 // --------- 内置 Agent ---------
 const agentIdSchema = z.string().min(1).max(64);
 
+/** 图片只收本站上传的附件地址（内容不入库），文本直接带全文。 */
+const agentAttachmentSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('image'),
+    name: z.string().max(512),
+    url: z.string().max(MAX_URL).regex(/^\/api\/files\/attachments\/[A-Za-z0-9._-]+$/),
+    mimeType: z.string().max(255),
+  }),
+  z.object({
+    type: z.literal('text'),
+    name: z.string().max(512),
+    data: z.string().max(20 * 1024 * 1024),
+    mimeType: z.string().max(255),
+  }),
+]);
+
 export const agentChatRequestSchema = z.object({
   session_id: agentIdSchema,
-  content: z.string().trim().min(1).max(MAX_MESSAGE_CONTENT),
-});
+  content: z.string().trim().max(MAX_MESSAGE_CONTENT).default(''),
+  attachments: z.array(agentAttachmentSchema).max(50).default([]),
+  // 手动联网开关：打开时这一轮才有联网工具。缺省即不联网。
+  web_search: z.boolean().default(false),
+}).refine(body => body.content.length > 0 || body.attachments.length > 0, { path: ['content'], message: '消息不能为空' });
 
 export const agentSessionCreateSchema = z.object({
   title: z.string().max(MAX_TITLE).optional(),

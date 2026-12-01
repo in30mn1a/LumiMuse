@@ -55,6 +55,7 @@ const mocks = {
   },
   'react-markdown': { __esModule: true, default: ({ children }) => React.createElement('div', { 'data-markdown': '' }, children) },
   'remark-gfm': { __esModule: true, default: () => {} },
+  '@/components/chat/ReservedChatImage': { __esModule: true, default: ({ src, alt }) => React.createElement('img', { src, alt }) },
 };
 
 Module._resolveFilename = function resolveFilename(request, parent, ...args) {
@@ -1814,4 +1815,151 @@ test('a late compaction response stays with its session and an A to B to A navig
   assert.equal(toasts.length, 0, 'navigation changes invalidate the original operation notice even after returning to A');
   assert.equal(calls.filter(call => call.url === '/api/agent/chat').length, 0);
   assert.equal(calls.filter(call => call.url === `/api/agent/sessions/${other.id}`).length, 1, 'completion only refreshes A');
+});
+
+// ---- 附件与联网开关 ----
+
+const PNG_FILE = () => new File(['x'], 'photo.png', { type: 'image/png' });
+const TEXT_FILE = (name = '设定.md') => new File(['她叫星野'], name, { type: 'text/markdown' });
+const IMAGE_ATTACHMENT = { type: 'image', name: 'photo.png', url: '/api/files/attachments/u1.png', mimeType: 'image/png' };
+const TEXT_ATTACHMENT = { type: 'text', name: '设定.md', data: '她叫星野', mimeType: 'text/markdown' };
+
+/** 上传请求的正文是 FormData，单独接住；返回已上传的用途，`gate` 用来卡住上传。 */
+function installUpload(t, { gate } = {}) {
+  const uploads = [];
+  const inner = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url) !== '/api/upload') return inner(url, init);
+    uploads.push(init.body.get('purpose'));
+    await gate;
+    return json({ url: IMAGE_ATTACHMENT.url });
+  };
+  const originalReader = global.FileReader;
+  global.FileReader = class {
+    readAsDataURL() { this.result = 'data:image/png;base64,QQ=='; this.onload(); }
+  };
+  t.after(() => { global.FileReader = originalReader; });
+  return uploads;
+}
+
+function attach(view, ...files) {
+  fireEvent.change(view.container.querySelector('input[type=file]'), { target: { files } });
+}
+
+function agentBackend({ chat, messages = () => [], settings }) {
+  return installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) return json({ session: SESSION, messages: messages(), running: false });
+    if (call.url === '/api/agent/status') return json(STATUS);
+    if (call.url === '/api/agent/chat') return chat(call);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  }, settings ? { settings } : {});
+}
+
+const doneStream = () => sseResponse([['text', { text: '看到了' }], ['done', { status: 'done', rounds: 1 }]]);
+const sendButton = view => view.getByRole('button', { name: 'agent.send' });
+const chatBodies = calls => calls.filter(call => call.url === '/api/agent/chat').map(call => call.body);
+
+test('attachments are uploaded, removable, sent without text, and shown in the live and stored message', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let sent = false;
+  const calls = agentBackend({
+    chat: () => { sent = true; return sseResponse([['text', { text: '看到了' }], ['done', { status: 'done', rounds: 1 }]], { gateAt: 1, gate }); },
+    messages: () => (sent
+      ? [storedMessage(1, 'user', { attachments: [IMAGE_ATTACHMENT, { type: 'text', name: '设定.md', mimeType: 'text/markdown' }] }), storedMessage(2, 'assistant', { content: '看到了' })]
+      : []),
+  });
+  const uploads = installUpload(t);
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('agent.emptyTitle');
+  assert.equal(sendButton(view).disabled, true);
+
+  attach(view, PNG_FILE(), TEXT_FILE(), TEXT_FILE('多余.txt'));
+  await view.findByText('多余.txt');
+  assert.deepEqual(uploads, ['attachment']);
+  fireEvent.click(view.getAllByRole('button', { name: 'message.removeAttachmentShort' })[2]);
+  assert.equal(view.queryByText('多余.txt') === null, true);
+
+  fireEvent.click(sendButton(view));
+  await view.findByText('看到了');
+  assert.deepEqual(chatBodies(calls), [{ session_id: SESSION.id, content: '', attachments: [IMAGE_ATTACHMENT, TEXT_ATTACHMENT] }]);
+  const shown = () => [view.getAllByRole('img', { name: 'photo.png' }).length, view.getAllByText('设定.md').length];
+  assert.deepEqual(shown(), [1, 1], 'the live bubble shows them and the composer no longer does');
+
+  await act(async () => { release(); });
+  await waitFor(() => assert.equal(sendButton(view).disabled, true));
+  await waitFor(() => assert.deepEqual(shown(), [1, 1], 'the stored message shows them once'));
+  assert.equal(view.getByRole('img', { name: 'photo.png' }).getAttribute('src'), IMAGE_ATTACHMENT.url);
+});
+
+test('sending waits for uploads, and a failed send gives back the text and every attachment', async t => {
+  let finishUpload;
+  const gate = new Promise(resolve => { finishUpload = resolve; });
+  let failSend;
+  const sending = new Promise((_resolve, reject) => { failSend = reject; });
+  const calls = agentBackend({ chat: () => sending });
+  installUpload(t, { gate });
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('agent.emptyTitle');
+  const input = view.getByRole('textbox', { name: 'agent.inputLabel' });
+  fireEvent.change(input, { target: { value: '看这张' } });
+  attach(view, PNG_FILE());
+  await view.findByText('input.attachUploading');
+  assert.equal(sendButton(view).disabled, true);
+  fireEvent.keyDown(input, { key: 'Enter' });
+  assert.deepEqual(chatBodies(calls), [], 'Enter does not send while a file is uploading');
+
+  await act(async () => { finishUpload(); });
+  await view.findByText('photo.png');
+  assert.equal(view.queryByText('input.attachUploading') === null, true);
+  fireEvent.click(sendButton(view));
+  await waitFor(() => assert.equal(chatBodies(calls).length, 1));
+  attach(view, TEXT_FILE('后加的.md'));
+  await view.findByText('后加的.md');
+
+  await act(async () => { failSend(new TypeError('network unreachable')); });
+  await waitFor(() => assert.equal(input.value, '看这张'));
+  const chips = view.getAllByRole('button', { name: 'message.removeAttachmentShort' }).map(button => button.parentElement.textContent);
+  assert.deepEqual(chips, ['photo.png', 'MD后加的.md'], 'the unsent attachment comes back before the one added meanwhile');
+});
+
+test('web search has its own switch in the Agent composer, off by default, and only affects sends while it is on', async t => {
+  window.localStorage.clear();
+  t.after(() => window.localStorage.clear());
+  window.localStorage.setItem('lumimuse_web_search', '1');
+  const calls = agentBackend({ chat: doneStream, settings: { ...SETTINGS, web_search: { enabled: true } } });
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('agent.emptyTitle');
+  const toggle = await view.findByRole('button', { name: 'input.webSearch' });
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false', 'the chat page switch does not turn it on');
+
+  const ask = async content => {
+    const before = chatBodies(calls).length;
+    fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: content } });
+    await waitFor(() => assert.equal(sendButton(view).disabled, false));
+    fireEvent.click(sendButton(view));
+    await waitFor(() => assert.equal(chatBodies(calls).length, before + 1));
+    await waitFor(() => assert.equal(sendButton(view).disabled, true));
+    return chatBodies(calls).at(-1);
+  };
+  assert.deepEqual(await ask('不联网'), { session_id: SESSION.id, content: '不联网' });
+  fireEvent.click(toggle);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await ask('联网'), { session_id: SESSION.id, content: '联网', web_search: true });
+  fireEvent.click(toggle);
+  assert.deepEqual(await ask('又不联网'), { session_id: SESSION.id, content: '又不联网' });
+  assert.equal(window.localStorage.getItem('lumimuse_web_search'), '1', 'the chat page switch is untouched');
+});
+
+test('without web search in settings there is no switch, and a switch left on sends nothing', async t => {
+  window.localStorage.setItem('lumimuse_agent_web_search', '1');
+  t.after(() => window.localStorage.clear());
+  const calls = agentBackend({ chat: doneStream });
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByRole('button', { name: 'fake-model' });
+  assert.equal(view.queryByRole('button', { name: 'input.webSearch' }) === null, true);
+  fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '问一句' } });
+  fireEvent.click(sendButton(view));
+  await waitFor(() => assert.deepEqual(chatBodies(calls), [{ session_id: SESSION.id, content: '问一句' }]));
 });

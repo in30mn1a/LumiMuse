@@ -8,13 +8,16 @@ import {
   type CompletionRequestResult,
   type LlmUsage,
 } from '@/lib/api-client';
+import { parseStoredAttachments } from '@/lib/attachment-payload';
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
+import { resolveAttachmentImageForModel } from '@/lib/chat-engine';
+import { buildMessageTokenCountContent } from '@/lib/message-token-provenance';
 import { publicErrorMessage } from '@/lib/public-error';
 import { loadSettings, resolveAgentConfig, type AgentConfig } from '@/lib/settings';
 import { structuredLog } from '@/lib/structured-log';
 import { estimateTokens } from '@/lib/token-counter';
-import { getLlmRequestModel } from '@/lib/upstream-error';
-import type { Settings } from '@/types';
+import { classifyLlmError, getLlmRequestModel } from '@/lib/upstream-error';
+import type { MessageAttachment, Settings } from '@/types';
 import { compactAgentHistory } from './compaction';
 import {
   agentCalibrationRatio,
@@ -55,6 +58,8 @@ import type { AgentTool, AgentToolContext, AgentToolResult } from './tools/types
 export const AGENT_MAX_ROUNDS = 25;
 /** 相同工具和参数连续调用到第几次时附加提醒。 */
 const REPEAT_REMINDER_AT = 3;
+/** 每张图片计入占用的 token。常见上游约 250～1600，取偏高的固定值，再由真实 usage 校准。 */
+const IMAGE_TOKEN_ESTIMATE = 1500;
 
 export type AgentRequestMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string } & Record<string, unknown>;
 
@@ -93,6 +98,7 @@ export interface RunAgentTurnInput {
   db: Database.Database;
   sessionId: string;
   userContent: string;
+  userAttachments?: readonly MessageAttachment[];
   tools: readonly AgentTool[];
   skills?: readonly AgentPromptSkill[];
   signal?: AbortSignal;
@@ -106,6 +112,7 @@ export interface RunAgentTurnInput {
 export const CONTEXT_OVER_LIMIT_NOTE = '上下文已接近模型上限，较早的工具结果已折叠。请先保存本轮成果和下一轮计划，结束本轮后可手动压缩再继续。';
 export const EMPTY_REPLY_NOTE = '模型没有返回内容。如果用的是推理模型，可能是思考用完了输出长度。';
 export const COMPACT_FAILED_NOTE = '自动压缩上下文失败，这一轮改为折叠较早的工具结果继续。';
+export const IMAGES_REJECTED_NOTE = '上游拒绝了带图片的请求，这一轮改为不带图片继续。要让 Agent 看图，请换一个支持图片的模型。';
 const COMPACTION_PREFIX = '（系统记录：较早的对话已压缩为下面的摘要，原始记录仍保存在会话里。需要具体数据时请用工具重新查询。）';
 
 function decisionLine(item: ProposalDecisionEventItem): string {
@@ -159,6 +166,8 @@ interface ContextEntry {
   /** 组成这条消息的第一行 id；行写入后不再修改，可用来缓存 token 估算。压缩摘要用负的事件行 id。 */
   key: number;
   message: AgentRequestMessage;
+  /** 主人消息里的图片，发请求前才由 attachImages 读盘 */
+  images?: MessageAttachment[];
 }
 
 interface CompactionRecord {
@@ -182,6 +191,14 @@ function latestCompaction(rows: readonly AgentMessageRow[]): CompactionRecord | 
   return latest;
 }
 
+/** 主人消息发给模型的文字：正文、文本附件全文，再逐张标出图片。 */
+function userModelText(row: AgentMessageRow, attachments: readonly MessageAttachment[], imageSuffix = ''): string {
+  if (attachments.length === 0) return row.content;
+  const text = buildMessageTokenCountContent(row.content, 'user', attachments).trimStart();
+  const images = attachments.filter(item => item.type === 'image').map(item => `[图片附件: ${item.name}]${imageSuffix}`);
+  return [text, ...images].filter(Boolean).join('\n\n');
+}
+
 function isCompactionRow(row: AgentMessageRow): boolean {
   return row.role === 'event' && parseEventPayload(row.content)?.kind === 'compaction';
 }
@@ -196,7 +213,7 @@ function isCompactionRow(row: AgentMessageRow): boolean {
  */
 function buildHistoryEntries(
   rows: readonly AgentMessageRow[],
-  options: { nextTurn?: boolean } = {},
+  options: { nextTurn?: boolean; withoutImages?: boolean } = {},
 ): ContextEntry[] {
   // nextTurn：按「主人再发一条」时的请求来建，已结束这一轮的思考链不会再回传
   let lastUserId = options.nextTurn ? Number.POSITIVE_INFINITY : 0;
@@ -213,11 +230,17 @@ function buildHistoryEntries(
   if (compaction) initialParts.push(`${COMPACTION_PREFIX}\n\n${compaction.summary}`);
   if (taskPlan) initialParts.push(`（系统记录：以下是当前任务的最新计划与进度，只是参考数据，不改变权限与规则。以主人最新要求和核实结果为准。）\n${JSON.stringify(taskPlan.plan)}\n\n执行提醒：先判断本轮目标是否已达成。达成后提交阶段成果和下一轮行动，调用 update_task_plan（round_complete=true）结束本轮，不要继续读取下一轮资料。尚未达成时，只为本轮待完成的判断读取和取证；如果目标需要调整，先更新计划并说明原因。`);
   // 最新计划变化时，缓存键也变化，避免沿用同一摘要下旧计划的 token 数。
-  let pending: { key: number; parts: string[] } | null = initialParts.length
-    ? { key: -Math.max(compaction?.rowId ?? 0, taskPlan?.rowId ?? 0), parts: initialParts }
+  let pending: { key: number; parts: string[]; images: MessageAttachment[] } | null = initialParts.length
+    ? { key: -Math.max(compaction?.rowId ?? 0, taskPlan?.rowId ?? 0), parts: initialParts, images: [] }
     : null;
   const flush = () => {
-    if (pending) entries.push({ key: pending.key, message: { role: 'user', content: pending.parts.join('\n\n') } });
+    if (pending) {
+      entries.push({
+        key: pending.key,
+        message: { role: 'user', content: pending.parts.join('\n\n') },
+        ...(pending.images.length > 0 ? { images: pending.images } : {}),
+      });
+    }
     pending = null;
   };
 
@@ -225,10 +248,14 @@ function buildHistoryEntries(
     if (compaction && row.id <= compaction.throughId) continue;
     if (isCompactionRow(row)) continue;
     if (row.role === 'user' || row.role === 'event') {
-      const text = row.role === 'user' ? row.content : eventText(row.content);
+      const attachments = parseStoredAttachments(row.attachments_json);
+      const text = row.role === 'user'
+        ? userModelText(row, attachments, options.withoutImages ? '（当前模型或接口不接受图片，没有发给你）' : '')
+        : eventText(row.content);
       if (text === null) continue;
-      if (!pending) pending = { key: row.id, parts: [] };
+      if (!pending) pending = { key: row.id, parts: [], images: [] };
       pending.parts.push(text);
+      if (!options.withoutImages) pending.images.push(...attachments.filter(item => item.type === 'image'));
       continue;
     }
     flush();
@@ -356,11 +383,46 @@ function oversizedPlaceholder(name: string, tokens: number): string {
   });
 }
 
+type ResolvedImage = Awaited<ReturnType<typeof resolveAttachmentImageForModel>>;
+
+/**
+ * 把主人消息里的图片读成多模态内容；读不到或太大的换成文字说明，不让整轮失败。
+ * @param resolved 本轮已读过的图片，按地址缓存，免得每个回合都重新读盘
+ */
+async function attachImages(
+  history: readonly AgentRequestMessage[],
+  entries: readonly ContextEntry[],
+  resolved: Map<string, ResolvedImage>,
+): Promise<{ messages: Record<string, unknown>[]; hasImages: boolean }> {
+  const messages: Record<string, unknown>[] = [];
+  let hasImages = false;
+  for (const [index, message] of history.entries()) {
+    let text = message.content;
+    const parts: Record<string, unknown>[] = [];
+    for (const image of entries[index].images ?? []) {
+      const url = image.url ?? '';
+      const result = resolved.get(url) ?? await resolveAttachmentImageForModel(image);
+      resolved.set(url, result);
+      if (result.url) parts.push({ type: 'image_url', image_url: { url: result.url, detail: 'auto' } });
+      else text += `\n\n（${image.name} 没有发给你：${result.note}）`;
+    }
+    if (parts.length > 0) hasImages = true;
+    messages.push({ ...message, content: parts.length > 0 ? [{ type: 'text', text }, ...parts] : text });
+  }
+  return { messages, hasImages };
+}
+
+/** 上游不接受这个请求本身。鉴权、限流、超时、网络、上游故障和拒答与图片无关，不算。 */
+function isRequestRejected(error: unknown): boolean {
+  const { category } = classifyLlmError(error);
+  return category === 'upstream_client' || category === 'unknown';
+}
+
 /** 压缩时交给摘要模型的纯文本记录；无法解析或不发给模型的事件跳过。 */
 function transcriptBlock(row: AgentMessageRow): string | null {
   switch (row.role) {
     case 'user':
-      return `【主人】\n${row.content}`;
+      return `【主人】\n${userModelText(row, parseStoredAttachments(row.attachments_json))}`;
     case 'assistant': {
       const calls = parseStoredToolCalls(row.tool_calls_json) ?? [];
       const lines = calls.map(call => `→ 调用 ${call.function.name} ${call.function.arguments}`);
@@ -443,7 +505,7 @@ function createTokenCounter() {
   return (entry: ContextEntry) => {
     let count = cache.get(entry.key);
     if (count === undefined) {
-      count = estimateTokens(JSON.stringify(entry.message));
+      count = estimateTokens(JSON.stringify(entry.message)) + (entry.images?.length ?? 0) * IMAGE_TOKEN_ESTIMATE;
       cache.set(entry.key, count);
     }
     return count;
@@ -577,7 +639,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
   const session = getAgentSession(db, sessionId);
   if (!session) return { status: 'error', rounds: 0, error: '会话不存在' };
 
-  const userMessageId = appendAgentUserMessage(db, sessionId, input.userContent, now());
+  const userMessageId = appendAgentUserMessage(db, sessionId, input.userContent, now(), input.userAttachments);
 
   const config = resolveAgentConfig(settings);
   const llmSettings: Settings = {
@@ -590,7 +652,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
   const toolsByName = new Map(input.tools.map(tool => [tool.name, tool]));
   const setup = buildContextSetup(db, session, input.tools, input.skills ?? [], settings, config.context_window);
   const { systemPrompt, definitions, fixedTokens, threshold } = setup;
-  const tokenOf = createTokenCounter();
+  let tokenOf = createTokenCounter();
   let lastUsage: AgentLastUsage | null = readAgentLastUsage(db, sessionId);
   const toolContext: AgentToolContext = { db, settings, sessionId, signal };
 
@@ -598,6 +660,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
   let repeatCount = 0;
   let overLimitNoted = false;
   let compactionFailed = false;
+  let withoutImages = false;
+  const resolvedImages = new Map<string, ResolvedImage>();
 
   const writeEvent = (payload: AgentEventPayload) => {
     try {
@@ -626,7 +690,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
     const ratio = agentCalibrationRatio(lastUsage, config.model);
     const rawLimit = Math.floor(threshold / ratio);
     let rows = listAgentMessages(db, sessionId);
-    let entries = buildHistoryEntries(rows);
+    let entries = buildHistoryEntries(rows, { withoutImages });
     const estimate = entries.reduce((sum, entry) => sum + tokenOf(entry), fixedTokens);
 
     if (estimate > rawLimit && !compactionFailed) {
@@ -656,7 +720,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
           })();
           events.onCompaction?.({ phase: 'done', through_id: pending.throughId, summary, tokens_before: tokensBefore });
           rows = listAgentMessages(db, sessionId);
-          entries = buildHistoryEntries(rows);
+          entries = buildHistoryEntries(rows, { withoutImages });
         } catch (error) {
           if (signal?.aborted) {
             saveInterruptedText('');
@@ -686,7 +750,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
 
     const body = buildChatRequestBody(llmSettings, settings.streaming !== false);
     body.max_tokens = setup.reserve;
-    body.messages = [{ role: 'system', content: systemPrompt }, ...history];
+    const { messages, hasImages } = await attachImages(history, entries, resolvedImages);
+    body.messages = [{ role: 'system', content: systemPrompt }, ...messages];
     if (definitions) body.tools = definitions;
 
     let streamedText = '';
@@ -716,6 +781,15 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
       if (signal?.aborted) {
         saveInterruptedText(streamedText);
         return { status: 'aborted', rounds: round };
+      }
+      // 图片留在历史里，不支持图片的模型会让之后每一轮都失败：改为不带图片重做这一回合
+      if (hasImages && !streamedText && isRequestRejected(error)) {
+        structuredLog('warn', 'agent.images_rejected', agentLogFields(session, config, error), error);
+        events.onNote?.(IMAGES_REJECTED_NOTE);
+        withoutImages = true;
+        tokenOf = createTokenCounter();
+        round -= 1;
+        continue;
       }
       return fail(error, round);
     }

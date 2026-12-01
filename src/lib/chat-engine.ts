@@ -120,7 +120,7 @@ function resolveLocalAttachmentPath(url?: string): string | null {
   return path.join(process.cwd(), 'public', 'attachments', filename);
 }
 
-async function resolveAttachmentImageForModel(att: MessageAttachment): Promise<{ url?: string; note?: string }> {
+export async function resolveAttachmentImageForModel(att: MessageAttachment): Promise<{ url?: string; note?: string }> {
   const directDataUrl = att.data || (att.url?.startsWith('data:image/') ? att.url : undefined);
   if (directDataUrl) {
     const byteLength = getDataUrlByteLength(directDataUrl);

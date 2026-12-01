@@ -636,7 +636,7 @@ test('truncating a token-dense prefix checks the complete summary request budget
 
 test('a large previous summary is reduced before consuming the room for new records', async () => {
   const requests = [];
-  const previous = ' A'.repeat(2500);
+  const previous = ' A'.repeat(2400);
   await compactAgentHistory({
     blocks: [' B'.repeat(1500)], previousSummary: previous, settings: BASE_SETTINGS,
     complete: async (_settings, body) => {

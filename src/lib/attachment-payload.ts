@@ -1,5 +1,18 @@
 import type { AttachmentItem } from '@/lib/chat-engine';
 
+/** 读取 `agent_messages.attachments_json`；无法解析时当作没有附件。 */
+export function parseStoredAttachments(json: string | null): AttachmentItem[] {
+  if (!json) return [];
+  try {
+    const value = JSON.parse(json) as unknown;
+    return Array.isArray(value)
+      ? value.filter((item): item is AttachmentItem => typeof item === 'object' && item !== null)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 type LocalAttachmentItem = AttachmentItem & { id?: string };
 
 export function prepareAttachmentPayload(attachments: ReadonlyArray<LocalAttachmentItem>): AttachmentItem[] | undefined {

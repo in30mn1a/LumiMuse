@@ -1,3 +1,5 @@
+import { parseStoredAttachments } from '@/lib/attachment-payload';
+import type { MessageAttachment } from '@/types';
 import type { ProposalItemOp } from './proposals';
 import type { AgentMessageRole, AgentMessageRow } from './store';
 import type { AgentTaskPlan } from './task-plan';
@@ -64,6 +66,13 @@ export function parseStoredToolCalls(json: string | null): StoredToolCall[] | nu
   }
 }
 
+/** 文本全文只发给模型，不返回给界面。 */
+export type AgentAttachmentView = Omit<MessageAttachment, 'data'>;
+
+export function toAgentAttachmentView({ type, name, url, mimeType }: MessageAttachment): AgentAttachmentView {
+  return { type, name, ...(url ? { url } : {}), mimeType };
+}
+
 /** 返回给界面的消息。不含思考链等上游回传字段。 */
 export interface AgentMessageView {
   id: number;
@@ -75,6 +84,8 @@ export interface AgentMessageView {
   /** 工具结果是否成功；非工具行或无法判断时为 null */
   tool_ok: boolean | null;
   event: AgentEventPayload | null;
+  /** 主人消息的附件，没有时不带这个字段 */
+  attachments?: AgentAttachmentView[];
   created_at: string;
 }
 
@@ -93,6 +104,7 @@ function parseToolOk(content: string): boolean | null {
 
 export function toAgentMessageView(row: AgentMessageRow): AgentMessageView {
   const event = row.role === 'event' ? parseEventPayload(row.content) : null;
+  const attachments = parseStoredAttachments(row.attachments_json).map(toAgentAttachmentView);
   return {
     id: row.id,
     role: row.role,
@@ -106,6 +118,7 @@ export function toAgentMessageView(row: AgentMessageRow): AgentMessageView {
     tool_name: row.tool_name,
     tool_ok: row.role === 'tool' ? parseToolOk(row.content) : null,
     event,
+    ...(attachments.length > 0 ? { attachments } : {}),
     created_at: row.created_at,
   };
 }

@@ -6,10 +6,11 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
-const { cleanup, fireEvent, render, waitFor } = require('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor } = require('@testing-library/react');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -79,10 +80,8 @@ test.afterEach(() => {
   cleanup();
   window.matchMedia = originalMatchMedia;
 });
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
-});
+// 上传相关用例有在 act 之外完成的状态更新，拆 DOM 前要等 React 调度排空
+test.after(() => cleanupReactDomTestEnvironment(restoreDom));
 
 function renderInput(sent, overrides = {}) {
   const ChatInput = loadChatInput();
@@ -212,3 +211,83 @@ for (const event of [{ isComposing: true }, { keyCode: 229 }]) {
     assert.equal(textarea.value, 'hello');
   });
 }
+
+// ---- 附件上传中 ----
+
+// 卡住上传：返回的 finish 放行；请求被取消时按浏览器行为以 AbortError 失败。
+function holdUploads(t) {
+  const originalFetch = global.fetch;
+  const originalReader = global.FileReader;
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const uploaded = [];
+  global.fetch = async (_url, init) => {
+    const name = init.body.get('avatar').name;
+    uploaded.push(name);
+    await Promise.race([
+      gate,
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }),
+    ]);
+    return new Response(JSON.stringify({ url: `/api/files/attachments/${name}` }), { headers: { 'Content-Type': 'application/json' } });
+  };
+  global.FileReader = class {
+    readAsDataURL() { this.result = 'data:image/png;base64,QQ=='; this.onload(); }
+  };
+  t.after(() => {
+    global.fetch = originalFetch;
+    global.FileReader = originalReader;
+  });
+  return { finish: () => act(async () => { finish(); await gate; }), uploaded };
+}
+
+function attach(view, ...names) {
+  const files = names.map(name => new File(['x'], name, { type: name.endsWith('.png') ? 'image/png' : 'text/plain' }));
+  fireEvent.change(view.container.querySelector('input[type=file]'), { target: { files } });
+}
+
+test('a message cannot be sent while its image is still uploading, so the image is not left behind', async t => {
+  stubMatchMedia(false);
+  const upload = holdUploads(t);
+  const sent = [];
+  const { view, textarea } = renderInput([], { onSend: (content, attachments) => sent.push([content, attachments]) });
+  attach(view, 'photo.png');
+  await view.findByText('input.attachUploading');
+
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  const send = view.getByRole('button', { name: 'input.send' });
+  assert.equal(send.disabled, true);
+  fireEvent.click(send);
+  assert.deepEqual(sent, []);
+  assert.equal(textarea.value, 'hello', 'the draft stays');
+
+  assert.equal(view.queryByRole('button', { name: 'input.attachFileLabel' }) === null, true, 'the attach button becomes the cancel button');
+
+  await upload.finish();
+  await view.findByText('photo.png');
+  assert.equal(view.queryByText('input.attachUploading') === null, true);
+  assert.equal(view.queryByRole('button', { name: 'input.attachFileLabel' }) !== null, true);
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  assert.deepEqual(sent, [['hello', [{ type: 'image', name: 'photo.png', url: '/api/files/attachments/photo.png', mimeType: 'image/png' }]]]);
+  assert.equal(view.queryByText('photo.png') === null, true, 'nothing is left in the input');
+});
+
+test('cancelling a stuck upload allows sending again, keeps finished files and reports no error', async t => {
+  stubMatchMedia(false);
+  const upload = holdUploads(t);
+  const sent = [];
+  const { view, textarea } = renderInput([], { onSend: (content, attachments) => sent.push([content, attachments]) });
+  attach(view, 'notes.txt', 'stuck.png', 'never-started.png');
+  await view.findByText('input.attachUploading');
+
+  fireEvent.click(view.getByRole('button', { name: 'input.attachCancelUpload' }));
+  await view.findByText('notes.txt');
+  assert.equal(view.queryByText('input.attachUploading') === null, true);
+  assert.equal(view.queryByText('input.attachUploadFail') === null, true);
+  assert.equal(view.queryByText('stuck.png') === null, true);
+  assert.deepEqual(upload.uploaded, ['stuck.png'], 'files after the cancelled one are not uploaded');
+
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  assert.deepEqual(sent.map(([content, attachments]) => [content, attachments.map(item => item.name)]), [['hello', ['notes.txt']]]);
+});

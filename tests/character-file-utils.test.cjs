@@ -143,6 +143,7 @@ test('unreferenced asset filtering scans each real table at most once for many c
     db.exec(`
       CREATE TABLE characters (avatar_url TEXT);
       CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
       INSERT INTO characters VALUES (NULL);
       INSERT INTO messages VALUES ('{}', 'no local assets here');
     `);
@@ -165,7 +166,12 @@ test('unreferenced asset filtering scans each real table at most once for many c
       1,
       executedSql.join('\n'),
     );
-    assert.equal(executedSql.length, 2, executedSql.join('\n'));
+    assert.equal(
+      executedSql.filter(sql => /^SELECT .* FROM agent_messages\b/i.test(sql)).length,
+      1,
+      executedSql.join('\n'),
+    );
+    assert.equal(executedSql.length, 3, executedSql.join('\n'));
   } finally {
     db.close();
   }
@@ -183,6 +189,7 @@ test('unreferenced asset filtering compares aliases and query variants by asset 
     db.exec(`
       CREATE TABLE characters (avatar_url TEXT);
       CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
     `);
     db.prepare('INSERT INTO characters VALUES (?)').run('/avatars/shared.png?size=large');
     db.prepare('INSERT INTO messages VALUES (?, ?)').run(
@@ -229,6 +236,7 @@ test('unreferenced asset filtering stops before scanning messages when avatars s
     db.exec(`
       CREATE TABLE characters (avatar_url TEXT);
       CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
       INSERT INTO characters VALUES ('/avatars/shared.png');
       INSERT INTO messages VALUES ('{}', 'unused');
     `);

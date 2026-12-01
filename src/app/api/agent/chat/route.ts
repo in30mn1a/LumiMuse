@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { agentChatRequestSchema, formatZodFieldErrors } from '@/lib/schemas';
+import {
+  agentChatRequestSchema,
+  formatZodFieldErrors,
+  MAX_TOTAL_TEXT_ATTACHMENT_CHARS,
+  validateChatAttachmentTotals,
+} from '@/lib/schemas';
 import { publicErrorMessage } from '@/lib/public-error';
 import { readJsonObject } from '@/lib/request-json';
 import { runAgentTurn } from '@/lib/agent/loop';
 import { finishAgentRun, startAgentRun } from '@/lib/agent/runs';
 import { getAgentSession } from '@/lib/agent/store';
-import { agentToolsFor } from '@/lib/agent/tools';
+import { AGENT_TOOLS, agentToolsFor } from '@/lib/agent/tools';
 import { loadSettings } from '@/lib/settings';
 import { structuredLog } from '@/lib/structured-log';
 import { AGENT_SKILLS } from '@/lib/agent/skills/memory-review';
+
+const WEB_SEARCH_UNAVAILABLE_NOTE = '联网搜索没有启用，或当前搜索来源没有密钥，这一轮不能联网。';
 
 /**
  * 运行一轮 Agent 对话，以 SSE 推送进度。事件：
@@ -27,7 +34,15 @@ export async function POST(request: NextRequest) {
       { status: 400 },
     );
   }
-  const { session_id: sessionId, content } = parsed.data;
+  const { session_id: sessionId, content, attachments, web_search: webSearch } = parsed.data;
+  // 图片只带地址，超限的只可能是文本
+  const attachmentLimitError = validateChatAttachmentTotals(attachments);
+  if (attachmentLimitError) {
+    return NextResponse.json(
+      { error: `文本附件总长超过 ${MAX_TOTAL_TEXT_ATTACHMENT_CHARS} 字符，请拆分或精简后再发` },
+      { status: attachmentLimitError.status },
+    );
+  }
   const db = getDb();
   if (!getAgentSession(db, sessionId)) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
@@ -51,11 +66,14 @@ export async function POST(request: NextRequest) {
       };
       try {
         const settings = loadSettings();
+        const tools = agentToolsFor(settings, webSearch);
+        if (webSearch && tools === AGENT_TOOLS) send('note', { text: WEB_SEARCH_UNAVAILABLE_NOTE });
         const result = await runAgentTurn({
           db,
           sessionId,
           userContent: content,
-          tools: agentToolsFor(settings),
+          userAttachments: attachments,
+          tools,
           settings,
           skills: AGENT_SKILLS,
           signal: run.signal,

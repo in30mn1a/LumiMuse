@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { SendIcon, StopIcon } from '@/components/ui/icons';
+import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components/ui/ComposerActions';
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
+import { useComposerAttachments } from '@/hooks/useComposerAttachments';
+import { prepareAttachmentPayload } from '@/lib/attachment-payload';
+import type { AttachmentItem } from '@/lib/chat-engine';
 import type { AgentModelControls } from '@/hooks/agent/useAgentModel';
 import type { AgentContextStatus } from '@/lib/agent/context';
 import AgentContextMeter from './AgentContextMeter';
@@ -13,11 +17,14 @@ interface Props {
   busy: boolean;
   /** 当前会话的这条流可以停止 */
   canStop: boolean;
-  /** 返回 false 表示没发出去，输入框恢复原文 */
-  onSend: (content: string) => Promise<boolean>;
+  /** 返回 false 表示没发出去，输入框恢复原文和附件 */
+  onSend: (content: string, attachments?: AttachmentItem[]) => Promise<boolean>;
   onStop: () => void;
   /** 输入框里的模型与思考强度 */
   model: AgentModelControls;
+  /** 联网开关：打开后这一轮 Agent 才能搜索和读网页。未传 onWebSearchChange 时不显示。 */
+  webSearchEnabled?: boolean;
+  onWebSearchChange?: (enabled: boolean) => void;
   /** 当前会话的上下文占用；没有会话或读不到时为 null，不显示 */
   context?: AgentContextStatus | null;
   onCompact?: () => void;
@@ -30,7 +37,7 @@ interface Props {
 }
 
 /** Agent 输入框，布局同聊天页。桌面 Enter 发送、Shift+Enter 换行；触屏上回车只换行，发送走按钮。 */
-export default function AgentComposer({ busy, canStop, onSend, onStop, model, context = null, onCompact, compacting = false, compactDisabled = true, onContinue, draft = null }: Props) {
+export default function AgentComposer({ busy, canStop, onSend, onStop, model, webSearchEnabled = false, onWebSearchChange, context = null, onCompact, compacting = false, compactDisabled = true, onContinue, draft = null }: Props) {
   const { t } = useTranslation();
   const [value, setValue] = useState('');
   // 每份草稿只预填一次：主人清空或改写后不会被同一份草稿再填回来
@@ -39,6 +46,10 @@ export default function AgentComposer({ busy, canStop, onSend, onStop, model, co
     setAppliedDraft(draft);
     setValue(prev => (prev.trim() ? prev : draft));
   }
+  const {
+    attachments, attachError, uploading, handleFileChange, cancelUploads, removeAttachment, clearAttachments, restoreAttachments,
+  } = useComposerAttachments();
+  const canSend = !busy && !uploading && (value.trim().length > 0 || attachments.length > 0);
   const [enterInsertsNewline, setEnterInsertsNewline] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -61,10 +72,14 @@ export default function AgentComposer({ busy, canStop, onSend, onStop, model, co
 
   const submit = async () => {
     const content = value.trim();
-    if (!content || busy) return;
+    if (!canSend) return;
+    const sending = attachments;
     setValue('');
-    const sent = await onSend(content);
-    if (!sent) setValue(prev => prev || content);
+    clearAttachments();
+    const sent = await onSend(content, prepareAttachmentPayload(sending));
+    if (sent) return;
+    setValue(prev => prev || content);
+    restoreAttachments(sending);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -86,6 +101,12 @@ export default function AgentComposer({ busy, canStop, onSend, onStop, model, co
             </button>
           </div>
         )}
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <AttachmentChips attachments={attachments} onRemove={removeAttachment} />
+          </div>
+        )}
+        {attachError && <p className="mb-2 text-xs text-red-500">{attachError}</p>}
         {/* 外框与工具行规则同聊天页输入框：圆角与内边距、按钮半径同心，工具行控件同高居中；输入文字与选择器文字左对齐 */}
         <div className="relative grid grid-cols-[minmax(0,1fr)_2.75rem] items-end gap-x-1 gap-y-0 rounded-[1.75rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:gap-y-1 md:p-2">
           <div className="col-start-1 row-start-1 min-w-0 px-1.5 md:col-span-2 md:px-2 md:pt-1">
@@ -105,6 +126,12 @@ export default function AgentComposer({ busy, canStop, onSend, onStop, model, co
 
           {/* 手机首行是输入和发送，模型工具在下一行；桌面工具行与发送按钮同一行。min-h 为选择器预留高度，读到设置后不跳动 */}
           <div className="col-span-2 col-start-1 row-start-2 flex min-h-9 min-w-0 items-center gap-1 md:col-span-1 md:min-h-10">
+            <div className="flex shrink-0 items-center">
+              <AttachmentButton uploading={uploading} onFileChange={handleFileChange} onCancelUpload={cancelUploads} />
+              {onWebSearchChange && (
+                <WebSearchButton enabled={webSearchEnabled} onChange={onWebSearchChange} title={t('agent.webSearchTitle')} />
+              )}
+            </div>
             {model.ready && (
               <>
                 {/* 换接口后重新挂载，下拉里的模型列表随之重新读取 */}
@@ -136,7 +163,7 @@ export default function AgentComposer({ busy, canStop, onSend, onStop, model, co
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={busy || !value.trim()}
+              disabled={!canSend}
               aria-label={t('agent.send')}
               className="soft-button soft-button-primary col-start-2 row-start-1 h-11 w-11 shrink-0 rounded-full p-0 disabled:cursor-not-allowed disabled:opacity-50 md:row-start-2 md:h-10 md:min-h-10 md:w-auto md:min-w-[6.6rem] md:px-4 md:text-sm"
             >

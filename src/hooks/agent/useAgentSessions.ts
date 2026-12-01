@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { AgentSession } from '@/lib/agent/store';
-import { expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { forgetImageBlobs } from '@/lib/image-blob-cache';
 
 const PAGE_SIZE = 50;
 
@@ -62,10 +63,11 @@ export function useAgentSessions() {
   }, []);
 
   const remove = useCallback(async (id: string) => {
-    await expectOkResponse(await fetch(`/api/agent/sessions/${encodeURIComponent(id)}`, {
+    const { deletedUrls = [] } = await parseJsonResponse<{ deletedUrls?: string[] }>(await fetch(`/api/agent/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
     }));
+    await forgetImageBlobs(deletedUrls).catch(() => undefined);
     setSessions(prev => prev.filter(session => session.id !== id));
   }, []);
 

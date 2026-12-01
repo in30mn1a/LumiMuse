@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { collectAgentAttachmentUrls, deleteLocalAssetUrls, filterUnreferencedLocalAssetUrls } from '@/lib/character-file-utils';
 import { agentSessionUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { readJsonObject } from '@/lib/request-json';
 import { getAgentContextStatus } from '@/lib/agent/loop';
@@ -62,8 +63,11 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
   if (isAgentRunActive(id)) {
     return NextResponse.json({ error: '这个会话正在运行，请先停止', code: 'agent_busy' }, { status: 409 });
   }
-  if (!deleteAgentSession(getDb(), id, new Date().toISOString())) {
+  const db = getDb();
+  const attachmentUrls = collectAgentAttachmentUrls(db, id);
+  if (!deleteAgentSession(db, id, new Date().toISOString())) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
-  return NextResponse.json({ success: true });
+  const deletedUrls = await deleteLocalAssetUrls(filterUnreferencedLocalAssetUrls(db, attachmentUrls));
+  return NextResponse.json({ success: true, deletedUrls });
 }

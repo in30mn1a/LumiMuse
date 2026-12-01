@@ -4,10 +4,11 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { hasSummaryContent, type AgentEventPayload, type AgentMessageView } from '@/lib/agent/messages';
+import { hasSummaryContent, type AgentAttachmentView, type AgentEventPayload, type AgentMessageView } from '@/lib/agent/messages';
 import type { LiveSegment, LiveTurn } from '@/hooks/agent/useAgentChat';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
+import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import { CheckIcon, ChevronDownIcon, CopyIcon } from '@/components/ui/icons';
 import { useToast } from '@/components/ui/Toast';
 import ProposalCard from './ProposalCard';
@@ -15,7 +16,7 @@ import AgentMemoryNote, { type AgentMemoryNoteData } from './AgentMemoryNote';
 import { formatTokenCount } from './AgentContextMeter';
 
 type DisplayItem =
-  | { kind: 'user'; key: string; content: string }
+  | { kind: 'user'; key: string; content: string; attachments?: AgentAttachmentView[] }
   | { kind: 'assistant'; key: string; content: string }
   | { kind: 'tool'; key: string; callId: string; name: string; arguments: string; result: string | null; ok: boolean | null }
   | { kind: 'event'; key: string; messageId: number; event: AgentEventPayload }
@@ -143,7 +144,12 @@ export function buildAgentDisplayItems(messages: AgentMessageView[], options: { 
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index];
     if (message.role === 'user') {
-      items.push({ kind: 'user', key: `m${message.id}`, content: message.content });
+      items.push({
+        kind: 'user',
+        key: `m${message.id}`,
+        content: message.content,
+        ...(message.attachments ? { attachments: message.attachments } : {}),
+      });
     } else if (message.role === 'assistant') {
       // 调用 ID 只在本回合内唯一；结果是紧随 assistant 入库的连续工具行。
       const results = new Map<string, AgentMessageView>();
@@ -299,10 +305,30 @@ function prettyJson(text: string): string {
   }
 }
 
-function UserBubble({ content, appear = false }: { content: string; appear?: boolean }) {
+function UserBubble({ content, attachments = [], appear = false }: { content: string; attachments?: AgentAttachmentView[]; appear?: boolean }) {
   return (
     <div className={`flex justify-end ${appear ? 'message-appear' : ''}`}>
       <div className="message-user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed [overflow-wrap:anywhere]">
+        {attachments.length > 0 && (
+          <div className={`flex flex-wrap items-start gap-2 ${content ? 'mb-2' : ''}`}>
+            {attachments.map((attachment, index) => (attachment.type === 'image' ? (
+              <ReservedChatImage
+                key={index}
+                src={attachment.url}
+                alt={attachment.name}
+                maxWidthClassName="max-w-[16rem]"
+                maxWidth="16rem"
+                maxHeight="12rem"
+                className="rounded-xl ring-1 ring-white/30"
+              />
+            ) : (
+              <div key={index} className="flex min-w-0 items-center gap-2 rounded-xl bg-white/20 px-3 py-2 text-xs text-white/90">
+                <span className="font-medium">{attachment.name.split('.').pop()?.toUpperCase()}</span>
+                <span className="max-w-[10rem] truncate opacity-80">{attachment.name}</span>
+              </div>
+            )))}
+          </div>
+        )}
         {content}
       </div>
     </div>
@@ -589,7 +615,7 @@ export default function AgentMessageList({ messages, live, emptyState, proposalB
     <ToolGroup key={block.key} calls={block.calls} open={openGroups.has(block.key)} onToggle={() => toggleGroup(block.key)} appear={appear} />
   );
   const renderItem = (item: Exclude<DisplayItem, { kind: 'tool' }>) => {
-    if (item.kind === 'user') return <UserBubble key={item.key} content={item.content} />;
+    if (item.kind === 'user') return <UserBubble key={item.key} content={item.content} attachments={item.attachments} />;
     if (item.kind === 'assistant') return <AssistantBubble key={item.key} content={item.content} copyable />;
     if (item.kind === 'event') {
       if (item.event.kind === 'task_plan') return null;
@@ -615,7 +641,7 @@ export default function AgentMessageList({ messages, live, emptyState, proposalB
   // 历史与实时内容放在同一个数组里：一轮结束换成入库历史时，同 key 的工具组原地保留，不闪也不收起
   const rows = history.blocks.map(block => (block.kind === 'tools' ? renderGroup(block, false) : renderItem(block.item)));
   if (live) {
-    rows.push(<UserBubble key="live-user" content={live.userContent} appear />);
+    rows.push(<UserBubble key="live-user" content={live.userContent} attachments={live.userAttachments} appear />);
     for (const block of liveBlocks) {
       if (block.kind === 'tools') rows.push(renderGroup(block, true));
       else if (block.kind === 'text') rows.push(<AssistantBubble key={block.key} content={block.text} copyable={false} appear />);

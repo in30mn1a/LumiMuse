@@ -16,6 +16,8 @@ export interface AgentModelControls {
   currentModel: string;
   reasoningEffort: ReasoningEffort;
   pinnedModels: string[];
+  /** 设置里启用了联网搜索，输入框才显示联网按钮 */
+  webSearchAvailable: boolean;
   selectModel: (model: string) => void;
   selectReasoningEffort: (effort: ReasoningEffort) => void;
   /** 置顶 / 取消置顶模型（与聊天页共用同一份全局列表） */
@@ -52,6 +54,7 @@ export function useAgentModel(refreshKey: number, onSaved?: () => void): AgentMo
   const [mainModel, setMainModel] = useState('');
   const [choice, setChoice] = useState<AgentModelChoice>({ agentModel: '', effort: 'default' });
   const [pinnedModels, setPinnedModels] = useState<string[]>([]);
+  const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [modelFailureRevision, setModelFailureRevision] = useState(0);
   const onSavedRef = useRef(onSaved);
   useLayoutEffect(() => { onSavedRef.current = onSaved; }, [onSaved]);
@@ -91,6 +94,7 @@ export function useAgentModel(refreshKey: number, onSaved?: () => void): AgentMo
         if (cancelled) return;
         setProviderId(settings.agent_provider_id?.trim() ?? '');
         setMainModel(settings.model?.trim() ?? '');
+        setWebSearchAvailable(settings.web_search?.enabled === true);
         if (writesSettled && writes.revision === revisionAtLoad) {
           const loaded: AgentModelChoice = {
             agentModel: settings.agent_model?.trim() ?? '',
@@ -218,6 +222,7 @@ export function useAgentModel(refreshKey: number, onSaved?: () => void): AgentMo
     currentModel,
     reasoningEffort: choice.effort,
     pinnedModels,
+    webSearchAvailable,
     selectModel,
     selectReasoningEffort,
     togglePinnedModel,

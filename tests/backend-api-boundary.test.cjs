@@ -454,6 +454,7 @@ test('/api/conversations/[id] DELETE reports only files no longer referenced aft
       metadata TEXT NOT NULL DEFAULT '{}',
       content TEXT
     );
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
     CREATE TABLE memory_tasks (id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL);
     INSERT INTO characters VALUES ('char-a', NULL);
     INSERT INTO conversations (id, character_id) VALUES ('conv-delete', 'char-a'), ('conv-keep', 'char-a');
@@ -679,8 +680,11 @@ test('/api/messages/[id] PUT refreshes token provenance after content and attach
 
 test('/api/messages/[id] PUT metadata merge honors explicit empty values for one-shot image fields', async () => {
   const db = createConversationMessagesDb();
-  // 该消息 metadata 带本地生成图 URL，PUT 后会走孤儿文件检查，需要 characters 表
-  db.exec('CREATE TABLE characters (id TEXT PRIMARY KEY, avatar_url TEXT)');
+  // 该消息 metadata 带本地生成图 URL，PUT 后会走孤儿文件检查，需要 characters 与 agent_messages 表
+  db.exec(`
+    CREATE TABLE characters (id TEXT PRIMARY KEY, avatar_url TEXT);
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+  `);
   db.prepare(`
     INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
     VALUES ('msg-img', 'conv-a', 'assistant', 'reply', 3, '2026-07-11T00:00:01.000Z', 1, ?)

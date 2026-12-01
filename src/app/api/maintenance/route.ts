@@ -7,6 +7,7 @@ import path from 'path';
 /** 孤儿文件最短存活时间：避免误删「已写盘、消息尚未落库」窗口内的上传/生图文件。 */
 const ORPHAN_FILE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 import {
+  collectAgentAttachmentUrls,
   collectLocalAssetUrlsFromMetadata,
   collectLocalAssetUrlsFromContent,
   resolveLocalAssetUrl,
@@ -226,6 +227,8 @@ function getReferencedFiles(): ReferencedFilesByDir {
     lastRowid = rows[rows.length - 1].rowid;
     if (rows.length < PAGE_SIZE) break;
   }
+
+  for (const url of collectAgentAttachmentUrls(db)) addReferencedFromUrl(url, referenced);
 
   return referenced;
 }

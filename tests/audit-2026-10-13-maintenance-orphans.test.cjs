@@ -63,6 +63,7 @@ function createDb({ characters = [], messages = [] }) {
       content TEXT,
       metadata TEXT
     );
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
     CREATE TABLE memories (
       id TEXT PRIMARY KEY,
       character_id TEXT NOT NULL

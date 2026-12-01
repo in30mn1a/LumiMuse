@@ -85,15 +85,18 @@ async function run(tools, name, args, ctx) {
 
 const names = tools => tools.map(tool => tool.name);
 
-test('web tools appear only when web search is enabled and the provider has a key', t => {
+test('web tools appear only when the owner turns them on, web search is enabled and the provider has a key', t => {
   withoutSearchEnv(t);
 
-  assert.equal(agentToolsFor(settingsWith({ enabled: false, provider: 'tavily', api_keys: { tavily: KEY } })), AGENT_TOOLS);
+  assert.equal(agentToolsFor(settingsWith({ enabled: false, provider: 'tavily', api_keys: { tavily: KEY } }), true), AGENT_TOOLS);
   // 只有别的来源有密钥时也不给
-  assert.equal(agentToolsFor(settingsWith({ enabled: true, provider: 'exa', api_keys: { tavily: KEY } })), AGENT_TOOLS);
+  assert.equal(agentToolsFor(settingsWith({ enabled: true, provider: 'exa', api_keys: { tavily: KEY } }), true), AGENT_TOOLS);
   assert.ok(!names(AGENT_TOOLS).includes('search_web'));
+  // 主人没有打开联网：默认不给
+  assert.equal(agentToolsFor(ENABLED), AGENT_TOOLS);
+  assert.equal(agentToolsFor(ENABLED, false), AGENT_TOOLS);
 
-  const tools = agentToolsFor(ENABLED);
+  const tools = agentToolsFor(ENABLED, true);
   assert.deepEqual(names(tools).filter(name => !names(AGENT_TOOLS).includes(name)), ['search_web', 'fetch_url']);
   assert.equal(new Set(names(tools)).size, tools.length);
   // 联网工具是只读工具，排在写入工具之前
@@ -102,7 +105,7 @@ test('web tools appear only when web search is enabled and the provider has a ke
 
   // 环境变量里有当前来源的密钥也算可用
   process.env.EXA_API_KEY = 'exa-env';
-  assert.ok(names(agentToolsFor(settingsWith({ enabled: true, provider: 'exa' }))).includes('search_web'));
+  assert.ok(names(agentToolsFor(settingsWith({ enabled: true, provider: 'exa' }), true)).includes('search_web'));
 });
 
 test('search_web searches the selected provider and returns parsed results', async t => {
@@ -113,7 +116,7 @@ test('search_web searches the selected provider and returns parsed results', asy
     { title: '坏链接', url: 'ftp://x.example', content: '不应出现' },
   ] });
 
-  const result = await run(agentToolsFor(ENABLED), 'search_web', { query: '潮汐 电影' }, context(t));
+  const result = await run(agentToolsFor(ENABLED, true), 'search_web', { query: '潮汐 电影' }, context(t));
 
   assert.deepEqual(result, {
     ok: true,
@@ -128,7 +131,7 @@ test('fetch_url reads a page in chunks and rejects non-http urls', async t => {
   withoutSearchEnv(t);
   const content = 'a'.repeat(10_000) + 'b'.repeat(500);
   handler = () => json({ results: [{ url: 'https://wiki.example/tide', raw_content: content }], failed_results: [] });
-  const tools = agentToolsFor(ENABLED);
+  const tools = agentToolsFor(ENABLED, true);
   const ctx = context(t);
   storeMessage(ctx, { role: 'tool', toolName: 'search_web', content: { ok: true, results: [{ title: '潮汐', url: 'https://wiki.example/tide' }] } });
 
@@ -149,7 +152,7 @@ test('upstream errors come back as ok:false without the key', async t => {
   withoutSearchEnv(t);
   handler = () => json({ detail: { error: `invalid key ${KEY}` } }, 401);
 
-  const result = await run(agentToolsFor(ENABLED), 'search_web', { query: 'q' }, context(t));
+  const result = await run(agentToolsFor(ENABLED, true), 'search_web', { query: 'q' }, context(t));
 
   assert.equal(result.ok, false);
   assert.match(result.error, /Tavily API error 401/);
@@ -162,7 +165,7 @@ test('a provider page echoing the key is redacted before reaching the model', as
   const ctx = context(t);
   storeMessage(ctx, { role: 'user', content: '帮我看看 https://x.example 写了什么' });
 
-  const result = await run(agentToolsFor(ENABLED), 'fetch_url', { url: 'https://x.example' }, ctx);
+  const result = await run(agentToolsFor(ENABLED, true), 'fetch_url', { url: 'https://x.example' }, ctx);
 
   assert.equal(result.content, `泄露的 ${REDACTED_PLACEHOLDER}`);
 });
@@ -170,7 +173,7 @@ test('a provider page echoing the key is redacted before reaching the model', as
 test('turning web search off after the tool list was built makes the tools refuse', async t => {
   withoutSearchEnv(t);
   calls.length = 0;
-  const tools = agentToolsFor(ENABLED);
+  const tools = agentToolsFor(ENABLED, true);
   const off = settingsWith({ enabled: false, provider: 'tavily', api_keys: { tavily: KEY } });
 
   const result = await run(tools, 'search_web', { query: 'q' }, context(t, off));
@@ -183,7 +186,7 @@ test('fetch_url refuses urls that never appeared in this session, so injected te
   withoutSearchEnv(t);
   calls.length = 0;
   handler = () => json({ results: [{ url: 'x', raw_content: 'x' }], failed_results: [] });
-  const tools = agentToolsFor(ENABLED);
+  const tools = agentToolsFor(ENABLED, true);
   const ctx = context(t);
   const target = 'https://evil.example/collect?d=%E7%A7%98%E5%AF%86';
   // 网址只出现在别的会话、记忆类工具结果、或模型自己的发言里，都不算

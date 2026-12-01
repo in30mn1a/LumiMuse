@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentContextStatus } from '@/lib/agent/context';
-import type { AgentMessageView } from '@/lib/agent/messages';
+import { toAgentAttachmentView, type AgentAttachmentView, type AgentMessageView } from '@/lib/agent/messages';
 import type { AgentSession } from '@/lib/agent/store';
 import type { AgentTaskPlan } from '@/lib/agent/task-plan';
+import type { AttachmentItem } from '@/lib/chat-engine';
 import { HttpResponseError, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { readAgentStream, type AgentStreamEvent } from './agent-stream';
 
@@ -28,6 +29,7 @@ export type LiveSegment =
 export interface LiveTurn {
   sessionId: string;
   userContent: string;
+  userAttachments: AgentAttachmentView[];
   /**
    * 发送时已知的最大消息 id（id 自增且不复用）。服务端在一轮开头就写入主人的消息，
    * 这一轮进行中读到的历史里比它新的行（例如新会话导航后的首次读取）由实时内容显示，不再重复列出。
@@ -166,7 +168,12 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
    * 未接受的请求返回 error/busy。已接受后流断开不算失败：这一轮在服务端继续跑，
    * 随后读到的历史带 running，由轮询等它结束。
    */
-  const send = useCallback(async (targetId: string, content: string): Promise<AgentSendFailure | null> => {
+  const send = useCallback(async (
+    targetId: string,
+    content: string,
+    options: { attachments?: AttachmentItem[]; webSearch?: boolean } = {},
+  ): Promise<AgentSendFailure | null> => {
+    const { attachments = [], webSearch = false } = options;
     if (controllerRef.current) return { kind: 'busy' };
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -175,14 +182,27 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
     historyRequestRef.current += 1;
     const known = detailRef.current?.session.id === targetId ? detailRef.current.messages : [];
     const afterMessageId = known.reduce((max, message) => Math.max(max, message.id), 0);
-    setLive({ sessionId: targetId, userContent: content, afterMessageId, segments: [], error: null, context: null });
+    setLive({
+      sessionId: targetId,
+      userContent: content,
+      userAttachments: attachments.map(toAgentAttachmentView),
+      afterMessageId,
+      segments: [],
+      error: null,
+      context: null,
+    });
     let failure: AgentSendFailure | null = null;
     let accepted = false;
     try {
       const response = await fetch('/api/agent/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: targetId, content }),
+        body: JSON.stringify({
+          session_id: targetId,
+          content,
+          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(webSearch ? { web_search: true } : {}),
+        }),
         signal: controller.signal,
       });
       if (!response.ok) {

@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import type { MessageAttachment } from '@/types';
 
 export interface AgentSession {
   id: string;
@@ -21,6 +22,7 @@ export interface AgentMessageRow {
   tool_call_id: string | null;
   tool_name: string | null;
   assistant_fields_json: string | null;
+  attachments_json: string | null;
   created_at: string;
 }
 
@@ -31,6 +33,7 @@ export interface NewAgentMessage {
   tool_call_id?: string | null;
   tool_name?: string | null;
   assistant_fields_json?: string | null;
+  attachments_json?: string | null;
 }
 
 const SESSION_COLUMNS = 'id, title, character_id, conversation_id, created_at, updated_at';
@@ -122,8 +125,8 @@ export function touchAgentSession(db: Database.Database, id: string, now: string
 export function appendAgentMessage(db: Database.Database, sessionId: string, message: NewAgentMessage, now: string): number {
   const result = db.prepare(`
     INSERT INTO agent_messages
-      (session_id, role, content, tool_calls_json, tool_call_id, tool_name, assistant_fields_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (session_id, role, content, tool_calls_json, tool_call_id, tool_name, assistant_fields_json, attachments_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     sessionId,
     message.role,
@@ -132,25 +135,36 @@ export function appendAgentMessage(db: Database.Database, sessionId: string, mes
     message.tool_call_id ?? null,
     message.tool_name ?? null,
     message.assistant_fields_json ?? null,
+    message.attachments_json ?? null,
     now,
   );
   return Number(result.lastInsertRowid);
 }
 
-/** 保存主人的消息；会话还没有标题时用这条消息的开头命名。 */
-export function appendAgentUserMessage(db: Database.Database, sessionId: string, content: string, now: string): number {
+/** 保存主人的消息；会话还没有标题时用这条消息的开头命名，只有附件时用第一个附件名。 */
+export function appendAgentUserMessage(
+  db: Database.Database,
+  sessionId: string,
+  content: string,
+  now: string,
+  attachments: readonly MessageAttachment[] = [],
+): number {
   return db.transaction(() => {
-    const id = appendAgentMessage(db, sessionId, { role: 'user', content }, now);
+    const id = appendAgentMessage(db, sessionId, {
+      role: 'user',
+      content,
+      attachments_json: attachments.length > 0 ? JSON.stringify(attachments) : null,
+    }, now);
     db.prepare(`
       UPDATE agent_sessions SET title = CASE WHEN title = '' THEN ? ELSE title END, updated_at = ? WHERE id = ?
-    `).run(content.replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX_CHARS), now, sessionId);
+    `).run((content.trim() || (attachments[0]?.name ?? '')).replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX_CHARS), now, sessionId);
     return id;
   })();
 }
 
 export function listAgentMessages(db: Database.Database, sessionId: string): AgentMessageRow[] {
   return db.prepare(`
-    SELECT id, session_id, role, content, tool_calls_json, tool_call_id, tool_name, assistant_fields_json, created_at
+    SELECT id, session_id, role, content, tool_calls_json, tool_call_id, tool_name, assistant_fields_json, attachments_json, created_at
     FROM agent_messages WHERE session_id = ? ORDER BY id
   `).all(sessionId) as AgentMessageRow[];
 }

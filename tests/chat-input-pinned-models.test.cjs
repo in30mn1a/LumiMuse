@@ -168,3 +168,11 @@ test('没有置顶回调时不渲染星标', () => {
   const { view } = renderPicker({ onTogglePinnedModel: undefined });
   assert.equal(view.getByRole('listbox').querySelector('button'), null);
 });
+
+test('桌面端下拉相对触发按钮定位，宽度不能跟着按钮走', () => {
+  const { view } = renderPicker();
+  const list = view.getByRole('listbox');
+  assert.match(list.parentElement.className, /\bmd:relative\b/);
+  assert.match(list.className, /\bmax-w-full\b/, '手机上相对输入框外框定位，不超出屏幕');
+  assert.match(list.className, /\bmd:max-w-none\b/);
+});

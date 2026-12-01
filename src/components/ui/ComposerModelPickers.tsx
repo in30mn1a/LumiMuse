@@ -183,7 +183,7 @@ export function ModelPicker({
           tabIndex={-1}
           aria-label={t('input.modelSelect')}
           aria-activedescendant={currentModel ? `model-option-${currentModel}` : undefined}
-          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
+          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
         >
           <div className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
             {modelLoading ? t('common.loading') : t('input.modelSelect')}
@@ -322,7 +322,7 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
           tabIndex={-1}
           aria-label={t('input.reasoningEffort')}
           aria-activedescendant={`effort-option-${reasoningEffort}`}
-          className="absolute bottom-full right-0 z-50 mb-1.5 w-44 max-w-full max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:left-0 md:right-auto md:mb-1 dark:bg-[rgba(25,20,37,0.95)]"
+          className="absolute bottom-full right-0 z-50 mb-1.5 w-44 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:left-0 md:right-auto md:mb-1 dark:bg-[rgba(25,20,37,0.95)]"
         >
           <div className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
             {t('input.reasoningEffort')}

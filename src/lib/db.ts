@@ -939,6 +939,24 @@ function migrate(db: Database.Database): void {
   });
   migrateCharacterSortOrder();
 
+  // 增量迁移：侧边栏角色分组。分组与未分组角色共用顶层 sort_order；
+  // 分组内成员的 characters.sort_order 表示组内顺序。只新增表和可空列，不提升
+  // CURRENT_SCHEMA_VERSION，旧镜像不读这些字段，仍可回滚启动（分组成员会按组内顺序散回顶层）。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS character_groups (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+  const groupCharacterCols = db.prepare("PRAGMA table_info(characters)").all() as { name: string }[];
+  if (!groupCharacterCols.some(c => c.name === 'group_id')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN group_id TEXT REFERENCES character_groups(id) ON DELETE SET NULL`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_characters_group ON characters(group_id, sort_order)`);
+
   // 增量迁移：conversations 表补 sort_order 列（对话列表拖拽排序，同角色内越小越靠前）
   const migrateConversationSortOrder = db.transaction(() => {
     const currentConvCols = db.prepare("PRAGMA table_info(conversations)").all() as { name: string }[];

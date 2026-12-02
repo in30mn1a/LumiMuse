@@ -455,7 +455,7 @@ test('角色卡提案完整展示名称、字段差异和清空，支持批准�
   const pending = proposalView({ items: [change], summary: '修改星野设定' });
   let state = 'pending';
   const calls = installFetch(call => {
-    if (call.url === '/api/characters') return json([{ id: 'char-a', name: '星野', personality: state === 'applied' ? '活泼温柔' : '安静温柔' }]);
+    if (call.url === '/api/characters?include=groups') return json([{ id: 'char-a', name: '星野', personality: state === 'applied' ? '活泼温柔' : '安静温柔' }]);
     state = call.body.action === 'undo' ? 'undone' : 'applied';
     return json({ ...pending, status: 'decided', items: [{ ...change, state }] });
   });
@@ -800,7 +800,7 @@ test('从零创建角色卡完整展示所有文本，批准及撤销同步角�
   const pending = proposalView({ character_id: null, items: [creation], summary: '创建暮星角色卡' });
   let state = 'pending';
   const calls = installFetch(call => {
-    if (call.url === '/api/characters') return json(state === 'applied' ? [{ id: 'new-character', ...fields }] : []);
+    if (call.url === '/api/characters?include=groups') return json(state === 'applied' ? [{ id: 'new-character', ...fields }] : []);
     assert.equal(call.url, '/api/agent/proposals/7');
     state = call.body.action === 'undo' ? 'undone' : 'applied';
     return json({ ...pending, status: 'decided', items: [{ ...creation, state }] });
@@ -820,7 +820,7 @@ test('从零创建角色卡完整展示所有文本，批准及撤销同步角�
   fireEvent.click(view.getByRole('button', { name: '撤销' }));
   await waitFor(() => assert.deepEqual(getCharacterListCache(), []));
   assert.ok(view.getByText('已撤销'));
-  assert.equal(calls.filter(call => call.url === '/api/characters').length, 2);
+  assert.equal(calls.filter(call => call.url === '/api/characters?include=groups').length, 2);
 });
 
 test('创建角色工具结果展示提案并等待决定，失败结果不生成卡片', () => {
@@ -1146,7 +1146,7 @@ test('已删除会话的新建角色可从全部历史撤销并同步角色列�
   const saved = proposalView({ session_id: null, character_id: null, items: [creation], status: 'decided', summary: '已删除会话的新建角色' });
   let undone = false;
   const calls = installFetch(call => {
-    if (call.url === '/api/characters') return json(undone ? [] : [{ id: 'created-character', name: '旧创作' }]);
+    if (call.url.split('?')[0] === '/api/characters') return json(undone ? [] : [{ id: 'created-character', name: '旧创作' }]);
     if (call.url === '/api/agent/proposals?limit=20&offset=0') return json({ proposals: [saved], has_more: false });
     if (call.url === '/api/agent/proposals/7' && call.method === 'POST') {
       undone = true;
@@ -1160,7 +1160,7 @@ test('已删除会话的新建角色可从全部历史撤销并同步角色列�
   fireEvent.click(view.getByRole('button', { name: '撤销' }));
   await view.findByText('已撤销');
   await waitFor(() => assert.deepEqual(getCharacterListCache(), []));
-  assert.equal(calls.filter(call => call.url === '/api/characters').length, 2);
+  assert.equal(calls.filter(call => call.url.split('?')[0] === '/api/characters').length, 2);
 });
 
 test('the settings drawer opens change history for the current character', async () => {

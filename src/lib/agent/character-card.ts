@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { characterUpdateSchema } from '@/lib/schemas';
 import { PRESET_ID_NONE } from '@/lib/prompt-presets';
+import { nextTopLevelSortOrder } from '@/lib/character-group-store';
 
 /** 角色卡文本字段；运行配置与头像继续由角色编辑器管理。 */
 export const CHARACTER_CARD_FIELDS = [
@@ -35,8 +36,7 @@ export function applyCharacterCardCreate(
   fields: CharacterCardSnapshot,
   now: string,
 ): CreatedCharacterSnapshot {
-  const minRow = db.prepare('SELECT MIN(sort_order) AS min_sort FROM characters').get() as { min_sort: number | null };
-  const nextSort = minRow.min_sort === null ? 0 : minRow.min_sort - 1;
+  const nextSort = nextTopLevelSortOrder(db);
   db.prepare(`
     INSERT INTO characters (
       id, ${CHARACTER_CARD_FIELDS.join(', ')}, active_preset_id, memory_chat_injection_mode,

@@ -85,7 +85,7 @@ function createCharacterDb() {
   let inserted = null;
   return {
     prepare(sql) {
-      if (sql.includes('SELECT MIN(sort_order) AS min_sort FROM characters')) {
+      if (sql.includes('MIN(sort_order) AS min_sort')) {
         return {
           get() {
             return { min_sort: null };

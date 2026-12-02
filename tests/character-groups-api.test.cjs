@@ -81,7 +81,8 @@ test('PUT /api/characters/reorder with items writes groups, membership and order
 
     const list = await (await characters.GET(new NextRequest('http://localhost/api/characters?include=groups'))).json();
     assert.deepEqual(list.groups.map(group => [group.id, group.name, group.sort_order]), [['g1', '好友', 1]]);
-    assert.deepEqual(list.characters.map(character => character.id), ['c', 'd', 'a', 'b']);
+    // 按侧栏顺序平铺：d，分组成员 c a，b
+    assert.deepEqual(list.characters.map(character => character.id), ['d', 'c', 'a', 'b']);
     // 不带参数时保持旧的数组返回
     const plain = await (await characters.GET(new NextRequest('http://localhost/api/characters'))).json();
     assert.ok(Array.isArray(plain));
@@ -189,6 +190,24 @@ test('new characters land above a group that sits at the top of the list', async
     assert.equal(created.status, 201);
     assert.equal(body.group_id, null);
     assert.ok(body.sort_order < 0, `sort_order ${body.sort_order} should be above the group (0)`);
+  } finally {
+    db.close();
+  }
+});
+
+test('GET /api/characters lists characters in sidebar order, members where their group sits', async () => {
+  const db = createDb();
+  try {
+    const { reorder, characters } = routes(db);
+    // 组内序号 a0 b1 c2，顶层 g1=0 d=1：按 sort_order 平铺会把 d 排到 c 前面
+    await reorder.PUT(jsonRequest('/api/characters/reorder', 'PUT', {
+      items: [{ type: 'group', id: 'g1', name: 'G', members: ['a', 'b', 'c'] }, { type: 'character', id: 'd' }],
+    }));
+    const flat = await (await characters.GET(new NextRequest('http://localhost/api/characters'))).json();
+    assert.deepEqual(flat.map(character => character.id), ['a', 'b', 'c', 'd']);
+    const withGroups = await (await characters.GET(new NextRequest('http://localhost/api/characters?include=groups'))).json();
+    assert.deepEqual(withGroups.characters.map(character => character.id), ['a', 'b', 'c', 'd']);
+    assert.deepEqual(withGroups.groups.map(group => group.id), ['g1']);
   } finally {
     db.close();
   }

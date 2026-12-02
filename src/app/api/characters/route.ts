@@ -9,15 +9,18 @@ import {
 import { presentCharacter, serializePromptMap, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
+import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
 
 export async function GET(request?: NextRequest) {
   const db = getDb();
-  // 按 sort_order 升序（越小越靠前），相同则按 updated_at 降序保持稳定
-  const characters = (db.prepare('SELECT * FROM characters ORDER BY sort_order ASC, updated_at DESC').all() as Record<string, unknown>[])
-    .map(presentCharacter);
+  // 按 sort_order 升序（越小越靠前），相同则按 updated_at 降序保持稳定；
+  // 再按侧栏布局展平，分组成员排在分组的位置上，记忆页等平铺列表与侧栏顺序一致
+  const rows = db.prepare('SELECT * FROM characters ORDER BY sort_order ASC, updated_at DESC').all() as Array<Record<string, unknown> & LayoutCharacter>;
+  const groups = listCharacterGroups(db);
+  const characters = orderCharactersByLayout(rows, groups).map(presentCharacter);
   // 侧边栏要同时拿到分组；同一次读取保证角色归属与分组列表一致。默认仍返回数组，兼容其他调用方
   if (request?.nextUrl?.searchParams.get('include') === 'groups') {
-    return NextResponse.json({ characters, groups: listCharacterGroups(db) });
+    return NextResponse.json({ characters, groups });
   }
   return NextResponse.json(characters);
 }

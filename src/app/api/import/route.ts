@@ -27,6 +27,7 @@ import {
   mergeIdLists,
   normalizeWorkTitle,
 } from '@/lib/works-catalog';
+import { minTopLevelSortOrder } from '@/lib/character-group-store';
 
 interface ImportPayload {
   version?: number;
@@ -936,8 +937,9 @@ function importPayload({
     // ── 导入角色 ────────────────────────────────────────────────
     // 导入的角色整体排到列表最前（与新建角色一致），组内按备份的 sort_order 还原拖拽顺序；
     // 旧备份没有该字段时按导出顺序（导出按最近更新排序，与列表的次级排序一致）。
-    const minSortRow = db.prepare('SELECT MIN(sort_order) AS min_sort FROM characters').get() as { min_sort: number | null };
-    const firstImportedSort = minSortRow.min_sort === null ? 0 : minSortRow.min_sort - charactersToImport.length;
+    // 「最前」按侧栏顶层算（未分组角色与分组），组内成员的 sort_order 是组内顺序，不参与比较。
+    const minTopSort = minTopLevelSortOrder(db);
+    const firstImportedSort = minTopSort === null ? 0 : minTopSort - charactersToImport.length;
     const characterSortRank = new Map(
       charactersToImport
         .map((char, index) => ({ char, index, order: asNumber(char.sort_order) ?? 0 }))

@@ -20,6 +20,9 @@ export type CharacterLayoutEntry =
 
 export type CharacterGroupEntry = Extract<CharacterLayoutEntry, { type: 'group' }>;
 
+/** 计算布局只用到的角色字段 */
+export type LayoutCharacter = Pick<Character, 'id' | 'sort_order' | 'group_id'>;
+
 export function groupKey(groupId: string): string {
   return `${GROUP_KEY_PREFIX}${groupId}`;
 }
@@ -58,7 +61,7 @@ export function createCharacterGroupId(): string {
  * - 没有成员的分组不出现
  * - 顶层 sort_order 相同时角色排在分组前（与新建角色「排到最前」的语义一致）
  */
-export function buildCharacterLayout(characters: Character[], groups: CharacterGroup[]): CharacterLayoutEntry[] {
+export function buildCharacterLayout(characters: LayoutCharacter[], groups: CharacterGroup[]): CharacterLayoutEntry[] {
   const knownGroups = new Set(groups.map(group => group.id));
   const sorted = characters
     .map((character, index) => ({ character, index }))
@@ -90,6 +93,22 @@ export function buildCharacterLayout(characters: Character[], groups: CharacterG
 
   top.sort((a, b) => a.sort - b.sort || a.rank - b.rank);
   return top.map(item => item.entry);
+}
+
+/**
+ * 按侧栏显示顺序排好角色的平铺列表：分组在它的位置上依次展开成员。
+ * 组内成员的 sort_order 是组内顺序，直接按 sort_order 平铺会和顶层条目混排。
+ */
+export function orderCharactersByLayout<T extends LayoutCharacter>(characters: T[], groups: CharacterGroup[]): T[] {
+  const characterById = new Map(characters.map(character => [character.id, character]));
+  const ordered: T[] = [];
+  for (const entry of buildCharacterLayout(characters, groups)) {
+    for (const id of entry.type === 'group' ? entry.members : [entry.id]) {
+      const character = characterById.get(id);
+      if (character) ordered.push(character);
+    }
+  }
+  return ordered;
 }
 
 /** 丢掉空分组和重复出现的角色（先出现者为准） */

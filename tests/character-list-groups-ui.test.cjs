@@ -203,7 +203,7 @@ test('dropping a character onto the middle of another creates a group', async ()
   assert.deepEqual(second.members, ['carol', 'alice']);
   // 主列表里出现分组行，成员收进分组里，不在主列表展开
   await waitFor(() => assert.ok(view.container.querySelector(`[data-character-group="${second.id}"]`)));
-  assert.equal(view.queryByText('Alice'), null);
+  assert.ok(view.queryByText('Alice') === null);
   assert.ok(view.getByText('Bob'));
 });
 
@@ -217,37 +217,50 @@ test('dragging past the middle still reorders like before', async () => {
 
   const put = calls.find(call => call.url === '/api/characters/reorder');
   assert.deepEqual(put.body.items, ['bob', 'carol', 'alice'].map(id => ({ type: 'character', id })));
-  assert.equal(view.container.querySelector('[data-character-group]'), null);
+  assert.ok(view.container.querySelector('[data-character-group]') === null);
 });
 
 test('clicking a group opens its own list, and back returns to the full list', async () => {
   const { view } = renderList(travelers());
   await view.findByText('旅伴');
-  assert.equal(view.queryByText('Xia'), null);
+  assert.ok(view.queryByText('Xia') === null);
 
   await openGroup(view);
   assert.ok(view.getByText('Xia'));
   assert.ok(view.getByText('Yun'));
   // 分组页只列成员
-  assert.equal(view.queryByText('Alice'), null);
-  assert.equal(view.queryByText('Bob'), null);
+  assert.ok(view.queryByText('Alice') === null);
+  assert.ok(view.queryByText('Bob') === null);
 
   fireEvent.click(view.getByRole('button', { name: 'sidebar.groupBack' }));
   assert.ok(view.getByText('Alice'));
   assert.ok(view.getByText('Bob'));
-  assert.equal(view.queryByText('Xia'), null);
+  assert.ok(view.queryByText('Xia') === null);
 });
 
 test('selecting a grouped character from elsewhere opens that group page', async () => {
   const { view, select } = renderList(travelers());
   await view.findByText('旅伴');
   select('bob');
-  assert.equal(view.queryByRole('heading', { name: '旅伴' }), null);
+  assert.ok(view.queryByRole('heading', { name: '旅伴' }) === null);
   select('yun');
   await view.findByRole('heading', { name: '旅伴' });
   // 回到主列表后不会因为同一个选中角色又被拉回去
   fireEvent.click(view.getByRole('button', { name: 'sidebar.groupBack' }));
-  assert.equal(view.queryByRole('heading', { name: '旅伴' }), null);
+  assert.ok(view.queryByRole('heading', { name: '旅伴' }) === null);
+  assert.ok(view.getByText('Alice'));
+});
+
+test('selecting an ungrouped character from elsewhere leaves the group page', async () => {
+  const { view, select } = renderList(travelers());
+  await openGroup(view);
+  // 选中本组成员：留在分组页
+  select('xia');
+  assert.ok(view.getByRole('heading', { name: '旅伴' }));
+  // 选中组外角色（例如全局搜索跳转）：回到主列表，选中的角色露出来
+  select('bob');
+  await waitFor(() => assert.ok(view.queryByRole('heading', { name: '旅伴' }) === null));
+  assert.ok(view.getByText('Bob'));
   assert.ok(view.getByText('Alice'));
 });
 
@@ -264,7 +277,7 @@ test('the group editor on the group page renames and removes members in one save
   assert.ok(within(dialog).getByRole('button', { name: 'sidebar.groupAddMember：Xia' }));
   fireEvent.click(within(dialog).getByRole('button', { name: 'common.save' }));
 
-  await waitFor(() => assert.equal(view.queryByRole('dialog'), null));
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
   await waitFor(() => assert.ok(calls.some(call => call.url === '/api/characters/reorder')));
   const patch = calls.find(call => call.method === 'PATCH');
   assert.equal(patch.url, '/api/character-groups/g1');
@@ -278,7 +291,7 @@ test('the group editor on the group page renames and removes members in one save
   ]);
   // 仍停在分组页
   assert.ok(view.getByRole('heading', { name: '远行的人' }));
-  assert.equal(view.queryByText('Xia'), null);
+  assert.ok(view.queryByText('Xia') === null);
   assert.ok(view.getByText('Yun'));
 });
 
@@ -293,7 +306,7 @@ test('dissolving a group from its page returns to the list with members in place
   await waitFor(() => assert.ok(calls.some(call => call.url === '/api/characters/reorder')));
   const put = calls.find(call => call.url === '/api/characters/reorder');
   assert.deepEqual(put.body.items, ['alice', 'xia', 'yun', 'bob'].map(id => ({ type: 'character', id })));
-  await waitFor(() => assert.equal(view.queryByRole('heading', { name: '旅伴' }), null));
+  await waitFor(() => assert.ok(view.queryByRole('heading', { name: '旅伴' }) === null));
   assert.ok(view.getByText('Alice'));
   assert.ok(view.getByText('Xia'));
 });
@@ -344,7 +357,7 @@ test('on the group page, dragging a member onto the header removes it from the g
       { type: 'character', id: 'bob' },
     ]);
     assert.ok(view.getByRole('heading', { name: '旅伴' }));
-    assert.equal(view.queryByText('Yun'), null);
+    assert.ok(view.queryByText('Yun') === null);
   } finally {
     restoreRects();
   }
@@ -371,7 +384,7 @@ test('on the group page, members reorder by dragging', async () => {
 test('creating a character on the group page puts it into that group', async () => {
   // 新建流程会写 sessionStorage；测试环境没把它挂到全局
   global.sessionStorage = window.sessionStorage;
-  const { view, calls, selections } = renderList(travelers());
+  const { view, calls, selections, select } = renderList(travelers());
   await openGroup(view);
 
   fireEvent.click(view.getByRole('button', { name: 'sidebar.create' }));
@@ -381,6 +394,9 @@ test('creating a character on the group page puts it into that group', async () 
   assert.deepEqual(put.body.items[1], { type: 'group', id: 'g1', name: '旅伴', members: ['newbie', 'xia', 'yun'] });
   await waitFor(() => assert.deepEqual(selections, ['newbie']));
   assert.ok(view.getByText('char.newCharacterName'));
+  // 新角色随后被设为选中：它已经在这个分组里，不会被当成组外角色切回主列表
+  select('newbie');
+  assert.ok(view.getByRole('heading', { name: '旅伴' }));
   delete global.sessionStorage;
 });
 
@@ -395,7 +411,7 @@ test('Escape closes only the group editor, not an enclosing drawer modal', async
     fireEvent.click(view.getByRole('button', { name: 'sidebar.groupEdit：旅伴' }));
     await view.findByRole('dialog');
     fireEvent.keyDown(document.activeElement || document.body, { key: 'Escape' });
-    await waitFor(() => assert.equal(view.queryByRole('dialog'), null));
+    await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
     assert.equal(drawerClosed, false);
     // 仍在分组页
     assert.ok(view.getByRole('heading', { name: '旅伴' }));

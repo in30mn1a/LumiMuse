@@ -473,12 +473,13 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const openGroupKey = openGroup?.id ?? null;
   const selectedGroupId = selectedId ? findGroupOfCharacter(layout, selectedId) : null;
 
-  // 从外部选中了分组里的角色（初次进入、全局搜索跳转等）：直接进入那个分组页。
+  // 从外部选中了角色（初次进入、全局搜索跳转等）：切到它所在的列表——分组里的进那个分组页，
+  // 未分组的回主列表，让选中的角色和它下面的对话行露出来。
   // 只在选中目标变化时触发一次；角色加载出来之前不算「看过」，加载后再判断。
   const [seenSelectedId, setSeenSelectedId] = useState<string | null>(() => savedSeenSelectedId);
   if (selectedId !== seenSelectedId && (selectedId === null || characterById.has(selectedId))) {
     setSeenSelectedId(selectedId);
-    if (selectedGroupId && selectedGroupId !== openGroupId) setOpenGroupId(selectedGroupId);
+    if (selectedId !== null && selectedGroupId !== openGroupId) setOpenGroupId(selectedGroupId);
   }
 
   useEffect(() => {

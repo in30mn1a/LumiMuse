@@ -11,13 +11,19 @@ function isMissingGroupSchema(error: unknown): boolean {
   return error instanceof Error && /no such (table|column)/i.test(error.message);
 }
 
+/** 旧库或局部测试表结构里还没有分组表时按「没有分组」处理 */
 export function listCharacterGroups(db: Database.Database): CharacterGroup[] {
-  return db.prepare(`
-    SELECT g.id, g.name, g.sort_order, g.created_at, g.updated_at
-    FROM character_groups g
-    WHERE EXISTS (SELECT 1 FROM characters c WHERE c.group_id = g.id)
-    ORDER BY g.sort_order ASC, g.created_at ASC
-  `).all() as CharacterGroup[];
+  try {
+    return db.prepare(`
+      SELECT g.id, g.name, g.sort_order, g.created_at, g.updated_at
+      FROM character_groups g
+      WHERE EXISTS (SELECT 1 FROM characters c WHERE c.group_id = g.id)
+      ORDER BY g.sort_order ASC, g.created_at ASC
+    `).all() as CharacterGroup[];
+  } catch (error) {
+    if (!isMissingGroupSchema(error)) throw error;
+    return [];
+  }
 }
 
 export function pruneEmptyCharacterGroups(db: Database.Database): number {
@@ -28,14 +34,13 @@ export function pruneEmptyCharacterGroups(db: Database.Database): number {
 }
 
 /**
- * 新建角色排到列表最前：取角色与分组共同的最小 sort_order - 1。
- * 只看角色会漏掉排在最前的分组（组内成员的 sort_order 是组内顺序）。
+ * 顶层条目（未分组角色与非空分组）的最小 sort_order；一个都没有时为 null。
+ * 只看角色表会算错：组内成员的 sort_order 是组内顺序，排在最前的分组也会被漏掉。
  * 旧库或局部测试表结构里还没有分组表时退回只看角色。
  */
-export function nextTopLevelSortOrder(db: Database.Database): number {
-  let minSort: number | null;
+export function minTopLevelSortOrder(db: Database.Database): number | null {
   try {
-    minSort = (db.prepare(`
+    return (db.prepare(`
       SELECT MIN(sort_order) AS min_sort FROM (
         SELECT c.sort_order FROM characters c
         WHERE c.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM character_groups g WHERE g.id = c.group_id)
@@ -46,8 +51,13 @@ export function nextTopLevelSortOrder(db: Database.Database): number {
     `).get() as { min_sort: number | null }).min_sort;
   } catch (error) {
     if (!isMissingGroupSchema(error)) throw error;
-    minSort = (db.prepare('SELECT MIN(sort_order) AS min_sort FROM characters').get() as { min_sort: number | null }).min_sort;
+    return (db.prepare('SELECT MIN(sort_order) AS min_sort FROM characters').get() as { min_sort: number | null }).min_sort;
   }
+}
+
+/** 新建角色排到列表最前：顶层最小 sort_order - 1（首条则为 0） */
+export function nextTopLevelSortOrder(db: Database.Database): number {
+  const minSort = minTopLevelSortOrder(db);
   return minSort === null ? 0 : minSort - 1;
 }
 

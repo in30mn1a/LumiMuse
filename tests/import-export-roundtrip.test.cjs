@@ -937,6 +937,9 @@ test('/api/export downgrades malformed memory JSON arrays instead of blocking ex
       if (sql.includes('SELECT * FROM characters ORDER BY updated_at DESC')) {
         return { all: () => [] };
       }
+      if (sql.includes('FROM character_groups')) {
+        return { all: () => [] };
+      }
       if (sql.includes('SELECT * FROM memories ORDER BY character_id, updated_at DESC')) {
         return {
           all: () => [
@@ -1519,6 +1522,50 @@ test('/api/import puts imported characters ahead of existing ones in their backe
   const names = db.prepare('SELECT name FROM characters ORDER BY sort_order ASC, updated_at DESC').all()
     .map(row => row.name);
   assert.deepEqual(names, ['第一', '第二', '第三', '目标角色']);
+});
+
+test('/api/import puts imported characters above a sidebar group sitting at the top', async () => {
+  const db = createPresetRoundtripDb();
+  db.prepare("INSERT INTO character_groups (id, name, sort_order) VALUES ('g1', '分组', 0)").run();
+  db.prepare("INSERT INTO characters (id, name, sort_order) VALUES ('top', '顶层', 2)").run();
+  // 组内序号是组内顺序：只看角色表的最小值（2）会把导入的角色排到 1，落在分组（0）下面
+  db.prepare("INSERT INTO characters (id, name, group_id, sort_order) VALUES ('member', '成员', 'g1', 3)").run();
+
+  const response = await loadImportRoute(db).POST(importRequest({
+    version: 2,
+    characters: [{ id: 'incoming', name: '新导入' }],
+  }, 'include_memories=0&include_conversations=0'));
+
+  assert.equal(response.status, 200);
+  const imported = db.prepare("SELECT group_id, sort_order FROM characters WHERE name = '新导入'").get();
+  assert.equal(imported.group_id, null);
+  assert.ok(imported.sort_order < 0, `sort_order ${imported.sort_order} should be above the group (0)`);
+});
+
+test('/api/export writes sidebar positions as sort_order so grouped members re-import where the group was', async () => {
+  const source = createPresetRoundtripDb();
+  source.prepare("INSERT INTO character_groups (id, name, sort_order) VALUES ('g1', '分组', 0)").run();
+  const insert = source.prepare('INSERT INTO characters (id, name, group_id, sort_order) VALUES (?, ?, ?, ?)');
+  insert.run('x', '成员一', 'g1', 0);
+  insert.run('y', '成员二', 'g1', 1);
+  insert.run('z', '成员三', 'g1', 2);
+  insert.run('a', '顶层一', null, 1);
+  insert.run('b', '顶层二', null, 2);
+
+  const response = await loadExportRoute(source).GET({ nextUrl: new URL('http://test.local/api/export?type=all') });
+  const payload = await response.json();
+  assert.deepEqual(
+    Object.fromEntries(payload.characters.map(character => [character.id, character.sort_order])),
+    { x: 0, y: 1, z: 2, a: 3, b: 4 },
+  );
+
+  // 原样导出时 a(1) 会排到 z(2) 前面，成员和顶层条目混在一起
+  const target = createPresetRoundtripDb();
+  const imported = await loadImportRoute(target).POST(importRequest(payload, 'include_memories=0&include_conversations=0'));
+  assert.equal(imported.status, 200);
+  const names = target.prepare('SELECT name FROM characters ORDER BY sort_order ASC, updated_at DESC').all()
+    .map(row => row.name);
+  assert.deepEqual(names, ['成员一', '成员二', '成员三', '顶层一', '顶层二']);
 });
 
 test('/api/import keeps export order for old backups whose characters have no sort_order', async () => {

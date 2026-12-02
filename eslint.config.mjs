@@ -19,6 +19,7 @@ const config = [
       'src/components/chat/ImageGenPanel.tsx',
       'src/components/chat/MessageBubble.tsx',
       'src/components/sidebar/CharacterList.tsx',
+      'src/components/sidebar/CharacterGroupEditor.tsx',
     ],
     rules: {
       '@next/next/no-img-element': 'off',

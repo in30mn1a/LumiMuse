@@ -8,12 +8,21 @@ import {
 } from '@/lib/prompt-presets';
 import { presentCharacter, serializePromptMap, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
+import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
 
-export async function GET() {
+export async function GET(request?: NextRequest) {
   const db = getDb();
-  // 按 sort_order 升序（越小越靠前），相同则按 updated_at 降序保持稳定
-  const characters = db.prepare('SELECT * FROM characters ORDER BY sort_order ASC, updated_at DESC').all() as Record<string, unknown>[];
-  return NextResponse.json(characters.map(presentCharacter));
+  // 按 sort_order 升序（越小越靠前），相同则按 updated_at 降序保持稳定；
+  // 再按侧栏布局展平，分组成员排在分组的位置上，记忆页等平铺列表与侧栏顺序一致
+  const rows = db.prepare('SELECT * FROM characters ORDER BY sort_order ASC, updated_at DESC').all() as Array<Record<string, unknown> & LayoutCharacter>;
+  const groups = listCharacterGroups(db);
+  const characters = orderCharactersByLayout(rows, groups).map(presentCharacter);
+  // 侧边栏要同时拿到分组；同一次读取保证角色归属与分组列表一致。默认仍返回数组，兼容其他调用方
+  if (request?.nextUrl?.searchParams.get('include') === 'groups') {
+    return NextResponse.json({ characters, groups });
+  }
+  return NextResponse.json(characters);
 }
 
 export async function POST(request: NextRequest) {
@@ -50,9 +59,8 @@ export async function POST(request: NextRequest) {
   }
 
   const db = getDb();
-  // 新建角色排到列表最前：取当前最小 sort_order - 1（首条则为 0）
-  const minRow = db.prepare('SELECT MIN(sort_order) AS min_sort FROM characters').get() as { min_sort: number | null };
-  const nextSort = minRow.min_sort === null ? 0 : minRow.min_sort - 1;
+  // 新建角色排到列表最前（未分组）：取顶层角色与分组的最小 sort_order - 1（首条则为 0）
+  const nextSort = nextTopLevelSortOrder(db);
 
   db.prepare(`
     INSERT INTO characters (

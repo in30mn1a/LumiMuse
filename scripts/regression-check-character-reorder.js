@@ -14,6 +14,9 @@ const reorderRoute = fs.existsSync('src/app/api/characters/reorder/route.ts')
   ? fs.readFileSync('src/app/api/characters/reorder/route.ts', 'utf8')
   : '';
 const characterList = fs.readFileSync('src/components/sidebar/CharacterList.tsx', 'utf8');
+const groupStore = fs.existsSync('src/lib/character-group-store.ts')
+  ? fs.readFileSync('src/lib/character-group-store.ts', 'utf8')
+  : '';
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 
 const checks = [
@@ -23,7 +26,10 @@ const checks = [
   ['db 迁移：characters 表 sort_order 列存在性检查', /characters[\s\S]{0,400}sort_order/.test(dbFile) && dbFile.includes('ALTER TABLE characters ADD COLUMN sort_order')],
   ['db 迁移：旧数据按 updated_at 回填 sort_order', /UPDATE characters[\s\S]{0,200}sort_order[\s\S]{0,200}updated_at/.test(dbFile)],
   ['GET /api/characters 按 sort_order 排序', /ORDER BY[\s\S]{0,80}sort_order/.test(charactersRoute)],
-  ['POST /api/characters 写入 sort_order（新角色顶部）', /sort_order/.test(charactersRoute) && /MIN\(sort_order\)|min_sort/.test(charactersRoute)],
+  ['POST /api/characters 写入 sort_order（新角色顶部）', /sort_order/.test(charactersRoute) && (
+    /MIN\(sort_order\)|min_sort/.test(charactersRoute)
+    || (/nextTopLevelSortOrder/.test(charactersRoute) && /MIN\(sort_order\)/.test(groupStore))
+  )],
   ['存在 PUT /api/characters/reorder 路由', reorderRoute.length > 0 && /export\s+async\s+function\s+PUT/.test(reorderRoute)],
   ['reorder 路由按 ids 顺序重写 sort_order', /ids/.test(reorderRoute) && /sort_order/.test(reorderRoute)],
   ['CharacterList 引入 @dnd-kit/core', /from\s+['"]@dnd-kit\/core['"]/.test(characterList)],

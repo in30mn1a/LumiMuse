@@ -52,6 +52,22 @@ export interface Character {
   background_system_prompt_by_model?: Record<string, string>;
   /** 生图提示词模型各自记住的系统提示词。键是模型名。 */
   image_prompt_system_prompt_by_model?: Record<string, string>;
+  /**
+   * 侧边栏位置：未分组时与分组共用一套顶层顺序；分组内则是组内顺序。越小越靠前。
+   */
+  sort_order?: number;
+  /** 所在侧边栏分组；null / 缺省表示未分组 */
+  group_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 侧边栏角色分组。只影响列表展示，不影响角色本身的任何设定。 */
+export interface CharacterGroup {
+  id: string;
+  name: string;
+  /** 与未分组角色共用的顶层顺序，越小越靠前 */
+  sort_order: number;
   created_at: string;
   updated_at: string;
 }

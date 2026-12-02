@@ -1,49 +1,107 @@
 'use client';
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   DndContext,
-  DragEndEvent,
+  DragOverlay,
   KeyboardCode,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
   closestCenter,
+  useDroppable,
   useSensor,
   useSensors,
+  type Collision,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragStartEvent,
+  type KeyboardCoordinateGetter,
 } from '@dnd-kit/core';
 import {
   SortableContext,
-  arrayMove,
   sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Character, Conversation } from '@/types';
+import { Character, CharacterGroup, Conversation } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { formatShortDate } from '@/lib/chat-view-utils';
 import { parseJsonResponse } from '@/lib/http';
 import {
+  getCharacterGroupsCache,
   getCharacterListCache,
   loadCharacterList,
+  setCharacterLayoutCache,
   setCharacterListCache,
+  subscribeCharacterGroups,
   subscribeCharacterList,
 } from '@/lib/character-list-cache';
-import { PencilIcon, PlusIcon, SparkIcon } from '@/components/ui/icons';
+import {
+  applyCharacterLayout,
+  buildCharacterLayout,
+  characterLayoutPayload,
+  combineCharacters,
+  createCharacterGroupId,
+  dissolveCharacterGroup,
+  findCharacterGroup,
+  findGroupOfCharacter,
+  groupKey,
+  insertIntoGroup,
+  layoutEntryKey,
+  moveCharacterToTopLevel,
+  moveGroupMember,
+  moveTopLevelEntry,
+  renameCharacterGroupInLayout,
+  sameCharacterLayout,
+  setCharacterGroupMembers,
+  type CharacterGroupEntry,
+  type CharacterLayoutEntry,
+} from '@/lib/character-groups';
+import {
+  GROUP_EXIT_ZONE_ID,
+  computeCharacterDropIntent,
+  computeGroupExitIntent,
+  dropIntentKey,
+  type CharacterDndSnapshot,
+  type CharacterDropIntent,
+} from '@/lib/character-list-dnd';
+import { ArrowLeftIcon, ChevronDownIcon, PencilIcon, PlusIcon, SparkIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
+import CharacterGroupEditor, { type CharacterGroupEditResult } from './CharacterGroupEditor';
 
 /**
  * 列表滚动位置（模块级）：移动端抽屉每次打开都会重新挂载 CharacterList，
  * 进编辑页再返回首页也会重挂载；记住位置，重新打开时回到上次浏览处而不是顶部。
+ * 主列表与分组页各记各的：从分组返回时回到进入前的位置。
  */
 let savedScrollTop = 0;
+let savedGroupScroll: { groupId: string; top: number } | null = null;
+
+/** 当前打开的分组页、上次处理过的选中角色（模块级，抽屉重挂载后保持） */
+let savedOpenGroupId: string | null = null;
+let savedSeenSelectedId: string | null = null;
 
 /** 选中角色卡下方直接列出的最近对话条数；其余走「全部 N 个对话」打开对话抽屉 */
 const SIDEBAR_CONVERSATION_PREVIEW = 5;
+
+/**
+ * 排序 / 分组写请求串行发送：新建分组后马上改名时，PATCH 不会抢在建组的 PUT 前面到达服务端。
+ * 本地乐观更新不等队列，立即生效。
+ */
+let layoutWriteQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueLayoutWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = layoutWriteQueue.then(task, task);
+  layoutWriteQueue = run.catch(() => undefined);
+  return run;
+}
 
 /** 选中角色的对话列表；数据与操作都来自 ChatView，侧栏只负责展示 */
 export interface SidebarChat {
@@ -105,10 +163,14 @@ interface CardProps {
   selected: boolean;
   onSelect: (id: string, character: Character) => void;
   editLabel: string;
+  /** 正被另一个角色拖到上面：松手就会合并成分组 */
+  combineTarget?: boolean;
+  /** 拖动时由 DragOverlay 跟手（分组页），原位只留一个淡淡的占位 */
+  overlayDrag?: boolean;
 }
 
 /** 单张可拖拽角色卡片：卡片本体作为拖拽手柄，右侧编辑按钮独立可点 */
-function SortableCharacterCard({ character, selected, onSelect, editLabel }: CardProps) {
+function SortableCharacterCard({ character, selected, onSelect, editLabel, combineTarget = false, overlayDrag = false }: CardProps) {
   const {
     attributes,
     listeners,
@@ -122,7 +184,7 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel }: Car
     transform: CSS.Transform.toString(transform),
     transition,
     // 拖拽中的卡片轻微提亮，让其他卡片让位时视觉更清晰
-    opacity: isDragging ? 0.6 : 1,
+    opacity: isDragging ? (overlayDrag ? 0.35 : 0.6) : 1,
     zIndex: isDragging ? 5 : 'auto',
     touchAction: 'manipulation',
   };
@@ -132,8 +194,10 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel }: Car
       ref={setNodeRef}
       style={style}
       className={`group flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors duration-200 ${
-        selected ? 'bg-accent/10' : 'hover:bg-surface-2'
-      } ${isDragging ? 'cursor-grabbing bg-surface shadow-lg' : 'cursor-grab'}`}
+        combineTarget
+          ? 'bg-accent/12 ring-2 ring-accent'
+          : selected ? 'bg-accent/10' : 'hover:bg-surface-2'
+      } ${isDragging ? `cursor-grabbing ${overlayDrag ? '' : 'bg-surface shadow-lg'}` : 'cursor-grab'}`}
       // 拖拽 listeners 只挂在卡片本体，编辑按钮自行 stopPropagation 即可豁免
       {...attributes}
       {...listeners}
@@ -193,19 +257,290 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel }: Car
   );
 }
 
+/** 分组页拖动时跟手的卡片副本（不受列表滚动区裁切，能拖到标题栏上） */
+function CharacterCardPreview({ character, selected }: { character: Character; selected: boolean }) {
+  return (
+    <div className="flex w-full cursor-grabbing items-center gap-3 rounded-xl bg-surface px-2 py-1.5 shadow-lg ring-1 ring-border-light">
+      <div
+        className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl ${
+          selected ? 'bg-accent-solid text-white' : 'bg-surface-2 text-text-secondary'
+        }`}
+      >
+        {character.avatar_url ? (
+          <img src={character.avatar_url} alt="" className="h-full w-full object-cover" draggable={false} />
+        ) : (
+          <span className="text-sm font-semibold">{character.name[0]}</span>
+        )}
+      </div>
+      <span className={`min-w-0 flex-1 truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
+      <span aria-hidden="true" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center p-2 text-text-muted">
+        <PencilIcon className="h-4 w-4" />
+      </span>
+    </div>
+  );
+}
+
+/** 分组图标：最多四个成员头像拼成 2×2 */
+function GroupAvatarStack({ members, highlighted = false }: { members: Character[]; highlighted?: boolean }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`grid h-9 w-9 shrink-0 grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden rounded-xl p-0.5 ${
+        highlighted ? 'bg-accent-solid/80' : 'bg-surface-3'
+      }`}
+    >
+      {members.slice(0, 4).map(member => (
+        <div
+          key={member.id}
+          className="flex items-center justify-center overflow-hidden rounded-[5px] bg-surface text-[0.5625rem] font-semibold leading-none text-text-secondary"
+        >
+          {member.avatar_url ? (
+            <img src={member.avatar_url} alt="" className="h-full w-full object-cover" loading="lazy" draggable={false} />
+          ) : (
+            member.name[0]
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MemberCount({ count }: { count: number }) {
+  const { t } = useTranslation();
+  return (
+    <span className="shrink-0 rounded-full bg-surface-2 px-1.5 text-[0.6875rem] leading-5 text-text-muted">
+      <span aria-hidden="true">{count}</span>
+      <span className="sr-only">{formatTemplate(t('sidebar.groupCount'), { count })}</span>
+    </span>
+  );
+}
+
+interface GroupRowProps {
+  group: CharacterGroupEntry;
+  members: Character[];
+  /** 选中的角色在这个分组里 */
+  containsSelected: boolean;
+  /** 正被角色拖到上面：松手就会加入 */
+  joinTarget: boolean;
+  onOpen: () => void;
+}
+
+/** 主列表里的分组行：与角色卡一样整行可拖动排序，点击进入分组页 */
+function SortableGroupRow({ group, members, containsSelected, joinTarget, onOpen }: GroupRowProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: groupKey(group.id) });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.6 : 1,
+    zIndex: isDragging ? 5 : 'auto',
+    touchAction: 'manipulation',
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      {...attributes}
+      {...listeners}
+      onClick={() => {
+        if (isDragging) return;
+        onOpen();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          if (isDragging) return;
+          e.preventDefault();
+          onOpen();
+          return;
+        }
+        listeners?.onKeyDown?.(e);
+      }}
+      role="button"
+      tabIndex={0}
+      data-character-group={group.id}
+      className={`group flex min-h-[3.25rem] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors duration-200 ${
+        joinTarget
+          ? 'bg-accent/12 ring-2 ring-accent'
+          : containsSelected ? 'bg-accent/10' : 'hover:bg-surface-2'
+      } ${isDragging ? 'cursor-grabbing bg-surface shadow-lg' : 'cursor-grab'}`}
+    >
+      <GroupAvatarStack members={members} highlighted={containsSelected} />
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className={`truncate text-[0.9375rem] text-text-primary ${containsSelected ? 'font-semibold' : ''}`}>{group.name}</span>
+        <MemberCount count={members.length} />
+      </div>
+      <span aria-hidden="true" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center text-text-muted">
+        <ChevronDownIcon className="h-4 w-4 -rotate-90" />
+      </span>
+    </div>
+  );
+}
+
+interface GroupHeaderProps {
+  group: CharacterGroupEntry;
+  members: Character[];
+  /** 正在拖动组内成员：标题栏变成「移出分组」的落点 */
+  dragging: boolean;
+  /** 被拖的成员此刻就在标题栏上 */
+  exitActive: boolean;
+  onEdit: () => void;
+}
+
+/** 分组页标题栏：名称 + 编辑；拖动成员时兼作「拖到这里移出分组」的落点 */
+function GroupViewHeader({ group, members, dragging, exitActive, onEdit }: GroupHeaderProps) {
+  const { t } = useTranslation();
+  const { setNodeRef } = useDroppable({ id: GROUP_EXIT_ZONE_ID });
+
+  return (
+    <div ref={setNodeRef} data-group-header className="px-3 pb-2">
+      <div
+        className={`flex min-h-14 items-center gap-3 rounded-xl px-2 py-1.5 transition-colors duration-200 ${
+          dragging
+            ? `border-2 border-dashed ${exitActive ? 'border-accent bg-accent/12' : 'border-border bg-surface-2'}`
+            : 'border-2 border-transparent bg-surface-2'
+        }`}
+      >
+        <GroupAvatarStack members={members} />
+        {dragging ? (
+          <span className={`min-w-0 flex-1 truncate text-sm ${exitActive ? 'font-medium text-accent-dark' : 'text-text-secondary'}`}>
+            {t('sidebar.groupExitHint')}
+          </span>
+        ) : (
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <h3 className="truncate text-[0.9375rem] font-semibold text-text-primary">{group.name}</h3>
+              <MemberCount count={members.length} />
+            </div>
+            <button
+              type="button"
+              onClick={onEdit}
+              className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full p-2 text-text-muted transition-colors hover:bg-surface hover:text-accent"
+              aria-label={`${t('sidebar.groupEdit')}：${group.name}`}
+            >
+              <PencilIcon className="h-4 w-4" />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function readDropIntent(collisions: Collision[] | null | undefined): CharacterDropIntent | null {
+  const intent = collisions?.[0]?.data?.intent as CharacterDropIntent | undefined;
+  return intent ?? null;
+}
+
+interface ListSnapshot extends CharacterDndSnapshot {
+  /** 打开的分组页里的成员；在主列表时为 null */
+  groupMembers: string[] | null;
+}
+
+/** 与被拖条目同一层的 key：分组页里是组内成员，主列表里是顶层条目 */
+function siblingKeys(snapshot: ListSnapshot): Set<string> {
+  return new Set(snapshot.groupMembers ?? snapshot.topKeys);
+}
+
 export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const router = useRouter();
   // 优先用模块缓存做首屏，避免移动端 Modal 重挂载时空白闪一下
   const [characters, setCharacters] = useState<Character[]>(() => getCharacterListCache() ?? []);
+  const [groups, setGroups] = useState<CharacterGroup[]>(() => getCharacterGroupsCache() ?? []);
   const [listError, setListError] = useState('');
   const [loading, setLoading] = useState(() => getCharacterListCache() === null);
   const [retryRevision, setRetryRevision] = useState(0);
+  const [openGroupId, setOpenGroupId] = useState<string | null>(() => savedOpenGroupId);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const dragging = activeDragId !== null;
+  const [dropIntent, setDropIntent] = useState<CharacterDropIntent | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const keyboardDragRef = useRef(false);
   const { t } = useTranslation();
 
-  // 首帧已由模块缓存渲染出完整列表，绘制前恢复滚动位置，避免先闪顶部再跳走
+  const layout = useMemo(() => buildCharacterLayout(characters, groups), [characters, groups]);
+  const characterById = useMemo(() => new Map(characters.map(character => [character.id, character])), [characters]);
+  // 分组被解散或清空后自动回到主列表
+  const openGroup = openGroupId ? findCharacterGroup(layout, openGroupId) : null;
+  const openGroupKey = openGroup?.id ?? null;
+  const selectedGroupId = selectedId ? findGroupOfCharacter(layout, selectedId) : null;
+
+  // 从外部选中了角色（初次进入、全局搜索跳转等）：切到它所在的列表——分组里的进那个分组页，
+  // 未分组的回主列表，让选中的角色和它下面的对话行露出来。
+  // 只在选中目标变化时触发一次；角色加载出来之前不算「看过」，加载后再判断。
+  const [seenSelectedId, setSeenSelectedId] = useState<string | null>(() => savedSeenSelectedId);
+  if (selectedId !== seenSelectedId && (selectedId === null || characterById.has(selectedId))) {
+    setSeenSelectedId(selectedId);
+    if (selectedId !== null && selectedGroupId !== openGroupId) setOpenGroupId(selectedGroupId);
+  }
+
+  useEffect(() => {
+    savedOpenGroupId = openGroupId;
+    savedSeenSelectedId = seenSelectedId;
+  }, [openGroupId, seenSelectedId]);
+
+  /** 碰撞检测读取的快照 */
+  const snapshot = useMemo<ListSnapshot>(() => {
+    const memberCounts = new Map<string, number>();
+    for (const entry of layout) {
+      if (entry.type === 'group') memberCounts.set(groupKey(entry.id), entry.members.length);
+    }
+    return { topKeys: layout.map(layoutEntryKey), memberCounts, groupMembers: openGroup?.members ?? null };
+  }, [layout, openGroup]);
+  const snapshotRef = useRef(snapshot);
   useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = savedScrollTop;
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
+
+  // 首帧已由模块缓存渲染出完整列表，绘制前恢复滚动位置，避免先闪顶部再跳走；
+  // 进出分组页时各自回到上次的位置（新进入的分组从顶部开始）
+  useLayoutEffect(() => {
+    if (!scrollRef.current) return;
+    scrollRef.current.scrollTop = openGroupKey
+      ? (savedGroupScroll?.groupId === openGroupKey ? savedGroupScroll.top : 0)
+      : savedScrollTop;
+  }, [openGroupKey]);
+
+  /**
+   * 主列表里指针拖动角色：按落点区分排序 / 合并 / 加入分组（见 character-list-dnd）。
+   * 分组页里指针拖动：拖到标题栏移出分组，其余是组内排序。
+   * 拖动分组、键盘拖动：沿用原来的 closestCenter，只在同一层里比较，行为与分组功能上线前一致。
+   */
+  const collisionDetection = useCallback<CollisionDetection>((args) => {
+    const activeKey = String(args.active.id);
+    const current = snapshotRef.current;
+    if (!keyboardDragRef.current && args.collisionRect) {
+      const centerY = args.collisionRect.top + args.collisionRect.height / 2;
+      const intent = current.groupMembers
+        ? computeGroupExitIntent(activeKey, centerY, args.droppableRects)
+        : computeCharacterDropIntent(activeKey, centerY, args.droppableRects, current);
+      if (intent) return [{ id: intent.overId, data: { intent } }];
+    }
+    const siblings = siblingKeys(current);
+    return closestCenter({
+      ...args,
+      droppableContainers: args.droppableContainers.filter(container => siblings.has(String(container.id))),
+    });
+  }, []);
+
+  /** 键盘拖动只在同一层里移动 */
+  const keyboardCoordinates = useCallback<KeyboardCoordinateGetter>((event, args) => {
+    const { droppableContainers } = args.context;
+    const siblings = siblingKeys(snapshotRef.current);
+    // sortableKeyboardCoordinates 只用到 getEnabled / get；Map 方法不能换 receiver，逐个转发
+    const scoped = {
+      getEnabled: () => droppableContainers.getEnabled().filter(container => siblings.has(String(container.id))),
+      get: (id: Parameters<typeof droppableContainers.get>[0]) => droppableContainers.get(id),
+    } as unknown as typeof droppableContainers;
+    return sortableKeyboardCoordinates(event, { ...args, context: { ...args.context, droppableContainers: scoped } });
   }, []);
 
   // 桌面端鼠标按下后移动 5px 才进入拖拽，避免误触；
@@ -214,7 +549,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 6 } }),
     useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
+      coordinateGetter: keyboardCoordinates,
       keyboardCodes: {
         start: [KeyboardCode.Space],
         cancel: [KeyboardCode.Esc],
@@ -224,6 +559,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   );
 
   useEffect(() => subscribeCharacterList(setCharacters), []);
+  useEffect(() => subscribeCharacterGroups(setGroups), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -242,8 +578,29 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     };
   }, [retryRevision, t]);
 
+  /** 乐观写入布局：先改本地缓存（多实例同步），再整体 PUT；失败则回滚 */
+  const commitLayout = async (next: CharacterLayoutEntry[]) => {
+    const previousCharacters = getCharacterListCache() ?? characters;
+    const previousGroups = getCharacterGroupsCache() ?? groups;
+    const applied = applyCharacterLayout(previousCharacters, previousGroups, next);
+    setCharacterLayoutCache(applied.characters, applied.groups);
+    try {
+      const res = await enqueueLayoutWrite(() => fetch('/api/characters/reorder', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: characterLayoutPayload(next) }),
+      }));
+      if (!res.ok) throw new Error('reorder failed');
+    } catch (err) {
+      console.warn('[character-reorder] 排序持久化失败，已回滚：', err);
+      setListError(t('common.operationFailed'));
+      setCharacterLayoutCache(previousCharacters, previousGroups);
+    }
+  };
+
   const handleCreate = async () => {
     setListError('');
+    const targetGroupId = openGroup?.id ?? null;
     try {
       const newCharacter = await parseJsonResponse<Character>(await fetch('/api/characters', {
         method: 'POST',
@@ -251,8 +608,15 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
         body: JSON.stringify({ name: t('char.newCharacterName') }),
       }));
       setCharacterListCache([newCharacter, ...(getCharacterListCache() ?? characters)]);
-      // 新角色插在列表顶部，编辑完返回时要能直接看到它
-      savedScrollTop = 0;
+      if (targetGroupId) {
+        // 在分组页里新建：直接放进这个分组的最前面
+        const current = buildCharacterLayout(getCharacterListCache() ?? [], getCharacterGroupsCache() ?? groups);
+        void commitLayout(insertIntoGroup(current, newCharacter.id, targetGroupId, 0));
+        savedGroupScroll = { groupId: targetGroupId, top: 0 };
+      } else {
+        // 新角色插在列表顶部，编辑完返回时要能直接看到它
+        savedScrollTop = 0;
+      }
       sessionStorage.setItem('lumimuse_new_character_id', newCharacter.id);
       onSelect(newCharacter.id, newCharacter);
       router.push(`/characters/${newCharacter.id}`);
@@ -261,36 +625,139 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     }
   };
 
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-
-    const oldIndex = characters.findIndex(c => c.id === active.id);
-    const newIndex = characters.findIndex(c => c.id === over.id);
-    if (oldIndex < 0 || newIndex < 0) return;
-
-    const previous = characters;
-    const next = arrayMove(characters, oldIndex, newIndex);
-    // 乐观更新：先改本地缓存（多实例同步），再 PUT；失败则回滚
-    setCharacterListCache(next);
+  const renameGroup = async (groupId: string, name: string) => {
+    const current = getCharacterGroupsCache() ?? groups;
+    const previousName = current.find(group => group.id === groupId)?.name;
+    if (previousName === undefined || previousName === name) return;
+    const withName = (list: CharacterGroup[], value: string) => list.map(group => (group.id === groupId ? { ...group, name: value } : group));
+    setCharacterLayoutCache(getCharacterListCache() ?? characters, withName(current, name));
     try {
-      const res = await fetch('/api/characters/reorder', {
-        method: 'PUT',
+      const res = await enqueueLayoutWrite(() => fetch(`/api/character-groups/${encodeURIComponent(groupId)}`, {
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: next.map(c => c.id) }),
-      });
-      if (!res.ok) throw new Error('reorder failed');
+        body: JSON.stringify({ name }),
+      }));
+      if (!res.ok) throw new Error('rename failed');
     } catch (err) {
-      console.warn('[character-reorder] 排序持久化失败，已回滚：', err);
+      console.warn('[character-group] 分组改名失败，已回滚：', err);
       setListError(t('common.operationFailed'));
-      setCharacterListCache(previous);
+      // 只回滚名字，不动这期间可能发生的其他排序
+      setCharacterLayoutCache(getCharacterListCache() ?? characters, withName(getCharacterGroupsCache() ?? [], previousName));
     }
   };
+
+  // 主列表滚动位置由 onScroll 持续记录，进出分组页时 useLayoutEffect 负责恢复
+  const openGroupView = (groupId: string) => setOpenGroupId(groupId);
+  const closeGroupView = () => setOpenGroupId(null);
+
+  const handleDragStart = (event: DragStartEvent) => {
+    keyboardDragRef.current = typeof KeyboardEvent !== 'undefined' && event.activatorEvent instanceof KeyboardEvent;
+    setActiveDragId(String(event.active.id));
+    setDropIntent(null);
+  };
+
+  const handleDragMove = (event: DragMoveEvent) => {
+    const intent = readDropIntent(event.collisions);
+    setDropIntent(current => (dropIntentKey(current) === dropIntentKey(intent) ? current : intent));
+  };
+
+  const resetDrag = () => {
+    keyboardDragRef.current = false;
+    setActiveDragId(null);
+    setDropIntent(null);
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    resetDrag();
+    const { active, over } = event;
+    const activeKey = String(active.id);
+    const intent = readDropIntent(event.collisions);
+    let next = layout;
+
+    if (openGroup) {
+      if (intent?.kind === 'exit') {
+        // 移出后排在分组正下方
+        next = moveCharacterToTopLevel(layout, activeKey, groupKey(openGroup.id), 'after');
+      } else {
+        const overKey = intent?.kind === 'reorder' ? intent.overId : over ? String(over.id) : null;
+        if (!overKey || overKey === activeKey || !openGroup.members.includes(overKey)) return;
+        next = moveGroupMember(layout, openGroup.id, activeKey, overKey);
+      }
+    } else if (intent?.kind === 'combine') {
+      next = combineCharacters(layout, activeKey, intent.targetId, { id: createCharacterGroupId(), name: t('sidebar.groupDefaultName') });
+    } else if (intent?.kind === 'join') {
+      next = insertIntoGroup(layout, activeKey, intent.groupId, intent.index);
+    } else {
+      const overKey = intent?.kind === 'reorder' ? intent.overId : over ? String(over.id) : null;
+      if (!overKey || overKey === activeKey) return;
+      next = moveTopLevelEntry(layout, activeKey, overKey);
+    }
+
+    if (sameCharacterLayout(next, layout)) return;
+    void commitLayout(next);
+  };
+
+  const handleGroupSave = (groupId: string, result: CharacterGroupEditResult) => {
+    setEditingGroupId(null);
+    const group = findCharacterGroup(layout, groupId);
+    if (!group) return;
+    const renamed = result.name !== group.name;
+    let next = setCharacterGroupMembers(layout, groupId, result.memberIds);
+    const stillExists = Boolean(findCharacterGroup(next, groupId));
+    if (stillExists && renamed) {
+      next = renameCharacterGroupInLayout(next, groupId, result.name);
+      void renameGroup(groupId, result.name);
+    }
+    if (!sameCharacterLayout(next, layout)) void commitLayout(next);
+  };
+
+  const handleGroupDissolve = (groupId: string) => {
+    setEditingGroupId(null);
+    const next = dissolveCharacterGroup(layout, groupId);
+    if (!sameCharacterLayout(next, layout)) void commitLayout(next);
+  };
+
+  const membersOf = (group: CharacterGroupEntry) => group.members
+    .map(id => characterById.get(id))
+    .filter((member): member is Character => Boolean(member));
+
+  const combineTargetId = dropIntent?.kind === 'combine' ? dropIntent.targetId : null;
+  const joinGroupId = dropIntent?.kind === 'join' ? dropIntent.groupId : null;
+
+  const renderCharacter = (character: Character) => (
+    <Fragment key={character.id}>
+      <SortableCharacterCard
+        character={character}
+        selected={selectedId === character.id}
+        onSelect={onSelect}
+        editLabel={t('char.edit')}
+        combineTarget={combineTargetId === character.id}
+        overlayDrag={Boolean(openGroup)}
+      />
+      {chat && chat.characterId === character.id && selectedId === character.id && (
+        <ConversationRows chat={chat} />
+      )}
+    </Fragment>
+  );
+
+  const editingGroup = editingGroupId ? findCharacterGroup(layout, editingGroupId) : null;
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between pb-1 pl-5 pr-3">
-        <span className="text-xs font-medium text-text-muted">{t('sidebar.characters')}</span>
+        {openGroup ? (
+          <button
+            type="button"
+            onClick={closeGroupView}
+            className="-ml-2 flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
+            aria-label={t('sidebar.groupBack')}
+          >
+            <ArrowLeftIcon className="h-4 w-4" />
+            {t('sidebar.characters')}
+          </button>
+        ) : (
+          <span className="text-xs font-medium text-text-muted" title={t('sidebar.groupDragHint')}>{t('sidebar.characters')}</span>
+        )}
         <button
           onClick={handleCreate}
           className="flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-accent-dark transition-colors hover:bg-accent/10"
@@ -310,39 +777,89 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
         </div>
       )}
 
-      <div
-        ref={scrollRef}
-        data-sidebar-scroll
-        onScroll={e => { savedScrollTop = e.currentTarget.scrollTop; }}
-        className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-3 pb-4"
+      <DndContext
+        sensors={sensors}
+        collisionDetection={collisionDetection}
+        onDragStart={handleDragStart}
+        onDragMove={handleDragMove}
+        onDragEnd={handleDragEnd}
+        onDragCancel={resetDrag}
       >
-        {loading && characters.length === 0 && (
-          <ContentState mode="loading" title={t('common.loading')} className="px-2 py-6" />
-        )}
-        {!loading && !listError && characters.length === 0 && (
-          <ContentState mode="empty" title={t('sidebar.empty')} icon={<SparkIcon className="h-5 w-5" />} className="px-2 py-6" />
+        {openGroup && (
+          <GroupViewHeader
+            group={openGroup}
+            members={membersOf(openGroup)}
+            dragging={dragging}
+            exitActive={dropIntent?.kind === 'exit'}
+            onEdit={() => setEditingGroupId(openGroup.id)}
+          />
         )}
 
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <SortableContext items={characters.map(c => c.id)} strategy={verticalListSortingStrategy}>
-            <div className="space-y-1">
-              {characters.map(character => (
-                <Fragment key={character.id}>
-                  <SortableCharacterCard
-                    character={character}
-                    selected={selectedId === character.id}
-                    onSelect={onSelect}
-                    editLabel={t('char.edit')}
-                  />
-                  {chat && chat.characterId === character.id && selectedId === character.id && (
-                    <ConversationRows chat={chat} />
-                  )}
-                </Fragment>
-              ))}
-            </div>
-          </SortableContext>
-        </DndContext>
-      </div>
+        <div
+          ref={scrollRef}
+          data-sidebar-scroll
+          onScroll={e => {
+            const top = e.currentTarget.scrollTop;
+            if (openGroupKey) savedGroupScroll = { groupId: openGroupKey, top };
+            else savedScrollTop = top;
+          }}
+          className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-3 pb-4"
+        >
+          {loading && characters.length === 0 && (
+            <ContentState mode="loading" title={t('common.loading')} className="px-2 py-6" />
+          )}
+          {!loading && !listError && characters.length === 0 && (
+            <ContentState mode="empty" title={t('sidebar.empty')} icon={<SparkIcon className="h-5 w-5" />} className="px-2 py-6" />
+          )}
+
+          {openGroup ? (
+            <SortableContext key={`group:${openGroup.id}`} items={openGroup.members} strategy={verticalListSortingStrategy}>
+              <div className="space-y-1">
+                {membersOf(openGroup).map(renderCharacter)}
+              </div>
+            </SortableContext>
+          ) : (
+            <SortableContext key="top" items={snapshot.topKeys} strategy={verticalListSortingStrategy}>
+              <div className="space-y-1">
+                {layout.map(entry => {
+                  if (entry.type === 'character') {
+                    const character = characterById.get(entry.id);
+                    return character ? renderCharacter(character) : null;
+                  }
+                  return (
+                    <SortableGroupRow
+                      key={groupKey(entry.id)}
+                      group={entry}
+                      members={membersOf(entry)}
+                      containsSelected={selectedGroupId === entry.id}
+                      joinTarget={joinGroupId === entry.id}
+                      onOpen={() => openGroupView(entry.id)}
+                    />
+                  );
+                })}
+              </div>
+            </SortableContext>
+          )}
+        </div>
+
+        {openGroup && typeof document !== 'undefined' && createPortal(
+          <DragOverlay>
+            {activeDragId && characterById.get(activeDragId) ? (
+              <CharacterCardPreview character={characterById.get(activeDragId)!} selected={selectedId === activeDragId} />
+            ) : null}
+          </DragOverlay>,
+          document.body,
+        )}
+      </DndContext>
+
+      <CharacterGroupEditor
+        group={editingGroup}
+        layout={layout}
+        characterById={characterById}
+        onSave={handleGroupSave}
+        onDissolve={handleGroupDissolve}
+        onClose={() => setEditingGroupId(null)}
+      />
     </div>
   );
 }

@@ -9,6 +9,8 @@ import {
   resolveConversationChain,
 } from '@/lib/conversation-chain';
 import { compareWorks, parseWorkRow } from '@/lib/works-catalog';
+import { listCharacterGroups } from '@/lib/character-group-store';
+import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
 import type { WorkEntry } from '@/types';
 
 /**
@@ -131,9 +133,15 @@ export async function GET(request: NextRequest) {
   }
 
   // ── 全量导出 ────────────────────────────────────────────────
-  const characters = includeCharacters
-    ? (db.prepare('SELECT * FROM characters ORDER BY updated_at DESC').all() as Record<string, unknown>[])
+  const characterRows = includeCharacters
+    ? (db.prepare('SELECT * FROM characters ORDER BY updated_at DESC').all() as Array<Record<string, unknown> & LayoutCharacter>)
     : [];
+  // 备份不含侧栏分组：sort_order 导出为侧栏展平后的位置，导入后按侧栏顺序排开（成员排在分组原位）。
+  // 组内成员的 sort_order 是组内顺序，原样导出会在导入时和顶层条目混排。
+  const displayRank = new Map(
+    orderCharactersByLayout(characterRows, listCharacterGroups(db)).map((character, index) => [character.id, index]),
+  );
+  const characters = characterRows.map(character => ({ ...character, sort_order: displayRank.get(character.id) ?? character.sort_order }));
 
   const memories = includeMemories
     ? (db.prepare('SELECT * FROM memories ORDER BY character_id, updated_at DESC').all() as Record<string, unknown>[])

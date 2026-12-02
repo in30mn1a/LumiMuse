@@ -683,3 +683,73 @@ test('stream finish runs before auto-image, which reuses the refreshed page inst
   assert.ok(autoImageCalls[0].messages === refreshedPage.messages, 'auto-image must reuse the page the refresh already fetched');
   assert.deepEqual(autoImageCalls[0].options, { assistantMessageId: 'assistant-target', retry: true });
 });
+
+test('batch delete sends the selection for the viewed conversation and drops only server-confirmed ids', async () => {
+  const useChatMessageActions = loadHook();
+  const refreshed = [];
+  const forgotten = [];
+  let requestInit;
+  let requestUrl;
+  let visibleMessages = [
+    message('user-older', 'user', 'older question'),
+    message('assistant-older', 'assistant', 'older answer'),
+    message('user-nearest', 'user', 'nearest question'),
+  ];
+  imageBlobCache.forgetImageBlobs = async urls => { forgotten.push(...urls); };
+  global.fetch = async (url, init) => {
+    requestUrl = url;
+    requestInit = init;
+    // 服务端只确认删掉了其中两条（另一条已不在该对话范围内）
+    return new Response(JSON.stringify({
+      ok: true,
+      conversation_id: 'conv-a',
+      deleted: ['user-older', 'assistant-older'],
+      deletedUrls: ['/api/files/generated/batch.png'],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const { result } = renderHook(() => useChatMessageActions(createOptions({
+    updateMessagesForConversation: (_convId, updater) => {
+      visibleMessages = updater(visibleMessages);
+    },
+    refreshMessagesForConversation: async convId => { refreshed.push(convId); },
+  })));
+  let deletedCount;
+  await act(async () => {
+    deletedCount = await result.current.handleDeleteMessages(['user-older', 'assistant-older', 'elsewhere']);
+  });
+
+  assert.equal(requestUrl, '/api/messages');
+  assert.equal(requestInit.method, 'DELETE');
+  assert.deepEqual(JSON.parse(requestInit.body), {
+    conversation_id: 'conv-a',
+    ids: ['user-older', 'assistant-older', 'elsewhere'],
+  });
+  assert.equal(deletedCount, 2);
+  assert.deepEqual(visibleMessages.map(item => item.id), ['user-nearest']);
+  assert.deepEqual(forgotten, ['/api/files/generated/batch.png']);
+  assert.deepEqual(refreshed, ['conv-a']);
+});
+
+test('batch delete failure keeps the messages and reports the error', async () => {
+  const useChatMessageActions = loadHook();
+  const toasts = [];
+  let updated = false;
+  global.fetch = async () => new Response(JSON.stringify({ error: 'Conversation not found' }), {
+    status: 404,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  const { result } = renderHook(() => useChatMessageActions(createOptions({
+    updateMessagesForConversation: () => { updated = true; },
+    showToast: (messageText, type) => toasts.push({ messageText, type }),
+  })));
+  let deletedCount;
+  await act(async () => {
+    deletedCount = await result.current.handleDeleteMessages(['user-older']);
+  });
+
+  assert.equal(deletedCount, null);
+  assert.equal(updated, false);
+  assert.deepEqual(toasts, [{ messageText: 'Conversation not found', type: 'error' }]);
+});

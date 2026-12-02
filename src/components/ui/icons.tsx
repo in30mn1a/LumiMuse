@@ -233,6 +233,15 @@ export function CheckIcon(props: IconProps) {
   );
 }
 
+export function CheckSquareIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <path d="M8 12.5l2.75 2.75L16 9.5" />
+    </BaseIcon>
+  );
+}
+
 export function SummaryIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

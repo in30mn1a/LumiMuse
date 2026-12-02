@@ -176,6 +176,37 @@ export function useChatMessageActions({
   }, [activeConvIdRef, refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
 
   /**
+   * 多选批量删除：整条删除（含所有版本）。返回实际删除的条数，失败返回 null（已弹出错误提示）。
+   * 后端只删属于当前对话可见范围的消息，范围外的 id 被跳过，所以以返回的 deleted 列表为准更新本地。
+   */
+  const handleDeleteMessages = useCallback(async (ids: readonly string[]): Promise<number | null> => {
+    const viewConversationId = activeConvIdRef.current;
+    if (!viewConversationId || ids.length === 0) return 0;
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: viewConversationId, ids }),
+      });
+      const data = await parseJsonResponse<{
+        ok: boolean;
+        conversation_id: string;
+        deleted: string[];
+        deletedUrls?: string[];
+      }>(res);
+      if (!data.ok || !Array.isArray(data.deleted)) throw new Error(t('message.batchDeleteFailed'));
+      await invalidateDeletedImageBlobs(data.deletedUrls ?? []);
+      const deleted = new Set(data.deleted);
+      updateMessagesForConversation(viewConversationId, messages => messages.filter(message => !deleted.has(message.id)));
+      await refreshMessagesForConversation(viewConversationId);
+      return deleted.size;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('message.batchDeleteFailed'), 'error');
+      return null;
+    }
+  }, [activeConvIdRef, refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
+
+  /**
    * 一次聊天流的完整生命周期：begin → fetch/SSE → refresh → 按 mode 显式目标自动生图 → touch → finish。
    * new / regenerate / insert 共用，避免协议双份与共享 Set 暗协议。
    */
@@ -410,6 +441,7 @@ export function useChatMessageActions({
     sendChatStream,
     handleEditMessage,
     handleDeleteMessage,
+    handleDeleteMessages,
     handleRegenerate,
     handleRegenerateFromHere,
     handleSwitchVersion,

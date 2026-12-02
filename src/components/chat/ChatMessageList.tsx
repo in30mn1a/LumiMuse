@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, type MouseEvent, type Ref, type RefObject } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Message, Character } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
@@ -9,7 +9,8 @@ import { usePrependScrollAnchor, useScrollTargetVirtualizer } from '@/hooks/chat
 import { sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
-import { MemoryIcon } from '@/components/ui/icons';
+import { formatTemplate } from '@/lib/i18n';
+import { CheckIcon, MemoryIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
 
@@ -57,6 +58,19 @@ interface Props {
   onDeleteImage: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage: (messageId: string, imgId: string, versionId: string) => void;
+  /** 多选模式：每条消息变成一个可勾选的整体，气泡内的操作按钮不再响应 */
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  /** extendRange：Shift+点击，从上次点选的消息连选到这一条 */
+  onToggleSelect?: (id: string, extendRange: boolean) => void;
+}
+
+const EMPTY_SELECTION: ReadonlySet<string> = new Set();
+
+/** 读屏用的消息摘要：多选时每条消息只暴露一个勾选框，名字需要能分辨是哪条 */
+function selectionPreview(content: string): string {
+  const flat = content.replace(/\s+/g, ' ').trim();
+  return flat.length > 40 ? `${flat.slice(0, 40)}…` : flat;
 }
 
 /**
@@ -110,6 +124,9 @@ function ChatMessageList(
     onDeleteImage,
     onEditImagePrompt,
     onSetPrimaryImage,
+    selectMode = false,
+    selectedIds = EMPTY_SELECTION,
+    onToggleSelect,
   }: Props,
 ) {
   const { t } = useTranslation();
@@ -308,27 +325,56 @@ function ChatMessageList(
                       <div className="h-px flex-1 bg-border-light" />
                     </div>
                   )}
-                  {isStreamingTarget ? streamingBubble : (
-                    <MessageBubble
-                      message={message}
-                      characterName={character.name}
-                      avatarUrl={character.avatar_url}
-                      showTimestamps={showTimestamps}
-                      renderMarkdown={renderMarkdown}
-                      versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
-                      highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
-                      onEdit={onEdit}
-                      onDelete={onDelete}
-                      onRegenerate={onRegenerate}
-                      onRegenerateFromHere={onRegenerateFromHere}
-                      onSwitchVersion={onSwitchVersion}
-                      onGenerateImage={onGenerateImage}
-                      isGeneratingImage={generatingImageMessageIds.has(message.id)}
-                      onDeleteImage={onDeleteImage}
-                      onEditImagePrompt={onEditImagePrompt}
-                      onSetPrimaryImage={onSetPrimaryImage}
-                    />
-                  )}
+                  {isStreamingTarget ? streamingBubble : (() => {
+                    const bubble = (
+                      <MessageBubble
+                        message={message}
+                        characterName={character.name}
+                        avatarUrl={character.avatar_url}
+                        showTimestamps={showTimestamps}
+                        renderMarkdown={renderMarkdown}
+                        versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
+                        highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
+                        onEdit={onEdit}
+                        onDelete={onDelete}
+                        onRegenerate={onRegenerate}
+                        onRegenerateFromHere={onRegenerateFromHere}
+                        onSwitchVersion={onSwitchVersion}
+                        onGenerateImage={onGenerateImage}
+                        isGeneratingImage={generatingImageMessageIds.has(message.id)}
+                        onDeleteImage={onDeleteImage}
+                        onEditImagePrompt={onEditImagePrompt}
+                        onSetPrimaryImage={onSetPrimaryImage}
+                        selectionMode={selectMode}
+                      />
+                    );
+                    if (!selectMode) return bubble;
+                    const selected = selectedIds.has(message.id);
+                    const roleLabel = message.role === 'user' ? t('message.you') : character.name;
+                    return (
+                      <div className={`relative flex items-start gap-2.5 rounded-2xl p-1.5 transition-colors md:gap-3 md:p-2 ${selected ? 'bg-accent/10' : ''}`}>
+                        <span
+                          aria-hidden="true"
+                          className={`mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${selected ? 'border-accent-solid bg-accent-solid text-white' : 'border-text-muted/60 bg-surface'}`}
+                        >
+                          {selected && <CheckIcon className="h-3 w-3" />}
+                        </span>
+                        {/* inert：多选时气泡内的按钮、链接、图片既点不到也不进 Tab 序列，整行只有一个勾选框 */}
+                        <div inert className="min-w-0 flex-1">{bubble}</div>
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={selected}
+                          aria-label={formatTemplate(t('message.selectMessageLabel'), {
+                            name: roleLabel,
+                            preview: selectionPreview(message.content),
+                          })}
+                          onClick={(event: MouseEvent<HTMLButtonElement>) => onToggleSelect?.(message.id, event.shiftKey)}
+                          className="absolute inset-0 cursor-pointer rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                        />
+                      </div>
+                    );
+                  })()}
                   {isStreamingHere
                     && !streamingTargetId
                     && streamingInsertAfterUserId === message.id

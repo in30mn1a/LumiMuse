@@ -3,7 +3,8 @@ import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { Message, MessageAttachment } from '@/types';
 import { serializeTypedMessages } from '@/lib/messages';
-import { messageCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { messageBatchDeleteSchema, messageCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/message-assets';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import {
   ascendingMessageOrderSqlForChain,
@@ -172,4 +173,59 @@ export async function POST(request: NextRequest) {
 
   const message = db.prepare('SELECT * FROM messages WHERE id = ?').get(msgId) as Message;
   return NextResponse.json(serializeTypedMessages([message])[0], { status: 201 });
+}
+
+/**
+ * 批量删除一段对话里的多条消息（聊天界面多选删除）。
+ * 与单条删除（/api/messages/[id]）不同：这里整条删除，多版本消息的所有版本一并删掉。
+ * 只删除属于该对话可见范围（含链式父对话的继承段）的消息，范围外或已不存在的 id 静默跳过；
+ * 全部删除在同一个事务里完成，要么都删要么都不删。
+ * 与单条删除一致，不自动 invalidate 这些消息支撑的记忆。
+ */
+export async function DELETE(request: NextRequest) {
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+  const parsed = messageBatchDeleteSchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { status: 400 },
+    );
+  }
+  const { conversation_id } = parsed.data;
+  const ids = [...new Set(parsed.data.ids)];
+
+  const db = getDb();
+  const conversation = db.prepare('SELECT id FROM conversations WHERE id = ?').get(conversation_id);
+  if (!conversation) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+
+  const scope = buildChainMessageScope(resolveConversationChain(db, conversation_id));
+  const placeholders = ids.map(() => '?').join(',');
+  const { deletedIds, previousFileUrls } = db.transaction(() => {
+    const rows = db.prepare(
+      `SELECT * FROM messages WHERE ${scope.sql} AND id IN (${placeholders})`,
+    ).all(...scope.params, ...ids) as Array<Record<string, unknown>>;
+    const urls = new Set<string>();
+    const remove = db.prepare('DELETE FROM messages WHERE id = ?');
+    const removed: string[] = [];
+    for (const row of rows) {
+      for (const url of collectMessageLocalAssetUrls(row)) urls.add(url);
+      remove.run(row.id);
+      removed.push(String(row.id));
+    }
+    return { deletedIds: removed, previousFileUrls: urls };
+  })();
+
+  // deleteUnreferencedLocalAssets 涉及文件 IO，必须在事务外执行
+  const deletedUrls = await deleteUnreferencedLocalAssets(db, previousFileUrls);
+  return NextResponse.json({
+    ok: true,
+    conversation_id,
+    deleted: deletedIds,
+    deletedUrls,
+  });
 }

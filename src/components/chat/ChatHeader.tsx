@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
 import {
+  CheckSquareIcon,
   ChevronDownIcon,
   DuplicateIcon,
   ImageIcon,
@@ -25,6 +26,8 @@ interface Props {
   creating: boolean;
   summarizing: boolean;
   duplicating: boolean;
+  /** 当前对话有已落库的消息且没在生成，可以进入多选 */
+  canSelectMessages: boolean;
   /** 状态条（待提取 / token）：<lg 换行成顶栏下方的细条，lg+ 与标题同一行 */
   status?: ReactNode;
   onOpenSidebar?: () => void;
@@ -34,6 +37,7 @@ interface Props {
   onRename: () => void;
   onSummarize: () => void;
   onDuplicate: () => void;
+  onSelectMessages: () => void;
   onOpenImageManager: () => void;
   onRequestDelete: () => void;
 }
@@ -55,6 +59,7 @@ function ChatHeaderImpl({
   creating,
   summarizing,
   duplicating,
+  canSelectMessages,
   status,
   onOpenSidebar,
   onOpenSearch,
@@ -63,6 +68,7 @@ function ChatHeaderImpl({
   onRename,
   onSummarize,
   onDuplicate,
+  onSelectMessages,
   onOpenImageManager,
   onRequestDelete,
 }: Props) {
@@ -212,6 +218,16 @@ function ChatHeaderImpl({
               >
                 {duplicating ? <span className="spinner-sm" aria-hidden="true" /> : <DuplicateIcon className="h-4 w-4 text-text-muted" />}
                 <span>{duplicating ? t('chat.duplicating') : t('chat.duplicate')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runMenuAction(onSelectMessages)}
+                disabled={!canSelectMessages}
+                className={MENU_ITEM}
+              >
+                <CheckSquareIcon className="h-4 w-4 text-text-muted" />
+                <span>{t('chat.selectMessages')}</span>
               </button>
               <Link
                 href={activeConversation ? `/agent?conversation=${encodeURIComponent(activeConversation.id)}` : '/agent'}

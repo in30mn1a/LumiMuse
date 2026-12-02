@@ -45,6 +45,8 @@ interface Props {
   onDeleteImage?: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt?: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage?: (messageId: string, imgId: string, versionId: string) => void;
+  /** 多选消息中：整条气泡只作为勾选目标，隐藏自身的操作按钮（触屏上它们默认常显） */
+  selectionMode?: boolean;
 }
 
 function formatTime(iso: string): string {
@@ -144,11 +146,13 @@ function buildMarkdownComponents(isUser: boolean): React.ComponentProps<typeof R
 function SummaryCard({
   message,
   showTimestamps,
+  selectionMode,
   onEdit,
   onDelete,
 }: {
   message: Message;
   showTimestamps?: boolean;
+  selectionMode?: boolean;
   onEdit?: (id: string, content: string) => void | boolean | Promise<void | boolean>;
   onDelete?: (id: string) => void;
 }) {
@@ -185,7 +189,7 @@ function SummaryCard({
             <SummaryIcon className="h-3.5 w-3.5" />
             {t('chat.summaryLabel')}
           </div>
-          {!editing && (
+          {!editing && !selectionMode && (
             <div className="flex items-center gap-1">
               <button
                 onClick={() => setEditing(true)}
@@ -304,6 +308,7 @@ function MessageBubbleInner({
   onDeleteImage,
   onEditImagePrompt,
   onSetPrimaryImage,
+  selectionMode = false,
 }: Props) {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -407,6 +412,7 @@ function MessageBubbleInner({
     return <SummaryCard
       message={message}
       showTimestamps={showTimestamps}
+      selectionMode={selectionMode}
       onEdit={onEdit}
       onDelete={onDelete}
     />;
@@ -445,7 +451,7 @@ function MessageBubbleInner({
           )}
 
           {/* 操作按钮：PC hover 淡入，移动端点击切换 */}
-          {!isStreaming && !isLoading && !editing && (
+          {!isStreaming && !isLoading && !editing && !selectionMode && (
             <div
               className={`ml-auto flex items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
               onClick={e => e.stopPropagation()}

@@ -16,6 +16,7 @@ import ChatHeader from './ChatHeader';
 import ChatToolbar from './ChatToolbar';
 import ChatMessageList, { type SearchHighlight } from './ChatMessageList';
 import ChatModals from './ChatModals';
+import MessageSelectionBar from './MessageSelectionBar';
 import type { DuplicateMode } from './DuplicateConvModal';
 import type { TokenBreakdownItem, RealUsage, MemoryInjectionInfo, WorksCatalogInjectionInfo } from './TokenBreakdownModal';
 import { ConversationDrawer } from './ConversationListPanels';
@@ -36,6 +37,12 @@ import { estimateClientTokens } from '@/lib/token-counter-client';
 import { countSummaryContextTokens } from '@/lib/summary-context-tokens';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { getVersionInfo } from '@/lib/chat-view-utils';
+import {
+  pruneSelectedIds,
+  selectableMessageIds,
+  toggleMessageSelection,
+  type MessageSelection,
+} from '@/lib/message-selection';
 import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { expectOkResponse, getErrorMessage, HttpResponseError, parseJsonResponse } from '@/lib/http';
@@ -121,6 +128,10 @@ export default function ChatView({
   // 待确认删除的消息 id：点删除按钮只打开确认框，确认后才真正删除，防止误触
   const [pendingDeleteMessageId, setPendingDeleteMessageId] = useState<string | null>(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
+  // 多选删除：选择集合绑定发起时的对话，切换对话后自动退出，无需 effect 清理
+  const [messageSelection, setMessageSelection] = useState<MessageSelection | null>(null);
+  const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false);
+  const [batchDeletingMessages, setBatchDeletingMessages] = useState(false);
   const clearMessagesRef = useRef<() => void>(() => {});
   const clearStreamingTextRef = useRef<() => void>(() => {});
   const scrollControllerRef = useRef<Pick<UseChatScrollControllerResult, 'markTargetForScroll' | 'markScrollToBottomOnLoad'> | null>(null);
@@ -364,6 +375,7 @@ export default function ChatView({
     sendChatStream,
     handleEditMessage,
     handleDeleteMessage,
+    handleDeleteMessages,
     handleRegenerate,
     handleRegenerateFromHere,
     handleSwitchVersion,
@@ -409,6 +421,63 @@ export default function ChatView({
     } finally {
       setDeletingMessage(false);
       setPendingDeleteMessageId(null);
+    }
+  };
+
+  // ── 多选删除 ──
+  // 离开发起多选的对话即退出（渲染期间按上一轮状态调整，切回来不会残留选择）
+  if (messageSelection !== null && messageSelection.conversationId !== activeConvId) {
+    setMessageSelection(null);
+    setBatchDeleteConfirmOpen(false);
+  }
+  const selectableIds = useMemo(() => selectableMessageIds(visibleMessages), [visibleMessages]);
+  const selectingMessages = messageSelection !== null && messageSelection.conversationId === activeConvId;
+  // 只认仍在列表里的已选项：刷新、翻页、被删后不残留
+  const selectedMessageIds = useMemo(
+    () => pruneSelectedIds(selectingMessages ? messageSelection.ids : new Set<string>(), selectableIds),
+    [messageSelection, selectingMessages, selectableIds],
+  );
+  const selectedMessageIdSet = useMemo(() => new Set(selectedMessageIds), [selectedMessageIds]);
+  const selectedHasVersions = selectedMessageIds.some(id => (versionInfoByMessageId.get(id)?.total ?? 1) > 1);
+
+  const startMessageSelection = useCallback(() => {
+    const conversationId = activeConvIdRef.current;
+    if (!conversationId) return;
+    setMessageSelection({ conversationId, ids: new Set(), anchorId: null });
+  }, [activeConvIdRef]);
+
+  const exitMessageSelection = useCallback(() => {
+    // 输入框比多选栏高，换回来会把列表顶矮一截：原本停在底部就跟回底部，免得盖住最后一条。
+    // 去掉勾选列后每行变宽、行高改变，虚拟列表要等 ResizeObserver 重新测量后才是最终高度，所以隔一帧再滚。
+    const followBottom = isMessageListNearBottom();
+    setMessageSelection(null);
+    setBatchDeleteConfirmOpen(false);
+    if (followBottom) requestAnimationFrame(() => requestAnimationFrame(() => scrollToBottom('instant')));
+  }, [isMessageListNearBottom, scrollToBottom]);
+
+  const toggleSelectedMessage = useCallback((id: string, extendRange: boolean) => {
+    setMessageSelection(prev => (prev ? toggleMessageSelection(prev, id, selectableIds, extendRange) : prev));
+  }, [selectableIds]);
+
+  const toggleSelectAllMessages = useCallback(() => {
+    setMessageSelection(prev => {
+      if (!prev) return prev;
+      const allSelected = selectableIds.length > 0 && selectableIds.every(id => prev.ids.has(id));
+      return { ...prev, ids: allSelected ? new Set() : new Set(selectableIds), anchorId: null };
+    });
+  }, [selectableIds]);
+
+  const confirmBatchDeleteMessages = async () => {
+    if (selectedMessageIds.length === 0 || batchDeletingMessages) return;
+    setBatchDeletingMessages(true);
+    try {
+      const deletedCount = await handleDeleteMessages(selectedMessageIds);
+      if (deletedCount === null) return;
+      exitMessageSelection();
+      showToast(formatTemplate(t('message.batchDeleted'), { count: deletedCount }), 'success');
+    } finally {
+      setBatchDeletingMessages(false);
+      setBatchDeleteConfirmOpen(false);
     }
   };
 
@@ -1019,6 +1088,7 @@ export default function ChatView({
         creating={creating}
         summarizing={summarizing}
         duplicating={duplicating}
+        canSelectMessages={Boolean(activeConversation) && !isStreamingHere && selectableIds.length > 0}
         status={(
           <ChatToolbar
             activeConversation={activeConversation}
@@ -1038,6 +1108,7 @@ export default function ChatView({
         onRename={() => openRename()}
         onSummarize={() => handleSummarize()}
         onDuplicate={() => setDuplicateOpen(true)}
+        onSelectMessages={startMessageSelection}
         onOpenImageManager={() => setImageManagerOpen(true)}
         onRequestDelete={() => setDeleteOpen(true)}
       />
@@ -1089,50 +1160,67 @@ export default function ChatView({
               onDeleteImage={handleDeleteImage}
               onEditImagePrompt={handleEditImagePrompt}
               onSetPrimaryImage={handleSetPrimaryImage}
+              selectMode={selectingMessages}
+              selectedIds={selectedMessageIdSet}
+              onToggleSelect={toggleSelectedMessage}
             />
           </ErrorBoundary>
 
-          <ChatInput
-            onSend={handleSend}
-            onStop={handleStop}
-            disabled={isStreamingHere}
-            isGenerating={isStreamingHere}
-            webSearchEnabled={webSearchEnabled}
-            onWebSearchChange={webSearchAvailable ? setWebSearchEnabled : undefined}
-            armedPill={armedPill}
-            onOpenPills={() => setPillsOpen(true)}
-            onRemovePill={() => armPill(pillKey, null)}
-            currentModel={currentModel}
-            onModelChange={(model: string) => {
-              if (model === currentModel) return;
-              const planned = planModelReasoningSwitch({
-                previousModel: currentModel,
-                previousEffort: reasoningEffort,
-                nextModel: model,
-                byModel: reasoningEffortByModel,
-              });
-              setCurrentModel(model);
-              setReasoningEffort(planned.effort);
-              setReasoningEffortByModel(planned.byModel);
-              queueModelSettingsWrite({
-                model,
-                reasoning_effort: planned.effort,
-                reasoning_effort_by_model: planned.byModel,
-              });
-            }}
-            pinnedModels={pinnedModels}
-            onTogglePinnedModel={handleTogglePinnedModel}
-            reasoningEffort={reasoningEffort}
-            onReasoningEffortChange={(effort: ReasoningEffort) => {
-              const nextByModel = rememberReasoningEffortForModel(reasoningEffortByModel, currentModel, effort);
-              setReasoningEffort(effort);
-              setReasoningEffortByModel(nextByModel);
-              queueModelSettingsWrite({
-                reasoning_effort: effort,
-                reasoning_effort_by_model: nextByModel,
-              });
-            }}
-          />
+          {selectingMessages && (
+            <MessageSelectionBar
+              selectedCount={selectedMessageIds.length}
+              selectableCount={selectableIds.length}
+              deleting={batchDeletingMessages}
+              onToggleAll={toggleSelectAllMessages}
+              onCancel={exitMessageSelection}
+              onDelete={() => setBatchDeleteConfirmOpen(true)}
+            />
+          )}
+
+          {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
+          <div className={selectingMessages ? 'hidden' : 'contents'}>
+            <ChatInput
+              onSend={handleSend}
+              onStop={handleStop}
+              disabled={isStreamingHere}
+              isGenerating={isStreamingHere}
+              webSearchEnabled={webSearchEnabled}
+              onWebSearchChange={webSearchAvailable ? setWebSearchEnabled : undefined}
+              armedPill={armedPill}
+              onOpenPills={() => setPillsOpen(true)}
+              onRemovePill={() => armPill(pillKey, null)}
+              currentModel={currentModel}
+              onModelChange={(model: string) => {
+                if (model === currentModel) return;
+                const planned = planModelReasoningSwitch({
+                  previousModel: currentModel,
+                  previousEffort: reasoningEffort,
+                  nextModel: model,
+                  byModel: reasoningEffortByModel,
+                });
+                setCurrentModel(model);
+                setReasoningEffort(planned.effort);
+                setReasoningEffortByModel(planned.byModel);
+                queueModelSettingsWrite({
+                  model,
+                  reasoning_effort: planned.effort,
+                  reasoning_effort_by_model: planned.byModel,
+                });
+              }}
+              pinnedModels={pinnedModels}
+              onTogglePinnedModel={handleTogglePinnedModel}
+              reasoningEffort={reasoningEffort}
+              onReasoningEffortChange={(effort: ReasoningEffort) => {
+                const nextByModel = rememberReasoningEffortForModel(reasoningEffortByModel, currentModel, effort);
+                setReasoningEffort(effort);
+                setReasoningEffortByModel(nextByModel);
+                queueModelSettingsWrite({
+                  reasoning_effort: effort,
+                  reasoning_effort_by_model: nextByModel,
+                });
+              }}
+            />
+          </div>
         </section>
       </div>
 
@@ -1149,6 +1237,20 @@ export default function ChatView({
         busy={deletingMessage}
         onConfirm={() => void confirmDeleteMessage()}
         onCancel={() => setPendingDeleteMessageId(null)}
+      />
+
+      <ConfirmModal
+        open={batchDeleteConfirmOpen && selectingMessages}
+        title={t('message.batchDeleteTitle')}
+        message={formatTemplate(
+          t(selectedHasVersions ? 'message.batchDeleteConfirmVersions' : 'message.batchDeleteConfirm'),
+          { count: selectedMessageIds.length },
+        )}
+        confirmLabel={t('common.delete')}
+        danger
+        busy={batchDeletingMessages}
+        onConfirm={() => void confirmBatchDeleteMessages()}
+        onCancel={() => setBatchDeleteConfirmOpen(false)}
       />
 
       <ChatModals

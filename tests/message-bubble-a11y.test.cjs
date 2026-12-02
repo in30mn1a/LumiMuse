@@ -226,3 +226,39 @@ test('copy reports failure instead of throwing when every copy method is rejecte
   await waitFor(() => assert.ok(view.getByRole('button', { name: 'message.copyFailed' })));
   assert.equal(document.querySelector('textarea'), null, 'the temporary textarea must be removed');
 });
+
+test('selection mode hides the bubble action buttons that touch screens otherwise always show', () => {
+  const MessageBubble = loadMessageBubble();
+  const props = {
+    message: assistantMessage(),
+    characterName: 'Alice',
+    avatarUrl: null,
+    onSetPrimaryImage() {},
+    onDeleteImage() {},
+    onDelete() {},
+    onRegenerate() {},
+  };
+  const view = render(React.createElement(MessageBubble, props));
+  assert.ok(view.getByRole('button', { name: 'message.delete' }));
+  assert.ok(view.getByRole('button', { name: 'message.copy' }));
+
+  view.rerender(React.createElement(MessageBubble, { ...props, selectionMode: true }));
+  assert.equal(view.queryByRole('button', { name: 'message.delete' }), null);
+  assert.equal(view.queryByRole('button', { name: 'message.copy' }), null);
+  assert.equal(view.queryByRole('button', { name: 'message.edit' }), null);
+});
+
+test('selection mode hides the summary card edit and delete buttons', () => {
+  const summary = {
+    ...assistantMessage(),
+    id: 'summary-1',
+    content: 'summary text',
+    metadata: { isSummary: true },
+  };
+  const view = renderBubble({ message: summary, onDelete() {}, onEdit() {} });
+  assert.ok(view.getByTitle('memory.delete'));
+
+  const selecting = renderBubble({ message: summary, onDelete() {}, onEdit() {}, selectionMode: true });
+  assert.equal(within(selecting.container).queryByTitle('memory.delete'), null);
+  assert.equal(within(selecting.container).queryByTitle('memory.edit'), null);
+});

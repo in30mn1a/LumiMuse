@@ -328,6 +328,23 @@ export const MEMORY_CATEGORIES: MemoryCategory[] = [
 
 export type ImageGenEngine = 'sd' | 'nai' | 'nai_custom' | 'comfyui' | 'custom';
 
+/** 官方 NovelAI 账户摘要：/user/subscription 的解析结果（src/lib/nai-account.ts）。 */
+export interface NaiAccountSummary {
+  /** 0 Paper / 1 Tablet / 2 Scroll / 3 Opus */
+  tier: number;
+  active: boolean;
+  /** 订阅到期日 YYYY-MM-DD；没有订阅时为 null */
+  expires_at: string | null;
+  /** Anlas：订阅每月发放的 + 额外购买的；上游没返回时为 null（不当作 0） */
+  anlas: { subscription: number; purchased: number } | null;
+  /** Opus 的 V5 免费额度；只有 Opus 订阅生效时才有，其余为 null */
+  opus_usage: {
+    remaining_percent: number;
+    is_negative: boolean;
+    seconds_until_next_percent: number;
+  } | null;
+}
+
 export interface ImageGenSettings {
   enabled: boolean;
   engine: ImageGenEngine;

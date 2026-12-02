@@ -234,6 +234,12 @@ export const imageGenBodySchema = z.object({
 });
 export type ImageGenBody = z.infer<typeof imageGenBodySchema>;
 
+// --------- /api/image-gen/nai-account ---------
+export const naiAccountBodySchema = z.object({
+  // 设置页里还没保存的新 Key；留空或为掩码时用已保存的
+  api_key: settingApiKeySchema.optional(),
+}).strict();
+
 // --------- /api/image-gen/prompt ---------
 export const imagePromptBodySchema = z.object({
   conversation_id: z.string().min(1).max(64),

@@ -15,6 +15,7 @@ import { ImageIcon } from '@/components/ui/icons';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import PromptModal from '@/components/ui/PromptModal';
 import NumberInput from '@/components/ui/NumberInput';
+import { NaiAccountBalance } from '@/components/settings/NaiAccountBalance';
 
 // ========== 生图设置子组件 ==========
 export function ImageGenSettingsSection({
@@ -208,10 +209,13 @@ export function ImageGenSettingsSection({
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <label htmlFor="settings-image-nai-key" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIKey')}</label>
-                    <input id="settings-image-nai-key" type="password" value={imgGen.nai_api_key} onChange={e => updateImg('nai_api_key', e.target.value)} className="input-rich" />
-                  </div>
+                  <>
+                    <div>
+                      <label htmlFor="settings-image-nai-key" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIKey')}</label>
+                      <input id="settings-image-nai-key" type="password" value={imgGen.nai_api_key} onChange={e => updateImg('nai_api_key', e.target.value)} className="input-rich" />
+                    </div>
+                    <NaiAccountBalance key={imgGen.nai_api_key} apiKey={imgGen.nai_api_key} t={t} />
+                  </>
                 )}
                 <div className="grid grid-cols-2 gap-3">
                   <div>

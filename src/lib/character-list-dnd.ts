@@ -6,7 +6,7 @@ import { groupIdFromKey, isGroupKey } from '@/lib/character-groups';
  * 矩形均为 dnd-kit 拖拽开始时量到的「未位移」位置，与拖拽中其他卡片让位的动画无关，
  * 所以判定结果稳定。y 是被拖卡片的中心纵坐标。
  *
- * 顶层角色拖到另一个条目上时，把目标分成三段（按拖动方向区分）：
+ * 主列表里，顶层角色拖到另一个条目上时，把目标分成三段（按拖动方向区分）：
  *   向下拖：上 20% 停在目标之前 · 中间 20%–60% 合并 · 60% 之后排到目标之后
  *   向上拖：下 20% 停在目标之后 · 中间 40%–80% 合并 · 40% 之前排到目标之前
  * 合并段内目标保持原位并高亮，松手即建组（目标是分组则加入该分组）。
@@ -22,23 +22,24 @@ export interface DropRect {
 }
 
 export interface CharacterDndSnapshot {
-  /** 顶层条目 key（角色 id / group:分组 id），按显示顺序 */
+  /** 主列表顶层条目 key（角色 id / group:分组 id），按显示顺序 */
   topKeys: string[];
-  /** 已展开分组的 key → 当前渲染出的成员 id（按显示顺序） */
-  expandedMembers: ReadonlyMap<string, string[]>;
-  /** 分组 key → 成员总数；收起的分组用来计算「追加到末尾」 */
+  /** 分组 key → 成员数，用于「加入分组」时追加到末尾 */
   memberCounts: ReadonlyMap<string, number>;
 }
 
 export type CharacterDropIntent =
   /** 普通排序：overId 即 dnd-kit 的 over，语义同 arrayMove */
   | { kind: 'reorder'; overId: string }
-  /** 与另一个角色合并成新分组（目标已在分组里则加入那个分组） */
+  /** 与另一个角色合并成新分组 */
   | { kind: 'combine'; overId: string; targetId: string }
-  /** 加入分组的第 index 位 */
+  /** 加入分组，排在第 index 位 */
   | { kind: 'join'; overId: string; groupId: string; index: number }
-  /** 组内成员拖出分组，放到顶层参照条目之前或之后 */
-  | { kind: 'out'; overId: string; referenceKey: string; place: 'before' | 'after' };
+  /** 分组页里拖到标题栏：移出分组 */
+  | { kind: 'exit'; overId: string };
+
+/** 分组页标题栏的 droppable id */
+export const GROUP_EXIT_ZONE_ID = 'character-group-exit-zone';
 
 type RectMap = ReadonlyMap<string | number, DropRect>;
 
@@ -51,8 +52,6 @@ interface Target {
 /** 两个合并段边界（占目标行高的比例） */
 const NEAR_EDGE = 0.2;
 const FAR_EDGE = 0.4;
-/** 拖出分组后不再有让位动画，用对称的上下 25% 作排序带 */
-const OUT_EDGE = 0.25;
 
 function distanceTo(rect: DropRect, y: number): number {
   if (y < rect.top) return rect.top - y;
@@ -76,34 +75,16 @@ function pickTarget(keys: string[], rects: RectMap, y: number): Target | null {
   return best;
 }
 
-/** 展开分组的标题行高度 = 分组顶部到第一个成员顶部；收起时就是整行 */
-function headerHeight(groupKey: string, rect: DropRect, rects: RectMap, snapshot: CharacterDndSnapshot): number {
-  const first = snapshot.expandedMembers.get(groupKey)?.[0];
-  const firstRect = first ? rects.get(first) : undefined;
-  if (firstRect && firstRect.top > rect.top) return firstRect.top - rect.top;
-  return rect.height;
-}
-
-/** 加入分组时的插入位置：展开的分组按指针落在哪两个成员之间；收起的追加到末尾 */
-function joinIndex(groupKey: string, y: number, rects: RectMap, snapshot: CharacterDndSnapshot): number {
-  const members = snapshot.expandedMembers.get(groupKey);
-  if (!members || members.length === 0) return snapshot.memberCounts.get(groupKey) ?? 0;
-  let index = 0;
-  for (const id of members) {
-    const rect = rects.get(id);
-    if (rect && rect.top + rect.height / 2 < y) index += 1;
-  }
-  return index;
-}
-
-function middleIntent(target: Target, overId: string, y: number, rects: RectMap, snapshot: CharacterDndSnapshot): CharacterDropIntent {
-  if (isGroupKey(target.key)) {
-    return { kind: 'join', overId, groupId: groupIdFromKey(target.key), index: joinIndex(target.key, y, rects, snapshot) };
-  }
-  return { kind: 'combine', overId, targetId: target.key };
-}
-
-function computeTopLevelIntent(activeKey: string, y: number, rects: RectMap, snapshot: CharacterDndSnapshot): CharacterDropIntent | null {
+/**
+ * 主列表的落点。分组本身的拖动只做排序，返回 null 交给 closestCenter。
+ */
+export function computeCharacterDropIntent(
+  activeKey: string,
+  y: number,
+  rects: RectMap,
+  snapshot: CharacterDndSnapshot,
+): CharacterDropIntent | null {
+  if (isGroupKey(activeKey)) return null;
   const { topKeys } = snapshot;
   const activeIndex = topKeys.indexOf(activeKey);
   if (activeIndex < 0) return null;
@@ -115,65 +96,29 @@ function computeTopLevelIntent(activeKey: string, y: number, rects: RectMap, sna
   // 被拖条目与目标之间紧挨目标的那一项（可能就是被拖条目自己）：以它为 over 时目标不让位
   const neighbor = topKeys[below ? target.index - 1 : target.index + 1];
   const { rect } = target;
-  const row = isGroupKey(target.key) ? headerHeight(target.key, rect, rects, snapshot) : rect.height;
 
   if (below) {
-    if (y < rect.top + row * NEAR_EDGE) return { kind: 'reorder', overId: neighbor };
-    if (y > rect.bottom - row * FAR_EDGE) return { kind: 'reorder', overId: target.key };
+    if (y < rect.top + rect.height * NEAR_EDGE) return { kind: 'reorder', overId: neighbor };
+    if (y > rect.bottom - rect.height * FAR_EDGE) return { kind: 'reorder', overId: target.key };
   } else {
-    if (y > rect.bottom - row * NEAR_EDGE) return { kind: 'reorder', overId: neighbor };
-    if (y < rect.top + row * FAR_EDGE) return { kind: 'reorder', overId: target.key };
-  }
-  return middleIntent(target, neighbor, y, rects, snapshot);
-}
-
-function computeMemberIntent(
-  activeKey: string,
-  ownGroupKey: string,
-  y: number,
-  rects: RectMap,
-  snapshot: CharacterDndSnapshot,
-): CharacterDropIntent | null {
-  const groupRect = rects.get(ownGroupKey);
-  if (!groupRect) return null;
-
-  // 仍在本分组范围内（含标题行）：组内排序
-  if (y >= groupRect.top && y <= groupRect.bottom) {
-    const members = snapshot.expandedMembers.get(ownGroupKey) ?? [];
-    const target = pickTarget(members, rects, y);
-    return { kind: 'reorder', overId: target ? target.key : activeKey };
+    if (y > rect.bottom - rect.height * NEAR_EDGE) return { kind: 'reorder', overId: neighbor };
+    if (y < rect.top + rect.height * FAR_EDGE) return { kind: 'reorder', overId: target.key };
   }
 
-  // 拖出了分组：顶层不让位，overId 固定为自己，靠插入线提示落点
-  const outside = (referenceKey: string, place: 'before' | 'after'): CharacterDropIntent => (
-    { kind: 'out', overId: activeKey, referenceKey, place }
-  );
-  const target = pickTarget(snapshot.topKeys.filter(key => key !== ownGroupKey), rects, y);
-  if (!target || distanceTo(groupRect, y) < distanceTo(target.rect, y)) {
-    return outside(ownGroupKey, y < groupRect.top ? 'before' : 'after');
+  if (isGroupKey(target.key)) {
+    return { kind: 'join', overId: neighbor, groupId: groupIdFromKey(target.key), index: snapshot.memberCounts.get(target.key) ?? 0 };
   }
-
-  const { rect } = target;
-  const row = isGroupKey(target.key) ? headerHeight(target.key, rect, rects, snapshot) : rect.height;
-  if (y < rect.top + row * OUT_EDGE) return outside(target.key, 'before');
-  if (y > rect.bottom - row * OUT_EDGE) return outside(target.key, 'after');
-  return middleIntent(target, activeKey, y, rects, snapshot);
+  return { kind: 'combine', overId: neighbor, targetId: target.key };
 }
 
 /**
- * 计算拖拽落点。分组本身的拖动只做排序，返回 null 交给 closestCenter。
+ * 分组页：被拖卡片中心进到标题栏（或更上方）即移出分组。
+ * overId 固定为自己，成员不让位、卡片继续跟手；其余情况返回 null，交给组内 closestCenter 排序。
  */
-export function computeCharacterDropIntent(
-  activeKey: string,
-  y: number,
-  rects: RectMap,
-  snapshot: CharacterDndSnapshot,
-): CharacterDropIntent | null {
-  if (isGroupKey(activeKey)) return null;
-  for (const [key, members] of snapshot.expandedMembers) {
-    if (members.includes(activeKey)) return computeMemberIntent(activeKey, key, y, rects, snapshot);
-  }
-  return computeTopLevelIntent(activeKey, y, rects, snapshot);
+export function computeGroupExitIntent(activeKey: string, y: number, rects: RectMap): CharacterDropIntent | null {
+  const zone = rects.get(GROUP_EXIT_ZONE_ID);
+  if (!zone || y > zone.bottom) return null;
+  return { kind: 'exit', overId: activeKey };
 }
 
 /** 用于判断落点是否变化，避免拖动中每一帧都触发重渲染 */
@@ -183,6 +128,6 @@ export function dropIntentKey(intent: CharacterDropIntent | null): string {
     case 'reorder': return `reorder:${intent.overId}`;
     case 'combine': return `combine:${intent.targetId}`;
     case 'join': return `join:${intent.groupId}:${intent.index}`;
-    case 'out': return `out:${intent.referenceKey}:${intent.place}`;
+    case 'exit': return 'exit';
   }
 }

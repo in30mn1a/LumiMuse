@@ -94,6 +94,7 @@ function installServer({ characters, groups = [] }) {
     calls.push(call);
     if (call.url === '/api/characters?include=groups') return json({ characters, groups });
     if (call.url === '/api/characters/reorder') return json({ ok: true });
+    if (call.url === '/api/characters' && call.method === 'POST') return json({ ...character('newbie', -1), name: call.body.name }, 201);
     if (call.url.startsWith('/api/character-groups/')) return json({ ...groups[0], name: call.body.name });
     throw new Error(`unexpected fetch ${call.method} ${call.url}`);
   };
@@ -103,8 +104,45 @@ function installServer({ characters, groups = [] }) {
 function renderList({ characters, groups, selectedId = null }) {
   const calls = installServer({ characters, groups });
   const CharacterList = loadCharacterList();
-  const view = render(React.createElement(CharacterList, { selectedId, onSelect() {} }));
-  return { view, calls };
+  const selections = [];
+  const props = { selectedId, onSelect: id => selections.push(id) };
+  const view = render(React.createElement(CharacterList, props));
+  const select = id => view.rerender(React.createElement(CharacterList, { ...props, selectedId: id }));
+  return { view, calls, selections, select };
+}
+
+const travelers = () => ({
+  characters: [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1'), character('bob', 2)],
+  groups: [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }],
+});
+
+async function openGroup(view, name = '旅伴') {
+  fireEvent.click((await view.findByText(name)).closest('[data-character-group]'));
+  await view.findByRole('heading', { name });
+}
+
+/** DragOverlay 是 position: fixed 的浮层，dnd-kit 按它的内联 top/height 定位；jsdom 没有布局，照内联样式给矩形 */
+function emulateFixedOverlayRects() {
+  const proto = window.HTMLElement.prototype;
+  const original = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function getBoundingClientRect() {
+    // dnd-kit 量的是浮层的第一个子元素，所以往上找最近的 fixed 浮层
+    for (let node = this; node && node.style; node = node.parentElement) {
+      if (node.style.position === 'fixed' && node.style.height) {
+        const top = parseFloat(node.style.top) || 0;
+        const left = parseFloat(node.style.left) || 0;
+        const width = parseFloat(node.style.width) || 0;
+        const height = parseFloat(node.style.height) || 0;
+        return { top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON() {} };
+      }
+    }
+    return original.call(this);
+  };
+  return () => { proto.getBoundingClientRect = original; };
+}
+
+function setRect(element, top, height) {
+  element.getBoundingClientRect = () => ({ top, bottom: top + height, left: 0, right: 200, width: 200, height, x: 0, y: top, toJSON() {} });
 }
 
 function card(view, name) {
@@ -163,14 +201,10 @@ test('dropping a character onto the middle of another creates a group', async ()
   assert.equal(second.type, 'group');
   assert.equal(second.name, 'sidebar.groupDefaultName');
   assert.deepEqual(second.members, ['carol', 'alice']);
-  // 新分组直接展开
-  const header = await waitFor(() => {
-    const element = view.container.querySelector(`[data-character-group="${second.id}"]`);
-    assert.ok(element);
-    return element;
-  });
-  assert.equal(header.getAttribute('aria-expanded'), 'true');
-  assert.ok(view.getByText('Alice'));
+  // 主列表里出现分组行，成员收进分组里，不在主列表展开
+  await waitFor(() => assert.ok(view.container.querySelector(`[data-character-group="${second.id}"]`)));
+  assert.equal(view.queryByText('Alice'), null);
+  assert.ok(view.getByText('Bob'));
 });
 
 test('dragging past the middle still reorders like before', async () => {
@@ -186,33 +220,40 @@ test('dragging past the middle still reorders like before', async () => {
   assert.equal(view.container.querySelector('[data-character-group]'), null);
 });
 
-test('groups start collapsed, toggle on click and expand for the selected member', async () => {
-  const characters = [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1')];
-  const groups = [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }];
-  const first = renderList({ characters, groups });
-  const header = await first.view.findByText('旅伴');
-  const toggle = header.closest('[data-character-group]');
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(first.view.queryByText('Xia'), null);
+test('clicking a group opens its own list, and back returns to the full list', async () => {
+  const { view } = renderList(travelers());
+  await view.findByText('旅伴');
+  assert.equal(view.queryByText('Xia'), null);
 
-  fireEvent.click(toggle);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.ok(first.view.getByText('Xia'));
-  fireEvent.click(toggle);
-  assert.equal(first.view.queryByText('Xia'), null);
-  cleanup();
-  window.localStorage.clear();
+  await openGroup(view);
+  assert.ok(view.getByText('Xia'));
+  assert.ok(view.getByText('Yun'));
+  // 分组页只列成员
+  assert.equal(view.queryByText('Alice'), null);
+  assert.equal(view.queryByText('Bob'), null);
 
-  const selected = renderList({ characters, groups, selectedId: 'yun' });
-  await selected.view.findByText('Yun');
-  assert.equal(selected.view.container.querySelector('[data-character-group="g1"]').getAttribute('aria-expanded'), 'true');
+  fireEvent.click(view.getByRole('button', { name: 'sidebar.groupBack' }));
+  assert.ok(view.getByText('Alice'));
+  assert.ok(view.getByText('Bob'));
+  assert.equal(view.queryByText('Xia'), null);
 });
 
-test('the group editor renames and removes members in one save', async () => {
-  const characters = [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1')];
-  const groups = [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }];
-  const { view, calls } = renderList({ characters, groups });
+test('selecting a grouped character from elsewhere opens that group page', async () => {
+  const { view, select } = renderList(travelers());
   await view.findByText('旅伴');
+  select('bob');
+  assert.equal(view.queryByRole('heading', { name: '旅伴' }), null);
+  select('yun');
+  await view.findByRole('heading', { name: '旅伴' });
+  // 回到主列表后不会因为同一个选中角色又被拉回去
+  fireEvent.click(view.getByRole('button', { name: 'sidebar.groupBack' }));
+  assert.equal(view.queryByRole('heading', { name: '旅伴' }), null);
+  assert.ok(view.getByText('Alice'));
+});
+
+test('the group editor on the group page renames and removes members in one save', async () => {
+  const { view, calls } = renderList(travelers());
+  await openGroup(view);
 
   fireEvent.click(view.getByRole('button', { name: 'sidebar.groupEdit：旅伴' }));
   const dialog = await view.findByRole('dialog');
@@ -233,15 +274,17 @@ test('the group editor renames and removes members in one save', async () => {
     { type: 'character', id: 'alice' },
     { type: 'group', id: 'g1', name: '远行的人', members: ['yun'] },
     { type: 'character', id: 'xia' },
+    { type: 'character', id: 'bob' },
   ]);
-  assert.ok(view.getByText('远行的人'));
+  // 仍停在分组页
+  assert.ok(view.getByRole('heading', { name: '远行的人' }));
+  assert.equal(view.queryByText('Xia'), null);
+  assert.ok(view.getByText('Yun'));
 });
 
-test('dissolving a group puts its members back in place', async () => {
-  const characters = [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1'), character('bob', 2)];
-  const groups = [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }];
-  const { view, calls } = renderList({ characters, groups });
-  await view.findByText('旅伴');
+test('dissolving a group from its page returns to the list with members in place', async () => {
+  const { view, calls } = renderList(travelers());
+  await openGroup(view);
 
   fireEvent.click(view.getByRole('button', { name: 'sidebar.groupEdit：旅伴' }));
   const dialog = await view.findByRole('dialog');
@@ -250,18 +293,17 @@ test('dissolving a group puts its members back in place', async () => {
   await waitFor(() => assert.ok(calls.some(call => call.url === '/api/characters/reorder')));
   const put = calls.find(call => call.url === '/api/characters/reorder');
   assert.deepEqual(put.body.items, ['alice', 'xia', 'yun', 'bob'].map(id => ({ type: 'character', id })));
-  assert.equal(view.queryByText('旅伴'), null);
+  await waitFor(() => assert.equal(view.queryByRole('heading', { name: '旅伴' }), null));
+  assert.ok(view.getByText('Alice'));
   assert.ok(view.getByText('Xia'));
 });
 
-test('dropping a character onto a collapsed group adds it to the end of that group', async () => {
-  const characters = [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1'), character('bob', 2)];
-  const groups = [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }];
-  const { view, calls } = renderList({ characters, groups });
+test('dropping a character onto a group row adds it to the end of that group', async () => {
+  const { view, calls } = renderList(travelers());
   await view.findByText('旅伴');
-  const groupNode = view.container.querySelector('[data-character-group="g1"]').parentElement;
+  const groupRow = view.container.querySelector('[data-character-group="g1"]');
   // alice [0,40]、分组 [44,84]、bob [88,128]
-  layOut([card(view, 'Alice'), groupNode, card(view, 'Bob')]);
+  layOut([card(view, 'Alice'), groupRow, card(view, 'Bob')]);
 
   // bob 中心 108 → 拖到 62（分组中段，从下往上）
   await pointerDrag(card(view, 'Bob'), 108, 62);
@@ -273,46 +315,90 @@ test('dropping a character onto a collapsed group adds it to the end of that gro
   ]);
 });
 
-test('a member dragged above its group leaves the group', async () => {
-  window.localStorage.setItem('lumimuse_expanded_character_groups', JSON.stringify(['g1']));
-  const characters = [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1')];
-  const groups = [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }];
-  const { view, calls } = renderList({ characters, groups });
-  await view.findByText('Yun');
-  const groupNode = view.container.querySelector('[data-character-group="g1"]').parentElement;
-  const rect = (top, height) => () => ({ top, bottom: top + height, left: 0, right: 200, width: 200, height, x: 0, y: top, toJSON() {} });
-  // alice [0,40]，分组整块 [44,172]：标题 [44,84]、xia [88,128]、yun [132,172]
-  card(view, 'Alice').getBoundingClientRect = rect(0, 40);
-  groupNode.getBoundingClientRect = rect(44, 128);
-  card(view, 'Xia').getBoundingClientRect = rect(88, 40);
-  card(view, 'Yun').getBoundingClientRect = rect(132, 40);
+test('on the group page, dragging a member onto the header removes it from the group', async () => {
+  const restoreRects = emulateFixedOverlayRects();
+  try {
+    const { view, calls } = renderList(travelers());
+    await openGroup(view);
+    // 标题栏 [0,56]，xia [60,100]，yun [104,144]
+    setRect(view.container.querySelector('[data-group-header]'), 0, 56);
+    setRect(card(view, 'Xia'), 60, 40);
+    setRect(card(view, 'Yun'), 104, 40);
 
-  // yun 中心 152 → 拖到 8：alice 上 25%，放到 alice 前面
-  await pointerDrag(card(view, 'Yun'), 152, 8);
+    fireEvent.mouseDown(card(view, 'Yun'), { button: 0, clientX: 10, clientY: 124 });
+    fireEvent.mouseMove(document, { clientX: 10, clientY: 118 });
+    await act(async () => {});
+    fireEvent.mouseMove(document, { clientX: 10, clientY: 30 });
+    await act(async () => {});
+    // 拖动时标题栏变成「移出分组」的落点
+    assert.ok(view.getByText('sidebar.groupExitHint'));
+    fireEvent.mouseUp(document, { clientX: 10, clientY: 30 });
+    await act(async () => {});
+    await new Promise(resolve => setTimeout(resolve, 75));
 
+    const put = calls.find(call => call.url === '/api/characters/reorder');
+    assert.deepEqual(put.body.items, [
+      { type: 'character', id: 'alice' },
+      { type: 'group', id: 'g1', name: '旅伴', members: ['xia'] },
+      { type: 'character', id: 'yun' },
+      { type: 'character', id: 'bob' },
+    ]);
+    assert.ok(view.getByRole('heading', { name: '旅伴' }));
+    assert.equal(view.queryByText('Yun'), null);
+  } finally {
+    restoreRects();
+  }
+});
+
+test('on the group page, members reorder by dragging', async () => {
+  const restoreRects = emulateFixedOverlayRects();
+  try {
+    const { view, calls } = renderList(travelers());
+    await openGroup(view);
+    setRect(view.container.querySelector('[data-group-header]'), 0, 56);
+    setRect(card(view, 'Xia'), 60, 40);
+    setRect(card(view, 'Yun'), 104, 40);
+
+    await pointerDrag(card(view, 'Xia'), 80, 130);
+
+    const put = calls.find(call => call.url === '/api/characters/reorder');
+    assert.deepEqual(put.body.items[1], { type: 'group', id: 'g1', name: '旅伴', members: ['yun', 'xia'] });
+  } finally {
+    restoreRects();
+  }
+});
+
+test('creating a character on the group page puts it into that group', async () => {
+  // 新建流程会写 sessionStorage；测试环境没把它挂到全局
+  global.sessionStorage = window.sessionStorage;
+  const { view, calls, selections } = renderList(travelers());
+  await openGroup(view);
+
+  fireEvent.click(view.getByRole('button', { name: 'sidebar.create' }));
+
+  await waitFor(() => assert.ok(calls.some(call => call.url === '/api/characters/reorder')));
   const put = calls.find(call => call.url === '/api/characters/reorder');
-  assert.deepEqual(put.body.items, [
-    { type: 'character', id: 'yun' },
-    { type: 'character', id: 'alice' },
-    { type: 'group', id: 'g1', name: '旅伴', members: ['xia'] },
-  ]);
+  assert.deepEqual(put.body.items[1], { type: 'group', id: 'g1', name: '旅伴', members: ['newbie', 'xia', 'yun'] });
+  await waitFor(() => assert.deepEqual(selections, ['newbie']));
+  assert.ok(view.getByText('char.newCharacterName'));
+  delete global.sessionStorage;
 });
 
 test('Escape closes only the group editor, not an enclosing drawer modal', async () => {
-  const characters = [character('alice', 0), character('xia', 0, 'g1'), character('yun', 1, 'g1')];
-  const groups = [{ id: 'g1', name: '旅伴', sort_order: 1, created_at: '', updated_at: '' }];
   // 模拟移动端抽屉：比编辑弹窗更早在 document 上注册 ESC
   let drawerClosed = false;
   const drawerEscape = event => { if (event.key === 'Escape') drawerClosed = true; };
   document.addEventListener('keydown', drawerEscape);
   try {
-    const { view } = renderList({ characters, groups });
-    await view.findByText('旅伴');
+    const { view } = renderList(travelers());
+    await openGroup(view);
     fireEvent.click(view.getByRole('button', { name: 'sidebar.groupEdit：旅伴' }));
     await view.findByRole('dialog');
     fireEvent.keyDown(document.activeElement || document.body, { key: 'Escape' });
     await waitFor(() => assert.equal(view.queryByRole('dialog'), null));
     assert.equal(drawerClosed, false);
+    // 仍在分组页
+    assert.ok(view.getByRole('heading', { name: '旅伴' }));
   } finally {
     document.removeEventListener('keydown', drawerEscape);
   }

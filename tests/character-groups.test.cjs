@@ -16,7 +16,7 @@ const {
   normalizeCharacterGroupName,
   setCharacterGroupMembers,
 } = require('../src/lib/character-groups.ts');
-const { computeCharacterDropIntent } = require('../src/lib/character-list-dnd.ts');
+const { GROUP_EXIT_ZONE_ID, computeCharacterDropIntent, computeGroupExitIntent } = require('../src/lib/character-list-dnd.ts');
 
 const character = (id, sort_order, group_id = null) => ({ id, name: id.toUpperCase(), avatar_url: null, sort_order, group_id });
 const group = (id, sort_order, name = `组${id}`) => ({ id, name, sort_order, created_at: '', updated_at: '' });
@@ -140,12 +140,8 @@ function rowRects(keys, start = 0) {
   return rects;
 }
 
-function snapshot(topKeys, expanded = {}, counts = {}) {
-  return {
-    topKeys,
-    expandedMembers: new Map(Object.entries(expanded)),
-    memberCounts: new Map(Object.entries({ ...counts, ...Object.fromEntries(Object.entries(expanded).map(([key, members]) => [key, members.length])) })),
-  };
+function snapshot(topKeys, counts = {}) {
+  return { topKeys, memberCounts: new Map(Object.entries(counts)) };
 }
 
 test('dragging down onto a character: before band, combine band, then reorder past it', () => {
@@ -179,53 +175,30 @@ test('gaps and overshoot fall back to the nearest row', () => {
   assert.deepEqual(computeCharacterDropIntent('b', -50, rects, snap), { kind: 'reorder', overId: 'a' });
 });
 
-test('dropping a character on a collapsed group joins it at the end', () => {
-  const snap = snapshot(['a', 'group:g', 'b'], {}, { 'group:g': 3 });
+test('dropping a character on a group joins it at the end', () => {
+  const snap = snapshot(['a', 'group:g', 'b'], { 'group:g': 3 });
   const rects = rowRects(snap.topKeys);
+  // 分组行 [44,84]：从上往下的中段加入，越过 60% 排到分组后面
   assert.deepEqual(computeCharacterDropIntent('a', 60, rects, snap), { kind: 'join', overId: 'a', groupId: 'g', index: 3 });
-});
-
-test('dropping into an expanded group picks the slot between members', () => {
-  const snap = snapshot(['a', 'group:g', 'b'], { 'group:g': ['x', 'y'] });
-  // 分组整块 [44,172]：标题 [44,84]，成员 x[88,128] y[132,172]，b 在 [176,216]
-  const rects = new Map([
-    ['a', { top: 0, bottom: 40, height: 40 }],
-    ['group:g', { top: 44, bottom: 172, height: 128 }],
-    ['x', { top: 88, bottom: 128, height: 40 }],
-    ['y', { top: 132, bottom: 172, height: 40 }],
-    ['b', { top: 176, bottom: 216, height: 40 }],
-  ]);
-  assert.deepEqual(computeCharacterDropIntent('a', 70, rects, snap), { kind: 'join', overId: 'a', groupId: 'g', index: 0 });
-  assert.deepEqual(computeCharacterDropIntent('a', 115, rects, snap), { kind: 'join', overId: 'a', groupId: 'g', index: 1 });
-  // 接近分组底部：排到分组之后
-  assert.deepEqual(computeCharacterDropIntent('a', 165, rects, snap), { kind: 'reorder', overId: 'group:g' });
-  // 从下往上拖进来同样可以加入
-  assert.deepEqual(computeCharacterDropIntent('b', 140, rects, snap), { kind: 'join', overId: 'b', groupId: 'g', index: 1 });
-});
-
-test('members reorder inside their group and can be dragged out', () => {
-  const snap = snapshot(['a', 'group:g', 'b'], { 'group:g': ['x', 'y'] });
-  const rects = new Map([
-    ['a', { top: 0, bottom: 40, height: 40 }],
-    ['group:g', { top: 44, bottom: 172, height: 128 }],
-    ['x', { top: 88, bottom: 128, height: 40 }],
-    ['y', { top: 132, bottom: 172, height: 40 }],
-    ['b', { top: 176, bottom: 216, height: 40 }],
-  ]);
-  assert.deepEqual(computeCharacterDropIntent('x', 150, rects, snap), { kind: 'reorder', overId: 'y' });
-  // 停在标题行上：仍算组内，排到第一个
-  assert.deepEqual(computeCharacterDropIntent('y', 50, rects, snap), { kind: 'reorder', overId: 'x' });
-  // 拖到分组上方的间隙：放到分组前面（over 固定为自己，组内成员不让位）
-  assert.deepEqual(computeCharacterDropIntent('x', 42, rects, snap), { kind: 'out', overId: 'x', referenceKey: 'a', place: 'after' });
-  // 拖到 b 的中段：与 b 合并成新分组
-  assert.deepEqual(computeCharacterDropIntent('x', 196, rects, snap), { kind: 'combine', overId: 'x', targetId: 'b' });
-  assert.deepEqual(computeCharacterDropIntent('x', 212, rects, snap), { kind: 'out', overId: 'x', referenceKey: 'b', place: 'after' });
-  // 分组是最后一项时，拖到列表底部空白处放在分组之后
-  const lastSnap = snapshot(['a', 'group:g'], { 'group:g': ['x', 'y'] });
-  assert.deepEqual(computeCharacterDropIntent('x', 400, rects, lastSnap), { kind: 'out', overId: 'x', referenceKey: 'group:g', place: 'after' });
+  assert.deepEqual(computeCharacterDropIntent('a', 78, rects, snap), { kind: 'reorder', overId: 'group:g' });
+  // 从下往上同样可以加入
+  assert.deepEqual(computeCharacterDropIntent('b', 64, rects, snap), { kind: 'join', overId: 'b', groupId: 'g', index: 3 });
 });
 
 test('dragging a group itself is left to closestCenter', () => {
-  const snap = snapshot(['a', 'group:g'], {}, { 'group:g': 2 });
+  const snap = snapshot(['a', 'group:g'], { 'group:g': 2 });
   assert.equal(computeCharacterDropIntent('group:g', 10, rowRects(snap.topKeys), snap), null);
+});
+
+test('inside a group page, reaching the header removes the member from the group', () => {
+  const rects = new Map([
+    [GROUP_EXIT_ZONE_ID, { top: 0, bottom: 56, height: 56 }],
+    ['x', { top: 60, bottom: 100, height: 40 }],
+    ['y', { top: 104, bottom: 144, height: 40 }],
+  ]);
+  assert.deepEqual(computeGroupExitIntent('y', 50, rects), { kind: 'exit', overId: 'y' });
+  assert.deepEqual(computeGroupExitIntent('y', -30, rects), { kind: 'exit', overId: 'y' });
+  // 还在成员区：交给组内排序
+  assert.equal(computeGroupExitIntent('y', 70, rects), null);
+  assert.equal(computeGroupExitIntent('y', 50, new Map()), null);
 });

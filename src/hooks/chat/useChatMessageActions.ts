@@ -437,6 +437,30 @@ export function useChatMessageActions({
     }
   }, [activeConvIdRef, refreshMessageCountsForConversation, showToast, t, updateMessagesForConversation]);
 
+  /** 删除一条回复的联网资料：服务端连同对应用户消息上的资料一起清，本地按返回的 id 同步 */
+  const handleDeleteWebSearch = useCallback(async (assistantId: string) => {
+    const viewConversationId = activeConvIdRef.current;
+    if (!viewConversationId) return;
+    try {
+      const data = await parseJsonResponse<{ ok: boolean; cleared: string[] }>(await fetch(
+        `/api/messages/${assistantId}/web-search`,
+        { method: 'DELETE', headers: { 'Content-Type': 'application/json' } },
+      ));
+      if (!data.ok || !Array.isArray(data.cleared)) throw new Error(t('message.webSearchDeleteFailed'));
+      const cleared = new Set(data.cleared);
+      markSkipNextScroll();
+      updateMessagesForConversation(viewConversationId, messages => messages.map(message => {
+        if (!cleared.has(message.id)) return message;
+        const metadata = { ...message.metadata };
+        delete metadata.web_search;
+        delete metadata.web_search_sources;
+        return { ...message, metadata };
+      }));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('message.webSearchDeleteFailed'), 'error');
+    }
+  }, [activeConvIdRef, markSkipNextScroll, showToast, t, updateMessagesForConversation]);
+
   return {
     sendChatStream,
     handleEditMessage,
@@ -445,6 +469,7 @@ export function useChatMessageActions({
     handleRegenerate,
     handleRegenerateFromHere,
     handleSwitchVersion,
+    handleDeleteWebSearch,
   };
 }
 

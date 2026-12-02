@@ -212,6 +212,44 @@ test('saved results that are leaked tool-call text are not given to the characte
   assert.equal(messageRow(db, 'assistant').metadata.web_search_sources, undefined);
 });
 
+// 2026-12-02：来源行上的删除按钮。只清界面上的来源不够，资料本体在用户消息上、每轮都进上下文。
+test('deleting a reply\'s web results clears only that turn, from the reply and from later requests', async t => {
+  const db = setup(t);
+  const { DELETE } = require('../src/app/api/messages/[id]/web-search/route.ts');
+  const remove = id => DELETE(
+    new Request(`http://localhost/api/messages/${id}/web-search`, { method: 'DELETE' }),
+    { params: Promise.resolve({ id }) },
+  );
+  const metadataOf = id => JSON.parse(db.prepare('SELECT metadata FROM messages WHERE id = ?').get(id).metadata);
+
+  await chat({ content: '《潮汐》好看吗？', web_search: true });
+  const firstUserId = messageRow(db, 'user').id;
+  const firstAssistantId = messageRow(db, 'assistant').id;
+  // 两轮资料要能区分：第一轮改成另一段摘要，删第二轮时它必须原样留下
+  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(JSON.stringify({
+    web_search: { summary: '第一轮资料', sources: SOURCES, queries: [], searched_at: '2026-11-15T00:00:00.000Z' },
+  }), firstUserId);
+  await chat({ content: '票房呢？', web_search: true });
+  const secondUserId = messageRow(db, 'user').id;
+  const secondAssistantId = messageRow(db, 'assistant').id;
+
+  const response = await remove(secondAssistantId);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).cleared.sort(), [secondAssistantId, secondUserId].sort());
+  assert.equal(metadataOf(secondUserId).web_search, undefined);
+  assert.equal(metadataOf(secondAssistantId).web_search_sources, undefined);
+  assert.equal(metadataOf(firstUserId).web_search.summary, '第一轮资料');
+  assert.deepEqual(metadataOf(firstAssistantId).web_search_sources, SOURCES);
+
+  upstream = [];
+  await chat({ content: '那周末一起去看吧。' });
+  const history = JSON.stringify(chatRequests()[0].messages);
+  assert.ok(history.includes('第一轮资料'));
+  assert.ok(!history.includes(SUMMARY));
+
+  assert.equal((await remove(secondUserId)).status, 404, 'only assistant replies carry a delete button');
+});
+
 test('a failed search does not block the reply', async t => {
   const db = setup(t);
   searchApiStatus = 401;

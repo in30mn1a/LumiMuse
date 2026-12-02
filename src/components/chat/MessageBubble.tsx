@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -45,6 +45,8 @@ interface Props {
   onDeleteImage?: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt?: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage?: (messageId: string, imgId: string, versionId: string) => void;
+  /** 删除这条回复依据的联网资料（来源行上的删除按钮） */
+  onDeleteWebSearch?: (id: string) => void;
   /** 多选消息中：整条气泡只作为勾选目标，隐藏自身的操作按钮（触屏上它们默认常显） */
   selectionMode?: boolean;
 }
@@ -260,30 +262,59 @@ function SummaryCard({
   );
 }
 
-/** 联网回复的来源（气泡正下方，默认折叠）。链接来自外部搜索结果，只渲染 http/https。 */
-function WebSearchSources({ sources }: { sources: Message['metadata']['web_search_sources'] }) {
+/**
+ * 联网回复的来源（气泡正下方，默认折叠）。链接来自外部搜索结果，只渲染 http/https。
+ * 删除按钮与展开按钮并排，不能放进 <summary>（按钮嵌在里面会被当成展开点击），所以不用 <details>。
+ */
+function WebSearchSources({ sources, onDelete }: {
+  sources: Message['metadata']['web_search_sources'];
+  onDelete?: () => void;
+}) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const listId = useId();
   const links = Array.isArray(sources)
     ? sources.filter(source => typeof source?.url === 'string' && /^https?:\/\//i.test(source.url))
     : [];
   if (links.length === 0) return null;
   return (
-    <details className="mt-1.5 max-w-full text-xs text-text-muted md:ml-13">
-      <summary className="inline-flex min-h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg px-2 hover:bg-accent/8 hover:text-accent-dark">
-        <span>{t('message.webSearched')}</span>
-        <span aria-hidden="true">·</span>
-        <span>{formatTemplate(t('message.webSearchSources'), { count: String(links.length) })}</span>
-      </summary>
-      <ol className="mt-1 list-decimal space-y-1 pl-7 pr-2">
-        {links.map((source, index) => (
-          <li key={`${index}-${source.url}`} className="break-words [overflow-wrap:anywhere]">
-            <a href={source.url} target="_blank" rel="noopener noreferrer" className="text-accent-dark hover:underline">
-              {source.title || source.url}
-            </a>
-          </li>
-        ))}
-      </ol>
-    </details>
+    <div className="mt-1.5 max-w-full text-xs text-text-muted md:ml-13">
+      <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          onClick={() => setOpen(prev => !prev)}
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          className="inline-flex min-h-8 select-none items-center gap-1.5 rounded-lg px-2 hover:bg-accent/8 hover:text-accent-dark"
+        >
+          <span>{t('message.webSearched')}</span>
+          <span aria-hidden="true">·</span>
+          <span>{formatTemplate(t('message.webSearchSources'), { count: String(links.length) })}</span>
+        </button>
+        {onDelete && (
+          <button
+            type="button"
+            onClick={onDelete}
+            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg text-text-muted/60 transition-colors hover:bg-danger/10 hover:text-danger"
+            title={t('message.webSearchDelete')}
+            aria-label={t('message.webSearchDelete')}
+          >
+            <TrashIcon className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+      {open && (
+        <ol id={listId} className="mt-1 list-decimal space-y-1 pl-7 pr-2">
+          {links.map((source, index) => (
+            <li key={`${index}-${source.url}`} className="break-words [overflow-wrap:anywhere]">
+              <a href={source.url} target="_blank" rel="noopener noreferrer" className="text-accent-dark hover:underline">
+                {source.title || source.url}
+              </a>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
@@ -308,6 +339,7 @@ function MessageBubbleInner({
   onDeleteImage,
   onEditImagePrompt,
   onSetPrimaryImage,
+  onDeleteWebSearch,
   selectionMode = false,
 }: Props) {
   const { t } = useTranslation();
@@ -673,7 +705,12 @@ function MessageBubbleInner({
 
       </div>
       </div>
-      {!isUser && !isStreaming && <WebSearchSources sources={message.metadata?.web_search_sources} />}
+      {!isUser && !isStreaming && (
+        <WebSearchSources
+          sources={message.metadata?.web_search_sources}
+          onDelete={onDeleteWebSearch && !isLoading && !selectionMode ? () => onDeleteWebSearch(message.id) : undefined}
+        />
+      )}
       {/* ── 生成的图片（气泡正下方，缩进对齐气泡） ── */}
       {!isUser && (() => {
         const meta = (message.metadata || {}) as Record<string, unknown>;

@@ -1,6 +1,11 @@
 import type Database from 'better-sqlite3';
 import { parseMessageMetadata } from '@/lib/messages';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
+import {
+  buildChainMessageScope,
+  descendingMessageOrderSqlForChain,
+  resolveConversationChain,
+} from '@/lib/conversation-chain';
 import type { MessageAttachment } from '@/types';
 
 /**
@@ -43,4 +48,56 @@ export function applyMessageEdit(
   }
   db.prepare('UPDATE messages SET content = ?, token_count = ?, metadata = ? WHERE id = ?')
     .run(nextContent, tokenResult.tokenCount, JSON.stringify(meta), existing.id);
+}
+
+/**
+ * 删除一轮回复依据的联网资料，返回改动过的消息 id；目标不存在或不是助手消息时返回 null。
+ *
+ * 资料存在触发这轮回复的用户消息上（metadata.web_search，之后每轮都随历史进上下文），
+ * 来源存在回复上（metadata.web_search_sources，只供界面展示）。两边一起清：
+ * 只清来源会让界面看起来删了、资料却还在喂给角色。回复同一条用户消息的其它助手消息
+ * 展示的也是这份资料，来源一并清掉。
+ */
+export function clearReplyWebSearch(db: Database.Database, assistantId: string): string[] | null {
+  return db.transaction(() => {
+    const assistant = db.prepare("SELECT conversation_id, seq FROM messages WHERE id = ? AND role = 'assistant'")
+      .get(assistantId) as { conversation_id: string; seq: number } | undefined;
+    if (!assistant) return null;
+
+    // 回复物理上可能在子对话里、对应的用户消息在父对话里，沿链找
+    const chain = resolveConversationChain(db, assistant.conversation_id);
+    const scope = buildChainMessageScope(chain);
+    // 与聊天组装一致：回复对应它之前最近的一条用户消息
+    const user = db.prepare(`
+      SELECT id, seq FROM messages
+      WHERE ${scope.sql} AND role = 'user' AND seq < ?
+      ORDER BY ${descendingMessageOrderSqlForChain(chain)}
+      LIMIT 1
+    `).get(...scope.params, assistant.seq) as { id: string; seq: number } | undefined;
+
+    let rows: Array<{ id: string; metadata: unknown }>;
+    if (user) {
+      const nextUser = db.prepare(`SELECT MIN(seq) AS seq FROM messages WHERE ${scope.sql} AND role = 'user' AND seq > ?`)
+        .get(...scope.params, user.seq) as { seq: number | null };
+      rows = db.prepare(`
+        SELECT id, metadata FROM messages
+        WHERE ${scope.sql}
+          AND (id IN (?, ?) OR (role = 'assistant' AND seq > ? AND seq < ?))
+      `).all(...scope.params, user.id, assistantId, user.seq, nextUser.seq ?? Number.MAX_SAFE_INTEGER) as typeof rows;
+    } else {
+      rows = db.prepare('SELECT id, metadata FROM messages WHERE id = ?').all(assistantId) as typeof rows;
+    }
+
+    const update = db.prepare('UPDATE messages SET metadata = ? WHERE id = ?');
+    const cleared: string[] = [];
+    for (const row of rows) {
+      const meta = parseMessageMetadata(row.metadata);
+      if (!Object.hasOwn(meta, 'web_search') && !Object.hasOwn(meta, 'web_search_sources')) continue;
+      delete meta.web_search;
+      delete meta.web_search_sources;
+      update.run(JSON.stringify(meta), row.id);
+      cleared.push(row.id);
+    }
+    return cleared;
+  })();
 }

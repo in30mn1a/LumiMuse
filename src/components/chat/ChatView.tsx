@@ -128,6 +128,9 @@ export default function ChatView({
   // 待确认删除的消息 id：点删除按钮只打开确认框，确认后才真正删除，防止误触
   const [pendingDeleteMessageId, setPendingDeleteMessageId] = useState<string | null>(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
+  // 待确认删除联网资料的回复 id：资料删了找不回，同样先确认
+  const [pendingWebSearchDeleteId, setPendingWebSearchDeleteId] = useState<string | null>(null);
+  const [deletingWebSearch, setDeletingWebSearch] = useState(false);
   // 多选删除：选择集合绑定发起时的对话，切换对话后自动退出，无需 effect 清理
   const [messageSelection, setMessageSelection] = useState<MessageSelection | null>(null);
   const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false);
@@ -379,6 +382,7 @@ export default function ChatView({
     handleRegenerate,
     handleRegenerateFromHere,
     handleSwitchVersion,
+    handleDeleteWebSearch,
   } = useChatMessageActions({
     activeConvIdRef,
     activeStreamsRef,
@@ -421,6 +425,21 @@ export default function ChatView({
     } finally {
       setDeletingMessage(false);
       setPendingDeleteMessageId(null);
+    }
+  };
+
+  const requestDeleteWebSearch = useCallback((id: string) => {
+    setPendingWebSearchDeleteId(id);
+  }, []);
+
+  const confirmDeleteWebSearch = async () => {
+    if (!pendingWebSearchDeleteId) return;
+    setDeletingWebSearch(true);
+    try {
+      await handleDeleteWebSearch(pendingWebSearchDeleteId);
+    } finally {
+      setDeletingWebSearch(false);
+      setPendingWebSearchDeleteId(null);
     }
   };
 
@@ -1160,6 +1179,7 @@ export default function ChatView({
               onDeleteImage={handleDeleteImage}
               onEditImagePrompt={handleEditImagePrompt}
               onSetPrimaryImage={handleSetPrimaryImage}
+              onDeleteWebSearch={requestDeleteWebSearch}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
               onToggleSelect={toggleSelectedMessage}
@@ -1237,6 +1257,17 @@ export default function ChatView({
         busy={deletingMessage}
         onConfirm={() => void confirmDeleteMessage()}
         onCancel={() => setPendingDeleteMessageId(null)}
+      />
+
+      <ConfirmModal
+        open={pendingWebSearchDeleteId !== null}
+        title={t('message.webSearchDeleteTitle')}
+        message={t('message.webSearchDeleteConfirm')}
+        confirmLabel={t('common.delete')}
+        danger
+        busy={deletingWebSearch}
+        onConfirm={() => void confirmDeleteWebSearch()}
+        onCancel={() => setPendingWebSearchDeleteId(null)}
       />
 
       <ConfirmModal

@@ -403,6 +403,10 @@ test('settings navigation deep-links four memory details and retains hidden pane
   assert.ok(view.getByRole('spinbutton', { name: 'settings.memoryPackageTokenBudget' }));
   assert.equal(view.queryByRole('textbox', { name: 'MemoryIndexPanel draft' }), null);
   fireEvent.click(view.getByRole('button', { name: 'settings.tabGeneration' }));
+  // 离开记忆后子分类收起；jsdom 没有 matchMedia，走窄屏路径：点「记忆」原地展开、不跳页
+  assert.equal(view.queryByRole('button', { name: 'settings.memoryProfileTitle' }), null);
+  fireEvent.click(view.getByRole('button', { name: 'settings.tabMemory' }));
+  assert.equal(view.queryByRole('textbox', { name: 'MemoryProfilePanel draft' }), null, 'expanding the memory group does not open a memory page');
   fireEvent.click(view.getByRole('button', { name: 'settings.memoryProfileTitle' }));
   assert.equal(view.getByRole('textbox', { name: 'MemoryProfilePanel draft' }), profile);
   assert.equal(profile.value, 'keep this draft');
@@ -616,6 +620,7 @@ test('saving reconciles nested masked keys while retaining edits made during the
   const view = render(React.createElement(harness.SettingsPage));
   await waitFor(() => assert.equal(view.getByRole('button', { name: 'settings.save' }).disabled, false));
   fireEvent.change(view.container.querySelector('#settings-api-key'), { target: { value: 'new-main-key' } });
+  fireEvent.click(view.getByRole('button', { name: 'settings.tabMemory' }));
   fireEvent.click(view.getByRole('button', { name: 'settings.memoryEngineParameters' }));
   fireEvent.change(view.container.querySelector('#settings-memory-embedding-api-key'), { target: { value: 'new-embedding-key' } });
   fireEvent.click(view.getByRole('button', { name: 'settings.save' }));

@@ -19,7 +19,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
-import { ArrowLeftIcon } from '@/components/ui/icons';
+import { ArrowLeftIcon, ChevronDownIcon } from '@/components/ui/icons';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import NumberInput from '@/components/ui/NumberInput';
 import { useMemoryIndexPanel } from '@/hooks/settings/useMemoryIndexPanel';
@@ -84,6 +84,14 @@ const MEMORY_PAGES = [
 ] as const;
 type MemoryPage = typeof MEMORY_PAGES[number]['key'];
 
+/**
+ * 与导航的 lg 断点一致。宽屏左栏常驻：点「记忆」直接进入引擎参数并展开子分类；
+ * 窄屏导航是一页分类列表：点「记忆」只在原地展开子分类，免得先进引擎参数再退回来挑。
+ */
+function isWideSettingsLayout(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches;
+}
+
 // 只回填保存期间未再次编辑的字段，包括嵌套密钥的脱敏/清空结果。
 function reconcileSavedValues(current: unknown, snapshot: unknown, saved: unknown): unknown {
   if (JSON.stringify(current) === JSON.stringify(snapshot)) return saved;
@@ -128,6 +136,8 @@ export default function SettingsPage() {
   const [rerankerModelError, setRerankerModelError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>('api');
   const [memoryPage, setMemoryPage] = useState<MemoryPage>('engine');
+  // 记忆的子分类默认收起，进入记忆（或窄屏点开）才展开
+  const [memoryNavOpen, setMemoryNavOpen] = useState(false);
   const [mobileDetail, setMobileDetail] = useState(false);
   const [pendingSettingsAction, setPendingSettingsAction] = useState<{ message: string; run: () => void; discard?: boolean } | null>(null);
   const [pendingCharacterId, setPendingCharacterId] = useState<string | null>(null);
@@ -211,6 +221,7 @@ export default function SettingsPage() {
   const selectSection = (tab: SettingsTab, panel: MemoryPage = memoryPage) => {
     setActiveTab(tab);
     setMemoryPage(panel);
+    setMemoryNavOpen(tab === 'memory');
     setMobileDetail(true);
     const url = new URL(window.location.href);
     url.searchParams.set('section', tab);
@@ -236,6 +247,7 @@ export default function SettingsPage() {
       setActiveTab(tab as SettingsTab);
       const panel = params.get('panel');
       setMemoryPage(MEMORY_PAGES.some(item => item.key === panel) ? panel as MemoryPage : 'engine');
+      setMemoryNavOpen(tab === 'memory');
       setMobileDetail(true);
     };
     readSection();
@@ -532,17 +544,23 @@ export default function SettingsPage() {
             <div key={tab.key}>
             <button
               type="button"
-              onClick={() => selectSection(tab.key, 'engine')}
+              onClick={() => (tab.key === 'memory' && !isWideSettingsLayout()
+                ? setMemoryNavOpen(open => !open)
+                : selectSection(tab.key, 'engine'))}
               className={`flex min-h-11 w-full items-center justify-between rounded-xl border px-3 py-3 text-left text-sm transition-colors lg:py-2 ${
                 activeTab === tab.key
                   ? 'border-accent/30 bg-accent/12 font-medium text-accent-dark'
                   : 'border-border-light text-text-secondary hover:bg-surface-2 hover:text-text-primary lg:border-transparent'
               }`}
               aria-pressed={activeTab === tab.key}
+              aria-expanded={tab.key === 'memory' ? memoryNavOpen : undefined}
             >
-              <span>{t(tab.label)}</span><ArrowLeftIcon className="h-4 w-4 rotate-180 lg:hidden" />
+              <span>{t(tab.label)}</span>
+              {tab.key === 'memory'
+                ? <ChevronDownIcon className={`h-4 w-4 transition-transform duration-200 lg:hidden ${memoryNavOpen ? 'rotate-180' : ''}`} />
+                : <ArrowLeftIcon className="h-4 w-4 rotate-180 lg:hidden" />}
             </button>
-            {tab.key === 'memory' && <div className="mt-1 space-y-1 pl-4">
+            {tab.key === 'memory' && memoryNavOpen && <div className="mt-1 space-y-1 pl-4">
               {MEMORY_PAGES.map(panel => <button key={panel.key} type="button" onClick={() => selectSection('memory', panel.key)} aria-pressed={activeTab === 'memory' && memoryPage === panel.key} className={`min-h-11 w-full rounded-xl px-3 text-left text-sm transition-colors ${activeTab === 'memory' && memoryPage === panel.key ? 'bg-accent/10 font-medium text-accent-dark' : 'text-text-secondary hover:bg-surface-2'}`}>{t(panel.label)}</button>)}
             </div>}
             </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useId, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -87,6 +87,8 @@ let savedGroupScroll: { groupId: string; top: number } | null = null;
 /** 当前打开的分组页、上次处理过的选中角色（模块级，抽屉重挂载后保持） */
 let savedOpenGroupId: string | null = null;
 let savedSeenSelectedId: string | null = null;
+/** 展开了对话列表的角色（模块级，抽屉重挂载后保持）；换一个角色就收起，进入角色时默认收起 */
+let savedExpandedChatId: string | null = null;
 
 /** 选中角色卡下方直接列出的最近对话条数；其余走「全部 N 个对话」打开对话抽屉 */
 const SIDEBAR_CONVERSATION_PREVIEW = 5;
@@ -121,14 +123,49 @@ interface Props {
 
 const CONVERSATION_ROW = 'flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors';
 
-function ConversationRows({ chat }: { chat: SidebarChat }) {
+/**
+ * 选中角色卡下方的对话入口：默认收起，只露出一条紧贴角色卡底边、居中一个箭头的长条，
+ * 点开才列出对话。长条固定在角色卡下面，展开后不移位，原地再点即收起。
+ */
+function ConversationSection({ chat, expanded, onToggle }: {
+  chat: SidebarChat;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const listId = useId();
+  return (
+    // -mt-1 抵消列表 space-y-1 的间距，长条和角色卡拼成一整块
+    <div className="-mt-1">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        aria-controls={expanded ? listId : undefined}
+        aria-label={expanded
+          ? t('sidebar.collapseConversations')
+          : formatTemplate(t('sidebar.expandConversations'), { count: chat.conversations.length })}
+        className="flex h-7 w-full items-center justify-center rounded-b-xl bg-accent/10 text-accent-dark/60 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        <ChevronDownIcon className={`h-4 w-4 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+      {expanded && (
+        <div className="ml-7 mt-1 border-l border-border-light pl-2">
+          <ConversationRows id={listId} chat={chat} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ConversationRows({ id, chat }: { id: string; chat: SidebarChat }) {
   const { t } = useTranslation();
   const preview = chat.conversations.slice(0, SIDEBAR_CONVERSATION_PREVIEW);
   // 当前对话不在前几条里时也要看得到选中态
   const active = chat.conversations.find(item => item.id === chat.activeConversationId);
   const rows = active && !preview.includes(active) ? [...preview.slice(0, -1), active] : preview;
   return (
-    <div className="ml-7 space-y-0.5 border-l border-border-light pl-2">
+    <div id={id} className="space-y-0.5">
       <button type="button" onClick={chat.onNewChat} className={`${CONVERSATION_ROW} font-medium text-accent-dark hover:bg-accent/10`}>
         <PlusIcon className="h-4 w-4 shrink-0" />
         {t('chat.newChat')}
@@ -167,10 +204,12 @@ interface CardProps {
   combineTarget?: boolean;
   /** 拖动时由 DragOverlay 跟手（分组页），原位只留一个淡淡的占位 */
   overlayDrag?: boolean;
+  /** 下方紧贴着对话列表的展开长条：底边不圆角，与长条拼成一块 */
+  attached?: boolean;
 }
 
 /** 单张可拖拽角色卡片：卡片本体作为拖拽手柄，右侧编辑按钮独立可点 */
-function SortableCharacterCard({ character, selected, onSelect, editLabel, combineTarget = false, overlayDrag = false }: CardProps) {
+function SortableCharacterCard({ character, selected, onSelect, editLabel, combineTarget = false, overlayDrag = false, attached = false }: CardProps) {
   const {
     attributes,
     listeners,
@@ -193,7 +232,9 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
     <div
       ref={setNodeRef}
       style={style}
-      className={`group flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors duration-200 ${
+      className={`group flex w-full items-center gap-3 px-2 py-1.5 text-left transition-colors duration-200 ${
+        attached && !isDragging ? 'rounded-t-xl' : 'rounded-xl'
+      } ${
         combineTarget
           ? 'bg-accent/12 ring-2 ring-accent'
           : selected ? 'bg-accent/10' : 'hover:bg-surface-2'
@@ -477,15 +518,18 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   // 未分组的回主列表，让选中的角色和它下面的对话行露出来。
   // 只在选中目标变化时触发一次；角色加载出来之前不算「看过」，加载后再判断。
   const [seenSelectedId, setSeenSelectedId] = useState<string | null>(() => savedSeenSelectedId);
+  const [expandedChatId, setExpandedChatId] = useState<string | null>(() => savedExpandedChatId);
   if (selectedId !== seenSelectedId && (selectedId === null || characterById.has(selectedId))) {
     setSeenSelectedId(selectedId);
     if (selectedId !== null && selectedGroupId !== openGroupId) setOpenGroupId(selectedGroupId);
+    if (expandedChatId !== null && expandedChatId !== selectedId) setExpandedChatId(null);
   }
 
   useEffect(() => {
     savedOpenGroupId = openGroupId;
     savedSeenSelectedId = seenSelectedId;
-  }, [openGroupId, seenSelectedId]);
+    savedExpandedChatId = expandedChatId;
+  }, [openGroupId, seenSelectedId, expandedChatId]);
 
   /** 碰撞检测读取的快照 */
   const snapshot = useMemo<ListSnapshot>(() => {
@@ -724,21 +768,29 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const combineTargetId = dropIntent?.kind === 'combine' ? dropIntent.targetId : null;
   const joinGroupId = dropIntent?.kind === 'join' ? dropIntent.groupId : null;
 
-  const renderCharacter = (character: Character) => (
-    <Fragment key={character.id}>
-      <SortableCharacterCard
-        character={character}
-        selected={selectedId === character.id}
-        onSelect={onSelect}
-        editLabel={t('char.edit')}
-        combineTarget={combineTargetId === character.id}
-        overlayDrag={Boolean(openGroup)}
-      />
-      {chat && chat.characterId === character.id && selectedId === character.id && (
-        <ConversationRows chat={chat} />
-      )}
-    </Fragment>
-  );
+  const renderCharacter = (character: Character) => {
+    const sidebarChat = chat && chat.characterId === character.id && selectedId === character.id ? chat : null;
+    return (
+      <Fragment key={character.id}>
+        <SortableCharacterCard
+          character={character}
+          selected={selectedId === character.id}
+          onSelect={onSelect}
+          editLabel={t('char.edit')}
+          combineTarget={combineTargetId === character.id}
+          overlayDrag={Boolean(openGroup)}
+          attached={sidebarChat !== null}
+        />
+        {sidebarChat && (
+          <ConversationSection
+            chat={sidebarChat}
+            expanded={expandedChatId === character.id}
+            onToggle={() => setExpandedChatId(current => (current === character.id ? null : character.id))}
+          />
+        )}
+      </Fragment>
+    );
+  };
 
   const editingGroup = editingGroupId ? findCharacterGroup(layout, editingGroupId) : null;
 

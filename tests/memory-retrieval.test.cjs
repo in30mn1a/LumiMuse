@@ -4081,57 +4081,65 @@ test('token 硬预算不裁剪普通记忆，limit_inject=false 时全量注入'
   assert.equal(result.mode, 'full');
 });
 
-test('total_retrieval_timeout_ms 会限制整条增强检索链路并回退本地工作记忆', async () => {
-  const startedAt = Date.now();
+test('total_retrieval_timeout_ms 会限制整条增强检索链路并回退本地工作记忆', { timeout: 2000 }, async (t) => {
   let embeddingSignal;
   let embeddingSignalAbortEvent = false;
   let embeddingFinished = false;
-  const result = await retrieveWorkingMemoryPackage({
-    characterId: 'char-a',
-    queryText: '增强检索很慢时也不能阻塞聊天',
-    settings: baseSettings({
-      memory_engine: {
-        embedding_enabled: true,
-        embedding_api_base: 'https://example.com/v1',
-        embedding_api_key: 'test-key',
-        embedding_model: 'slow-embedding',
-        embedding_timeout_ms: 200,
-        total_retrieval_timeout_ms: 10,
-      },
-    }),
-    deps: {
-      embedText: async (_text, config) => {
-        embeddingSignal = config.signal;
-        embeddingSignal?.addEventListener('abort', () => {
-          embeddingSignalAbortEvent = true;
-        });
-        await new Promise(resolve => setTimeout(resolve, 80));
-        embeddingFinished = true;
-        return [1, 0];
-      },
-      loadEmbeddingRows: () => [],
-      localRetrieve: () => [
-        memory({
-          id: 'timeout-fallback',
-          category: '偏好习惯',
-          content: '增强检索超时后，应快速使用本地记忆继续聊天。',
-          importance: 0.8,
-        }),
-      ],
-      tokenCounter: text => Math.ceil(text.length / 4),
-    },
+  let releaseEmbedding;
+  const embeddingGate = new Promise(resolve => {
+    releaseEmbedding = resolve;
   });
-  const elapsedMs = Date.now() - startedAt;
+  t.signal?.addEventListener('abort', () => releaseEmbedding?.(), { once: true });
 
-  assert.ok(elapsedMs < 70, `expected total timeout fallback before slow embedding finished, got ${elapsedMs}ms`);
-  assert.equal(result.mode, 'local');
-  assert.equal(result.usedFallback, true);
-  assert.equal(result.diagnostics.totalRetrievalTimedOut, true);
-  assert.match(result.text, /快速使用本地记忆继续聊天/);
-  assert.ok(embeddingSignal, 'expected embedding call to receive an AbortSignal');
-  assert.equal(embeddingSignal.aborted, true);
-  assert.equal(embeddingSignalAbortEvent, true);
-  assert.equal(embeddingFinished, false);
+  try {
+    const result = await retrieveWorkingMemoryPackage({
+      characterId: 'char-a',
+      queryText: '增强检索很慢时也不能阻塞聊天',
+      settings: baseSettings({
+        memory_engine: {
+          embedding_enabled: true,
+          embedding_api_base: 'https://example.com/v1',
+          embedding_api_key: 'test-key',
+          embedding_model: 'slow-embedding',
+          embedding_timeout_ms: 200,
+          total_retrieval_timeout_ms: 10,
+        },
+      }),
+      deps: {
+        embedText: async (_text, config) => {
+          embeddingSignal = config.signal;
+          embeddingSignal?.addEventListener('abort', () => {
+            embeddingSignalAbortEvent = true;
+          });
+          // 用可控 Promise 挂起慢请求，避免在 Windows CI 调度抖动时与短墙钟时间窗产生竞态
+          await embeddingGate;
+          embeddingFinished = true;
+          return [1, 0];
+        },
+        loadEmbeddingRows: () => [],
+        localRetrieve: () => [
+          memory({
+            id: 'timeout-fallback',
+            category: '偏好习惯',
+            content: '增强检索超时后，应快速使用本地记忆继续聊天。',
+            importance: 0.8,
+          }),
+        ],
+        tokenCounter: text => Math.ceil(text.length / 4),
+      },
+    });
+
+    assert.equal(result.mode, 'local');
+    assert.equal(result.usedFallback, true);
+    assert.equal(result.diagnostics.totalRetrievalTimedOut, true);
+    assert.match(result.text, /快速使用本地记忆继续聊天/);
+    assert.ok(embeddingSignal, 'expected embedding call to receive an AbortSignal');
+    assert.equal(embeddingSignal.aborted, true);
+    assert.equal(embeddingSignalAbortEvent, true);
+    assert.equal(embeddingFinished, false);
+  } finally {
+    releaseEmbedding?.();
+  }
 });
 
 test('检索完成后只回写最终注入记忆的 usage 信息', async () => {

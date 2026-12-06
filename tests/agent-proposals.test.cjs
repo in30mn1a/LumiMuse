@@ -679,3 +679,40 @@ test('loop: an invalid proposal returns the reasons and the model can retry in t
   assert.match(retryContext.content, /提案未创建：[\s\S]*m-old 当前状态为 superseded/);
   assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM agent_proposals').get().n, 1);
 });
+
+test('update accepts archived and summarized memories while retire, merge, archive and other statuses stay restricted', t => {
+  const ctx = setup(t);
+  addMemory(ctx.db, 'm-arch', '用户在公园散步', {
+    status: 'archived',
+    metadata: { archiveBatchId: 'a1', summarizedBy: 'm-summary', previousStatus: 'active' },
+  });
+  addMemory(ctx.db, 'm-summ', '用户约定下个月去海边', {
+    status: 'summarized',
+    pinned: true,
+    metadata: { archiveBatchId: 'a1', summarizedBy: 'm-summary', previousStatus: 'active' },
+  });
+  addMemory(ctx.db, 'm-conf', '冲突记忆', { status: 'conflict' });
+
+  const ok = propose(ctx, proposal([
+    item('update', { memory_id: 'm-arch', fields: { content: '你在公园散步' }, evidence }),
+    item('update', { memory_id: 'm-summ', fields: { content: '你约定下个月去海边' }, evidence }),
+  ]));
+  assert.equal(ok.result.ok, true, ok.result.error);
+  const items = storedItems(ctx.db, ok.result.proposal_id);
+  assert.equal(items[0].before.memories[0].snapshot.status, 'archived');
+  assert.equal(items[1].before.memories[0].snapshot.status, 'summarized');
+  assert.deepEqual(items[0].after, { content: '你在公园散步' });
+  assert.deepEqual(items[1].after, { content: '你约定下个月去海边' });
+
+  for (const [bad, pattern] of [
+    [item('update', { memory_id: 'm-conf', fields: { content: '改冲突记忆' }, evidence }), /m-conf 当前状态为 conflict/],
+    [item('retire', { memory_id: 'm-arch', evidence }), /m-arch 当前状态为 archived，只能处理 active 记忆/],
+    [item('retire', { memory_id: 'm-summ', evidence }), /m-summ 当前状态为 summarized，只能处理 active 记忆/],
+    [item('merge', { memory_ids: ['m-arch', 'm-tea'], fields: { content: '合并' }, evidence }), /m-arch 不是 active/],
+    [item('archive', { memory_ids: ['m-arch'], fields: { content: '摘要' }, evidence }), /m-arch 不是 active/],
+  ]) {
+    const rejected = propose(ctx, proposal([bad]));
+    assert.equal(rejected.result.ok, false);
+    assert.match(rejected.result.error, pattern);
+  }
+});

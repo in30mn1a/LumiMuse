@@ -784,6 +784,12 @@ export default function ProposalCardItem({ item, flags, messages, memories = NO_
     ? 'agent.proposal.op.characterCreate'
     : item.before && 'character' in item.before ? 'agent.proposal.op.characterUpdate'
     : item.before && 'message' in item.before ? 'agent.proposal.op.messageUpdate' : `agent.proposal.op.${item.op}`));
+  const targetMemoryStatus = item.op === 'update' && item.before && 'memories' in item.before
+    ? item.before.memories[0]?.snapshot.status
+    : undefined;
+  const inactiveStatusLabel = typeof targetMemoryStatus === 'string' && targetMemoryStatus !== 'active'
+    ? t(`memory.status.${targetMemoryStatus}`)
+    : null;
   return (
     <li className="min-w-0 space-y-2 rounded-xl border border-border-light bg-surface-raised px-3 py-2.5" data-proposal-item={item.id}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -801,6 +807,11 @@ export default function ProposalCardItem({ item, flags, messages, memories = NO_
           </label>
         ) : (
           <span className="font-medium text-text-primary">{opLabel}</span>
+        )}
+        {inactiveStatusLabel && (
+          <span className="rounded-md border border-border-light bg-surface-2/60 px-1.5 py-0.5 text-[11px] text-text-muted" data-memory-status={String(targetMemoryStatus)}>
+            {inactiveStatusLabel}
+          </span>
         )}
         <span className={`text-[11px] ${flags.lowConfidence ? WARNING_CHIP : 'text-text-muted'}`}>
           {formatTemplate(t('agent.proposal.confidence'), { value: Math.round(item.confidence * 100) })}

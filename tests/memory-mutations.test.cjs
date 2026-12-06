@@ -142,6 +142,17 @@ test('applyMemoryUpdate enqueues embedding only for fields that affect the index
 
   applyMemoryUpdate(db, id, { status: 'superseded' }, NOW);
   assert.equal(embeddingTasks(db, id), 1);
+
+  db.prepare('DELETE FROM memory_embedding_tasks').run();
+  for (const status of ['archived', 'summarized']) {
+    const { id: inactiveId } = addMemory(db, { status });
+    db.prepare('DELETE FROM memory_embedding_tasks').run();
+    applyMemoryUpdate(db, inactiveId, { content: '更新已归档正文', tags: ['归档'] }, NOW);
+    assert.equal(embeddingTasks(db, inactiveId), 0, `${status} update should not enqueue embedding`);
+
+    applyMemoryUpdate(db, inactiveId, { status: 'active' }, NOW);
+    assert.equal(embeddingTasks(db, inactiveId), 1, `reactivating ${status} memory should enqueue embedding`);
+  }
 });
 
 test('createMemoryRow applies category defaults and enqueues embedding', t => {

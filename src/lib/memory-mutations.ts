@@ -114,20 +114,24 @@ export function applyMemoryUpdate(
   patch: MemoryUpdate & { source_msg_ids?: string[] },
   now: string,
 ): MemoryUpdateResult {
-  const existing = db.prepare('SELECT character_id FROM memories WHERE id = ?').get(id) as
-    | { character_id: string }
+  const existing = db.prepare('SELECT character_id, status FROM memories WHERE id = ?').get(id) as
+    | { character_id: string; status: MemoryStatus }
     | undefined;
   if (!existing) return 'not_found';
 
+  const nextStatus = patch.status ?? existing.status;
+  const touchesActiveIndex = existing.status === 'active' || nextStatus === 'active';
   const shouldEnqueueEmbeddingUpdate =
-    patch.category !== undefined ||
-    patch.content !== undefined ||
-    patch.tags !== undefined ||
-    patch.memory_kind !== undefined ||
-    patch.importance !== undefined ||
-    patch.emotional_weight !== undefined ||
-    patch.status !== undefined ||
-    patch.pinned !== undefined;
+    touchesActiveIndex && (
+      patch.category !== undefined ||
+      patch.content !== undefined ||
+      patch.tags !== undefined ||
+      patch.memory_kind !== undefined ||
+      patch.importance !== undefined ||
+      patch.emotional_weight !== undefined ||
+      patch.status !== undefined ||
+      patch.pinned !== undefined
+    );
 
   const fields: string[] = [];
   const values: unknown[] = [];

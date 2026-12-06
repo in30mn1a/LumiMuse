@@ -51,8 +51,8 @@ function addMemory(db, id, content, extra = {}) {
     tags: JSON.stringify(extra.tags || []),
     source_msg_ids: JSON.stringify(['msg-a1']),
     importance: 0.5,
-    status: 'active',
-    pinned: 0,
+    status: extra.status || 'active',
+    pinned: extra.pinned ? 1 : 0,
     usage_count: 3,
     metadata: JSON.stringify(extra.metadata || {}),
     created_at: T0,
@@ -223,6 +223,31 @@ test('undo update restores only the changed fields and leaves later chat and mem
   assert.deepEqual(JSON.parse(revision.evidence_json), evidence);
   assert.deepEqual(JSON.parse(revision.before_json), applied);
   assert.deepEqual(JSON.parse(revision.after_json), original);
+});
+
+test('undo update on archived and summarized memories restores original content without enqueuing embeddings', t => {
+  const ctx = setup(t);
+  const archMeta = { archiveBatchId: 'batch-1', summarizedBy: 'm-summary', previousStatus: 'active' };
+  addMemory(ctx.db, 'm-arch', '用户在河边散步', { status: 'archived', metadata: archMeta });
+  addMemory(ctx.db, 'm-summ', '用户约定去海边', { status: 'summarized', pinned: true, metadata: archMeta });
+  const origArch = snapshot(ctx.db, 'm-arch');
+  const origSumm = snapshot(ctx.db, 'm-summ');
+
+  const proposal = proposeAndApply(ctx, [
+    item('update', { memory_id: 'm-arch', fields: { content: '你在河边散步' } }),
+    item('update', { memory_id: 'm-summ', fields: { content: '你约定去海边' } }),
+  ]);
+  assert.equal(snapshot(ctx.db, 'm-arch').content, '你在河边散步');
+  assert.equal(snapshot(ctx.db, 'm-summ').content, '你约定去海边');
+  assert.deepEqual(embeddingTaskIds(ctx.db), []);
+
+  for (const [index, id, orig] of [[0, 'm-arch', origArch], [1, 'm-summ', origSumm]]) {
+    const outcome = undo(ctx, proposal.id, proposal.itemIds[index]);
+    assert.deepEqual(outcome, { ok: true });
+    assert.deepEqual(snapshot(ctx.db, id), orig);
+    assert.equal(undoRevisions(ctx.db, proposal.itemIds[index]).length, 1);
+  }
+  assert.deepEqual(embeddingTaskIds(ctx.db), []);
 });
 
 test('undo retire brings the memory back into chat retrieval with its old status and metadata', t => {

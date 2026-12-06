@@ -650,6 +650,8 @@ function checkEvidence(
   };
 }
 
+const MEMORY_UPDATE_ALLOWED_STATUSES: ReadonlySet<string> = new Set(['active', 'archived', 'summarized']);
+
 function prepareItem(
   db: Database.Database,
   characterId: string,
@@ -726,7 +728,12 @@ function prepareItem(
         errors.push(`记忆 ${item.memory_id} 不存在或不属于该角色`);
         break;
       }
-      if (row.status !== 'active') {
+      if (item.op === 'update') {
+        if (!MEMORY_UPDATE_ALLOWED_STATUSES.has(row.status)) {
+          errors.push(`记忆 ${row.id} 当前状态为 ${row.status}，只能修改 active、archived 或 summarized 记忆`);
+          break;
+        }
+      } else if (row.status !== 'active') {
         errors.push(`记忆 ${row.id} 当前状态为 ${row.status}，只能处理 active 记忆`);
         break;
       }

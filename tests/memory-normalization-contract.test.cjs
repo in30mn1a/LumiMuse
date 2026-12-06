@@ -127,6 +127,9 @@ function updateDb(row) {
       if (sql === 'SELECT character_id FROM memories WHERE id = ?') {
         return { get: () => ({ character_id: row.character_id }) };
       }
+      if (sql === 'SELECT character_id, status FROM memories WHERE id = ?') {
+        return { get: () => ({ character_id: row.character_id, status: row.status }) };
+      }
       if (sql.startsWith('UPDATE memories SET')) {
         return { run: () => ({ changes: 1 }) };
       }

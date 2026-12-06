@@ -1428,3 +1428,38 @@ test('approve and continue on the page reloads the session and starts the next t
   await view.findByText('已处理提案：生效 2 项，拒绝 0 项，跳过 0 项。');
   assert.equal(calls.filter(call => call.url === proposalUrl && call.method === 'GET').length, 1, 'the card keeps its own state across reloads');
 });
+
+test('修改已归档或已总结记忆的提案卡片显示原状态标签，活跃记忆不重复显示', async () => {
+  const archivedProposal = proposalView({
+    items: [
+      item(1, 'update', {
+        evidence: { message_ids: ['msg-1'] },
+        before: { memories: [{ id: 'm-active', snapshot: snapshot('用户喜欢乌龙茶') }] },
+        after: { content: '你喜欢乌龙茶' },
+      }),
+      item(2, 'update', {
+        evidence: { message_ids: ['msg-1'] },
+        before: { memories: [{ id: 'm-arch', snapshot: snapshot('用户在公园散步', { status: 'archived' }) }] },
+        after: { content: '你在公园散步' },
+      }),
+      item(3, 'update', {
+        evidence: { message_ids: ['msg-1'] },
+        before: { memories: [{ id: 'm-summ', snapshot: snapshot('用户约定去海边', { status: 'summarized', pinned: true }) }] },
+        after: { content: '你约定去海边' },
+      }),
+    ],
+  });
+  installFetch(call => {
+    if (call.url === proposalUrl && call.method === 'GET') return json(archivedProposal);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = await renderCard();
+
+  assert.equal(itemElement(view.container, 1).querySelector('[data-memory-status]'), null);
+  const archBadge = itemElement(view.container, 2).querySelector('[data-memory-status="archived"]');
+  assert.ok(archBadge);
+  assert.equal(archBadge.textContent, zh['memory.status.archived']);
+  const summBadge = itemElement(view.container, 3).querySelector('[data-memory-status="summarized"]');
+  assert.ok(summBadge);
+  assert.equal(summBadge.textContent, zh['memory.status.summarized']);
+});

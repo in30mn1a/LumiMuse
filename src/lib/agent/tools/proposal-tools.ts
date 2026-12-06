@@ -24,7 +24,7 @@ export const createMemoryProposalTool = defineWriteTool({
   description: `生成待主人批准的记忆修改提案。提案本身不改记忆，主人在卡片上逐项批准后才生效。
 每项的 op：
 - create：新增记忆。fields 必填 content、category，可选 tags、memory_kind、importance、emotional_weight、pinned。
-- update：修改 memory_id 指向的 active 记忆，fields 只写要改的字段。修正来源时显式写 source_msg_ids，表示完整替换列表（只保留真正支撑正文的消息），[] 清空；未写则不修改来源。非空列表批准后标为逐条选定，清空后为未标注。
+- update：修改 memory_id 指向的记忆（默认仅改 active；主人明确要求时也可改 archived、summarized），fields 只写要改的字段。修正来源时显式写 source_msg_ids，表示完整替换列表（只保留真正支撑正文的消息），[] 清空；未写则不修改来源。非空列表批准后标为逐条选定，清空后为未标注。
 - retire：让 memory_id 指向的过时记忆退场（变为 superseded，不再进入聊天）。处理前后矛盾时用它，不要合并矛盾的记忆。
 - merge：把 memory_ids 中描述同一件事的重复记忆（至少 2 条）合并成一条。fields 必填 content，可选 category、tags、memory_kind、importance。
 - archive：把 memory_ids 归档成一条摘要，fields 只填 content（摘要正文）。

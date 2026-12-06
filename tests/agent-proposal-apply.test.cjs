@@ -50,8 +50,8 @@ function addMemory(db, id, content, extra = {}) {
     tags: JSON.stringify(extra.tags || []),
     source_msg_ids: JSON.stringify(['msg-a1']),
     importance: 0.5,
-    status: 'active',
-    pinned: 0,
+    status: extra.status || 'active',
+    pinned: extra.pinned ? 1 : 0,
     usage_count: 3,
     metadata: JSON.stringify(extra.metadata || {}),
     created_at: T0,
@@ -611,4 +611,41 @@ test('proposal route: view, validation, busy session and apply', async t => {
 
   const again = await proposalRoute.POST(jsonRequest(path, 'POST', { action: 'apply', approved_item_ids: [] }), routeContext(proposal.id));
   assert.equal(again.status, 409);
+});
+
+test('apply update on archived and summarized memories preserves archive status/metadata and skips embedding queue', t => {
+  const ctx = setup(t);
+  const archMeta = { archiveBatchId: 'batch-1', summarizedBy: 'm-summary', previousStatus: 'active' };
+  const summMeta = { archiveBatchId: 'batch-1', summarizedBy: 'm-summary', previousStatus: 'active' };
+  addMemory(ctx.db, 'm-arch', '用户在河边散步', { status: 'archived', metadata: archMeta });
+  addMemory(ctx.db, 'm-summ', '用户约定去海边', { status: 'summarized', pinned: true, metadata: summMeta });
+  addMemory(ctx.db, 'm-arch-stale', '用户去公园散步', { status: 'archived', metadata: archMeta });
+
+  const proposal = propose(ctx, [
+    item('update', { memory_id: 'm-arch', fields: { content: '你在河边散步' }, evidence }),
+    item('update', { memory_id: 'm-summ', fields: { content: '你约定去海边', tags: ['约定'] }, evidence }),
+    item('update', { memory_id: 'm-arch-stale', fields: { content: '你去公园散步' }, evidence }),
+  ]);
+  // 批准前若已撤销归档恢复为 active，旧提案项应判定过期跳过
+  ctx.db.prepare("UPDATE memories SET status = 'active' WHERE id = 'm-arch-stale'").run();
+
+  const outcome = decide(ctx, proposal.id, proposal.itemIds);
+  assert.equal(outcome.ok, true, outcome.error);
+  assert.deepEqual(outcome.items.map(row => row.state), ['applied', 'applied', 'stale']);
+
+  const archAfter = memory(ctx.db, 'm-arch');
+  assert.equal(archAfter.content, '你在河边散步');
+  assert.equal(archAfter.status, 'archived');
+  assert.deepEqual(JSON.parse(archAfter.metadata), archMeta);
+
+  const summAfter = memory(ctx.db, 'm-summ');
+  assert.equal(summAfter.content, '你约定去海边');
+  assert.equal(summAfter.status, 'summarized');
+  assert.equal(summAfter.pinned, 1);
+  assert.deepEqual(JSON.parse(summAfter.metadata), summMeta);
+
+  assert.equal(memory(ctx.db, 'm-arch-stale').content, '用户去公园散步');
+  assert.deepEqual(embeddingTaskIds(ctx.db), []);
+  assert.equal(revisions(ctx.db, proposal.itemIds[0]).length, 1);
+  assert.equal(revisions(ctx.db, proposal.itemIds[1]).length, 1);
 });

@@ -1174,3 +1174,31 @@ test('extractMemories upsert 乐观锁落空时只插入本轮条目，不复活
     });
   }
 });
+
+test('记忆提取、生命周期判定与归档提示词统一要求角色自称我并称呼用户为你', () => {
+  const { EXTRACTION_PROMPT, MEMORY_LIFECYCLE_PROMPT, AI_ARCHIVE_PROMPT } = require('../src/lib/prompt-templates.ts');
+
+  // 提取 prompt：明确「我 / 你」视角并禁止用「用户 / 他 / 她 / TA」指代用户
+  assert.match(EXTRACTION_PROMPT, /角色自称["「]我["」].*为["「]你["」]/u);
+  assert.match(EXTRACTION_PROMPT, /禁止.*["「]用户["」].*["「]他["」].*指代用户/u);
+  assert.match(EXTRACTION_PROMPT, /第三方人物.*不要误改成["「]你["」]/u, '应说明第三方人物不要误改');
+
+  // 输出格式 JSON 示例本身不能残留「用户」或第三人称指代
+  const outputMatch = EXTRACTION_PROMPT.match(/## 输出格式\n(\{[^\n]+\})/);
+  assert.ok(outputMatch, '提取 prompt 应包含单行 JSON 输出示例');
+  const samplePayload = JSON.parse(outputMatch[1]);
+  assert.ok(Array.isArray(samplePayload.memories) && samplePayload.memories.length >= 3);
+  for (const item of samplePayload.memories) {
+    assert.ok(item.content.includes('你'), `输出示例应以「你」称呼用户: ${item.content}`);
+    assert.equal(item.content.includes('用户'), false, `输出示例不应出现「用户」: ${item.content}`);
+    assert.doesNotMatch(item.content, /[他她]|TA|对方/u, `输出示例不应出现第三人称代词: ${item.content}`);
+  }
+
+  // 阶段二生命周期判定：兼容旧记忆「用户/他/她」与新候选「你」的语义比对
+  assert.ok(MEMORY_LIFECYCLE_PROMPT.includes('"你迷上做甜点"'));
+  assert.match(MEMORY_LIFECYCLE_PROMPT, /["「]用户["」].*["「]你["」]指代同一人/u);
+
+  // AI 归档摘要：统一写成角色自称「我」、称呼用户为「你」
+  assert.ok(AI_ARCHIVE_PROMPT.includes('角色自称「我」，称呼用户为「你」'));
+  assert.equal(AI_ARCHIVE_PROMPT.includes('沿用原记忆的人称与称呼方式'), false);
+});

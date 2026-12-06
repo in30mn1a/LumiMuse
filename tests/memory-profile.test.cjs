@@ -500,6 +500,7 @@ test('memory profile API 从记忆初始化会同步处理画像并返回更新�
       assert.deepEqual(payload.profile.open_threads, ['记忆画像自动入库']);
       assert.equal(task.status, 'done');
       assert.match(capturedPrompt, /recent_story_state/);
+      assert.match(capturedPrompt, /角色自称「我」，称呼用户为「你」/);
       assert.match(capturedPrompt, /主人说正在验证画像初始化采样/);
       assert.match(capturedPrompt, /艾莉丝会保留下一条回复配对/);
 

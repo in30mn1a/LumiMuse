@@ -5,6 +5,7 @@ import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { hasSummaryContent, type AgentAttachmentView, type AgentEventPayload, type AgentMessageView } from '@/lib/agent/messages';
+import { PROPOSAL_TOOL_NAMES } from '@/lib/agent/proposal-descriptor';
 import type { LiveSegment, LiveTurn } from '@/hooks/agent/useAgentChat';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -58,11 +59,6 @@ function rememberedNote(name: string, result: string | null): AgentMemoryNoteDat
 }
 
 /** 提案工具成功时返回 proposal_id；卡片紧跟在这次工具调用后面。 */
-const PROPOSAL_TOOL_NAMES = new Set([
-  'create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal',
-  'create_works_proposal', 'create_preset_proposal',
-]);
-
 function createdProposalId(name: string, result: string | null): number | null {
   if (!PROPOSAL_TOOL_NAMES.has(name) || result === null) return null;
   try {

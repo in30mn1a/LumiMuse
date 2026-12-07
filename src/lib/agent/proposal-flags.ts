@@ -3,10 +3,16 @@
  */
 import { parseMemoryMetadata } from '@/lib/metadata';
 import { contentFidelityIssues, messageEditFidelityIssues, type ContentFidelityIssues, type ContentShrink } from './content-fidelity';
-import type { ProposalEvidenceMemory, ProposalItemView } from './proposals';
+import {
+  NO_EVIDENCE_NOTE,
+  candidateTaskSucceeded,
+  classifyProposalItem,
+  type ProposalEvidenceMemory,
+  type ProposalItemDescriptor,
+  type ProposalItemView,
+} from './proposal-descriptor';
 
-/** 没有原文依据时 evidence.note 以这句开头，后面可以写原因；卡片会醒目标出。 */
-export const NO_EVIDENCE_NOTE = '无原文依据';
+export { NO_EVIDENCE_NOTE };
 
 export function declaresNoEvidence(note: string | undefined): boolean {
   return typeof note === 'string' && note.trim().startsWith(NO_EVIDENCE_NOTE);
@@ -69,27 +75,47 @@ export interface ProposalItemFlags {
 export function conflictMemoryIds(items: readonly Pick<ProposalItemView, 'op' | 'before'>[]): Set<string> {
   const ids = new Set<string>();
   for (const item of items) {
-    if (item.op === 'report_conflict' && item.before && 'memories' in item.before) {
-      for (const target of item.before.memories) ids.add(target.id);
+    const descriptor = classifyProposalItem(item);
+    if (descriptor.kind === 'memory_conflict') {
+      for (const target of descriptor.targets) ids.add(target.id);
     }
   }
   return ids;
 }
 
-const REWRITE_OPS: ReadonlySet<string> = new Set(['update', 'merge', 'archive']);
+const NO_FIDELITY_ISSUES: ContentFidelityIssues = { missingQuotes: [], unfamiliarChars: [], shrink: null };
 
 /** 新正文与来源正文比对；update 只有改了正文时 after 才带 content。 */
-function rewriteIssues(item: Pick<ProposalItemView, 'op' | 'before'> & Partial<Pick<ProposalItemView, 'after'>>): ContentFidelityIssues {
-  const after = item.after as { content?: unknown } | null | undefined;
-  if (!REWRITE_OPS.has(item.op) || typeof after?.content !== 'string' || !after.content) {
-    return { missingQuotes: [], unfamiliarChars: [], shrink: null };
+function rewriteIssues(descriptor: ProposalItemDescriptor): ContentFidelityIssues {
+  if (descriptor.kind === 'message_update') {
+    return descriptor.after.content
+      ? messageEditFidelityIssues(descriptor.after.content, descriptor.message.content)
+      : NO_FIDELITY_ISSUES;
   }
-  if (item.before && 'message' in item.before) return messageEditFidelityIssues(after.content, item.before.message.content);
-  if (!item.before || !('memories' in item.before)) {
-    return { missingQuotes: [], unfamiliarChars: [], shrink: null };
+  if (
+    descriptor.kind === 'memory_update'
+    || descriptor.kind === 'memory_merge'
+    || descriptor.kind === 'memory_archive'
+  ) {
+    if (typeof descriptor.after.content !== 'string' || !descriptor.after.content) return NO_FIDELITY_ISSUES;
+    const sources = descriptor.targets.map(target => (typeof target.snapshot.content === 'string' ? target.snapshot.content : ''));
+    return contentFidelityIssues(descriptor.op, descriptor.after.content, sources);
   }
-  const sources = item.before.memories.map(target => (typeof target.snapshot.content === 'string' ? target.snapshot.content : ''));
-  return contentFidelityIssues(item.op, after.content, sources);
+  return NO_FIDELITY_ISSUES;
+}
+
+function checksMarkerDisabled(descriptor: ProposalItemDescriptor): boolean {
+  if (descriptor.kind === 'preset_entry_delete') {
+    return descriptor.before.entry.is_marker;
+  }
+  if (descriptor.kind === 'preset_entry_update') {
+    return descriptor.before.entry.is_marker && (
+      descriptor.after.enabled === false
+      || descriptor.after.is_marker === false
+      || ('marker_key' in descriptor.after && descriptor.after.marker_key !== descriptor.before.entry.marker_key)
+    );
+  }
+  return false;
 }
 
 export function proposalItemFlags(
@@ -100,44 +126,28 @@ export function proposalItemFlags(
     evidenceMemories?: ReadonlyMap<string, Pick<ProposalEvidenceMemory, 'no_longer_true'>>;
   } = {},
 ): ProposalItemFlags {
-  const candidate = item.before && 'candidate' in item.before ? item.before.candidate : null;
-  const currentTask = item.current_candidate_task === undefined ? candidate?.task ?? null : item.current_candidate_task;
-  const taskSucceeded = currentTask !== null && (currentTask.status === 'done' || currentTask.result_committed);
+  const descriptor = classifyProposalItem(item);
+  const currentTask = descriptor.kind === 'candidate_repair'
+    ? (item.current_candidate_task === undefined ? descriptor.candidate.task : item.current_candidate_task)
+    : null;
   const memoryIds = item.evidence.memory_ids ?? [];
   const evidenceMemories = context.evidenceMemories;
-  const afterRecord = item.after && typeof item.after === 'object'
-    ? item.after as { enabled?: unknown; is_marker?: unknown; marker_key?: unknown }
-    : null;
-  const disablesMarker = Boolean(
-    (item.before && 'preset_entry_deletion' in item.before && item.before.preset_entry_deletion.entry.is_marker)
-    || (
-      item.before && 'preset_entry' in item.before
-      && item.before.preset_entry.entry.is_marker
-      && (
-        afterRecord?.enabled === false
-        || afterRecord?.is_marker === false
-        || (
-          afterRecord !== null && 'marker_key' in afterRecord
-          && afterRecord.marker_key !== item.before.preset_entry.entry.marker_key
-        )
-      )
-    ),
-  );
+
   return {
     noEvidence: item.evidence.message_ids.length === 0 && memoryIds.length === 0
       && !item.evidence.owner_quote && declaresNoEvidence(item.evidence.note),
     lowConfidence: item.confidence < LOW_CONFIDENCE_THRESHOLD,
-    duplicateRiskCount: item.op === 'repair_candidate' && taskSucceeded
-      ? currentTask.result_insert_count
+    duplicateRiskCount: descriptor.kind === 'candidate_repair' && candidateTaskSucceeded(currentTask)
+      ? currentTask!.result_insert_count
       : null,
-    ...rewriteIssues(item),
-    conflictRetire: item.op === 'retire' && Boolean(item.before && 'memories' in item.before
-      && item.before.memories.some(target => context.conflictMemoryIds?.has(target.id))),
+    ...rewriteIssues(descriptor),
+    conflictRetire: descriptor.kind === 'memory_retire'
+      && descriptor.targets.some(target => context.conflictMemoryIds?.has(target.id)),
     invalidEvidenceMemoryIds: evidenceMemories
       ? memoryIds.filter(id => evidenceMemories.get(id)?.no_longer_true ?? true)
       : [],
-    presetScript: Boolean(item.before && 'preset_script' in item.before),
-    disablesMarker,
+    presetScript: descriptor.kind === 'preset_script_update',
+    disablesMarker: checksMarkerDisabled(descriptor),
   };
 }
 

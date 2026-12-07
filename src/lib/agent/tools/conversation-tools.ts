@@ -4,13 +4,13 @@ import { buildChainMessageScope, resolveConversationChain } from '@/lib/conversa
 import { MEMORY_PROCESSED_SQL } from '@/lib/memory-extraction-scope';
 import { zonedDayRangeToUtc, zonedMinuteRangeToUtc } from '@/lib/chat-time';
 import { escapeLikePattern, parseDateRange } from '@/lib/message-search';
+import { formatAmbiguousIdError, resolveIdPrefix, resolveRequiredId } from '@/lib/agent/id-prefix';
 import { defineReadTool } from './types';
 import {
   errorMessage,
   pageFromOverfetch,
   pagingShape,
   parseJsonColumn,
-  resolveIdPrefix,
   runReadTool,
   sqlPlaceholders,
   uniqueIds,
@@ -155,15 +155,35 @@ export const readMessagesTool = defineReadTool({
     ...pagingShape,
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
-    const anchorId = args.around_message_id ? resolveIdPrefix(ctx.db, 'messages', args.around_message_id) : null;
+    let anchorId: string | null = null;
+    if (args.around_message_id) {
+      const resolved = resolveRequiredId(
+        ctx.db,
+        { kind: 'messages' },
+        args.around_message_id,
+        '消息 ID',
+        `消息不存在：${args.around_message_id}`,
+      );
+      if (!resolved.ok) return resolved;
+      anchorId = resolved.id;
+    }
     const anchor = anchorId
       ? ctx.db.prepare(`SELECT ${MESSAGE_VIEW_COLUMNS_SQL} FROM messages WHERE id = ?`).get(anchorId) as Record<string, unknown> | undefined
       : undefined;
     if (anchorId && !anchor) return { ok: false, error: `消息不存在：${anchorId}` };
 
-    const conversationId = args.conversation_id
-      ? resolveIdPrefix(ctx.db, 'conversations', args.conversation_id)
-      : anchor ? String(anchor.conversation_id) : null;
+    let conversationId: string | null = anchor ? String(anchor.conversation_id) : null;
+    if (args.conversation_id) {
+      const resolved = resolveRequiredId(
+        ctx.db,
+        { kind: 'conversations' },
+        args.conversation_id,
+        '对话 ID',
+        `对话不存在：${args.conversation_id}`,
+      );
+      if (!resolved.ok) return resolved;
+      conversationId = resolved.id;
+    }
     if (!conversationId) return { ok: false, error: '需要 conversation_id 或 around_message_id' };
 
     const conversation = ctx.db.prepare(`
@@ -317,14 +337,25 @@ export const searchMessagesTool = defineReadTool({
       params.push(args.character_id);
     }
     if (args.conversation_id) {
-      const scope = conversationMessageScope(ctx.db, resolveIdPrefix(ctx.db, 'conversations', args.conversation_id));
+      const resolved = resolveIdPrefix(ctx.db, { kind: 'conversations' }, args.conversation_id);
+      if (resolved.status === 'ambiguous') return { ok: false, error: formatAmbiguousIdError('对话 ID', resolved) };
+      const convId = resolved.status === 'not_found' ? args.conversation_id : resolved.id;
+      const scope = conversationMessageScope(ctx.db, convId);
       conditions.push(`m.id IN (SELECT id FROM messages WHERE ${scope.sql})`);
       params.push(...scope.params);
     }
 
     let memoryScope: { memory_id: string; source_total: number } | null = null;
     if (args.memory_id) {
-      const memoryId = resolveIdPrefix(ctx.db, 'memories', args.memory_id);
+      const resolved = resolveRequiredId(
+        ctx.db,
+        { kind: 'memories' },
+        args.memory_id,
+        '记忆 ID',
+        `记忆不存在：${args.memory_id}`,
+      );
+      if (!resolved.ok) return resolved;
+      const memoryId = resolved.id;
       const memory = ctx.db.prepare('SELECT source_msg_ids FROM memories WHERE id = ?')
         .get(memoryId) as { source_msg_ids: string | null } | undefined;
       if (!memory) return { ok: false, error: `记忆不存在：${args.memory_id}` };

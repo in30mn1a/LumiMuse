@@ -1,52 +1,51 @@
 'use client';
 
 import type React from 'react';
-import type {
-  PresetEntryAfter,
-  PresetEntryBefore,
-  PresetEntryCreateAfter,
-  PresetEntryCreationBefore,
-  PresetEntryDeletionBefore,
-  PresetScriptAfter,
-  PresetScriptBefore,
-  PresetSettingsAfter,
-  PresetSettingsBefore,
-  PresetTextEdit,
-  ProposalCandidateTask,
-  ProposalCandidateTarget,
-  ProposalEvidenceMemory,
-  ProposalEvidenceMessage,
-  ProposalItemView,
-  ProposalMemoryFields,
-  ProposalMemoryTarget,
-  ProposalRepairAfter,
-  ProposalWorkFields,
-} from '@/lib/agent/proposals';
-import { NO_EVIDENCE_NOTE, type ProposalItemFlags } from '@/lib/agent/proposal-flags';
+import {
+  CHARACTER_CARD_FIELDS,
+  MEMORY_FIELD_ORDER,
+  MEMORY_META_FIELDS,
+  NO_EVIDENCE_NOTE,
+  WORK_DETAIL_FIELDS,
+  WORK_FIELD_ORDER,
+  assertNever,
+  classifyProposalItem,
+  proposalOpLabelKey,
+  type CharacterCardSnapshot,
+  type PresetEntryAfter,
+  type PresetEntryBefore,
+  type PresetEntryCreateAfter,
+  type PresetEntryCreationBefore,
+  type PresetEntryDeletionBefore,
+  type PresetScriptAfter,
+  type PresetScriptBefore,
+  type PresetSettingsAfter,
+  type PresetSettingsBefore,
+  type PresetTextEdit,
+  type ProposalCandidateTask,
+  type ProposalCandidateTarget,
+  type ProposalCharacterFields,
+  type ProposalEvidenceMemory,
+  type ProposalEvidenceMessage,
+  type ProposalItemDescriptor,
+  type ProposalItemView,
+  type ProposalMemoryFields,
+  type ProposalWorkFields,
+} from '@/lib/agent/proposal-descriptor';
+import type { ProposalItemFlags } from '@/lib/agent/proposal-flags';
 import { diffText } from '@/lib/text-diff';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getMemorySourceAttribution } from '@/lib/metadata';
-import type { CharacterCardField, CharacterCardSnapshot, ProposalCharacterFields } from '@/lib/agent/character-card';
-import type { WorkType } from '@/types';
+import type { WorkEntry, WorkType } from '@/types';
 
 type WorkField = keyof ProposalWorkFields;
 /** 片单条目快照与提案字段都按这个形状读。 */
 type WorkLike = Partial<Record<WorkField, unknown>>;
-const WORK_FIELD_ORDER: readonly WorkField[] = ['work_type', 'title', 'aliases', 'status', 'rating', 'progress', 'note', 'first_seen_at'];
-/** 条目概览里逐行显示的字段；类型和名称在标题行 */
-const WORK_DETAIL_FIELDS: readonly WorkField[] = ['aliases', 'status', 'rating', 'progress', 'note'];
 
 type MemoryField = keyof ProposalMemoryFields;
 /** 快照与提案字段都按这个形状读；值来自 JSON，逐个判断类型再显示。 */
 type MemoryLike = Partial<Record<MemoryField, unknown>> & { metadata?: unknown };
-
-const META_FIELDS: readonly MemoryField[] = ['category', 'memory_kind', 'importance', 'emotional_weight', 'tags', 'pinned'];
-const FIELD_ORDER: readonly MemoryField[] = ['content', ...META_FIELDS, 'source_msg_ids'];
-const CHARACTER_FIELD_ORDER: readonly CharacterCardField[] = [
-  'name', 'basic_info', 'personality', 'scenario', 'greeting', 'example_dialogue',
-  'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',
-];
 
 const STATE_STYLE: Record<ProposalItemView['state'], string> = {
   pending: 'border-border-light text-text-muted',
@@ -74,7 +73,7 @@ function useFieldValue() {
 function MemoryMeta({ memory }: { memory: MemoryLike }) {
   const { t } = useTranslation();
   const fieldValue = useFieldValue();
-  const parts = META_FIELDS
+  const parts = MEMORY_META_FIELDS
     .filter(field => memory[field] !== undefined && !(Array.isArray(memory[field]) && (memory[field] as unknown[]).length === 0))
     .map(field => `${t(`agent.proposal.field.${field}`)}：${fieldValue(field, memory[field])}`);
   if (parts.length === 0) return null;
@@ -171,7 +170,7 @@ function UpdateDiff({ before, changes }: { before: MemoryLike; changes: MemoryLi
   return (
     <div className="space-y-2">
       {'source_msg_ids' in changes && !('content' in changes) && <MemoryBox memory={before} muted />}
-      {FIELD_ORDER.filter(field => field in changes).map(field => (
+      {MEMORY_FIELD_ORDER.filter(field => field in changes).map(field => (
         <Labeled key={field} label={t(`agent.proposal.field.${field}`)}>
           {field === 'content'
             ? <ContentDiff before={String(before.content ?? '')} after={String(changes.content ?? '')} />
@@ -204,7 +203,7 @@ function CharacterUpdateDiff({ before, changes, id }: { before: CharacterCardSna
   return (
     <div className="space-y-2">
       <p className="font-medium">{formatTemplate(t('agent.proposal.character'), { name: before.name || id })}</p>
-      {CHARACTER_FIELD_ORDER.filter(field => field in changes).map(field => (
+      {CHARACTER_CARD_FIELDS.filter(field => field in changes).map(field => (
         <Labeled key={field} label={t(`agent.proposal.field.${field}`)}>
           <ContentDiff before={before[field]} after={changes[field] ?? ''} />
         </Labeled>
@@ -219,7 +218,7 @@ function CharacterCreation({ fields }: { fields: ProposalCharacterFields }) {
     <div className="space-y-2">
       <p className="font-medium [overflow-wrap:anywhere]">{formatTemplate(t('agent.proposal.character'), { name: fields.name ?? '' })}</p>
       <p className="text-[11px] leading-relaxed text-text-muted">{t('agent.proposal.characterCreateHint')}</p>
-      {CHARACTER_FIELD_ORDER.map(field => (
+      {CHARACTER_CARD_FIELDS.map(field => (
         <Labeled key={field} label={t(`agent.proposal.field.${field}`)}>
           <p className="whitespace-pre-wrap rounded-lg border border-border-light bg-surface px-2.5 py-2 leading-relaxed [overflow-wrap:anywhere]">
             {fields[field] || '—'}
@@ -314,62 +313,30 @@ function WorkBox({ work, muted = false }: { work: WorkLike; muted?: boolean }) {
   );
 }
 
-/** 片单项：新增显示完整条目，修改逐字段对照修改前后，移除显示被移除的条目。 */
-function WorkChange({ item }: { item: ProposalItemView }) {
+/** 片单项修改：逐字段对照修改前后。 */
+function WorkUpdateDiff({ entry, changes }: { entry: WorkEntry; changes: ProposalWorkFields }) {
   const { t } = useTranslation();
   const fieldValue = useWorkFieldValue();
-  const before = item.before;
-  if (before && 'work_creation' in before) {
-    return <Labeled label={t('agent.works.new')}><WorkBox work={(item.after ?? {}) as WorkLike} /></Labeled>;
-  }
-  if (!before || !('work' in before)) return null;
-  const entry = before.work as WorkLike & { dismissed_at: string | null };
-  if (item.op === 'retire') {
-    return (
-      <div className="space-y-1">
-        <WorkBox work={entry} muted />
-        <p className="text-[11px] text-text-muted">{t('agent.works.retireHint')}</p>
-      </div>
-    );
-  }
-  const changes = (item.after ?? {}) as WorkLike;
-  const fields = WORK_FIELD_ORDER.filter(field => field in changes);
+  const entryLike: WorkLike = entry;
+  const changesLike: WorkLike = changes;
+  const fields = WORK_FIELD_ORDER.filter(field => field in changesLike);
   const beforeType = workTypeOf(entry.work_type);
   const afterType = workTypeOf(changes.work_type ?? entry.work_type);
   return (
     <div className="space-y-2">
-      {fields.length > 0 ? <WorkTitle work={entry} /> : <WorkBox work={entry} muted />}
+      {fields.length > 0 ? <WorkTitle work={entryLike} /> : <WorkBox work={entryLike} muted />}
       {entry.dismissed_at !== null && <p className="text-[11px] text-text-muted" data-work-restore="">{t('agent.works.restoreHint')}</p>}
       {fields.map(field => (
         <Labeled key={field} label={t(`agent.works.field.${field}`)}>
           <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]" data-work-field={field}>
-            <del className="text-text-muted decoration-danger/60">{fieldValue(field, entry[field], beforeType)}</del>
+            <del className="text-text-muted decoration-danger/60">{fieldValue(field, entryLike[field], beforeType)}</del>
             <span className="px-1.5 text-text-muted" aria-hidden="true">→</span>
-            <ins className="font-medium text-emerald-800 no-underline dark:text-emerald-200">{fieldValue(field, changes[field], afterType)}</ins>
+            <ins className="font-medium text-emerald-800 no-underline dark:text-emerald-200">{fieldValue(field, changesLike[field], afterType)}</ins>
           </p>
         </Labeled>
       ))}
     </div>
   );
-}
-
-/** 片单项的操作名：对已移除条目的修改就是恢复。不是片单项时返回 null。 */
-function workOpKey(item: ProposalItemView): string | null {
-  if (!item.before) return null;
-  if ('work_creation' in item.before) return 'agent.works.op.create';
-  if (!('work' in item.before)) return null;
-  if (item.op === 'retire') return 'agent.works.op.retire';
-  return item.before.work.dismissed_at !== null ? 'agent.works.op.restore' : 'agent.works.op.update';
-}
-
-function presetOpKey(item: ProposalItemView): string | null {
-  if (!item.before) return null;
-  if ('preset_entry_creation' in item.before) return 'agent.proposal.op.presetEntryCreate';
-  if ('preset_entry_deletion' in item.before) return 'agent.proposal.op.presetEntryDelete';
-  if ('preset_entry' in item.before) return 'agent.proposal.op.presetEntryUpdate';
-  if ('preset_settings' in item.before) return 'agent.proposal.op.presetSettingsUpdate';
-  if ('preset_script' in item.before) return 'agent.proposal.op.presetScriptUpdate';
-  return null;
 }
 
 const PRESET_DELETE_PREVIEW_LIMIT = 600;
@@ -573,94 +540,95 @@ function PresetScriptChange({ before, after }: { before: PresetScriptBefore; aft
   );
 }
 
-function memoriesOf(item: ProposalItemView): ProposalMemoryTarget[] {
-  return item.before && 'memories' in item.before ? item.before.memories : [];
-}
-
-function candidateOf(item: ProposalItemView): ProposalCandidateTarget | null {
-  return item.before && 'candidate' in item.before ? item.before.candidate : null;
-}
-
-/** 按操作类型显示修改前后。「修改前」都来自服务端读出的快照。 */
-function ItemChange({ item }: { item: ProposalItemView }) {
+/** 按分类后的强类型 descriptor 显示修改前后。「修改前」都来自服务端读出的快照。 */
+function ItemChange({ descriptor, item }: { descriptor: ProposalItemDescriptor; item: ProposalItemView }) {
   const { t } = useTranslation();
-  const before = memoriesOf(item).map(target => target.snapshot as MemoryLike);
-  const after = (item.after ?? {}) as MemoryLike;
-  const candidate = candidateOf(item);
-  if (workOpKey(item)) return <WorkChange item={item} />;
-  switch (item.op) {
-    case 'create':
-      if (item.before && 'character_creation' in item.before) {
-        return <CharacterCreation fields={(item.after ?? {}) as ProposalCharacterFields} />;
-      }
-      if (item.before && 'preset_entry_creation' in item.before) {
-        return <PresetEntryCreation before={item.before.preset_entry_creation} after={(item.after ?? {}) as PresetEntryCreateAfter} />;
-      }
-      return <Labeled label={t('agent.proposal.new')}><MemoryBox memory={after} /></Labeled>;
-    case 'update':
-      if (item.before && 'character' in item.before) {
-        return <CharacterUpdateDiff before={item.before.character.snapshot} changes={(item.after ?? {}) as ProposalCharacterFields} id={item.before.character.id} />;
-      }
-      if (item.before && 'message' in item.before) {
-        const { role, content } = item.before.message;
-        return (
-          <Labeled label={role === 'user' ? t('agent.proposal.roleUser') : t('agent.proposal.roleAssistant')}>
-            <ContentDiff before={content} after={String(after.content ?? '')} />
-          </Labeled>
-        );
-      }
-      if (item.before && 'preset_entry' in item.before) {
-        return <PresetEntryChange before={item.before.preset_entry} after={(item.after ?? {}) as PresetEntryAfter} />;
-      }
-      if (item.before && 'preset_settings' in item.before) {
-        return <PresetSettingsChange before={item.before.preset_settings} after={(item.after ?? {}) as PresetSettingsAfter} />;
-      }
-      if (item.before && 'preset_script' in item.before) {
-        return <PresetScriptChange before={item.before.preset_script} after={(item.after ?? {}) as PresetScriptAfter} />;
-      }
-      return <UpdateDiff before={before[0] ?? {}} changes={after} />;
-    case 'retire':
-      if (item.before && 'preset_entry_deletion' in item.before) {
-        return <PresetEntryDeletion before={item.before.preset_entry_deletion} />;
-      }
+  switch (descriptor.kind) {
+    case 'character_create':
+      return <CharacterCreation fields={descriptor.after} />;
+    case 'character_update':
+      return <CharacterUpdateDiff before={descriptor.character.snapshot} changes={descriptor.after} id={descriptor.character.id} />;
+    case 'message_update':
+      return (
+        <Labeled label={descriptor.message.role === 'user' ? t('agent.proposal.roleUser') : t('agent.proposal.roleAssistant')}>
+          <ContentDiff before={descriptor.message.content} after={descriptor.after.content} />
+        </Labeled>
+      );
+    case 'work_create':
+      return <Labeled label={t('agent.works.new')}><WorkBox work={descriptor.after} /></Labeled>;
+    case 'work_retire':
       return (
         <div className="space-y-1">
-          <MemoryBox memory={before[0] ?? {}} muted />
+          <WorkBox work={descriptor.work} muted />
+          <p className="text-[11px] text-text-muted">{t('agent.works.retireHint')}</p>
+        </div>
+      );
+    case 'work_update':
+      return <WorkUpdateDiff entry={descriptor.work} changes={descriptor.after} />;
+    case 'preset_entry_create':
+      return <PresetEntryCreation before={descriptor.before} after={descriptor.after} />;
+    case 'preset_entry_update':
+      return <PresetEntryChange before={descriptor.before} after={descriptor.after} />;
+    case 'preset_entry_delete':
+      return <PresetEntryDeletion before={descriptor.before} />;
+    case 'preset_settings_update':
+      return <PresetSettingsChange before={descriptor.before} after={descriptor.after} />;
+    case 'preset_script_update':
+      return <PresetScriptChange before={descriptor.before} after={descriptor.after} />;
+    case 'memory_create':
+      return <Labeled label={t('agent.proposal.new')}><MemoryBox memory={descriptor.after} /></Labeled>;
+    case 'memory_update':
+      return <UpdateDiff before={descriptor.targets[0]?.snapshot ?? {}} changes={descriptor.after} />;
+    case 'memory_retire':
+      return (
+        <div className="space-y-1">
+          <MemoryBox memory={descriptor.targets[0]?.snapshot ?? {}} muted />
           <p className="text-[11px] text-text-muted">{t('agent.proposal.retireHint')}</p>
         </div>
       );
-    case 'merge':
+    case 'memory_merge': {
+      const before = descriptor.targets.map(target => target.snapshot);
       return (
         <div className="space-y-2">
           <MemoryList label={formatTemplate(t('agent.proposal.members'), { count: before.length })} memories={before} />
-          <Labeled label={t('agent.proposal.mergeResult')}><MemoryBox memory={after} /></Labeled>
-        </div>
-      );
-    case 'archive':
-      return (
-        <div className="space-y-2">
-          <MemoryList label={formatTemplate(t('agent.proposal.archiveMembers'), { count: before.length })} memories={before} />
-          <Labeled label={t('agent.proposal.archiveResult')}><MemoryBox memory={after} /></Labeled>
-        </div>
-      );
-    case 'repair_candidate': {
-      const memories = ((item.after ?? { memories: [] }) as ProposalRepairAfter).memories as MemoryLike[];
-      return (
-        <div className="space-y-2">
-          {candidate && <CandidateInfo candidate={candidate} currentTask={item.current_candidate_task} />}
-          <MemoryList label={formatTemplate(t('agent.proposal.repairMemories'), { count: memories.length })} memories={memories} />
+          <Labeled label={t('agent.proposal.mergeResult')}><MemoryBox memory={descriptor.after} /></Labeled>
         </div>
       );
     }
-    case 'discard_candidate':
+    case 'memory_archive': {
+      const before = descriptor.targets.map(target => target.snapshot);
+      return (
+        <div className="space-y-2">
+          <MemoryList label={formatTemplate(t('agent.proposal.archiveMembers'), { count: before.length })} memories={before} />
+          <Labeled label={t('agent.proposal.archiveResult')}><MemoryBox memory={descriptor.after} /></Labeled>
+        </div>
+      );
+    }
+    case 'candidate_repair':
+      return (
+        <div className="space-y-2">
+          <CandidateInfo candidate={descriptor.candidate} currentTask={item.current_candidate_task} />
+          <MemoryList label={formatTemplate(t('agent.proposal.repairMemories'), { count: descriptor.after.memories.length })} memories={descriptor.after.memories} />
+        </div>
+      );
+    case 'candidate_discard':
       return (
         <div className="space-y-1">
-          {candidate && <CandidateInfo candidate={candidate} />}
+          <CandidateInfo candidate={descriptor.candidate} />
           <p className="text-[11px] text-text-muted">{t('agent.proposal.discardHint')}</p>
         </div>
       );
-    case 'report_conflict':
-      return <MemoryList label={formatTemplate(t('agent.proposal.conflictMembers'), { count: before.length })} memories={before} />;
+    case 'memory_conflict':
+      return (
+        <MemoryList
+          label={formatTemplate(t('agent.proposal.conflictMembers'), { count: descriptor.targets.length })}
+          memories={descriptor.targets.map(target => target.snapshot)}
+        />
+      );
+    case 'invalid':
+      return null;
+    default:
+      return assertNever(descriptor);
   }
 }
 
@@ -780,12 +748,10 @@ const NO_MEMORIES = new Map<string, ProposalEvidenceMemory>();
 export default function ProposalCardItem({ item, flags, messages, memories = NO_MEMORIES, selection, undo }: Props) {
   const { t } = useTranslation();
   const checkboxId = `proposal-item-${item.id}`;
-  const opLabel = t(workOpKey(item) ?? presetOpKey(item) ?? (item.before && 'character_creation' in item.before
-    ? 'agent.proposal.op.characterCreate'
-    : item.before && 'character' in item.before ? 'agent.proposal.op.characterUpdate'
-    : item.before && 'message' in item.before ? 'agent.proposal.op.messageUpdate' : `agent.proposal.op.${item.op}`));
-  const targetMemoryStatus = item.op === 'update' && item.before && 'memories' in item.before
-    ? item.before.memories[0]?.snapshot.status
+  const descriptor = classifyProposalItem(item);
+  const opLabel = t(proposalOpLabelKey(descriptor));
+  const targetMemoryStatus = descriptor.kind === 'memory_update'
+    ? descriptor.targets[0]?.snapshot.status
     : undefined;
   const inactiveStatusLabel = typeof targetMemoryStatus === 'string' && targetMemoryStatus !== 'active'
     ? t(`memory.status.${targetMemoryStatus}`)
@@ -863,7 +829,7 @@ export default function ProposalCardItem({ item, flags, messages, memories = NO_
       )}
 
       <p className="whitespace-pre-wrap leading-relaxed text-text-primary">{item.reason}</p>
-      <ItemChange item={item} />
+      <ItemChange descriptor={descriptor} item={item} />
       <Evidence item={item} messages={messages} memories={memories} />
       <ItemOutcome item={item} />
 

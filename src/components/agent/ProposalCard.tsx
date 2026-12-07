@@ -1,7 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ProposalEvidenceMemory, ProposalEvidenceMessage, ProposalItemView, ProposalView } from '@/lib/agent/proposals';
+import {
+  proposalItemTarget,
+  type ProposalEvidenceMemory,
+  type ProposalEvidenceMessage,
+  type ProposalItemView,
+  type ProposalView,
+} from '@/lib/agent/proposal-descriptor';
 import { conflictMemoryIds, isCheckedByDefault, proposalItemFlags } from '@/lib/agent/proposal-flags';
 import { getErrorMessage, HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { useTranslation } from '@/lib/i18n-context';
@@ -32,7 +38,7 @@ function defaultSelection(view: ProposalView): Set<number> {
 
 function refreshChangedCharacters(previous: ProposalView, next: ProposalView): void {
   const changed = next.items.some(item => {
-    if (!item.before || !('character' in item.before || 'character_creation' in item.before)) return false;
+    if (proposalItemTarget(item) !== 'character') return false;
     const previousState = previous.items.find(before => before.id === item.id)?.state;
     return (previousState === 'pending' && item.state === 'applied')
       || (previousState === 'applied' && item.state === 'undone');
@@ -40,7 +46,7 @@ function refreshChangedCharacters(previous: ProposalView, next: ProposalView): v
   // 决定已成功，列表刷新失败不应把它显示为批准或撤销失败。
   if (changed) void refreshCharacterList().catch(() => {});
   // 消息正文变了：子对话会继承父对话的消息，无法只清一个对话，整个客户端消息缓存作废后重新读取。
-  const messageChanged = next.items.some(item => item.before && 'message' in item.before
+  const messageChanged = next.items.some(item => proposalItemTarget(item) === 'message'
     && previous.items.find(before => before.id === item.id)?.state !== item.state
     && (item.state === 'applied' || item.state === 'undone'));
   if (messageChanged) clearCachedMessages();

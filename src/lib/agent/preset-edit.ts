@@ -9,14 +9,40 @@ import { PRESET_ID_NONE } from '@/lib/prompt-presets';
 import { presetImportWarningsSchema, presetInjectionTriggerSchema, stripTagRulesSchema } from '@/lib/schemas';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { PresetImportWarning, PresetMarkerKey } from '@/types';
+import { MIN_ID_PREFIX_LENGTH, resolveRequiredId, type RequiredIdResult } from './id-prefix';
+import type {
+  PresetEntryAfter,
+  PresetEntryBefore,
+  PresetEntryCreateAfter,
+  PresetEntryCreationBefore,
+  PresetEntryDeletionBefore,
+  PresetEntryFullSnapshot,
+  PresetEntryRecord,
+  PresetEntrySnapshot,
+  PresetScriptAfter,
+  PresetScriptBefore,
+  PresetSettingsAfter,
+  PresetSettingsBefore,
+  PresetTextEdit,
+} from './proposal-descriptor';
 
-export const MIN_PRESET_ID_PREFIX = 8;
-const MAX_ID_CANDIDATES = 5;
+export type {
+  PresetEntryAfter,
+  PresetEntryBefore,
+  PresetEntryCreateAfter,
+  PresetEntryCreationBefore,
+  PresetEntryDeletionBefore,
+  PresetEntryFullSnapshot,
+  PresetEntryRecord,
+  PresetEntrySnapshot,
+  PresetScriptAfter,
+  PresetScriptBefore,
+  PresetSettingsAfter,
+  PresetSettingsBefore,
+  PresetTextEdit,
+};
 
-export interface PresetTextEdit {
-  old_text: string;
-  new_text: string;
-}
+export const MIN_PRESET_ID_PREFIX = MIN_ID_PREFIX_LENGTH;
 
 export interface PresetScriptInfo {
   path: string;
@@ -36,117 +62,6 @@ export interface PresetRecord {
   extensions: Record<string, unknown>;
   created_at: string;
   updated_at: string;
-}
-
-export interface PresetEntryRecord {
-  id: string;
-  preset_id: string;
-  name: string;
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-  is_marker: boolean;
-  marker_key: PresetMarkerKey | null;
-  is_system_prompt: boolean;
-  injection_position: 0 | 1;
-  injection_depth: number;
-  injection_order: number;
-  forbid_overrides: boolean;
-  injection_trigger: string[];
-  enabled: boolean;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-}
-
-/**
- * 提案生成时的条目快照：用于批准过期检测与撤销冲突检测。
- * role / marker_key / injection_* / sort_order 为可选，向后兼容旧版已落库的预设提案快照。
- */
-export interface PresetEntrySnapshot {
-  id: string;
-  name: string;
-  enabled: boolean;
-  content: string;
-  is_marker: boolean;
-  role?: 'system' | 'user' | 'assistant';
-  marker_key?: PresetMarkerKey | null;
-  injection_position?: 0 | 1;
-  injection_depth?: number;
-  injection_order?: number;
-  sort_order?: number;
-}
-
-/** 删除条目时的整行完整快照（不含 preset_id），撤销删除时按原样无损恢复。 */
-export type PresetEntryFullSnapshot = Omit<PresetEntryRecord, 'preset_id'>;
-
-export interface PresetEntryBefore {
-  preset_id: string;
-  preset_name: string;
-  entry: PresetEntrySnapshot;
-}
-
-export interface PresetEntryCreationBefore {
-  preset_id: string;
-  preset_name: string;
-  id: string;
-}
-
-export interface PresetEntryDeletionBefore {
-  preset_id: string;
-  preset_name: string;
-  entry: PresetEntryFullSnapshot;
-}
-
-export interface PresetSettingsBefore {
-  preset_id: string;
-  preset_name: string;
-  story_plot_strip: boolean;
-  strip_tags: string[];
-}
-
-export interface PresetScriptBefore {
-  preset_id: string;
-  preset_name: string;
-  path: string;
-  label: string;
-  content: string;
-}
-
-export interface PresetEntryCreateAfter {
-  name: string;
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-  enabled: boolean;
-  is_marker: boolean;
-  marker_key: PresetMarkerKey | null;
-  injection_position: 0 | 1;
-  injection_depth: number;
-  injection_order: number;
-  sort_order: number;
-}
-
-export interface PresetEntryAfter {
-  name?: string;
-  enabled?: boolean;
-  content?: string;
-  edits?: PresetTextEdit[];
-  role?: 'system' | 'user' | 'assistant';
-  is_marker?: boolean;
-  marker_key?: PresetMarkerKey | null;
-  injection_position?: 0 | 1;
-  injection_depth?: number;
-  injection_order?: number;
-  sort_order?: number;
-}
-
-export interface PresetSettingsAfter {
-  story_plot_strip?: boolean;
-  strip_tags?: string[];
-}
-
-export interface PresetScriptAfter {
-  content: string;
-  edits: PresetTextEdit[];
 }
 
 export type PresetBoundCharacter =
@@ -445,50 +360,22 @@ export function applyTextEdits(
 
 // --------- 数据库访问（显式传入 db）---------
 
-export type ResolvedPresetId =
-  | { ok: true; id: string }
-  | { ok: false; error: string };
+export type ResolvedPresetId = RequiredIdResult;
 
 /** 预设 ID 精确或唯一前缀（至少 8 位）解析；有歧义时列出候选。 */
 export function resolvePresetId(db: Database.Database, rawId: string): ResolvedPresetId {
-  if (db.prepare('SELECT 1 FROM prompt_presets WHERE id = ?').get(rawId)) {
-    return { ok: true, id: rawId };
-  }
-  if (rawId.length >= MIN_PRESET_ID_PREFIX) {
-    const matches = (db.prepare(
-      'SELECT id FROM prompt_presets WHERE substr(id, 1, ?) = ? ORDER BY id LIMIT ?',
-    ).all(rawId.length, rawId, MAX_ID_CANDIDATES + 1) as Array<{ id: string }>).map(row => row.id);
-    if (matches.length === 1) return { ok: true, id: matches[0] };
-    if (matches.length > 1) {
-      const shown = matches.slice(0, MAX_ID_CANDIDATES).join('、');
-      return {
-        ok: false,
-        error: `预设 ID ${rawId} 对应多条：${shown}${matches.length > MAX_ID_CANDIDATES ? ' 等' : ''}，请写完整 ID`,
-      };
-    }
-  }
-  return { ok: false, error: `预设不存在：${rawId}` };
+  return resolveRequiredId(db, { kind: 'presets' }, rawId, '预设 ID', `预设不存在：${rawId}`);
 }
 
 /** 预设内条目 ID 精确或唯一前缀（至少 8 位）解析；有歧义时列出候选。 */
 export function resolvePresetEntryId(db: Database.Database, presetId: string, rawId: string): ResolvedPresetId {
-  if (db.prepare('SELECT 1 FROM prompt_preset_entries WHERE preset_id = ? AND id = ?').get(presetId, rawId)) {
-    return { ok: true, id: rawId };
-  }
-  if (rawId.length >= MIN_PRESET_ID_PREFIX) {
-    const matches = (db.prepare(
-      'SELECT id FROM prompt_preset_entries WHERE preset_id = ? AND substr(id, 1, ?) = ? ORDER BY id LIMIT ?',
-    ).all(presetId, rawId.length, rawId, MAX_ID_CANDIDATES + 1) as Array<{ id: string }>).map(row => row.id);
-    if (matches.length === 1) return { ok: true, id: matches[0] };
-    if (matches.length > 1) {
-      const shown = matches.slice(0, MAX_ID_CANDIDATES).join('、');
-      return {
-        ok: false,
-        error: `条目 ID ${rawId} 对应多条：${shown}${matches.length > MAX_ID_CANDIDATES ? ' 等' : ''}，请写完整 ID`,
-      };
-    }
-  }
-  return { ok: false, error: `条目 ${rawId} 不存在或不属于预设 ${presetId}` };
+  return resolveRequiredId(
+    db,
+    { kind: 'preset_entries', presetId },
+    rawId,
+    '条目 ID',
+    `条目 ${rawId} 不存在或不属于预设 ${presetId}`,
+  );
 }
 
 function rowToPresetRecord(row: Record<string, unknown>): PresetRecord {

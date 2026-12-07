@@ -1,0 +1,106 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+registerTsLoader();
+
+const {
+  CHARACTER_CARD_FIELDS,
+  PROPOSAL_TOOL_NAMES,
+  classifyProposalItem,
+  parseProposalItem,
+  proposalItemTarget,
+  proposalOpLabelKey,
+} = require('../src/lib/agent/proposal-descriptor.ts');
+const { AGENT_WRITE_TOOLS } = require('../src/lib/agent/tools/index.ts');
+
+test('proposal-descriptor.ts stays strictly client-safe with zero runtime imports', () => {
+  const source = fs.readFileSync(path.join(process.cwd(), 'src/lib/agent/proposal-descriptor.ts'), 'utf8');
+  const runtimeImports = source
+    .split('\n')
+    .filter(line => /^\s*import\s+/.test(line) && !/^\s*import\s+type\s+/.test(line));
+  assert.deepEqual(runtimeImports, []);
+});
+
+test('PROPOSAL_TOOL_NAMES matches every proposal write tool in AGENT_WRITE_TOOLS', () => {
+  const nonProposalWriteTools = new Set(['remember', 'update_task_plan']);
+  const actual = new Set(AGENT_WRITE_TOOLS.map(tool => tool.name).filter(name => !nonProposalWriteTools.has(name)));
+  assert.deepEqual([...PROPOSAL_TOOL_NAMES].sort(), [...actual].sort());
+});
+
+test('classifyProposalItem decodes all 19 target variants, preserves sparse keys, and handles malformed inputs safely', () => {
+  const memoryTarget = { id: 'm-1', snapshot: { content: '旧', category: '基础信息', tags: [], memory_kind: 'fact', importance: 0.5, emotional_weight: 0.5, pinned: false, source_msg_ids: [], status: 'active' } };
+  const candidateTarget = { id: 1, status: 'repairable', task_id: 2, conversation_id: 'c-1', error_reason: null, task: null, task_succeeded: false };
+  const workActive = { id: 'w-1', character_id: 'ch-1', work_type: 'movie', title: '星际穿越', aliases: [], status: 'watched', rating: '', progress: '', note: '', first_seen_at: '2026-01-01', last_seen_at: '2026-01-01', source_memory_ids: [], source_message_ids: [], dismissed_at: null, created_at: '2026-01-01', updated_at: '2026-01-01' };
+  const workDismissed = { ...workActive, dismissed_at: '2026-02-01' };
+  const presetEntryBefore = { preset_id: 'p-1', preset_name: '默认', entry: { id: 'e-1', name: '规则', enabled: true, content: 'abc', is_marker: false } };
+  const presetFullEntry = { id: 'e-1', name: '规则', role: 'system', content: 'abc', is_marker: false, marker_key: null, is_system_prompt: false, injection_position: 0, injection_depth: 4, injection_order: 100, forbid_overrides: false, injection_trigger: [], enabled: true, sort_order: 10, created_at: '2026-01-01', updated_at: '2026-01-01' };
+
+  const cases = [
+    [{ op: 'create', before: null, after: { content: '新' } }, 'memory_create', 'memory', 'agent.proposal.op.create'],
+    [{ op: 'update', before: { memories: [memoryTarget] }, after: { content: '改' } }, 'memory_update', 'memory', 'agent.proposal.op.update'],
+    [{ op: 'retire', before: { memories: [memoryTarget] } }, 'memory_retire', 'memory', 'agent.proposal.op.retire'],
+    [{ op: 'merge', before: { memories: [memoryTarget, memoryTarget] }, after: { content: '合' } }, 'memory_merge', 'memory', 'agent.proposal.op.merge'],
+    [{ op: 'archive', before: { memories: [memoryTarget] }, after: { content: '摘' } }, 'memory_archive', 'memory', 'agent.proposal.op.archive'],
+    [{ op: 'report_conflict', before: { memories: [memoryTarget, memoryTarget] } }, 'memory_conflict', 'memory', 'agent.proposal.op.report_conflict'],
+    [{ op: 'repair_candidate', before: { candidate: candidateTarget }, after: { memories: [{ content: '补' }] } }, 'candidate_repair', 'memory', 'agent.proposal.op.repair_candidate'],
+    [{ op: 'discard_candidate', before: { candidate: candidateTarget } }, 'candidate_discard', 'memory', 'agent.proposal.op.discard_candidate'],
+    [{ op: 'create', before: { character_creation: { id: 'ch-new' } }, after: { name: '新角色' } }, 'character_create', 'character', 'agent.proposal.op.characterCreate'],
+    [{ op: 'update', before: { character: { id: 'ch-1', snapshot: Object.fromEntries(CHARACTER_CARD_FIELDS.map(f => [f, ''])) } }, after: { personality: '温柔' } }, 'character_update', 'character', 'agent.proposal.op.characterUpdate'],
+    [{ op: 'update', before: { message: { id: 'msg-1', conversation_id: 'c-1', role: 'assistant', content: '旧' } }, after: { content: '新' } }, 'message_update', 'message', 'agent.proposal.op.messageUpdate'],
+    [{ op: 'create', before: { work_creation: { character_id: 'ch-1' } }, after: { work_type: 'movie', title: 'A', status: 'watched' } }, 'work_create', 'works', 'agent.works.op.create'],
+    [{ op: 'update', before: { work: workActive }, after: { rating: '9.5' } }, 'work_update', 'works', 'agent.works.op.update'],
+    [{ op: 'update', before: { work: workDismissed }, after: {} }, 'work_update', 'works', 'agent.works.op.restore'],
+    [{ op: 'retire', before: { work: workActive } }, 'work_retire', 'works', 'agent.works.op.retire'],
+    [{ op: 'create', before: { preset_entry_creation: { preset_id: 'p-1', preset_name: '默认', id: 'e-new' } }, after: { name: '新条目' } }, 'preset_entry_create', 'preset', 'agent.proposal.op.presetEntryCreate'],
+    [{ op: 'update', before: { preset_entry: presetEntryBefore }, after: { enabled: false } }, 'preset_entry_update', 'preset', 'agent.proposal.op.presetEntryUpdate'],
+    [{ op: 'retire', before: { preset_entry_deletion: { preset_id: 'p-1', preset_name: '默认', entry: presetFullEntry } } }, 'preset_entry_delete', 'preset', 'agent.proposal.op.presetEntryDelete'],
+    [{ op: 'update', before: { preset_settings: { preset_id: 'p-1', preset_name: '默认', story_plot_strip: false, strip_tags: [] } }, after: { story_plot_strip: true } }, 'preset_settings_update', 'preset', 'agent.proposal.op.presetSettingsUpdate'],
+    [{ op: 'update', before: { preset_script: { preset_id: 'p-1', preset_name: '默认', path: 'x', label: '脚本', content: 'old' } }, after: { content: 'new', edits: [] } }, 'preset_script_update', 'preset', 'agent.proposal.op.presetScriptUpdate'],
+  ];
+
+  for (const [input, expectedKind, expectedTarget, expectedOpKey] of cases) {
+    const desc = classifyProposalItem(input);
+    assert.equal(desc.kind, expectedKind);
+    assert.equal(desc.target, expectedTarget);
+    assert.equal(proposalItemTarget(input), expectedTarget);
+    assert.equal(proposalOpLabelKey(desc), expectedOpKey);
+  }
+
+  // Sparse patch key-presence is preserved (no undefined keys injected)
+  const sparse = classifyProposalItem({ op: 'update', before: { preset_entry: presetEntryBefore }, after: { enabled: false } });
+  assert.equal(sparse.kind, 'preset_entry_update');
+  assert.equal('marker_key' in sparse.after, false);
+  assert.equal('enabled' in sparse.after, true);
+
+  // Invalid combinations degrade gracefully without throwing
+  const bad = classifyProposalItem({ op: 'update', before: null });
+  assert.equal(bad.kind, 'invalid');
+  assert.equal(proposalOpLabelKey(bad), 'agent.proposal.op.update');
+
+  // Non-object / malformed nested `before` and malformed script `after` never throw
+  for (const malformed of [
+    { op: 'update', before: undefined },
+    { op: 'update', before: 'corrupted' },
+    { op: 'update', before: [] },
+    { op: 'create', before: { character_creation: null } },
+    { op: 'create', before: { work_creation: null } },
+    { op: 'update', before: { work: null } },
+    { op: 'update', before: { memories: 'not-array' } },
+    { op: 'update', before: { preset_script: { preset_id: 'p-1', preset_name: '默认', path: 'x', label: '脚本', content: 'old' } }, after: {} },
+  ]) {
+    assert.equal(classifyProposalItem(malformed).kind, 'invalid');
+  }
+
+  // parseProposalItem parses raw SQLite JSON columns cleanly
+  const parsed = parseProposalItem({
+    op: 'update',
+    before_json: JSON.stringify({ message: { id: 'msg-1', conversation_id: 'c-1', role: 'user', content: '旧' } }),
+    after_json: JSON.stringify({ content: '新' }),
+    evidence_json: JSON.stringify({ message_ids: ['msg-1'] }),
+  });
+  assert.equal(parsed.descriptor.kind, 'message_update');
+  assert.equal(parsed.descriptor.after.content, '新');
+  assert.deepEqual(parsed.evidence.message_ids, ['msg-1']);
+});

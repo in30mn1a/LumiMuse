@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { ProposalView } from '@/lib/agent/proposals';
+import type { ProposalView } from '@/lib/agent/proposal-descriptor';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { useTranslation } from '@/lib/i18n-context';
 import ContentState from '@/components/ui/ContentState';

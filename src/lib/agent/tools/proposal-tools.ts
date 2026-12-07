@@ -1,3 +1,4 @@
+import type { z } from 'zod';
 import {
   NO_EVIDENCE_NOTE,
   createCharacter,
@@ -12,14 +13,53 @@ import {
   createPresetProposalSchema,
   createWorksProposal,
   createWorksProposalSchema,
+  type CreateProposalOutcome,
 } from '@/lib/agent/proposals';
-import { defineWriteTool } from './types';
+import { defineWriteTool, type AgentToolContext } from './types';
+
+function defineProposalTool<S extends z.ZodObject>(spec: {
+  name: string;
+  description: string;
+  schema: S;
+  create: (
+    db: AgentToolContext['db'],
+    args: z.infer<S>,
+    context: { sessionId: string | null; now: string },
+  ) => CreateProposalOutcome;
+  pendingNote: string;
+  reportOnlyNote?: string;
+}) {
+  return defineWriteTool({
+    name: spec.name,
+    description: spec.description,
+    schema: spec.schema,
+    execute(args, ctx) {
+      const outcome = spec.create(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
+      if (!outcome.ok) {
+        return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
+      }
+      const pending = outcome.items.filter(item => item.state === 'pending').length;
+      const warnings = outcome.items.filter(item => item.warning).map(item => `第 ${item.seq} 项：${item.warning}`);
+      return {
+        result: {
+          ok: true,
+          proposal_id: outcome.proposalId,
+          pending_items: pending,
+          ...(spec.reportOnlyNote !== undefined ? { reported_conflicts: outcome.items.length - pending } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
+          note: pending > 0 ? spec.pendingNote : (spec.reportOnlyNote ?? spec.pendingNote),
+        },
+        terminate: pending > 0,
+      };
+    },
+  });
+}
 
 /**
  * 唯一与记忆修改有关的工具：只生成待批准的提案，不修改 memories。
  * 含可执行项时结束本轮，避免模型在主人批准前声称已经完成。
  */
-export const createMemoryProposalTool = defineWriteTool({
+export const createMemoryProposalTool = defineProposalTool({
   name: 'create_memory_proposal',
   description: `生成待主人批准的记忆修改提案。提案本身不改记忆，主人在卡片上逐项批准后才生效。
 每项的 op：
@@ -36,31 +76,12 @@ export const createMemoryProposalTool = defineWriteTool({
 「修改前」由系统从数据库读取，无需提供。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
 含可执行项时，提案生成后本轮立即结束，等主人决定；不要声称已经修改。`,
   schema: createMemoryProposalSchema,
-  execute(args, ctx) {
-    const outcome = createMemoryProposal(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
-    if (!outcome.ok) {
-      return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
-    }
-    const pending = outcome.items.filter(item => item.state === 'pending').length;
-    const reported = outcome.items.length - pending;
-    const warnings = outcome.items.filter(item => item.warning).map(item => `第 ${item.seq} 项：${item.warning}`);
-    return {
-      result: {
-        ok: true,
-        proposal_id: outcome.proposalId,
-        pending_items: pending,
-        reported_conflicts: reported,
-        ...(warnings.length > 0 ? { warnings } : {}),
-        note: pending > 0
-          ? '提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。'
-          : '矛盾发现已记录，可以继续工作。',
-      },
-      terminate: pending > 0,
-    };
-  },
+  create: createMemoryProposal,
+  pendingNote: '提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
+  reportOnlyNote: '矛盾发现已记录，可以继续工作。',
 });
 
-export const createCharacterProposalTool = defineWriteTool({
+export const createCharacterProposalTool = defineProposalTool({
   name: 'create_character_proposal',
   description: `生成待主人批准的角色卡修改提案。先用 get_character 读取当前设定，再在 fields 里只写要修改的文本字段。
 支持 name（名称）、basic_info（基础信息）、personality（性格）、scenario（场景）、greeting（开场白）、example_dialogue（示例对话）、system_prompt（角色系统提示）、other_info（其他信息）、image_tags（角色生图标签）、user_image_tags（用户生图标签）、image_prompt_other_requirements（生图其他要求）。空字符串清空文本，未写的字段保持原值。头像、模型、供应商和预设绑定使用角色设置入口。
@@ -68,20 +89,11 @@ reason 说明修改理由，evidence 提供角色对话消息 ID 或逐字摘录
 系统读取完整修改前快照，一项包含这次列出的全部字段，主人在卡片上批准后才一起生效，支持撤销。期间角色卡已被编辑时旧提案会过期。
 生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
   schema: createCharacterProposalSchema,
-  execute(args, ctx) {
-    const outcome = createCharacterProposal(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
-    if (!outcome.ok) return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
-    return {
-      result: {
-        ok: true, proposal_id: outcome.proposalId, pending_items: outcome.items.length,
-        note: '角色卡提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
-      },
-      terminate: true,
-    };
-  },
+  create: createCharacterProposal,
+  pendingNote: '角色卡提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
 });
 
-export const createMessageProposalTool = defineWriteTool({
+export const createMessageProposalTool = defineProposalTool({
   name: 'create_message_proposal',
   description: `生成待主人批准的聊天消息修改提案，用于修改角色对话里已有消息的正文（用户或角色的发言）。提案本身不改消息，主人在卡片上逐项批准后才生效，支持撤销。
 先读到消息的完整原文：用 read_messages，或给 search_messages 传 content: "full"（默认只给长消息的片段）。items 每项修改一条消息：message_id 是目标消息，content 是修改后的完整正文（不是片段或差异），没有改动的部分逐字保留，包括换行、标点和 [IMG] 等标记。一份提案里的消息须属于同一个角色。
@@ -90,23 +102,12 @@ export const createMessageProposalTool = defineWriteTool({
 消息 ID 可以写至少 8 位的唯一前缀。「修改前」由系统从数据库读取；期间消息已被编辑时该项会过期。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
 生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
   schema: createMessageProposalSchema,
-  execute(args, ctx) {
-    const outcome = createMessageProposal(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
-    if (!outcome.ok) return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
-    const warnings = outcome.items.filter(item => item.warning).map(item => `第 ${item.seq} 项：${item.warning}`);
-    return {
-      result: {
-        ok: true, proposal_id: outcome.proposalId, pending_items: outcome.items.length,
-        ...(warnings.length > 0 ? { warnings } : {}),
-        note: '消息修改提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
-      },
-      terminate: true,
-    };
-  },
+  create: createMessageProposal,
+  pendingNote: '消息修改提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
 });
 
 /** 片单唯一的写入入口：只生成待批准的提案，不修改 character_works。 */
-export const createWorksProposalTool = defineWriteTool({
+export const createWorksProposalTool = defineProposalTool({
   name: 'create_works_proposal',
   description: `生成待主人批准的作品片单修改提案。片单只收电影、剧集/动画、书、游戏，每部作品一个条目。提案本身不改片单，主人在卡片上逐项批准后才生效，支持撤销。
 先用 get_works_catalog 读取当前片单。items 每项处理一部作品：
@@ -118,22 +119,11 @@ export const createWorksProposalTool = defineWriteTool({
 条目 ID、记忆 ID 和消息 ID 可以写至少 8 位的唯一前缀。「修改前」由系统读取；期间条目被改动时该项会过期。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
 生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
   schema: createWorksProposalSchema,
-  execute(args, ctx) {
-    const outcome = createWorksProposal(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
-    if (!outcome.ok) return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
-    const warnings = outcome.items.filter(item => item.warning).map(item => `第 ${item.seq} 项：${item.warning}`);
-    return {
-      result: {
-        ok: true, proposal_id: outcome.proposalId, pending_items: outcome.items.length,
-        ...(warnings.length > 0 ? { warnings } : {}),
-        note: '片单提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
-      },
-      terminate: true,
-    };
-  },
+  create: createWorksProposal,
+  pendingNote: '片单提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
 });
 
-export const createPresetProposalTool = defineWriteTool({
+export const createPresetProposalTool = defineProposalTool({
   name: 'create_preset_proposal',
   description: `生成待主人批准的提示词预设修改提案。提案本身不改预设，主人在卡片上逐项批准后才生效，支持撤销。
 先用 get_preset 和 read_preset_text 读到目标原文与结构再修改；只改需要改的地方，不要无故改动其他内容。一份提案只改一个预设（preset_id、entry_id 均支持至少 8 位的唯一前缀）。
@@ -148,37 +138,17 @@ items 每项指定 target：
 「修改前」由系统从数据库读取；期间目标已被改动时该项会过期。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
 生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
   schema: createPresetProposalSchema,
-  execute(args, ctx) {
-    const outcome = createPresetProposal(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
-    if (!outcome.ok) return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
-    return {
-      result: {
-        ok: true,
-        proposal_id: outcome.proposalId,
-        pending_items: outcome.items.length,
-        note: '预设修改提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
-      },
-      terminate: true,
-    };
-  },
+  create: createPresetProposal,
+  pendingNote: '预设修改提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
 });
 
-export const createCharacterTool = defineWriteTool({
+export const createCharacterTool = defineProposalTool({
   name: 'create_character',
   description: `从零生成待主人批准的新角色卡提案，无需已有角色 ID。这里只创建提案，批准后才创建角色。
 fields.name 必填且不能为空，其余可选角色卡文本字段与 create_character_proposal 相同；未写的文本为空，完整保留设定。不要传头像、模型、供应商或预设绑定，新角色使用正常新建默认配置。
 reason 说明创作理由，evidence.owner_quote 逐字摘录本会话里主人的要求；确实没有原文依据时，note 以「${NO_EVIDENCE_NOTE}」开头并解释。新角色尚无对话，不接受 evidence.message_ids。
 生成成功后本轮立即结束，等待主人批准；批准前不要声称角色已经创建，也不要先创建空白角色。未修改、未产生关联数据的新角色可以撤销创建。`,
   schema: createCharacterSchema,
-  execute(args, ctx) {
-    const outcome = createCharacter(ctx.db, args, { sessionId: ctx.sessionId, now: new Date().toISOString() });
-    if (!outcome.ok) return { result: { ok: false, error: `提案未创建：\n${outcome.errors.join('\n')}` } };
-    return {
-      result: {
-        ok: true, proposal_id: outcome.proposalId, pending_items: outcome.items.length,
-        note: '新角色卡提案已生成，等待主人批准。本轮到此结束，批准前不要声称角色已经创建。',
-      },
-      terminate: true,
-    };
-  },
+  create: createCharacter,
+  pendingNote: '新角色卡提案已生成，等待主人批准。本轮到此结束，批准前不要声称角色已经创建。',
 });

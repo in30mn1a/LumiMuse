@@ -2,14 +2,16 @@ import type Database from 'better-sqlite3';
 import { characterUpdateSchema } from '@/lib/schemas';
 import { PRESET_ID_NONE } from '@/lib/prompt-presets';
 import { nextTopLevelSortOrder } from '@/lib/character-group-store';
+import {
+  CHARACTER_CARD_FIELDS,
+  type CharacterCardField,
+  type CharacterCardSnapshot,
+  type CreatedCharacterSnapshot,
+  type ProposalCharacterFields,
+} from './proposal-descriptor';
 
-/** 角色卡文本字段；运行配置与头像继续由角色编辑器管理。 */
-export const CHARACTER_CARD_FIELDS = [
-  'name', 'basic_info', 'personality', 'scenario', 'greeting', 'example_dialogue',
-  'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',
-] as const;
-export type CharacterCardField = (typeof CHARACTER_CARD_FIELDS)[number];
-export type CharacterCardSnapshot = Record<CharacterCardField, string>;
+export { CHARACTER_CARD_FIELDS };
+export type { CharacterCardField, CharacterCardSnapshot, CreatedCharacterSnapshot, ProposalCharacterFields };
 
 /** 与手动编辑使用相同的校验，未知字段直接拒绝，不补填未提供的字段。 */
 export const characterCardUpdateSchema = characterUpdateSchema.pick({
@@ -17,13 +19,11 @@ export const characterCardUpdateSchema = characterUpdateSchema.pick({
   example_dialogue: true, system_prompt: true, other_info: true, image_tags: true,
   user_image_tags: true, image_prompt_other_requirements: true,
 }).strict();
-export type ProposalCharacterFields = Partial<CharacterCardSnapshot>;
 
 /** 创建必须有名称，其余文本沿用现有校验，完整保留输入。 */
 export const characterCardCreateSchema = characterCardUpdateSchema.extend({
   name: characterUpdateSchema.shape.name.unwrap().refine(name => name.trim().length > 0, '角色名称不能为空'),
 });
-export type CreatedCharacterSnapshot = Record<string, string | number | null>;
 
 export function completeCharacterCard(fields: ProposalCharacterFields): CharacterCardSnapshot {
   return Object.fromEntries(CHARACTER_CARD_FIELDS.map(field => [field, fields[field] ?? ''])) as CharacterCardSnapshot;

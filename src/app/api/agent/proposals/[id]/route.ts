@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { formatZodFieldErrors } from '@/lib/schemas';
 import { readJsonObject } from '@/lib/request-json';
-import { applyProposalDecision, proposalDecisionSchema, undoProposalItem } from '@/lib/agent/proposal-apply';
+import { decideProposal, proposalDecisionSchema } from '@/lib/agent/proposal-apply';
 import { getProposalView } from '@/lib/agent/proposals';
 import { isAgentRunActive } from '@/lib/agent/runs';
 
@@ -35,23 +35,15 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     );
   }
 
-  const db = getDb();
-  if (parsed.data.action === 'undo') {
-    // 撤销不写会话消息，不需要等运行结束
-    const undone = undoProposalItem(db, id, parsed.data.item_id, new Date().toISOString());
-    if (!undone.ok) return NextResponse.json({ error: undone.error }, { status: undone.status });
-    return NextResponse.json(getProposalView(db, id));
+  const outcome = decideProposal(getDb(), id, parsed.data, {
+    now: new Date().toISOString(),
+    isSessionActive: isAgentRunActive,
+  });
+  if (!outcome.ok) {
+    return NextResponse.json(
+      outcome.code ? { error: outcome.error, code: outcome.code } : { error: outcome.error },
+      { status: outcome.status },
+    );
   }
-
-  const sessionId = (db.prepare('SELECT session_id FROM agent_proposals WHERE id = ?').get(id) as
-    | { session_id: string | null }
-    | undefined)?.session_id;
-  // 决定结果会写入会话；运行中插入消息会打断工具调用与结果的配对
-  if (sessionId && isAgentRunActive(sessionId)) {
-    return NextResponse.json({ error: '这个会话正在运行，请先停止', code: 'agent_busy' }, { status: 409 });
-  }
-
-  const outcome = applyProposalDecision(db, id, parsed.data, new Date().toISOString());
-  if (!outcome.ok) return NextResponse.json({ error: outcome.error }, { status: outcome.status });
-  return NextResponse.json(getProposalView(db, id));
+  return NextResponse.json(outcome.view);
 }

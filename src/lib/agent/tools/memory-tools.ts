@@ -8,6 +8,7 @@ import { readMemoryProfile } from '@/lib/memory-profile';
 import { resolveMemoryEngineConfig } from '@/lib/memory-retrieval';
 import { estimateTokens } from '@/lib/token-counter';
 import { getMemorySourceAttribution } from '@/lib/metadata';
+import { resolveIdPrefix } from '@/lib/agent/id-prefix';
 import { defineReadTool } from './types';
 import {
   conversationMessageScope,
@@ -20,7 +21,6 @@ import {
   MEMORY_COLUMNS_SQL,
   pageFromList,
   pagingShape,
-  resolveIdPrefix,
   runReadTool,
   sqlPlaceholders,
   toMemoryView,
@@ -168,9 +168,32 @@ export const searchMemoriesTool = createSearchMemoriesTool();
 
 const memoryIdsSchema = (max: number) => z.array(z.string().min(1)).min(1).max(max);
 
-/** 去重，并把只给了前缀的 ID 还原成完整 ID（见 resolveIdPrefix）。 */
-function resolveMemoryIds(db: Database.Database, ids: readonly string[]): string[] {
-  return uniqueIds(ids.map(id => resolveIdPrefix(db, 'memories', id)));
+interface AmbiguousMemoryPrefix {
+  prefix: string;
+  candidates: string[];
+  has_more: boolean;
+}
+
+/** 去重并展开唯一 ID 前缀；歧义前缀保留在 ids 中（进入 missing_ids 兼容旧契约）并额外列出候选。 */
+function resolveMemoryIdBatch(
+  db: Database.Database,
+  rawIds: readonly string[],
+  characterId: string | undefined,
+): { ids: string[]; ambiguous: AmbiguousMemoryPrefix[] } {
+  const ids: string[] = [];
+  const ambiguous: AmbiguousMemoryPrefix[] = [];
+  for (const rawId of uniqueIds(rawIds)) {
+    const res = resolveIdPrefix(db, { kind: 'memories', characterId }, rawId);
+    if (res.status === 'exact' || res.status === 'unique') {
+      ids.push(res.id);
+    } else {
+      ids.push(rawId);
+      if (res.status === 'ambiguous') {
+        ambiguous.push({ prefix: res.input, candidates: res.candidates, has_more: res.hasMore });
+      }
+    }
+  }
+  return { ids: uniqueIds(ids), ambiguous };
 }
 
 function loadMemoriesByIds(
@@ -195,12 +218,13 @@ export const getMemoriesTool = defineReadTool({
     character_id: z.string().min(1).optional().describe('限定角色'),
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
-    const ids = resolveMemoryIds(ctx.db, args.memory_ids);
+    const { ids, ambiguous } = resolveMemoryIdBatch(ctx.db, args.memory_ids, args.character_id);
     const byId = loadMemoriesByIds(ctx.db, ids, args.character_id);
     return {
       ok: true,
       memories: ids.flatMap(id => byId.get(id) ?? []),
       missing_ids: ids.filter(id => !byId.has(id)),
+      ...(ambiguous.length > 0 ? { ambiguous_ids: ambiguous } : {}),
     };
   }),
 });
@@ -230,7 +254,7 @@ export const getMemorySourcesTool = defineReadTool({
     character_id: z.string().min(1).optional().describe('限定角色'),
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
-    const ids = resolveMemoryIds(ctx.db, args.memory_ids);
+    const { ids, ambiguous } = resolveMemoryIdBatch(ctx.db, args.memory_ids, args.character_id);
     const memories = loadMemoriesByIds(ctx.db, ids, args.character_id);
     const loadMessage = ctx.db.prepare(`SELECT ${MESSAGE_VIEW_COLUMNS_SQL} FROM messages WHERE id = ?`);
     const loadConversation = ctx.db.prepare('SELECT title FROM conversations WHERE id = ?');
@@ -298,6 +322,7 @@ export const getMemorySourcesTool = defineReadTool({
       ok: true,
       memories: results,
       missing_memory_ids: ids.filter(id => !memories.has(id)),
+      ...(ambiguous.length > 0 ? { ambiguous_memory_ids: ambiguous } : {}),
       ...(truncated ? {
         truncated: true,
         note: '来源超出单次输出预算，没读完的记忆带 next_source_offset：对它单独再调用并传 source_offset，直到为 null。没读完的来源不能当作不存在。',

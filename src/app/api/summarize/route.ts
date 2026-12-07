@@ -3,7 +3,11 @@ import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { Message, Character } from '@/types';
 import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import { normalizeCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
+import {
+  normalizeCharacterTaskModels,
+  resolveCharacterTaskSystemPrompt,
+  withGlobalTaskModelPrompts,
+} from '@/lib/character-task-models';
 import { buildBackgroundChatExtraBody, loadSettings, resolveBackgroundConfig } from '@/lib/settings';
 import { upstreamStreamError, REASONING_SAFE_MAX_TOKENS, sanitizeUpstreamError } from '@/lib/api-client';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
@@ -130,7 +134,10 @@ ${convText}`;
   try {
     // 使用流式调用收集完整内容（兼容性更好）
     // 客户端断开连接时同步取消上游请求，避免 reader 泄漏
-    const taskTarget = { character: normalizeCharacterTaskModels(character), kind: 'background' as const };
+    const taskTarget = {
+      character: withGlobalTaskModelPrompts(db, normalizeCharacterTaskModels(character)),
+      kind: 'background' as const,
+    };
     const bgConfig = resolveBackgroundConfig(settings, taskTarget);
     if (!bgConfig.api_base || !bgConfig.model) {
       return NextResponse.json({ error: '请先配置 LLM API' }, { status: 400 });

@@ -56,8 +56,6 @@ test('applyBackgroundSystemPrompt returns original messages if prompt is empty o
   assert.strictEqual(applyBackgroundSystemPrompt(initial, ''), initial);
   assert.strictEqual(applyBackgroundSystemPrompt(initial, '   '), initial);
   assert.strictEqual(applyBackgroundSystemPrompt(initial, undefined), initial);
-  assert.strictEqual(applyBackgroundSystemPrompt(initial, { memory_background_system_prompt: '' }), initial);
-  assert.strictEqual(applyBackgroundSystemPrompt(initial, { memory_background_system_prompt: '   \n  ' }), initial);
 });
 
 test('applyBackgroundSystemPrompt prepends system message when first message is not system', () => {
@@ -110,98 +108,44 @@ test('applyBackgroundSystemPrompt handles empty messages array', () => {
   assert.deepEqual(res[0], { role: 'system', content: 'Background prompt' });
 });
 
-test('resolveBackgroundSystemPrompt resolves model-specific prompt from by_model dictionary', () => {
-  const { resolveBackgroundSystemPrompt, applyBackgroundSystemPrompt } = requireFreshWithMocks('../src/lib/background-system-prompt.ts');
-
-  const settings = {
-    memory_background_system_prompt: 'Default background prompt',
-    memory_background_system_prompt_by_model: {
-      'gpt-4o-mini': 'Prompt for GPT-4o mini',
-      'deepseek-chat': 'Prompt for DeepSeek',
-    },
-  };
-
-  assert.strictEqual(resolveBackgroundSystemPrompt(settings, 'gpt-4o-mini'), 'Prompt for GPT-4o mini');
-  assert.strictEqual(resolveBackgroundSystemPrompt(settings, 'deepseek-chat'), 'Prompt for DeepSeek');
-  assert.strictEqual(resolveBackgroundSystemPrompt(settings, 'claude-3-5-sonnet'), 'Default background prompt');
-  assert.strictEqual(resolveBackgroundSystemPrompt(settings, ''), 'Default background prompt');
-  assert.strictEqual(resolveBackgroundSystemPrompt(settings, undefined), 'Default background prompt');
-
-  const messages = [{ role: 'user', content: 'hello' }];
-  const res = applyBackgroundSystemPrompt(messages, settings, 'gpt-4o-mini');
-  assert.deepEqual(res[0], { role: 'system', content: 'Prompt for GPT-4o mini' });
-});
-
-test('planBackgroundModelSwitch saves current prompt and restores target model prompt', () => {
-  const { planBackgroundModelSwitch } = requireFreshWithMocks('../src/lib/background-system-prompt.ts');
-
-  let byModel = {};
-
-  // 1. Model A has prompt "Prompt A"
-  const step1 = planBackgroundModelSwitch({
-    previousModel: 'model-a',
-    previousPrompt: 'Prompt A',
-    nextModel: 'model-b',
-    byModel,
-  });
-
-  // Next prompt for model-b should be empty, and model-a should be remembered
-  assert.strictEqual(step1.prompt, '');
-  assert.strictEqual(step1.byModel['model-a'], 'Prompt A');
-  assert.strictEqual(step1.byModel['model-b'], '');
-
-  // 2. User edits model-b's prompt to "Prompt B", then switches to model-c
-  byModel = { ...step1.byModel, 'model-b': 'Prompt B' };
-  const step2 = planBackgroundModelSwitch({
-    previousModel: 'model-b',
-    previousPrompt: 'Prompt B',
-    nextModel: 'model-c',
-    byModel,
-  });
-  assert.strictEqual(step2.prompt, '');
-  assert.strictEqual(step2.byModel['model-b'], 'Prompt B');
-
-  // 3. Switch back to model-a: should restore "Prompt A"
-  byModel = step2.byModel;
-  const step3 = planBackgroundModelSwitch({
-    previousModel: 'model-c',
-    previousPrompt: '',
-    nextModel: 'model-a',
-    byModel,
-  });
-  assert.strictEqual(step3.prompt, 'Prompt A');
-
-  // 4. Switch back to model-b: should restore "Prompt B"
-  const step4 = planBackgroundModelSwitch({
-    previousModel: 'model-a',
-    previousPrompt: 'Prompt A',
-    nextModel: 'model-b',
-    byModel: step3.byModel,
-  });
-  assert.strictEqual(step4.prompt, 'Prompt B');
-});
-
-test('global settings no longer store a background system prompt', () => {
+test('global settings no longer store or leak background system prompts', () => {
   const { DEFAULT_SETTINGS } = requireFreshWithMocks('../src/types/index.ts');
   assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'memory_background_system_prompt'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'memory_background_system_prompt_by_model'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'memory_background_model'), false);
+
+  const Database = require('better-sqlite3');
+  const db = new Database(':memory:');
+  try {
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    const put = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+    put.run('task_background_system_prompt_by_model', JSON.stringify({ 'model-a': 'secret-bg' }));
+    put.run('task_image_prompt_system_prompt_by_model', JSON.stringify({ 'model-a': 'secret-img' }));
+    put.run('task_model_prompts_global_v1', JSON.stringify(true));
+
+    const { loadSettings } = requireFreshWithMocks('../src/lib/settings.ts', {
+      '@/lib/db': { getDb: () => db },
+    });
+    const loaded = loadSettings();
+    assert.equal(Object.prototype.hasOwnProperty.call(loaded, 'task_background_system_prompt_by_model'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(loaded, 'task_image_prompt_system_prompt_by_model'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(loaded, 'task_model_prompts_global_v1'), false);
+  } finally {
+    db.close();
+  }
 });
 
-test('character schema validates separate background and image prompt maps', () => {
+test('character schema strips retired per-character system prompt maps', () => {
   const { characterCreateSchema } = requireFreshWithMocks('../src/lib/schemas.ts');
 
-  const valid = characterCreateSchema.safeParse({
+  const parsed = characterCreateSchema.safeParse({
+    name: 'Alice',
     background_system_prompt_by_model: { 'model-a': 'prompt a' },
     image_prompt_system_prompt_by_model: { 'model-b': 'prompt b' },
   });
-  assert.equal(valid.success, true);
-
-  const oversized = 'a'.repeat(32 * 1024 + 1);
-  const invalid = characterCreateSchema.safeParse({
-    background_system_prompt_by_model: { 'model-a': oversized },
-  });
-  assert.equal(invalid.success, false);
+  assert.equal(parsed.success, true);
+  assert.equal(Object.hasOwn(parsed.data, 'background_system_prompt_by_model'), false);
+  assert.equal(Object.hasOwn(parsed.data, 'image_prompt_system_prompt_by_model'), false);
 });
 
 test('sanitizeBackgroundSystemPromptByModel drops prototype pollution and oversized entries', () => {
@@ -227,25 +171,33 @@ test('background LLM call sites use the character task system prompt', () => {
     'src/app/api/summarize/route.ts',
     'src/app/api/memory-archive/route.ts',
     'src/app/api/image-gen/prompt/route.ts',
+    'src/lib/works-catalog-update.ts',
   ];
   for (const relativePath of files) {
     const source = fs.readFileSync(path.join(root, relativePath), 'utf8');
     assert.match(source, /resolveCharacterTaskSystemPrompt/, relativePath);
     assert.match(source, /applyBackgroundSystemPrompt/, relativePath);
   }
+  const webSearchSource = fs.readFileSync(path.join(root, 'src/lib/search/web-search-loop.ts'), 'utf8');
+  assert.match(webSearchSource, /resolveCharacterTaskSystemPrompt/);
 });
 
-test('character editor exposes separate system prompts and settings no longer does', () => {
+test('character editor edits the global per-model system prompts; settings does not', () => {
   const section = fs.readFileSync(path.join(root, 'src/components/settings/memory/MemoryEngineSection.tsx'), 'utf8');
   const field = fs.readFileSync(path.join(root, 'src/components/ui/CharacterTaskModelsField.tsx'), 'utf8');
   const i18n = fs.readFileSync(path.join(root, 'src/lib/i18n.ts'), 'utf8');
 
   assert.equal(section.includes('settings-memory-background-system-prompt'), false);
   assert.equal(section.includes('memory_background_model'), false);
-  assert.match(field, /background_system_prompt_by_model/);
-  assert.match(field, /image_prompt_system_prompt_by_model/);
-  assert.match(field, /planBackgroundModelSwitch/);
+  // 编辑器改为读写全局按模型提示词接口，不再走角色字段，且带失焦 flush 与加载保护
+  assert.match(field, /\/api\/task-model-prompts/);
+  assert.match(field, /promptByModel/);
+  assert.match(field, /onBlur=\{onPromptBlur\}/);
+  assert.match(field, /promptsStatus !== 'ready'/);
+  assert.equal(field.includes('background_system_prompt_by_model'), false);
+  assert.equal(field.includes('planBackgroundModelSwitch'), false);
   assert.ok(i18n.includes("'editor.taskModelSystemPrompt': '系统提示词'"));
   assert.ok(i18n.includes("'editor.taskModelSystemPrompt': 'System prompt'"));
   assert.ok(i18n.includes('换成该模型自己的提示词'));
+  assert.ok(i18n.includes('全局共享'));
 });

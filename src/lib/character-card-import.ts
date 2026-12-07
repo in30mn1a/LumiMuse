@@ -1,4 +1,4 @@
-import { EMPTY_CHARACTER_TASK_MODELS, normalizeCharacterTaskModels } from '@/lib/character-task-models';
+import { EMPTY_CHARACTER_STORED_TASK_MODELS, normalizeCharacterStoredTaskModels } from '@/lib/character-task-models';
 import type { Character, MemoryChatInjectionMode } from '@/types';
 
 export type CharacterDraft = Pick<Character,
@@ -20,9 +20,7 @@ export type CharacterDraft = Pick<Character,
   'background_model' |
   'image_prompt_model' |
   'background_reasoning_by_model' |
-  'image_prompt_reasoning_by_model' |
-  'background_system_prompt_by_model' |
-  'image_prompt_system_prompt_by_model'
+  'image_prompt_reasoning_by_model'
 >;
 
 function normalizeMemoryChatInjectionMode(value: unknown): MemoryChatInjectionMode {
@@ -85,7 +83,7 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
       memory_chat_injection_mode: normalizeMemoryChatInjectionMode(
         lumimuseCharacter.memory_chat_injection_mode,
       ),
-      ...normalizeCharacterTaskModels(lumimuseCharacter),
+      ...normalizeCharacterStoredTaskModels(lumimuseCharacter),
     };
   }
 
@@ -113,6 +111,6 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
     user_image_tags: '',
     image_prompt_other_requirements: '',
     memory_chat_injection_mode: 'full',
-    ...EMPTY_CHARACTER_TASK_MODELS,
+    ...EMPTY_CHARACTER_STORED_TASK_MODELS,
   };
 }

@@ -466,7 +466,7 @@ test('list_characters pages with counts; get_character returns task config witho
   assert.match(missing.error, /nobody/);
 });
 
-test('get_character lists only the length of per-model system prompts, and query_table still returns the full text', async t => {
+test('get_character lists only the length of global per-model system prompts and ignores legacy character columns', async t => {
   const { db, ctx } = createFixture(t);
   const before = await callOk('get_character', { character_id: 'char-a' }, ctx);
   assert.equal('system_prompts_note' in before.task_config, false, 'no note when there are no prompts');
@@ -474,16 +474,23 @@ test('get_character lists only the length of per-model system prompts, and query
   db.pragma('query_only = OFF');
   const background = '<system-reminder>虚构的后台提示词'.repeat(20);
   const image = '虚构的生图提示词';
-  db.prepare(`
-    UPDATE characters SET background_system_prompt_by_model = ?, image_prompt_system_prompt_by_model = ?, system_prompt = '角色卡自己的系统提示'
-    WHERE id = 'char-a'
-  `).run(JSON.stringify({ 'model-x': background, 'model-y': '' }), JSON.stringify({ 'model-x': image }));
+  // characters 表已移除旧提示词列，get_character 必须从全局注册表读取
+  const charCols = new Set(db.prepare('PRAGMA table_info(characters)').all().map(col => col.name));
+  assert.equal(charCols.has('background_system_prompt_by_model'), false);
+  assert.equal(charCols.has('image_prompt_system_prompt_by_model'), false);
+  db.prepare("UPDATE characters SET system_prompt = '角色卡自己的系统提示' WHERE id = 'char-a'").run();
+  const putSetting = db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  );
+  putSetting.run('task_background_system_prompt_by_model', JSON.stringify({ 'model-x': background, 'model-y': '' }));
+  putSetting.run('task_image_prompt_system_prompt_by_model', JSON.stringify({ 'model-x': image }));
+
   const result = await callOk('get_character', { character_id: 'char-a' }, ctx);
   assert.deepEqual(result.task_config.background_system_prompt_by_model, {
     'model-x': { length: background.length }, 'model-y': { length: 0 },
   });
   assert.deepEqual(result.task_config.image_prompt_system_prompt_by_model, { 'model-x': { length: image.length } });
-  assert.match(result.task_config.system_prompts_note, /query_table/);
+  assert.match(result.task_config.system_prompts_note, /全局共享/);
   const text = JSON.stringify(result);
   assert.equal(text.includes('虚构的后台提示词'), false);
   assert.equal(text.includes(image), false);
@@ -491,13 +498,14 @@ test('get_character lists only the length of per-model system prompts, and query
   assert.equal(result.character.system_prompt, '角色卡自己的系统提示');
   assert.deepEqual(result.task_config.background_reasoning_by_model, { 'model-x': 'high' });
 
-  const full = await callOk('query_table', {
+  // characters 旧提示词列已从 query_table 白名单移除，避免读到冻结死数据
+  const legacyQuery = await call('query_table', {
     table: 'characters', columns: ['id', 'background_system_prompt_by_model'], filters: [{ column: 'id', value: 'char-a' }],
   }, ctx);
-  assert.equal(JSON.parse(full.rows[0].background_system_prompt_by_model)['model-x'], background);
+  assert.equal(legacyQuery.ok, false);
 
-  // 坏数据也不能原样带出来
-  db.prepare("UPDATE characters SET background_system_prompt_by_model = ? WHERE id = 'char-a'").run(`{"model-x": "${background}`);
+  // 全局设置表里出现坏 JSON 时也不能原样带出来
+  putSetting.run('task_background_system_prompt_by_model', `{"model-x": "${background}`);
   const broken = await callOk('get_character', { character_id: 'char-a' }, ctx);
   assert.equal(JSON.stringify(broken).includes('虚构的后台提示词'), false);
   assert.ok(broken.task_config.background_system_prompt_by_model.length > 0);

@@ -4,7 +4,11 @@ import {
   resolveCharacterTaskSystemPrompt,
   type BackgroundTaskTarget,
 } from '@/lib/character-task-models';
-import { RETIRED_BACKGROUND_SETTING_KEYS } from '@/lib/character-task-settings-migration';
+import {
+  CHARACTER_TASK_PROMPTS_GLOBAL_KEY,
+  RETIRED_BACKGROUND_SETTING_KEYS,
+} from '@/lib/character-task-settings-migration';
+import { TASK_MODEL_PROMPT_SETTING_KEYS } from '@/lib/task-model-prompts';
 import { normalizeMemoryEngineSettings } from '@/lib/memory-runtime-policy';
 import { resolveReasoningEffortForModel, sanitizeReasoningEffortByModel } from '@/lib/reasoning-effort';
 import { sanitizeBehaviorPills } from '@/lib/behavior-pill';
@@ -182,7 +186,11 @@ export function loadSettings(): Settings {
   merged.reasoning_effort_by_model = sanitizeReasoningEffortByModel(map.reasoning_effort_by_model);
   merged.pinned_models = sanitizePinnedModels(map.pinned_models);
   merged.behavior_pills = sanitizeBehaviorPills(map.behavior_pills);
-  for (const key of RETIRED_BACKGROUND_SETTING_KEYS) {
+  for (const key of [
+    ...RETIRED_BACKGROUND_SETTING_KEYS,
+    ...TASK_MODEL_PROMPT_SETTING_KEYS,
+    CHARACTER_TASK_PROMPTS_GLOBAL_KEY,
+  ]) {
     delete (merged as unknown as Record<string, unknown>)[key];
   }
 
@@ -306,10 +314,6 @@ export function mergeSettingsForBackgroundLlm(
 
 export {
   applyBackgroundSystemPrompt,
-  resolveBackgroundSystemPrompt,
-  rememberBackgroundSystemPromptForModel,
-  resolveBackgroundSystemPromptForModel,
-  planBackgroundModelSwitch,
   sanitizeBackgroundSystemPromptByModel,
 } from './background-system-prompt';
 

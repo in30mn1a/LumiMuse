@@ -3,7 +3,7 @@ import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { remapPresetExtensions } from '@/lib/preset-extensions';
 import { inferMemoryDefaults, normalizeMemoryCategory } from '@/lib/memory-category';
-import { serializePromptMap, serializeReasoningMap } from '@/lib/character-task-models';
+import { serializeReasoningMap } from '@/lib/character-task-models';
 import { normalizeCharacterCard, type CharacterDraft } from '@/lib/character-card-import';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 import { requireAuth } from '@/lib/route-auth';
@@ -28,6 +28,7 @@ import {
   normalizeWorkTitle,
 } from '@/lib/works-catalog';
 import { minTopLevelSortOrder } from '@/lib/character-group-store';
+import { mergeImportedTaskModelPrompts } from '@/lib/task-model-prompts';
 
 interface ImportPayload {
   version?: number;
@@ -54,6 +55,11 @@ interface ImportPayload {
   prompt_preset_entries?: Record<string, unknown>[];
   // 作品片单（v4 起，两种格式字段名相同，每行带 character_id）；旧备份没有此字段
   works?: Record<string, unknown>[];
+  // 全局按模型共享的任务系统提示词（可选兼容扩展字段）
+  task_model_prompts?: {
+    background?: Record<string, string>;
+    image_prompt?: Record<string, string>;
+  };
 }
 
 interface ConversationWithMessages {
@@ -708,6 +714,8 @@ export async function POST(request: NextRequest) {
     presetsToImport,
     presetEntriesToImport,
     target_character_id,
+    includeCharacter,
+    rawPayload: payload,
   });
   if (indexingQueued > 0) triggerMemoryIndexProcessing();
 
@@ -757,6 +765,8 @@ function importPayload({
   presetsToImport,
   presetEntriesToImport,
   target_character_id,
+  includeCharacter,
+  rawPayload,
 }: {
   db: ReturnType<typeof getDb>;
   characterExists: (id: string) => boolean;
@@ -772,6 +782,8 @@ function importPayload({
   presetsToImport: Record<string, unknown>[];
   presetEntriesToImport: Record<string, unknown>[];
   target_character_id?: string;
+  includeCharacter: boolean;
+  rawPayload: ImportPayload;
 }) {
   const now = new Date().toISOString();
   const results = createEmptyResults();
@@ -813,9 +825,9 @@ function importPayload({
       memory_chat_injection_mode, created_at, updated_at,
       background_model, image_prompt_model, background_provider_id,
       background_reasoning_by_model, image_prompt_reasoning_by_model,
-      background_system_prompt_by_model, image_prompt_system_prompt_by_model, active_preset_id, sort_order
+      active_preset_id, sort_order
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertConversation = db.prepare(`
     INSERT INTO conversations (id, character_id, title, ignore_memory, created_at, updated_at, sort_order)
@@ -996,8 +1008,6 @@ function importPayload({
         asString(char.background_provider_id),
         serializeReasoningMap(char.background_reasoning_by_model),
         serializeReasoningMap(char.image_prompt_reasoning_by_model),
-        serializePromptMap(char.background_system_prompt_by_model),
-        serializePromptMap(char.image_prompt_system_prompt_by_model),
         resolvePresetId(char.active_preset_id),
         firstImportedSort + (characterSortRank.get(char) ?? 0),
       );
@@ -1418,6 +1428,12 @@ function importPayload({
         fallbackOrder += 1;
         results.modelPresetBindingsImported++;
       }
+    }
+
+    // 任务系统提示词按模型全局共享：仅在包含角色导入时在事务内原子合并恢复
+    // （只补缺失/空白模型键，不覆盖本地已有非空配置，且新备份不回读角色旧列）。
+    if (includeCharacter) {
+      mergeImportedTaskModelPrompts(db, rawPayload);
     }
   });
 

@@ -48,10 +48,6 @@ export interface Character {
   background_reasoning_by_model?: Record<string, ReasoningEffort>;
   /** 生图提示词模型各自记住的思考强度。键是模型名。 */
   image_prompt_reasoning_by_model?: Record<string, ReasoningEffort>;
-  /** 后台任务模型各自记住的系统提示词。键是模型名。 */
-  background_system_prompt_by_model?: Record<string, string>;
-  /** 生图提示词模型各自记住的系统提示词。键是模型名。 */
-  image_prompt_system_prompt_by_model?: Record<string, string>;
   /**
    * 侧边栏位置：未分组时与分组共用一套顶层顺序；分组内则是组内顺序。越小越靠前。
    */

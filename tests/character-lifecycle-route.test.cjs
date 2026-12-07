@@ -92,8 +92,6 @@ function createCharacterDb() {
       background_provider_id TEXT NOT NULL DEFAULT '',
       background_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
       image_prompt_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      background_system_prompt_by_model TEXT NOT NULL DEFAULT '{}',
-      image_prompt_system_prompt_by_model TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );

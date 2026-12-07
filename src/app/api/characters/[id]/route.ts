@@ -6,7 +6,7 @@ import {
   deleteLocalAssetUrls,
   filterUnreferencedLocalAssetUrls,
 } from '@/lib/character-file-utils';
-import { presentCharacter, serializePromptMap, serializeReasoningMap } from '@/lib/character-task-models';
+import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import {
   attachCharacterPresetBindings,
@@ -71,7 +71,6 @@ export async function PUT(
         active_preset_id = ?, memory_chat_injection_mode = ?,
         background_model = ?, image_prompt_model = ?, background_provider_id = ?,
         background_reasoning_by_model = ?, image_prompt_reasoning_by_model = ?,
-        background_system_prompt_by_model = ?, image_prompt_system_prompt_by_model = ?,
         updated_at = ?
       WHERE id = ?
     `).run(
@@ -101,12 +100,6 @@ export async function PUT(
       body.image_prompt_reasoning_by_model !== undefined
         ? serializeReasoningMap(body.image_prompt_reasoning_by_model)
         : serializeReasoningMap(existing.image_prompt_reasoning_by_model),
-      body.background_system_prompt_by_model !== undefined
-        ? serializePromptMap(body.background_system_prompt_by_model)
-        : serializePromptMap(existing.background_system_prompt_by_model),
-      body.image_prompt_system_prompt_by_model !== undefined
-        ? serializePromptMap(body.image_prompt_system_prompt_by_model)
-        : serializePromptMap(existing.image_prompt_system_prompt_by_model),
       now,
       id,
     );
@@ -142,7 +135,6 @@ export async function DELETE(
       ];
       const mapFields = [
         'background_reasoning_by_model', 'image_prompt_reasoning_by_model',
-        'background_system_prompt_by_model', 'image_prompt_system_prompt_by_model',
       ];
       if (!cleanupCreatedAt || existing.created_at !== cleanupCreatedAt
         || existing.updated_at !== existing.created_at

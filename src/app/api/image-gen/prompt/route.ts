@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { Message } from '@/types';
 import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import { normalizeCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
+import {
+  normalizeCharacterTaskModels,
+  resolveCharacterTaskSystemPrompt,
+  withGlobalTaskModelPrompts,
+} from '@/lib/character-task-models';
 import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
 import { chatCompletion } from '@/lib/api-client';
 import { formatZodFieldErrors, imagePromptBodySchema } from '@/lib/schemas';
@@ -164,7 +168,7 @@ export async function POST(request: NextRequest) {
       image_prompt_other_requirements?: string;
     } | undefined;
     const taskTarget = {
-      character: normalizeCharacterTaskModels(character),
+      character: withGlobalTaskModelPrompts(db, normalizeCharacterTaskModels(character)),
       kind: 'image_prompt' as const,
     };
     const backgroundConfig = resolveBackgroundConfig(loadedSettings, taskTarget);

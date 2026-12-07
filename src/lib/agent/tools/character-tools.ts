@@ -1,5 +1,7 @@
+import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { QUERYABLE_TABLES } from '@/lib/agent/table-query';
+import { TASK_MODEL_PROMPT_SETTING_KEY, type TaskPromptKind } from '@/lib/task-model-prompts';
 import { defineReadTool } from './types';
 import { pageFromOverfetch, pagingShape, parseJsonColumn, runReadTool } from './shared';
 
@@ -10,23 +12,14 @@ const TASK_CONFIG_COLUMNS = new Set<string>([
   'image_prompt_model',
   'background_reasoning_by_model',
   'image_prompt_reasoning_by_model',
-  'background_system_prompt_by_model',
-  'image_prompt_system_prompt_by_model',
 ]);
 
 const JSON_MAP_COLUMNS = new Set<string>([
   'background_reasoning_by_model',
   'image_prompt_reasoning_by_model',
-  'background_system_prompt_by_model',
-  'image_prompt_system_prompt_by_model',
 ]);
 
-const PROMPT_MAP_COLUMNS = new Set<string>([
-  'background_system_prompt_by_model',
-  'image_prompt_system_prompt_by_model',
-]);
-
-const PROMPTS_NOTE = '各模型的系统提示词只列字数；需要全文时用 query_table 查 characters 表的同名列，并按 id 筛选。';
+const PROMPTS_NOTE = '各模型的系统提示词按模型全局共享，此处只列字数，不展开全文。';
 
 /**
  * 各模型的系统提示词一份可达数万字，里面还有写给别的模型的指令，默认只报字数：
@@ -37,6 +30,18 @@ function promptLengths(value: unknown): unknown {
   if (typeof value === 'string') return { length: value.length };
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([model, text]) => [model, { length: String(text).length }]));
+}
+
+/** 从全局注册表读提示词字数摘要；坏数据同样只报长度，绝不把原文带进 Agent 上下文。 */
+function readGlobalPromptSummary(db: Database.Database, kind: TaskPromptKind): unknown {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?')
+      .get(TASK_MODEL_PROMPT_SETTING_KEY[kind]) as { value: string } | undefined;
+    if (!row) return {};
+    return promptLengths(parseJsonColumn(row.value));
+  } catch {
+    return {};
+  }
 }
 
 export const listCharactersTool = defineReadTool({
@@ -63,7 +68,7 @@ export const listCharactersTool = defineReadTool({
 
 export const getCharacterTool = defineReadTool({
   name: 'get_character',
-  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型的系统提示词只列字数，全文用 query_table 查。',
+  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型系统提示词全局共享，只列字数。',
   schema: z.object({
     character_id: z.string().min(1).describe('角色 ID'),
   }),
@@ -77,11 +82,17 @@ export const getCharacterTool = defineReadTool({
     const taskConfig: Record<string, unknown> = {};
     for (const column of columns) {
       const value = JSON_MAP_COLUMNS.has(column) ? parseJsonColumn(row[column]) : row[column];
-      if (PROMPT_MAP_COLUMNS.has(column)) taskConfig[column] = promptLengths(value);
-      else if (TASK_CONFIG_COLUMNS.has(column)) taskConfig[column] = value;
+      if (TASK_CONFIG_COLUMNS.has(column)) taskConfig[column] = value;
       else character[column] = value;
     }
-    if ([...PROMPT_MAP_COLUMNS].some(column => Object.keys(taskConfig[column] ?? {}).length > 0)) {
+    const backgroundPrompts = readGlobalPromptSummary(ctx.db, 'background');
+    const imagePrompts = readGlobalPromptSummary(ctx.db, 'image_prompt');
+    taskConfig.background_system_prompt_by_model = backgroundPrompts;
+    taskConfig.image_prompt_system_prompt_by_model = imagePrompts;
+    if (
+      Object.keys((backgroundPrompts ?? {}) as Record<string, unknown>).length > 0
+      || Object.keys((imagePrompts ?? {}) as Record<string, unknown>).length > 0
+    ) {
       taskConfig.system_prompts_note = PROMPTS_NOTE;
     }
 

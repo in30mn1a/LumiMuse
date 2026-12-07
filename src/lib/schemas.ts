@@ -400,14 +400,6 @@ export const characterCreateSchema = z.object({
     z.string().trim().min(1).max(MAX_MODEL_NAME),
     z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
   ).refine(value => Object.keys(value).length <= 256).optional(),
-  background_system_prompt_by_model: z.record(
-    z.string().trim().min(1).max(MAX_MODEL_NAME),
-    z.string().max(MAX_LARGE_TEXT),
-  ).refine(value => Object.keys(value).length <= 256).optional(),
-  image_prompt_system_prompt_by_model: z.record(
-    z.string().trim().min(1).max(MAX_MODEL_NAME),
-    z.string().max(MAX_LARGE_TEXT),
-  ).refine(value => Object.keys(value).length <= 256).optional(),
   model_preset_bindings: z.array(characterModelPresetBindingSchema).max(64).superRefine((items, ctx) => {
     const seen = new Set<string>();
     items.forEach((item, index) => {

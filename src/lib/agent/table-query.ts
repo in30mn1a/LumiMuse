@@ -19,7 +19,6 @@ export const QUERYABLE_TABLES = {
     'image_prompt_other_requirements',
     'background_provider_id', 'background_model', 'image_prompt_model',
     'background_reasoning_by_model', 'image_prompt_reasoning_by_model',
-    'background_system_prompt_by_model', 'image_prompt_system_prompt_by_model',
     'memory_chat_injection_mode', 'active_preset_id', 'sort_order', 'created_at', 'updated_at',
   ],
   conversations: [

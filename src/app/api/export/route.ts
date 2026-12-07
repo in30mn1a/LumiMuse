@@ -11,6 +11,8 @@ import {
 import { compareWorks, parseWorkRow } from '@/lib/works-catalog';
 import { listCharacterGroups } from '@/lib/character-group-store';
 import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
+import { loadTaskModelPromptsForCharacter } from '@/lib/character-task-models';
+import { loadAllTaskModelPrompts } from '@/lib/task-model-prompts';
 import type { WorkEntry } from '@/types';
 
 /**
@@ -121,6 +123,8 @@ export async function GET(request: NextRequest) {
       works,
       character_memory_config: memoryConfig,
       model_preset_bindings: modelPresetBindings,
+      // 单角色导出只带该角色实际所用模型的全局系统提示词，避免泄露或覆盖接收方其它无关模型。
+      task_model_prompts: loadTaskModelPromptsForCharacter(db, character),
       ...presetData,
     };
 
@@ -174,6 +178,10 @@ export async function GET(request: NextRequest) {
     works,
     character_memory_configs: memoryConfigs,
     character_model_preset_bindings: modelPresetBindings,
+    // 全局按模型的任务系统提示词（新增可选字段，旧代码忽略，无需升 EXPORT_VERSION）。
+    task_model_prompts: includeCharacters
+      ? loadAllTaskModelPrompts(db)
+      : { background: {}, image_prompt: {} },
     ...loadPresetData(db, includeCharacters ? undefined : []),
   };
 

@@ -1,9 +1,22 @@
 import type Database from 'better-sqlite3';
 import { sanitizeBackgroundSystemPromptByModel } from '@/lib/background-system-prompt';
+import {
+  collectLatestPromptsFromCharacterRows,
+  loadTaskModelPrompts,
+  replaceTaskModelPrompts,
+} from '@/lib/task-model-prompts';
 import { isReasoningEffort, sanitizeReasoningEffortByModel } from '@/lib/reasoning-effort';
 import type { ReasoningEffort } from '@/types';
 
 export const CHARACTER_TASK_SETTINGS_MIGRATED_KEY = 'character_task_settings_migrated_v1';
+
+/** 把角色上的按模型提示词汇总到全局注册表的迁移标记。 */
+export const CHARACTER_TASK_PROMPTS_GLOBAL_KEY = 'task_model_prompts_global_v1';
+
+const LEGACY_CHARACTER_PROMPT_COLUMNS = [
+  'background_system_prompt_by_model',
+  'image_prompt_system_prompt_by_model',
+] as const;
 
 export const RETIRED_BACKGROUND_SETTING_KEYS = [
   'memory_background_model',
@@ -38,23 +51,28 @@ function parseMaybeJson(value: unknown): unknown {
   }
 }
 
-function hasOwn(record: Record<string, string>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(record, key);
+function listCharacterColumns(db: Database.Database): Set<string> {
+  const rows = db.prepare('PRAGMA table_info(characters)').all() as Array<{ name: string }>;
+  return new Set(rows.map(row => row.name));
 }
 
-function fillPrompt(
-  target: Record<string, string>,
-  existing: Record<string, string>,
-  model: string,
-  fallback: string,
-): void {
-  if (!model || hasOwn(existing, model) || hasOwn(target, model) || !fallback.trim()) return;
-  target[model] = fallback;
+function mergeNonEmptyPrompts(
+  base: Record<string, string>,
+  overlay: Record<string, string>,
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const [model, prompt] of Object.entries(base)) {
+    if (prompt.trim()) next[model] = prompt;
+  }
+  for (const [model, prompt] of Object.entries(overlay)) {
+    if (prompt.trim()) next[model] = prompt;
+  }
+  return next;
 }
 
 /**
- * 把总设置里的后台供应商、模型和系统提示词抄到每个角色，只执行一次。
- * 角色已经写过的模型、供应商和同名提示词保持原样。
+ * 把总设置里的后台供应商、模型和思考强度抄到每个角色，把旧全局系统提示词直接并入全局提示词注册表。
+ * 只执行一次；角色已写过的模型/供应商与全局注册表已有条目保持原样。
  */
 export function migrateGlobalBackgroundTaskSettings(db: Database.Database): void {
   const marker = db.prepare('SELECT 1 AS ok FROM settings WHERE key = ?')
@@ -91,8 +109,7 @@ export function migrateGlobalBackgroundTaskSettings(db: Database.Database): void
 
   const rows = db.prepare(`
     SELECT id, background_model, image_prompt_model, background_provider_id,
-      background_reasoning_by_model,
-      background_system_prompt_by_model, image_prompt_system_prompt_by_model
+      background_reasoning_by_model
     FROM characters
   `).all() as Array<Record<string, unknown>>;
 
@@ -100,11 +117,12 @@ export function migrateGlobalBackgroundTaskSettings(db: Database.Database): void
     UPDATE characters
     SET background_provider_id = ?,
       background_model = ?,
-      background_reasoning_by_model = ?,
-      background_system_prompt_by_model = ?,
-      image_prompt_system_prompt_by_model = ?
+      background_reasoning_by_model = ?
     WHERE id = ?
   `);
+
+  const nextBgPrompts: Record<string, string> = { ...globalPrompts };
+  const nextImgPrompts: Record<string, string> = { ...globalPrompts };
 
   const apply = db.transaction(() => {
     for (const row of rows) {
@@ -112,16 +130,13 @@ export function migrateGlobalBackgroundTaskSettings(db: Database.Database): void
       const backgroundModel = hadOwnModel || inheritedModel;
       const imageModel = asTrimmedString(row.image_prompt_model);
       const nextProvider = asTrimmedString(row.background_provider_id) || providerId;
-      const existingBgPrompts = sanitizeBackgroundSystemPromptByModel(
-        parseMaybeJson(row.background_system_prompt_by_model),
-      );
-      const existingImgPrompts = sanitizeBackgroundSystemPromptByModel(
-        parseMaybeJson(row.image_prompt_system_prompt_by_model),
-      );
-      const bgPrompts = { ...globalPrompts, ...existingBgPrompts };
-      const imgPrompts = { ...globalPrompts, ...existingImgPrompts };
-      fillPrompt(bgPrompts, existingBgPrompts, backgroundModel, currentPrompt);
-      fillPrompt(imgPrompts, existingImgPrompts, imageModel, currentPrompt);
+
+      if (backgroundModel && currentPrompt.trim() && !Object.hasOwn(nextBgPrompts, backgroundModel)) {
+        nextBgPrompts[backgroundModel] = currentPrompt;
+      }
+      if (imageModel && currentPrompt.trim() && !Object.hasOwn(nextImgPrompts, imageModel)) {
+        nextImgPrompts[imageModel] = currentPrompt;
+      }
 
       const reasoning = sanitizeReasoningEffortByModel(parseMaybeJson(row.background_reasoning_by_model));
       const effortKey = backgroundModel || mainModel;
@@ -133,11 +148,15 @@ export function migrateGlobalBackgroundTaskSettings(db: Database.Database): void
         nextProvider,
         backgroundModel,
         JSON.stringify(reasoning),
-        JSON.stringify(bgPrompts),
-        JSON.stringify(imgPrompts),
         String(row.id),
       );
     }
+
+    // 保留全局注册表里可能已存在的新值，只用旧全局提示词补齐缺失模型。
+    const mergedBg = mergeNonEmptyPrompts(nextBgPrompts, loadTaskModelPrompts(db, 'background'));
+    const mergedImg = mergeNonEmptyPrompts(nextImgPrompts, loadTaskModelPrompts(db, 'image_prompt'));
+    if (Object.keys(mergedBg).length > 0) replaceTaskModelPrompts(db, 'background', mergedBg);
+    if (Object.keys(mergedImg).length > 0) replaceTaskModelPrompts(db, 'image_prompt', mergedImg);
 
     const remove = db.prepare('DELETE FROM settings WHERE key = ?');
     for (const key of RETIRED_BACKGROUND_SETTING_KEYS) remove.run(key);
@@ -146,4 +165,59 @@ export function migrateGlobalBackgroundTaskSettings(db: Database.Database): void
     ).run(CHARACTER_TASK_SETTINGS_MIGRATED_KEY, JSON.stringify(true));
   });
   apply();
+}
+
+/** 清理已退役的 characters 角色级提示词旧列（幂等；仅在列存在时执行 DROP COLUMN）。 */
+function dropLegacyCharacterPromptColumns(db: Database.Database): void {
+  const columns = listCharacterColumns(db);
+  for (const column of LEGACY_CHARACTER_PROMPT_COLUMNS) {
+    if (columns.has(column)) {
+      db.exec(`ALTER TABLE characters DROP COLUMN ${column}`);
+    }
+  }
+}
+
+/**
+ * 把各角色旧列上的按模型系统提示词汇总到全局注册表，然后彻底删除 characters 表上的两列旧提示词。
+ * - 同类别同模型在多个角色里不同时，按 characters.updated_at 取最新那份非空提示词；
+ * - 数据汇总由标记守护只执行一次；
+ * - 即使库之前已经打过标记（保留旧列版本升级上来），仍会清理残留的旧列。
+ */
+export function migrateCharacterTaskPromptsToGlobal(db: Database.Database): void {
+  const marker = db.prepare('SELECT 1 AS ok FROM settings WHERE key = ?')
+    .get(CHARACTER_TASK_PROMPTS_GLOBAL_KEY);
+
+  if (!marker) {
+    const columns = listCharacterColumns(db);
+    const hasBgCol = columns.has('background_system_prompt_by_model');
+    const hasImgCol = columns.has('image_prompt_system_prompt_by_model');
+
+    let collected: { background: Record<string, string>; image_prompt: Record<string, string> } = {
+      background: {},
+      image_prompt: {},
+    };
+    if (hasBgCol || hasImgCol) {
+      const selectCols = [
+        'id',
+        'updated_at',
+        ...(hasBgCol ? ['background_system_prompt_by_model'] : []),
+        ...(hasImgCol ? ['image_prompt_system_prompt_by_model'] : []),
+      ];
+      const rows = db.prepare(`SELECT ${selectCols.join(', ')} FROM characters`).all() as Array<Record<string, unknown>>;
+      collected = collectLatestPromptsFromCharacterRows(rows);
+    }
+
+    db.transaction(() => {
+      // 角色旧列中的有效提示词优先覆盖由极老全局迁入的默认值，同时保留角色列中未覆盖到的旧全局条目。
+      const finalBg = mergeNonEmptyPrompts(loadTaskModelPrompts(db, 'background'), collected.background);
+      const finalImg = mergeNonEmptyPrompts(loadTaskModelPrompts(db, 'image_prompt'), collected.image_prompt);
+      replaceTaskModelPrompts(db, 'background', finalBg);
+      replaceTaskModelPrompts(db, 'image_prompt', finalImg);
+      db.prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      ).run(CHARACTER_TASK_PROMPTS_GLOBAL_KEY, JSON.stringify(true));
+    })();
+  }
+
+  dropLegacyCharacterPromptColumns(db);
 }

@@ -122,8 +122,6 @@ function createImportDb() {
       background_provider_id TEXT NOT NULL DEFAULT '',
       background_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
       image_prompt_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      background_system_prompt_by_model TEXT NOT NULL DEFAULT '{}',
-      image_prompt_system_prompt_by_model TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0
@@ -2609,6 +2607,107 @@ test('/api/import accepts an old backup without works and leaves the catalog emp
     assert.equal(response.body.worksImported, 0);
     assert.equal(target.prepare('SELECT COUNT(*) AS count FROM character_works').get().count, 0);
   } finally {
+    target.close();
+  }
+});
+
+// ── 全局按模型任务系统提示词（task_model_prompts）导出 / 导入 ───────
+
+test('/api/export single character includes only models used by that character and /api/import merges safely', async () => {
+  const { loadAllTaskModelPrompts, setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
+  const source = createPresetRoundtripDb();
+  const target = createPresetRoundtripDb();
+  try {
+    source.prepare("INSERT INTO settings (key, value) VALUES ('model', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify('main-chat'));
+    source.prepare(`
+      INSERT INTO characters (id, name, background_model, image_prompt_model)
+      VALUES ('c-export', '导出角色', 'char-bg', 'char-img')
+    `).run();
+
+    setTaskModelPrompt(source, 'background', 'char-bg', 'char-bg-prompt');
+    setTaskModelPrompt(source, 'background', 'other-bg', 'unrelated-bg-secret');
+    setTaskModelPrompt(source, 'image_prompt', 'char-img', 'char-img-prompt');
+    setTaskModelPrompt(source, 'image_prompt', 'other-img', 'unrelated-img-secret');
+
+    // 1. 单角色导出：只带该角色实际所用模型的提示词，且 character 对象不再含已删除的旧提示词列
+    const singleRes = await loadExportRoute(source).GET({
+      nextUrl: new URL('http://test.local/api/export?type=character&id=c-export'),
+    });
+    const singleBackup = JSON.parse(await singleRes.text());
+    assert.equal(Object.hasOwn(singleBackup.character, 'background_system_prompt_by_model'), false);
+    assert.equal(Object.hasOwn(singleBackup.character, 'image_prompt_system_prompt_by_model'), false);
+    assert.deepEqual(singleBackup.task_model_prompts, {
+      background: { 'char-bg': 'char-bg-prompt' },
+      image_prompt: { 'char-img': 'char-img-prompt' },
+    });
+
+    // 2. 全量导出：带全量全局提示词；include_characters=0 时为空
+    const allRes = await loadExportRoute(source).GET({
+      nextUrl: new URL('http://test.local/api/export?type=all'),
+    });
+    const allBackup = JSON.parse(await allRes.text());
+    assert.deepEqual(allBackup.task_model_prompts, {
+      background: { 'char-bg': 'char-bg-prompt', 'other-bg': 'unrelated-bg-secret' },
+      image_prompt: { 'char-img': 'char-img-prompt', 'other-img': 'unrelated-img-secret' },
+    });
+
+    const noCharRes = await loadExportRoute(source).GET({
+      nextUrl: new URL('http://test.local/api/export?type=all&include_characters=0'),
+    });
+    assert.deepEqual(JSON.parse(await noCharRes.text()).task_model_prompts, {
+      background: {},
+      image_prompt: {},
+    });
+
+    // 3. 导入时：include_character=0 不得改动全局提示词
+    setTaskModelPrompt(target, 'background', 'char-bg', 'target-existing-bg');
+    target.prepare("INSERT INTO characters (id, name) VALUES ('target-c', '目标角色')").run();
+    const skipCharRes = await loadImportRoute(target).POST(
+      importRequest(
+        { ...singleBackup, memories: [{ id: 'm1', character_id: 'c-export', category: '事实', content: '测试记忆' }] },
+        'target_character_id=target-c&include_character=0&include_memories=1',
+      ),
+    );
+    assert.equal(skipCharRes.status, 200);
+    assert.deepEqual(loadAllTaskModelPrompts(target), {
+      background: { 'char-bg': 'target-existing-bg' },
+      image_prompt: {},
+    });
+
+    // 4. 正常导入新备份（即使手工夹带旧列字段）：不覆盖本地已有非空提示词、补入缺失提示词、且绝不复活旧列死数据
+    const importedRes = await loadImportRoute(target).POST(importRequest({
+      ...singleBackup,
+      character: {
+        ...singleBackup.character,
+        background_system_prompt_by_model: JSON.stringify({ 'zombie-model': 'must-not-revive' }),
+      },
+    }));
+    assert.equal(importedRes.status, 200);
+    assert.deepEqual(loadAllTaskModelPrompts(target), {
+      background: { 'char-bg': 'target-existing-bg' },
+      image_prompt: { 'char-img': 'char-img-prompt' },
+    });
+
+    // 5. 导入不含 task_model_prompts 的旧备份：尽力从角色旧列补入缺失模型，同样不覆盖已有值
+    const legacyRes = await loadImportRoute(target).POST(importRequest({
+      version: 3,
+      characters: [
+        {
+          id: 'legacy-c',
+          name: '老备份角色',
+          updated_at: '2026-05-01T00:00:00.000Z',
+          background_system_prompt_by_model: JSON.stringify({ 'char-bg': 'ignored', 'legacy-m': 'from-legacy' }),
+        },
+      ],
+    }));
+    assert.equal(legacyRes.status, 200);
+    assert.deepEqual(loadAllTaskModelPrompts(target), {
+      background: { 'char-bg': 'target-existing-bg', 'legacy-m': 'from-legacy' },
+      image_prompt: { 'char-img': 'char-img-prompt' },
+    });
+  } finally {
+    source.close();
     target.close();
   }
 });

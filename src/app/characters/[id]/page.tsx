@@ -865,9 +865,8 @@ export default function CharacterEditor({ params }: Props) {
               image_prompt_model: character.image_prompt_model ?? '',
               background_reasoning_by_model: character.background_reasoning_by_model ?? {},
               image_prompt_reasoning_by_model: character.image_prompt_reasoning_by_model ?? {},
-              background_system_prompt_by_model: character.background_system_prompt_by_model ?? {},
-              image_prompt_system_prompt_by_model: character.image_prompt_system_prompt_by_model ?? {},
             }}
+            refreshKey={presetRefreshKey}
             onChange={(next) => {
               setDirty(true);
               setCharacter({ ...character, ...next });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { ScrollIntent } from './useMessagePaging';
 
 type IdentifiedMessage = {
   id: string;
@@ -25,7 +26,10 @@ type UseChatScrollControllerOptions = {
   activeConvId: string | null;
   streamingText: string;
   streamingTargetId: string | null;
+  streamingInsertAfterUserId?: string | null;
   streamingConvId: string | null;
+  hasOlderMessages?: boolean;
+  scrollSignal?: ScrollIntent | null;
   loadOlderMessages: () => void | Promise<void>;
 };
 
@@ -33,6 +37,8 @@ type UsePrependScrollAnchorOptions<T extends IdentifiedMessage> = {
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   items: readonly T[];
   totalSize: number;
+  /** 切换对话时传入 conversationId，避免链式对话共享父消息 id 触发误跳。 */
+  scopeKey?: string | null;
 };
 
 type UseScrollTargetVirtualizerOptions<T extends IdentifiedMessage> = {
@@ -129,13 +135,21 @@ export function usePrependScrollAnchor<T extends IdentifiedMessage>({
   scrollContainerRef,
   items,
   totalSize,
+  scopeKey,
 }: UsePrependScrollAnchorOptions<T>): void {
+  const lastScopeKeyRef = useRef<string | null | undefined>(scopeKey);
   const lastFirstIdRef = useRef<string | null>(null);
   const lastTotalSizeRef = useRef(0);
 
   useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
     const firstId = items[0]?.id ?? null;
+    if (lastScopeKeyRef.current !== scopeKey) {
+      lastScopeKeyRef.current = scopeKey;
+      lastFirstIdRef.current = firstId;
+      lastTotalSizeRef.current = totalSize;
+      return;
+    }
     if (!scroller) {
       lastFirstIdRef.current = firstId;
       lastTotalSizeRef.current = totalSize;
@@ -156,7 +170,7 @@ export function usePrependScrollAnchor<T extends IdentifiedMessage>({
 
     lastFirstIdRef.current = firstId;
     lastTotalSizeRef.current = totalSize;
-  }, [items, scrollContainerRef, totalSize]);
+  }, [items, scopeKey, scrollContainerRef, totalSize]);
 }
 
 export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
@@ -167,15 +181,19 @@ export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
   syncScrollOffset,
   releaseScroll,
 }: UseScrollTargetVirtualizerOptions<T>): void {
-  // 尝试次数跨 render 累计（本 effect 的依赖含内联回调，每次 render 都会重跑），
-  // 切换目标时归零，避免一次跳转的重试预算被后续跳转继承。
+  // 通过 ref 持有最新回调，避免父组件每次 render 传内联回调导致 effect 反复拆装、消耗重试预算。
+  const callbacksRef = useRef({ scrollToIndex, isTargetSettled, syncScrollOffset, releaseScroll });
+  useLayoutEffect(() => {
+    callbacksRef.current = { scrollToIndex, isTargetSettled, syncScrollOffset, releaseScroll };
+  });
+
   const attemptsRef = useRef(0);
   const attemptedTargetRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!targetMessageId) {
       // null 是一次定位生命周期的明确结束；之后即使再次定位同一 ID，也必须重新获得完整预算。
-      if (attemptedTargetRef.current !== null) releaseScroll?.();
+      if (attemptedTargetRef.current !== null) callbacksRef.current.releaseScroll?.();
       attemptedTargetRef.current = null;
       attemptsRef.current = 0;
       return;
@@ -187,22 +205,22 @@ export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
       attemptedTargetRef.current = targetMessageId;
       attemptsRef.current = 0;
     }
-    if (isTargetSettled?.(targetMessageId)) return;
+    if (callbacksRef.current.isTargetSettled?.(targetMessageId)) return;
 
     let raf = 0;
     const scrollUntilTargetSettled = () => {
-      if (isTargetSettled?.(targetMessageId)) return;
+      if (callbacksRef.current.isTargetSettled?.(targetMessageId)) return;
       if (attemptsRef.current >= SCROLL_TO_INDEX_MAX_ATTEMPTS) return;
       attemptsRef.current += 1;
-      scrollToIndex(idx, { align: 'center' });
+      callbacksRef.current.scrollToIndex(idx, { align: 'center' });
       // 让虚拟列表把内部 offset 对齐到刚写入的 scrollTop，否则下一帧仍按旧 offset 重算同一个值。
-      syncScrollOffset?.();
+      callbacksRef.current.syncScrollOffset?.();
       raf = requestAnimationFrame(scrollUntilTargetSettled);
     };
     scrollUntilTargetSettled();
 
     return () => cancelAnimationFrame(raf);
-  }, [isTargetSettled, items, releaseScroll, scrollToIndex, syncScrollOffset, targetMessageId]);
+  }, [items, targetMessageId]);
 }
 
 export function useChatScrollController({
@@ -211,7 +229,10 @@ export function useChatScrollController({
   activeConvId,
   streamingText,
   streamingTargetId,
+  streamingInsertAfterUserId = null,
   streamingConvId,
+  hasOlderMessages = false,
+  scrollSignal = null,
   loadOlderMessages,
 }: UseChatScrollControllerOptions) {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -224,15 +245,21 @@ export function useChatScrollController({
   const scrollTargetRequestIdRef = useRef(0);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeConvIdRef = useRef(activeConvId);
+  const hasOlderMessagesRef = useRef(hasOlderMessages);
   const scrollToBottomOnLoadRef = useRef(false);
   const skipScrollRef = useRef(false);
   const forceScrollToBottomRef = useRef(false);
   const previousMessagesRef = useRef(messages);
   const loadOlderMessagesRef = useRef(loadOlderMessages);
+  const lastScrollSignalSeqRef = useRef(0);
 
   useEffect(() => {
     loadOlderMessagesRef.current = loadOlderMessages;
   }, [loadOlderMessages]);
+
+  useLayoutEffect(() => {
+    hasOlderMessagesRef.current = hasOlderMessages;
+  }, [hasOlderMessages]);
 
   const topSentinelRef = useCallback((node: HTMLDivElement | null) => {
     topSentinelNodeRef.current = node;
@@ -249,7 +276,9 @@ export function useChatScrollController({
     messagesEndRef.current?.scrollIntoView({ behavior });
   }, []);
 
-  const markSkipNextScroll = useCallback(() => {
+  const markSkipNextScroll = useCallback((conversationId?: string) => {
+    // 传入对话 id 时严格校验归属，防止后台对话操作把 skip 标记串台泄漏给当前活跃对话
+    if (conversationId && activeConvIdRef.current !== conversationId) return;
     skipScrollRef.current = true;
   }, []);
 
@@ -268,8 +297,10 @@ export function useChatScrollController({
     activeConvIdRef.current = activeConvId;
     scrollTargetRequestIdRef.current += 1;
     pendingScrollRef.current = null;
-    // 旧会话尚未完成的滚底请求同样失效；新会话加载完成后会重新显式标记。
+    // 旧会话尚未完成的滚底/跳过标记同样失效；新会话加载完成后会重新显式发出滚动意图。
     scrollToBottomOnLoadRef.current = false;
+    skipScrollRef.current = false;
+    forceScrollToBottomRef.current = false;
     clearHighlightTimer();
     setHighlightedId(null);
     setActiveScrollTarget(null);
@@ -287,6 +318,24 @@ export function useChatScrollController({
   const markScrollToBottomOnLoad = useCallback(() => {
     scrollToBottomOnLoadRef.current = true;
   }, []);
+
+  // 消费来自数据层的单向滚动意图（消除 ChatView 里的 scrollControllerRef 循环桥接）
+  useLayoutEffect(() => {
+    if (!scrollSignal || scrollSignal.seq <= lastScrollSignalSeqRef.current) return;
+    lastScrollSignalSeqRef.current = scrollSignal.seq;
+    if (scrollSignal.convId !== activeConvId) return;
+    if (scrollSignal.kind === 'target' && scrollSignal.targetMessageId) {
+      const targetId = scrollSignal.targetMessageId;
+      const targetImgId = scrollSignal.targetImageId ?? null;
+      pendingScrollRef.current = targetId;
+      queueMicrotask(() => {
+        if (activeConvIdRef.current !== scrollSignal.convId) return;
+        markTargetForScroll(targetId, targetImgId);
+      });
+    } else if (scrollSignal.kind === 'initial-load') {
+      scrollToBottomOnLoadRef.current = true;
+    }
+  }, [activeConvId, markTargetForScroll, scrollSignal]);
 
   useEffect(() => {
     const target = activeScrollTarget;
@@ -367,6 +416,13 @@ export function useChatScrollController({
         settleTimer = null;
       }
       scroller.removeEventListener('load', onAssetLoad, true);
+      scroller.removeEventListener('wheel', onUserInteract);
+      scroller.removeEventListener('pointerdown', onUserInteract);
+      scroller.removeEventListener('touchstart', onUserInteract);
+    };
+
+    const onUserInteract = () => {
+      finish();
     };
 
     const scheduleSettle = () => {
@@ -382,6 +438,12 @@ export function useChatScrollController({
       if (cancelled || !scrollToBottomOnLoadRef.current) return;
       end.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
       const sentinel = topSentinelNodeRef.current;
+      // 短对话（一屏就能装下且没有更早历史）直接短窗收尾，避免死锁贴底状态整整 3 秒
+      const fitsInViewport = !hasOlderMessagesRef.current && scroller.scrollHeight <= scroller.clientHeight + 2;
+      if (fitsInViewport) {
+        scheduleSettle();
+        return;
+      }
       if (!sentinel) return;
       const rect = sentinel.getBoundingClientRect();
       const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
@@ -404,6 +466,9 @@ export function useChatScrollController({
     });
     Array.from(scroller.children).forEach(child => resizeObs!.observe(child as Element));
     scroller.addEventListener('load', onAssetLoad, true);
+    scroller.addEventListener('wheel', onUserInteract, { passive: true });
+    scroller.addEventListener('pointerdown', onUserInteract);
+    scroller.addEventListener('touchstart', onUserInteract, { passive: true });
 
     const rafId = requestAnimationFrame(tryScroll);
     fallbackTimer = setTimeout(() => {
@@ -418,8 +483,11 @@ export function useChatScrollController({
       if (fallbackTimer) clearTimeout(fallbackTimer);
       if (settleTimer) clearTimeout(settleTimer);
       scroller.removeEventListener('load', onAssetLoad, true);
+      scroller.removeEventListener('wheel', onUserInteract);
+      scroller.removeEventListener('pointerdown', onUserInteract);
+      scroller.removeEventListener('touchstart', onUserInteract);
     };
-  }, [activeScrollTarget, clearHighlightTimer, visibleMessages]);
+  }, [activeScrollTarget, clearHighlightTimer, scrollSignal, visibleMessages]);
 
   useEffect(() => () => {
     scrollTargetRequestIdRef.current += 1;
@@ -427,16 +495,28 @@ export function useChatScrollController({
   }, [clearHighlightTimer]);
 
   // 流式跟随：直接写 scrollTop 而非 scrollIntoView('smooth')。
-  // 每帧发起平滑动画会与流式内容的高度增长竞态（目标位置每帧都在变，动画可能停在过时偏移，
-  // 移动端浏览器上表现为回跳到上一条气泡）；直接赋值每帧小步跟随，增量小、视觉上依然平滑。
-  // 赋值超出范围时浏览器会自动钳制到 scrollHeight - clientHeight，即真正的底部。
+  // 重新生成（streamingTargetId）或中段插入（streamingInsertAfterUserId）时气泡在对话中间，不得强制拽回底部。
   useEffect(() => {
-    if (!streamingText || streamingTargetId || streamingConvId !== activeConvId || !isMessageListNearBottom()) {
+    if (
+      !streamingText
+      || streamingTargetId
+      || streamingInsertAfterUserId
+      || streamingConvId !== activeConvId
+      || !isMessageListNearBottom()
+    ) {
       return;
     }
     const scroller = scrollContainerRef.current;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
-  }, [activeConvId, isMessageListNearBottom, scrollContainerRef, streamingConvId, streamingTargetId, streamingText]);
+  }, [
+    activeConvId,
+    isMessageListNearBottom,
+    scrollContainerRef,
+    streamingConvId,
+    streamingInsertAfterUserId,
+    streamingTargetId,
+    streamingText,
+  ]);
 
   useEffect(() => {
     const previousMessages = previousMessagesRef.current;

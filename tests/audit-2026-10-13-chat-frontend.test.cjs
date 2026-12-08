@@ -107,6 +107,8 @@ test.afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
   delete global.FileReader;
+  require('../src/lib/chat-runtime-store.ts').chatRuntimeStore.reset();
+  require('../src/lib/chat-message-cache.ts').clearCachedMessages();
 });
 test.after(() => {
   Module._resolveFilename = originalResolveFilename;
@@ -131,15 +133,15 @@ function loadMessageActionsHook() {
 }
 
 function messageActionOptions(overrides = {}) {
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  const { writeCachedMessages } = require('../src/lib/chat-message-cache.ts');
+  chatRuntimeStore.setActiveContext('char-a', 'conv-a');
+  writeCachedMessages('conv-a', {
+    messages: overrides.initialMessages ?? [],
+    hasMore: false,
+    oldestSeq: null,
+  });
   return {
-    activeConvIdRef: { current: 'conv-a' },
-    activeStreamsRef: { current: new Set() },
-    messagesRef: { current: [] },
-    beginStream: noop,
-    finishStream: noop,
-    scheduleStreamingText: noop,
-    setStreamingUsage: noop,
-    setWebSearchingConvId: noop,
     pollMemoryTask: noop,
     refreshMessagesForConversation: async () => ({ messages: [], hasMore: false, oldestSeq: null }),
     refreshMessageCountsForConversation: async () => {},
@@ -181,7 +183,8 @@ test('F14: handleEditMessage resolves to whether the edit was saved', async () =
   assert.equal(outcome, true, 'a failed follow-up refresh must not report a saved edit as failed');
   assert.deepEqual(toasts.at(-1), ['refresh unavailable', 'error']);
 
-  options.activeConvIdRef.current = null;
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  chatRuntimeStore.setActiveConvId(null);
   await act(async () => { outcome = await result.current.handleEditMessage('message-1', 'draft'); });
   assert.equal(outcome, false, 'nothing is saved without an active conversation');
 });
@@ -198,7 +201,7 @@ test('F14: a failed message edit keeps the editor open with the draft and can be
   };
   const message = chatMessage();
   const options = messageActionOptions({
-    messagesRef: { current: [message] },
+    initialMessages: [message],
     showToast: (text, type) => toasts.push([text, type]),
   });
   function Harness() {

@@ -47,10 +47,10 @@ test('useMessagePaging exposes message load failures instead of swallowing /api/
 test('ChatView surfaces /api/messages and /api/settings failures to users', () => {
   const source = readProjectFile('src/components/chat/ChatView.tsx');
 
-  const pagingCall = sliceBetween(source, 'useMessagePaging({', '  clearMessagesRef.current = clearMessages;');
+  const pagingCall = sliceBetween(source, 'useMessagePaging({', '  const selectNewConversation');
   assert.match(pagingCall, /onError: message => showToast\(`\$\{t\('chat\.messageLoadFailed'\)\}: \$\{message\}`, 'error'\),/);
 
-  const initialSettingsEffect = sliceBetween(source, "fetch('/api/settings')", '  }, [showToast, t]);');
+  const initialSettingsEffect = sliceBetween(source, "fetch('/api/settings', { signal: controller.signal })", '  }, [showToast, t]);');
   assert.match(initialSettingsEffect, /parseJsonResponse<Partial<Settings>>/);
   assert.match(initialSettingsEffect, /showToast\(`\$\{t\('settings.loadFailed'\)\}: \$\{[^}]+\}`, 'error'\)/);
 
@@ -64,14 +64,14 @@ test('ChatView surfaces /api/messages and /api/settings failures to users', () =
 });
 
 test('ChatView write handlers validate failed responses before local mutation or refresh', () => {
-  const source = readProjectFile('src/components/chat/ChatView.tsx');
+  const convActionsHook = readProjectFile('src/hooks/chat/useChatConversationActions.ts');
   const messageActionsHook = readProjectFile('src/hooks/chat/useChatMessageActions.ts');
 
-  const renameBlock = sliceBetween(source, 'const handleRenameConv = async', '  const handleDeleteConv');
+  const renameBlock = sliceBetween(convActionsHook, 'const handleRenameConv = useCallback', '  const handleDeleteConv');
   const renameValidationIndex = firstResponseValidationIndex(renameBlock);
   assert.notEqual(renameValidationIndex, -1, 'rename should validate the write response');
   assert.ok(
-    renameValidationIndex < renameBlock.indexOf('setConversations(prev => prev.map'),
+    renameValidationIndex < renameBlock.indexOf('patchCharacterConversation('),
     'rename should not update the local conversation title before validating the write response',
   );
   assert.match(renameBlock, /catch \(err\) \{\s*showToast\(err instanceof Error \? err\.message : t\('common\.operationFailed'\), 'error'\);/);
@@ -106,12 +106,12 @@ test('ChatView write handlers validate failed responses before local mutation or
 });
 
 test('successful deletion and maintenance operations isolate cache invalidation failures from authoritative state commits', () => {
-  const chatView = readProjectFile('src/components/chat/ChatView.tsx');
+  const convActionsHook = readProjectFile('src/hooks/chat/useChatConversationActions.ts');
   const characterPage = readProjectFile('src/app/characters/[id]/page.tsx');
   const imageHook = readProjectFile('src/hooks/chat/useChatImageGeneration.ts');
   const settingsPage = readProjectFile('src/app/settings/page.tsx');
 
-  const conversationDelete = sliceBetween(chatView, 'const handleDeleteConv = async', '  const handleSummarize');
+  const conversationDelete = sliceBetween(convActionsHook, 'const handleDeleteConv = useCallback', '  const handleSummarize');
   assert.match(
     conversationDelete,
     /try \{\s*await forgetImageBlobs\(data\.deletedUrls \?\? \[\]\);\s*\} catch \(error\) \{\s*console\.warn\([^;]+;\s*\}\s*clearCachedMessages\(targetConvId\);/,

@@ -63,28 +63,19 @@ function jsonResponse(body, status = 200) {
 }
 
 function renderNewChatHook(overrides = {}) {
-  const conversations = [{ ...conversation, id: 'conv-old' }];
+  const { writeCharacterContext } = require('../src/lib/character-context-cache.ts');
+  writeCharacterContext(character.id, {
+    conversations: [{ ...conversation, id: 'conv-old' }],
+    memories: [],
+  });
   const selected = [];
-  const applied = [];
   const refreshed = [];
   const toasts = [];
-  let clearMessagesCalls = 0;
-  let clearStreamingCalls = 0;
 
   const { useNewChat } = require('../src/hooks/chat/useNewChat.ts');
   const { result } = renderHook(() => useNewChat({
     character,
-    setConversations: updater => {
-      const next = typeof updater === 'function' ? updater(conversations) : updater;
-      conversations.splice(0, conversations.length, ...next);
-    },
     selectActiveConvId: id => selected.push(id),
-    applyMessagesResponse: (id, response) => {
-      applied.push({ id, response });
-      return true;
-    },
-    clearMessages: () => { clearMessagesCalls += 1; },
-    clearStreamingText: () => { clearStreamingCalls += 1; },
     refreshConversationState: async id => { refreshed.push(id); },
     showToast: (message, type) => toasts.push({ message, type }),
     t: key => key,
@@ -93,13 +84,9 @@ function renderNewChatHook(overrides = {}) {
 
   return {
     result,
-    conversations,
     selected,
-    applied,
     refreshed,
     toasts,
-    get clearMessagesCalls() { return clearMessagesCalls; },
-    get clearStreamingCalls() { return clearStreamingCalls; },
   };
 }
 
@@ -107,7 +94,11 @@ test.afterEach(() => {
   cleanup();
   delete global.fetch;
   const { clearCachedMessages } = require('../src/lib/chat-message-cache.ts');
+  const { clearCharacterContext } = require('../src/lib/character-context-cache.ts');
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
   clearCachedMessages();
+  clearCharacterContext();
+  chatRuntimeStore.reset();
 });
 
 test.after(() => {
@@ -124,7 +115,8 @@ test('useNewChat validates the conversation shape before mutating visible state'
 
   await act(() => state.result.current.handleNewChat());
 
-  assert.deepEqual(state.conversations.map(item => item.id), ['conv-old']);
+  const { readCharacterContext } = require('../src/lib/character-context-cache.ts');
+  assert.deepEqual(readCharacterContext(character.id).conversations.map(item => item.id), ['conv-old']);
   assert.deepEqual(state.selected, []);
   assert.deepEqual(state.refreshed, []);
   assert.deepEqual(state.toasts, [{ message: 'common.operationFailed: Invalid conversation response', type: 'error' }]);
@@ -141,11 +133,11 @@ test('useNewChat keeps a validated conversation and an empty cache when greeting
   await act(() => state.result.current.handleNewChat());
 
   const { readCachedMessages } = require('../src/lib/chat-message-cache.ts');
-  assert.deepEqual(state.conversations.map(item => item.id), ['conv-new', 'conv-old']);
+  const { readCharacterContext } = require('../src/lib/character-context-cache.ts');
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  assert.deepEqual(readCharacterContext(character.id).conversations.map(item => item.id), ['conv-new', 'conv-old']);
   assert.deepEqual(state.selected, ['conv-new']);
-  assert.deepEqual(state.applied, []);
-  assert.equal(state.clearMessagesCalls, 1);
-  assert.equal(state.clearStreamingCalls, 1);
+  assert.equal(chatRuntimeStore.getConvSnapshot('conv-new').seedingGreeting, false);
   assert.deepEqual(readCachedMessages('conv-new'), {
     messages: [],
     hasMore: false,
@@ -171,26 +163,29 @@ test('useNewChat applies a validated greeting after initializing the new convers
     seq: 1,
     metadata: {},
   };
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  let seedingDuringGreetingPost = false;
   global.fetch = async url => {
     if (url === '/api/conversations') return jsonResponse(conversation, 201);
-    if (url === '/api/messages') return jsonResponse(greetingMessage, 201);
+    if (url === '/api/messages') {
+      seedingDuringGreetingPost = chatRuntimeStore.getConvSnapshot('conv-new').seedingGreeting;
+      return jsonResponse(greetingMessage, 201);
+    }
     throw new Error(`unexpected fetch ${url}`);
   };
   const state = renderNewChatHook();
 
   await act(() => state.result.current.handleNewChat());
 
-  assert.deepEqual(state.applied, [{
-    id: 'conv-new',
-    response: {
-      messages: [greetingMessage],
-      hasMore: false,
-      oldestSeq: 1,
-      unextractedCount: 0,
-      totalTokens: 4,
-    },
-  }]);
+  const { readCachedMessages } = require('../src/lib/chat-message-cache.ts');
+  assert.equal(seedingDuringGreetingPost, true, 'greeting POST must run under seedingGreeting fence');
+  assert.equal(chatRuntimeStore.getConvSnapshot('conv-new').seedingGreeting, false);
+  assert.deepEqual(readCachedMessages('conv-new'), {
+    messages: [greetingMessage],
+    hasMore: false,
+    oldestSeq: 1,
+    unextractedCount: 0,
+    totalTokens: 4,
+  });
   assert.deepEqual(state.toasts, []);
-  assert.equal(state.clearMessagesCalls, 1);
-  assert.equal(state.clearStreamingCalls, 1);
 });

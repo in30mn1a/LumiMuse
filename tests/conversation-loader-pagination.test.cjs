@@ -55,11 +55,13 @@ function createHookRuntime(hookFactory, optionsFactory) {
   const refValues = [];
   const callbackValues = [];
   const memoValues = [];
+  const externalStores = [];
   let stateCursor = 0;
   let refCursor = 0;
   let callbackCursor = 0;
   let memoCursor = 0;
   let effectCursor = 0;
+  let storeCursor = 0;
   const effects = [];
   let currentResult;
   let isRendering = false;
@@ -90,8 +92,27 @@ function createHookRuntime(hookFactory, optionsFactory) {
       return callbackValues[index].callback;
     },
     useEffect: runEffect,
-    useLayoutEffect: callback => {
-      callback();
+    useLayoutEffect: runEffect,
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      const index = storeCursor;
+      storeCursor += 1;
+      const previous = externalStores[index];
+      const snapshot = getSnapshot();
+      if (!previous || previous.subscribe !== subscribe) {
+        previous?.unsubscribe?.();
+        const entry = { subscribe, getSnapshot, snapshot, unsubscribe: null };
+        externalStores[index] = entry;
+        entry.unsubscribe = subscribe(() => {
+          const next = entry.getSnapshot();
+          if (Object.is(entry.snapshot, next)) return;
+          entry.snapshot = next;
+          if (!isRendering) render();
+        });
+      } else {
+        previous.getSnapshot = getSnapshot;
+        previous.snapshot = snapshot;
+      }
+      return snapshot;
     },
     useMemo: (factory, deps) => {
       const index = memoCursor;
@@ -136,6 +157,7 @@ function createHookRuntime(hookFactory, optionsFactory) {
     callbackCursor = 0;
     memoCursor = 0;
     effectCursor = 0;
+    storeCursor = 0;
     currentResult = hook(optionsFactory());
     isRendering = false;
     return currentResult;
@@ -146,6 +168,16 @@ function createHookRuntime(hookFactory, optionsFactory) {
       return currentResult;
     },
     render,
+    cleanup() {
+      for (const entry of externalStores) {
+        entry?.unsubscribe?.();
+      }
+      externalStores.length = 0;
+      for (const effect of effects) {
+        effect?.cleanup?.();
+      }
+      effects.length = 0;
+    },
   };
 }
 
@@ -357,6 +389,7 @@ function createConversationOrderHarness(t, { withCache = true } = {}) {
   const readWaiters = new Map();
   let memoryRows = [];
   let character = { id: 'char-order', name: 'Order' };
+  let conversationId = null;
   const rows = ['a', 'b', 'c'].map(id => ({ id, character_id: character.id, title: id }));
   const clearMessagesRef = { current: () => {} };
   const clearStreamingTextRef = { current: () => {} };
@@ -380,10 +413,11 @@ function createConversationOrderHarness(t, { withCache = true } = {}) {
     reactMock => requireFreshWithMocks('../src/hooks/chat/useConversationLoader.ts', {
       react: reactMock,
     }).useConversationLoader,
-    () => ({ character, conversationId: null, clearMessagesRef, clearStreamingTextRef }),
+    () => ({ character, conversationId }),
   );
   runtime.render();
   t.after(() => {
+    runtime.cleanup();
     global.fetch = originalFetch;
     cache.clearCharacterContext();
   });
@@ -403,6 +437,10 @@ function createConversationOrderHarness(t, { withCache = true } = {}) {
     },
     selectCharacter(nextCharacter) {
       character = nextCharacter;
+      runtime.render();
+    },
+    selectPreferredConversation(nextConversationId) {
+      conversationId = nextConversationId;
       runtime.render();
     },
     setMemoryResponse(memories) {
@@ -439,7 +477,6 @@ test('conversation reorder discards an older revalidate without leaving loadingT
   await harness.waitForRead(1);
   assert.equal(runtime.current.loadingThread, true);
   // 在已有本地列表可用、首次网络读取尚未完成时进行排序。
-  runtime.current.setConversations(rows);
   cache.writeCharacterContext('char-order', { conversations: rows, memories: [] });
   const saving = runtime.current.reorderConversations(['b', 'c', 'a'], ['a', 'b', 'c']);
   writes[0].resolve(jsonResponse({ ok: true }));
@@ -457,7 +494,8 @@ test('conversation reorder discards revalidate started while saving even after t
   await harness.waitForRead(1);
   await harness.resolveRead(0);
   const saving = runtime.current.reorderConversations(['b', 'c', 'a'], ['a', 'b', 'c']);
-  harness.selectCharacter({ id: 'char-order', name: 'Updated Order' });
+  // 切换外部 conversationId 触发排序期间启动的新一轮 revalidate（同角色对象引用变化已不再产生冗余请求）
+  harness.selectPreferredConversation('b');
   await harness.waitForRead(2);
   writes[0].resolve(jsonResponse({ ok: true }));
   await saving;

@@ -4,6 +4,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { fetchMessagesPage } from '@/lib/chat-stream-client';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { updateCharacterMemories } from '@/lib/character-context-cache';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 
 type MemoryExtractStatus = 'idle' | 'extracting' | 'done' | 'failed';
@@ -18,9 +19,10 @@ type MemoryTaskStatusResponse = {
 
 type UseMemoryTaskPollingOptions = {
   activeConvId: string | null;
-  activeConvIdRef: MutableRefObject<string | null>;
-  characterRef: MutableRefObject<Character | null>;
-  setMemories: Dispatch<SetStateAction<MemoryListItem[]>>;
+  /** 兼容测试注入；未传时直接读取 chatRuntimeStore.getActiveContext() */
+  activeConvIdRef?: MutableRefObject<string | null>;
+  characterRef?: MutableRefObject<Character | null>;
+  setMemories?: Dispatch<SetStateAction<MemoryListItem[]>>;
   showToast: (message: string, type?: 'info' | 'error') => void;
   t: (key: string) => string;
   updateServerCounts: (conversationId: string, unextractedCount?: number, totalTokens?: number) => void;
@@ -44,6 +46,17 @@ export function useMemoryTaskPolling({
   const seenMemoryTaskRef = useRef<Record<string, string>>({});
   const pollAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const extractStatusTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  // 按角色记录最近一次记忆列表刷新序号，阻止同角色并发提取时迟到的旧列表覆盖更新结果
+  const memoryRefreshSeqByCharRef = useRef<Map<string, number>>(new Map());
+
+  const getCurrentActiveConvId = useCallback(
+    () => (activeConvIdRef ? activeConvIdRef.current : chatRuntimeStore.getActiveContext().convId),
+    [activeConvIdRef],
+  );
+  const getCurrentCharacterId = useCallback(
+    () => (characterRef ? (characterRef.current?.id ?? null) : chatRuntimeStore.getActiveContext().characterId),
+    [characterRef],
+  );
 
   useEffect(() => () => {
     for (const controller of pollAbortControllersRef.current.values()) {
@@ -70,15 +83,28 @@ export function useMemoryTaskPolling({
     extractStatusTimersRef.current.delete(convId);
   }, []);
 
-  // 只要整对话的两个计数：服务端首页请求不论 limit 多少都算它们，limit: 1 免得为两个数字拉整页消息
-  const refreshCounts = useCallback((convId: string) => {
-    fetchMessagesPage(convId, { limit: 1 })
+  /** 对话删除时立刻取消该对话的后台轮询与状态重置定时器。 */
+  const cancelMemoryPoll = useCallback((convId: string) => {
+    const controller = pollAbortControllersRef.current.get(convId);
+    if (controller) {
+      controller.abort();
+      pollAbortControllersRef.current.delete(convId);
+    }
+    clearStatusTimer(convId);
+    delete seenMemoryTaskRef.current[convId];
+    setConvStatus(convId, 'idle');
+  }, [clearStatusTimer, setConvStatus]);
+
+  // 只要整对话的两个计数：服务端首页请求不论 limit 多少都算它们，limit: 1 免得为两个数字拉整页消息。
+  // 返回 Promise 供 pollMemoryTask await，确保对话删除时 cancelMemoryPoll 仍能中止飞行中的计数请求。
+  const refreshCounts = useCallback((convId: string, signal?: AbortSignal): Promise<void> => {
+    return fetchMessagesPage(convId, { limit: 1, signal })
       .then(({ unextractedCount: uc, totalTokens: tt }) => {
-        if (activeConvIdRef.current !== convId) return;
+        if (signal?.aborted) return;
         updateServerCounts(convId, uc, tt);
       })
       .catch(() => {});
-  }, [activeConvIdRef, updateServerCounts]);
+  }, [updateServerCounts]);
 
   const scheduleStatusReset = useCallback((convId: string) => {
     clearStatusTimer(convId);
@@ -88,10 +114,13 @@ export function useMemoryTaskPolling({
     }, 3000));
   }, [clearStatusTimer, setConvStatus]);
 
-  const pollMemoryTask = useCallback(async (convId: string) => {
+  const pollMemoryTask = useCallback(async (convId: string, characterIdOverride?: string | null) => {
     pollAbortControllersRef.current.get(convId)?.abort();
     const controller = new AbortController();
     pollAbortControllersRef.current.set(convId, controller);
+    const originCharacterId = characterIdOverride !== undefined
+      ? characterIdOverride
+      : getCurrentCharacterId();
 
     try {
       setConvStatus(convId, 'extracting');
@@ -112,7 +141,10 @@ export function useMemoryTaskPolling({
           const taskKey = parsed.updatedAt ? `${parsed.status}:${parsed.updatedAt}` : parsed.status;
           if (seenMemoryTaskRef.current[convId] !== taskKey) {
             seenMemoryTaskRef.current[convId] = taskKey;
-            showToast(formatTemplate(t('chat.memoryUpdated'), { count: parsed.mergeCount }), 'info');
+            const currentCharId = getCurrentCharacterId();
+            if (getCurrentActiveConvId() === convId || (originCharacterId && currentCharId === originCharacterId)) {
+              showToast(formatTemplate(t('chat.memoryUpdated'), { count: parsed.mergeCount }), 'info');
+            }
           }
         }
 
@@ -125,8 +157,7 @@ export function useMemoryTaskPolling({
         };
       };
 
-      // 轮询上限 200 次（约 7 分钟，1.5s 间隔 + 网络往返）；
-      // 后端 undici 默认 300s 超时，前端略长避免提前放弃导致误报 failed
+      // 轮询上限 200 次（约 7 分钟，1.5s 间隔 + 网络往返）
       for (let attempt = 0; attempt < 200; attempt += 1) {
         if (controller.signal.aborted) return;
 
@@ -143,39 +174,51 @@ export function useMemoryTaskPolling({
 
         const { finished, status, retryCount, errorMessage, updatedAt } = result;
         if (finished) {
-          // 状态始终按 convId 回写（不受当前对话限制）；记忆列表与提示只对当前对话生效
           setConvStatus(convId, status === 'done' ? 'done' : status === 'failed' ? 'failed' : 'idle');
-          if (activeConvIdRef.current === convId) {
-            if (status === 'done') {
-              const charId = characterRef.current?.id;
-              if (charId) {
-                try {
-                  const list = await fetchCharacterMemoryList(charId, { signal: controller.signal });
-                  if (activeConvIdRef.current === convId && characterRef.current?.id === charId) {
-                    setMemories(list);
-                    updateCharacterMemories(charId, list);
-                  }
-                } catch (error) {
-                  if (!isAbortError(error) && activeConvIdRef.current === convId && characterRef.current?.id === charId) {
-                    showToast(`${t('common.loadFailed')}: ${getErrorMessage(error)}`, 'error');
+
+          if (status === 'done') {
+            if (originCharacterId) {
+              const refreshSeq = (memoryRefreshSeqByCharRef.current.get(originCharacterId) ?? 0) + 1;
+              memoryRefreshSeqByCharRef.current.set(originCharacterId, refreshSeq);
+              try {
+                const list = await fetchCharacterMemoryList(originCharacterId, { signal: controller.signal });
+                if (
+                  !controller.signal.aborted
+                  && memoryRefreshSeqByCharRef.current.get(originCharacterId) === refreshSeq
+                ) {
+                  // 写入角色上下文缓存后，同角色下所有对话（含中途切过去的兄弟对话）都会自动刷新记忆列表
+                  updateCharacterMemories(originCharacterId, list);
+                  if (getCurrentCharacterId() === originCharacterId) {
+                    setMemories?.(list);
                   }
                 }
-              }
-            } else if (status === 'failed') {
-              const taskKey = updatedAt ? `${status}:${updatedAt}` : status;
-              if (seenMemoryTaskRef.current[convId] !== taskKey) {
-                seenMemoryTaskRef.current[convId] = taskKey;
-                const failureError = errorMessage?.trim() || t('chat.extractFailed');
-                showToast(formatTemplate(t('chat.memoryExtractFailedDetail'), {
-                  error: failureError,
-                  retryCount: retryCount > 0 ? retryCount : 0,
-                }), 'error');
+              } catch (error) {
+                if (
+                  !isAbortError(error)
+                  && memoryRefreshSeqByCharRef.current.get(originCharacterId) === refreshSeq
+                  && getCurrentActiveConvId() === convId
+                  && getCurrentCharacterId() === originCharacterId
+                ) {
+                  showToast(`${t('common.loadFailed')}: ${getErrorMessage(error)}`, 'error');
+                }
               }
             }
-
-            refreshCounts(convId);
+          } else if (status === 'failed' && getCurrentActiveConvId() === convId) {
+            const taskKey = updatedAt ? `${status}:${updatedAt}` : status;
+            if (seenMemoryTaskRef.current[convId] !== taskKey) {
+              seenMemoryTaskRef.current[convId] = taskKey;
+              const failureError = errorMessage?.trim() || t('chat.extractFailed');
+              showToast(formatTemplate(t('chat.memoryExtractFailedDetail'), {
+                error: failureError,
+                retryCount: retryCount > 0 ? retryCount : 0,
+              }), 'error');
+            }
           }
-          scheduleStatusReset(convId);
+
+          await refreshCounts(convId, controller.signal);
+          if (!controller.signal.aborted) {
+            scheduleStatusReset(convId);
+          }
           return;
         }
 
@@ -184,18 +227,31 @@ export function useMemoryTaskPolling({
       }
 
       setConvStatus(convId, 'failed');
-      refreshCounts(convId);
-      scheduleStatusReset(convId);
+      await refreshCounts(convId, controller.signal);
+      if (!controller.signal.aborted) {
+        scheduleStatusReset(convId);
+      }
     } finally {
       if (pollAbortControllersRef.current.get(convId) === controller) {
         pollAbortControllersRef.current.delete(convId);
       }
     }
-  }, [activeConvIdRef, characterRef, clearStatusTimer, refreshCounts, scheduleStatusReset, setConvStatus, setMemories, showToast, t]);
+  }, [
+    clearStatusTimer,
+    getCurrentActiveConvId,
+    getCurrentCharacterId,
+    refreshCounts,
+    scheduleStatusReset,
+    setConvStatus,
+    setMemories,
+    showToast,
+    t,
+  ]);
 
   return {
     memoryExtractStatus,
     pollMemoryTask,
+    cancelMemoryPoll,
   };
 }
 

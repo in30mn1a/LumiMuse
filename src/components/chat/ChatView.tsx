@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import { BehaviorPill, Character, Message, ReasoningEffort, Settings } from '@/types';
 import {
@@ -24,14 +24,14 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
 import { useChatStreaming } from '@/hooks/chat/useChatStreaming';
 import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
-import { useChatScrollController, type UseChatScrollControllerResult } from '@/hooks/chat/useChatScrollController';
+import { useChatScrollController } from '@/hooks/chat/useChatScrollController';
 import { useMemoryTaskPolling } from '@/hooks/chat/useMemoryTaskPolling';
 import { useChatImageGeneration } from '@/hooks/chat/useChatImageGeneration';
 import { useChatMessageActions } from '@/hooks/chat/useChatMessageActions';
+import { useChatConversationActions } from '@/hooks/chat/useChatConversationActions';
 import { useWebSearchToggle } from '@/hooks/chat/useWebSearchToggle';
 import { armPill, behaviorPillKey, moveArmedPill, useBehaviorPill } from '@/hooks/chat/useBehaviorPill';
-import { parseConversation, useNewChat } from '@/hooks/chat/useNewChat';
-import { canBeginChatSend } from '@/hooks/chat/chat-send-guard';
+import { useNewChat } from '@/hooks/chat/useNewChat';
 import { formatTemplate } from '@/lib/i18n';
 import { estimateClientTokens } from '@/lib/token-counter-client';
 import { countSummaryContextTokens } from '@/lib/summary-context-tokens';
@@ -45,22 +45,12 @@ import {
 } from '@/lib/message-selection';
 import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
-import { expectOkResponse, getErrorMessage, HttpResponseError, parseJsonResponse } from '@/lib/http';
+import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
-import {
-  clearCachedMessages,
-  readCachedMessages,
-  uniqueMessagesById,
-} from '@/lib/chat-message-cache';
-import {
-  patchCharacterConversation,
-  prependCharacterConversation,
-  removeCharacterConversation,
-  updateCharacterMemories,
-} from '@/lib/character-context-cache';
+import { updateCharacterMemories } from '@/lib/character-context-cache';
+import { chatRuntimeStore, IDLE_CHAR_FLAGS, IDLE_CONV_RUNTIME } from '@/lib/chat-runtime-store';
 import { loadCharacterImageList } from '@/lib/character-image-list-cache';
-import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import { MenuIcon } from '@/components/ui/icons';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import { useToast } from '@/components/ui/Toast';
@@ -68,6 +58,7 @@ import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 
 const PAGE_SIZE = 60; // 每次从后端加载的消息数
+const noopSubscribe = () => () => {};
 
 const ResetExtractionModal = dynamic(() => import('./ResetExtractionModal'));
 const ImageManagerModal = dynamic(() => import('./ImageManagerModal'));
@@ -75,6 +66,16 @@ const TokenBreakdownModal = dynamic(() => import('./TokenBreakdownModal'));
 const CharacterMemoriesModal = dynamic(() => import('./CharacterMemoriesModal'));
 const BehaviorPillModal = dynamic(() => import('./BehaviorPillModal'));
 const prefetchImageManagerModal = () => import('./ImageManagerModal');
+
+/** 绑定发起时所属 { characterId, convId } 的操作弹窗；切角色或切对话时自动失效，防止误操作新对话。 */
+type ScopedModal =
+  | { kind: 'rename-conv'; characterId: string; convId: string; title: string }
+  | { kind: 'delete-conv'; characterId: string; convId: string }
+  | { kind: 'duplicate-conv'; characterId: string; convId: string }
+  | { kind: 'reset-extraction'; characterId: string; convId: string }
+  | { kind: 'delete-message'; characterId: string; convId: string; messageId: string }
+  | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string }
+  | null;
 
 interface Props {
   character: Character | null;
@@ -122,78 +123,44 @@ export default function ChatView({
   const [memoryInjectEnabled, setMemoryInjectEnabled] = useState(true);
   // limit_inject=false（关闭增强记忆）时全量注入 active 记忆，不受 budget 裁剪
   const [limitInject, setLimitInject] = useState(false);
-  const [renameOpen, setRenameOpen] = useState(false);
-  const [renameValue, setRenameValue] = useState('');
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  // 待确认删除的消息 id：点删除按钮只打开确认框，确认后才真正删除，防止误触
-  const [pendingDeleteMessageId, setPendingDeleteMessageId] = useState<string | null>(null);
+
+  const [scopedModal, setScopedModal] = useState<ScopedModal>(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
-  // 待确认删除联网资料的回复 id：资料删了找不回，同样先确认
-  const [pendingWebSearchDeleteId, setPendingWebSearchDeleteId] = useState<string | null>(null);
   const [deletingWebSearch, setDeletingWebSearch] = useState(false);
   // 多选删除：选择集合绑定发起时的对话，切换对话后自动退出，无需 effect 清理
   const [messageSelection, setMessageSelection] = useState<MessageSelection | null>(null);
   const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false);
   const [batchDeletingMessages, setBatchDeletingMessages] = useState(false);
-  const clearMessagesRef = useRef<() => void>(() => {});
-  const clearStreamingTextRef = useRef<() => void>(() => {});
-  const scrollControllerRef = useRef<Pick<UseChatScrollControllerResult, 'markTargetForScroll' | 'markScrollToBottomOnLoad'> | null>(null);
-  const creatingConversationRef = useRef(false);
-  const creationScopeRef = useRef(0);
-  useLayoutEffect(() => {
-    creationScopeRef.current += 1;
-    creatingConversationRef.current = false;
-    return () => { creationScopeRef.current += 1; };
-  }, [character?.id]);
-  const hasCharacter = Boolean(character);
 
-  // 总结上下文
-  const [summarizing, setSummarizing] = useState(false);
-  // 复制对话
-  const [duplicating, setDuplicating] = useState(false);
-  const [duplicateOpen, setDuplicateOpen] = useState(false);
-  // 重置提取状态弹窗
-  const [resetExtractionOpen, setResetExtractionOpen] = useState(false);
-  // 当前角色记忆弹窗
   const [memoriesOpen, setMemoriesOpen] = useState(false);
-  // 对话切换抽屉：全断点渲染（<lg 底部抽屉，lg+ 居中弹窗），跨断点仍可见，无需强制关闭
   const [convDrawerOpen, setConvDrawerOpen] = useState(false);
-  // 移动/平板竖屏工具栏二级操作：默认展开，可手动收起
-  // 图片管理弹窗（仅保留开关；列表/选中/分页等已下沉到 ImageManagerModal 内部）
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
-
-  // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache，
-  // 点开时不应再等 dynamic import / 列表首拉
-  useEffect(() => {
-    if (!character?.id) return;
-    void loadCharacterImageList(character.id).catch(() => {
-      // 预热失败静默：打开弹窗时仍会走正式加载路径
-    });
-    void prefetchImageManagerModal();
-  }, [character?.id]);
-
-  // Token 拆分弹窗
   const [tokenBreakdownOpen, setTokenBreakdownOpen] = useState(false);
-  // 本轮 SSE 实时上报的 usage（带 convId 防止切对话后残留）。
-  // 与 visibleMessages 里落库的 last_usage 互补：SSE 上报在 refreshMessages 完成前就能显示，
-  // 切对话后 convId 不匹配自动失效，fallback 到从消息派生的 persistedUsage。
-  const [streamingUsage, setStreamingUsage] = useState<{ convId: string; usage: RealUsage } | null>(null);
+  const [pillsOpen, setPillsOpen] = useState(false);
   // 设置里启用了联网搜索，输入框才显示「联网」按钮
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
-  const [webSearchingConvId, setWebSearchingConvId] = useState<string | null>(null);
+
+  const characterId = character?.id ?? null;
+  const hasCharacter = Boolean(character);
+
+  // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache
+  useEffect(() => {
+    if (!characterId) return;
+    void loadCharacterImageList(characterId).catch(() => {
+      // 预热失败静默：打开弹窗时仍会走正式加载路径
+    });
+    void prefetchImageManagerModal();
+  }, [characterId]);
+
   const {
     conversations,
-    setConversations,
     memories,
-    setMemories,
     activeConvId,
-    activeConvIdRef,
     selectActiveConvId,
     activeConversation,
     loadingThread,
     conversationLoadError,
-    characterRef,
     refreshConversationState,
     touchConversation,
     reorderConversations,
@@ -202,114 +169,123 @@ export default function ChatView({
     character,
     conversationId,
     targetRequestId,
-    clearMessagesRef,
-    clearStreamingTextRef,
   });
+
+  // 订阅当前角色/对话的瞬态运行标志（duplicating / summarizing）
+  const subscribeCharFlags = useCallback(
+    (listener: () => void) => (characterId ? chatRuntimeStore.subscribeCharFlags(characterId, listener) : noopSubscribe()),
+    [characterId],
+  );
+  const getCharFlags = useCallback(
+    () => (characterId ? chatRuntimeStore.getCharFlags(characterId) : IDLE_CHAR_FLAGS),
+    [characterId],
+  );
+  const { duplicating } = useSyncExternalStore(
+    subscribeCharFlags,
+    getCharFlags,
+    chatRuntimeStore.getServerCharFlags,
+  );
+
+  const subscribeConvRuntime = useCallback(
+    (listener: () => void) => (activeConvId ? chatRuntimeStore.subscribeConv(activeConvId, listener) : noopSubscribe()),
+    [activeConvId],
+  );
+  const getConvRuntime = useCallback(
+    () => (activeConvId ? chatRuntimeStore.getConvSnapshot(activeConvId) : IDLE_CONV_RUNTIME),
+    [activeConvId],
+  );
+  const { summarizing } = useSyncExternalStore(
+    subscribeConvRuntime,
+    getConvRuntime,
+    chatRuntimeStore.getServerConvSnapshot,
+  );
+
   // 行为药丸：挂在当前对话上，只管下一条回复
-  const pillKey = behaviorPillKey(activeConvId, character?.id);
+  const pillKey = behaviorPillKey(activeConvId, characterId ?? undefined);
   const { armed: armedPill, lastUsed: lastUsedPill } = useBehaviorPill(pillKey);
-  const [pillsOpen, setPillsOpen] = useState(false);
+
   const selectUserConversation = useCallback((id: string | null) => {
-    if (id === activeConvIdRef.current) return;
-    selectActiveConvId(id);
+    if (id === chatRuntimeStore.getActiveContext().convId) return;
+    selectActiveConvId(id, { manual: true });
     if (targetRequestId !== null && targetRequestId !== undefined) {
       onSearchTargetConsumed?.(targetRequestId);
     }
-  }, [activeConvIdRef, onSearchTargetConsumed, selectActiveConvId, targetRequestId]);
+  }, [onSearchTargetConsumed, selectActiveConvId, targetRequestId]);
+
   const {
     streamingText,
     hiddenMessageId,
     streamingTargetId,
     streamingInsertAfterUserId,
     isLoading,
+    isStreamingHere,
+    webSearchingHere,
+    streamingUsage,
     streamingConvId,
-    activeStreams,
-    activeStreamsRef,
-    activeStreamConvRef,
-    clearStreamingText,
-    scheduleStreamingText,
     handleStop,
-    beginStream,
-    finishStream,
   } = useChatStreaming({ activeConvId });
-  // 当前对话是否是最新的活跃流（可以显示流式文本）
-  const isActiveStream = isLoading && streamingConvId === activeConvId;
-  // 当前对话是否有后台流在跑（显示 loading 占位但无文本）
-  const isBackgroundStream = !isActiveStream && (activeConvId ? activeStreams.has(activeConvId) : false);
-  // 综合：当前对话是否正在生成中
-  const isStreamingHere = isActiveStream || isBackgroundStream;
+
   const {
     messages,
-    messagesRef,
     visibleMessages,
     hasOlderMessages,
     loadingOlderMessages,
     initialMessagesLoading,
     initialMessagesError,
     serverUnextractedCount,
-    serverUnextractedCountRef,
     serverTotalTokens,
-    applyMessagesResponse,
+    scrollSignal,
     updateMessagesForConversation,
-    clearMessages,
-    replaceMessages,
     refreshMessages,
     refreshMessagesForConversation,
     refreshMessageCountsForConversation,
     loadOlderMessages,
     updateServerCounts,
-    setServerUnextractedCountValue,
+    cancelConversationPaging,
   } = useMessagePaging({
     activeConvId,
-    activeConvIdRef,
     targetConversationId: conversationId,
     targetMessageId,
+    targetImageId,
     targetRequestId,
     pageSize: PAGE_SIZE,
-    onTargetMessageLoaded: id => scrollControllerRef.current?.markTargetForScroll(id, targetImageId),
-    onInitialMessagesLoaded: () => scrollControllerRef.current?.markScrollToBottomOnLoad(),
     onError: message => showToast(`${t('chat.messageLoadFailed')}: ${message}`, 'error'),
   });
+
   const selectNewConversation = useCallback((id: string | null) => {
     // 还没有对话时挂的药丸只跟到新建的对话；选已有对话、删除失败回滚走 selectUserConversation，不带过去
-    if (id && activeConvIdRef.current === null) moveArmedPill(behaviorPillKey(null, character?.id), id);
+    if (id && chatRuntimeStore.getActiveContext().convId === null) {
+      moveArmedPill(behaviorPillKey(null, characterId ?? undefined), id);
+    }
     selectUserConversation(id);
-  }, [activeConvIdRef, character?.id, selectUserConversation]);
+  }, [characterId, selectUserConversation]);
+
   const { creating, handleNewChat } = useNewChat({
     character,
-    setConversations,
     selectActiveConvId: selectNewConversation,
-    applyMessagesResponse,
-    clearMessages,
-    clearStreamingText,
     refreshConversationState,
     showToast,
     t,
   });
-  // handleNewChat 每次渲染都是新函数；侧栏拿到的回调必须稳定，否则上报 → 父级重渲染 → 再上报会成环。
+
+  // 侧栏回调必须引用稳定，避免上报 → 父级重渲染 → 再上报成环
   const handleNewChatRef = useRef(handleNewChat);
   useEffect(() => {
     handleNewChatRef.current = handleNewChat;
   });
   const requestNewChat = useCallback(() => { void handleNewChatRef.current(); }, []);
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
-  const sidebarCharacterId = character?.id ?? null;
+
   useEffect(() => {
-    onSidebarChatChange?.(sidebarCharacterId ? {
-      characterId: sidebarCharacterId,
+    onSidebarChatChange?.(characterId ? {
+      characterId,
       conversations,
       activeConversationId: activeConvId,
       onSelectConversation: selectUserConversation,
       onNewChat: requestNewChat,
       onShowAll: openConvDrawer,
     } : null);
-  }, [activeConvId, conversations, onSidebarChatChange, openConvDrawer, requestNewChat, selectUserConversation, sidebarCharacterId]);
-  // 用 useEffect 更新 ref 而非渲染期间直接赋值：React 19 禁止渲染期间更新 ref，
-  // 否则可能导致渲染不一致（react-hooks/refs 规则）
-  useEffect(() => {
-    clearMessagesRef.current = clearMessages;
-    clearStreamingTextRef.current = clearStreamingText;
-  }, [clearMessages, clearStreamingText]);
+  }, [activeConvId, characterId, conversations, onSidebarChatChange, openConvDrawer, requestNewChat, selectUserConversation]);
 
   const {
     highlightedId,
@@ -319,8 +295,6 @@ export default function ChatView({
     scrollContainerRef,
     markSkipNextScroll,
     requestScrollToBottom,
-    markTargetForScroll,
-    markScrollToBottomOnLoad,
     isMessageListNearBottom,
     scrollToBottom,
   } = useChatScrollController({
@@ -329,12 +303,12 @@ export default function ChatView({
     activeConvId,
     streamingText,
     streamingTargetId,
+    streamingInsertAfterUserId,
     streamingConvId,
+    hasOlderMessages,
+    scrollSignal,
     loadOlderMessages,
   });
-  useEffect(() => {
-    scrollControllerRef.current = { markTargetForScroll, markScrollToBottomOnLoad };
-  }, [markTargetForScroll, markScrollToBottomOnLoad]);
 
   // 搜索高亮只属于发起跳转时指定的对话；ChatView 内部切换期间不得串到别的会话。
   const searchHighlight = useMemo<SearchHighlight | null>(
@@ -346,11 +320,8 @@ export default function ChatView({
     [activeConvId, conversationId, searchHighlightRanges, targetMessageId],
   );
 
-  const { memoryExtractStatus, pollMemoryTask } = useMemoryTaskPolling({
+  const { memoryExtractStatus, pollMemoryTask, cancelMemoryPoll } = useMemoryTaskPolling({
     activeConvId,
-    activeConvIdRef,
-    characterRef,
-    setMemories,
     showToast,
     t,
     updateServerCounts,
@@ -363,11 +334,9 @@ export default function ChatView({
     handleDeleteImage,
     handleEditImagePrompt,
     handleSetPrimaryImage,
+    abortImageRequestsForConversation,
   } = useChatImageGeneration({
     activeConvId,
-    activeConvIdRef,
-    characterRef,
-    messagesRef,
     updateMessagesForConversation,
     markSkipNextScroll,
     showToast,
@@ -384,14 +353,6 @@ export default function ChatView({
     handleSwitchVersion,
     handleDeleteWebSearch,
   } = useChatMessageActions({
-    activeConvIdRef,
-    activeStreamsRef,
-    messagesRef,
-    beginStream,
-    finishStream,
-    scheduleStreamingText,
-    setStreamingUsage,
-    setWebSearchingConvId,
     pollMemoryTask,
     refreshMessagesForConversation,
     refreshMessageCountsForConversation,
@@ -403,6 +364,43 @@ export default function ChatView({
     maybeAutoGenerateImageFromMessages,
   });
 
+  const {
+    handleRenameConv,
+    handleDeleteConv,
+    handleSummarize,
+    handleDuplicateConv,
+    handleResetExtraction,
+    handleToggleIgnoreMemory,
+    handleManualExtract,
+    handleSend,
+  } = useChatConversationActions({
+    character,
+    selectUserConversation,
+    refreshConversationState,
+    refreshMessagesForConversation,
+    updateMessagesForConversation,
+    sendChatStream,
+    abortImageRequestsForConversation,
+    cancelMemoryPoll,
+    cancelConversationPaging,
+    pollMemoryTask,
+    memoryExtractStatus,
+    requestScrollToBottom,
+    scrollToBottom,
+    showToast,
+    t,
+  });
+
+  // 切角色或切对话时，发起自旧上下文的操作确认框立即失效关闭，避免误删/误改新对话
+  if (scopedModal !== null && (scopedModal.characterId !== characterId || scopedModal.convId !== activeConvId)) {
+    setScopedModal(null);
+  }
+  const activeScopedModal = scopedModal !== null
+    && scopedModal.characterId === characterId
+    && scopedModal.convId === activeConvId
+    ? scopedModal
+    : null;
+
   const versionInfoByMessageId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getVersionInfo>>();
     for (const message of visibleMessages) {
@@ -412,34 +410,49 @@ export default function ChatView({
   }, [visibleMessages]);
 
   const requestDeleteMessage = useCallback((id: string) => {
-    setPendingDeleteMessageId(id);
+    const { characterId: currentCharId, convId: currentConvId } = chatRuntimeStore.getActiveContext();
+    if (!currentCharId || !currentConvId) return;
+    setScopedModal({ kind: 'delete-message', characterId: currentCharId, convId: currentConvId, messageId: id });
   }, []);
 
-  const pendingDeleteVersionInfo = pendingDeleteMessageId ? versionInfoByMessageId.get(pendingDeleteMessageId) : undefined;
+  const pendingDeleteMessageModal = activeScopedModal?.kind === 'delete-message' ? activeScopedModal : null;
+  const pendingDeleteVersionInfo = pendingDeleteMessageModal
+    ? versionInfoByMessageId.get(pendingDeleteMessageModal.messageId)
+    : undefined;
 
   const confirmDeleteMessage = async () => {
-    if (!pendingDeleteMessageId) return;
+    if (!pendingDeleteMessageModal) return;
+    const { convId, messageId } = pendingDeleteMessageModal;
     setDeletingMessage(true);
     try {
-      await handleDeleteMessage(pendingDeleteMessageId);
+      await handleDeleteMessage(messageId, convId);
     } finally {
       setDeletingMessage(false);
-      setPendingDeleteMessageId(null);
+      setScopedModal(prev => (
+        prev?.kind === 'delete-message' && prev.convId === convId && prev.messageId === messageId ? null : prev
+      ));
     }
   };
 
   const requestDeleteWebSearch = useCallback((id: string) => {
-    setPendingWebSearchDeleteId(id);
+    const { characterId: currentCharId, convId: currentConvId } = chatRuntimeStore.getActiveContext();
+    if (!currentCharId || !currentConvId) return;
+    setScopedModal({ kind: 'delete-web-search', characterId: currentCharId, convId: currentConvId, messageId: id });
   }, []);
 
+  const pendingWebSearchDeleteModal = activeScopedModal?.kind === 'delete-web-search' ? activeScopedModal : null;
+
   const confirmDeleteWebSearch = async () => {
-    if (!pendingWebSearchDeleteId) return;
+    if (!pendingWebSearchDeleteModal) return;
+    const { convId, messageId } = pendingWebSearchDeleteModal;
     setDeletingWebSearch(true);
     try {
-      await handleDeleteWebSearch(pendingWebSearchDeleteId);
+      await handleDeleteWebSearch(messageId, convId);
     } finally {
       setDeletingWebSearch(false);
-      setPendingWebSearchDeleteId(null);
+      setScopedModal(prev => (
+        prev?.kind === 'delete-web-search' && prev.convId === convId && prev.messageId === messageId ? null : prev
+      ));
     }
   };
 
@@ -460,14 +473,12 @@ export default function ChatView({
   const selectedHasVersions = selectedMessageIds.some(id => (versionInfoByMessageId.get(id)?.total ?? 1) > 1);
 
   const startMessageSelection = useCallback(() => {
-    const conversationId = activeConvIdRef.current;
-    if (!conversationId) return;
-    setMessageSelection({ conversationId, ids: new Set(), anchorId: null });
-  }, [activeConvIdRef]);
+    const currentConvId = chatRuntimeStore.getActiveContext().convId;
+    if (!currentConvId) return;
+    setMessageSelection({ conversationId: currentConvId, ids: new Set(), anchorId: null });
+  }, []);
 
   const exitMessageSelection = useCallback(() => {
-    // 输入框比多选栏高，换回来会把列表顶矮一截：原本停在底部就跟回底部，免得盖住最后一条。
-    // 去掉勾选列后每行变宽、行高改变，虚拟列表要等 ResizeObserver 重新测量后才是最终高度，所以隔一帧再滚。
     const followBottom = isMessageListNearBottom();
     setMessageSelection(null);
     setBatchDeleteConfirmOpen(false);
@@ -487,10 +498,11 @@ export default function ChatView({
   }, [selectableIds]);
 
   const confirmBatchDeleteMessages = async () => {
-    if (selectedMessageIds.length === 0 || batchDeletingMessages) return;
+    if (!selectingMessages || selectedMessageIds.length === 0 || batchDeletingMessages) return;
+    const targetConvId = messageSelection.conversationId;
     setBatchDeletingMessages(true);
     try {
-      const deletedCount = await handleDeleteMessages(selectedMessageIds);
+      const deletedCount = await handleDeleteMessages(selectedMessageIds, targetConvId);
       if (deletedCount === null) return;
       exitMessageSelection();
       showToast(formatTemplate(t('message.batchDeleted'), { count: deletedCount }), 'success');
@@ -501,30 +513,13 @@ export default function ChatView({
   };
 
   const memoryCount = memories.length;
-  const recentMemories = useMemo(() => memories.slice(0, 2), [memories]);
-  const memoryCategoryCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const memory of memories) {
-      map.set(memory.category, (map.get(memory.category) || 0) + 1);
-    }
-    return [...map.entries()].sort((a, b) => b[1] - a[1]);
-  }, [memories]);
 
   const messageTokens = useMemo(() => {
     const localSum = countSummaryContextTokens(visibleMessages);
-    // 取本地求和与服务端总量的较大值：
-    // - 分页未加载完时，服务端总量包含未加载的旧消息（localSum 偏小）→ 取服务端
-    // - 本地刚发送新消息但服务端总量还未刷新时，localSum 暂时领先 → 取 localSum
-    // - 全加载完且服务端已同步时，两者相等
-    // serverTotalTokens 带 convId 是为了识别"切对话后旧值未清"的过渡态：
-    // convId 不匹配时视为 0，避免短暂显示别的对话的 token 数
     const serverValue = serverTotalTokens && serverTotalTokens.convId === activeConvId ? serverTotalTokens.value : 0;
     return Math.max(localSum, serverValue);
   }, [visibleMessages, serverTotalTokens, activeConvId]);
 
-  // 把 system prompt 拆分到字段粒度，方便点击 token chip 时弹窗展示占比。
-  // 这里只覆盖 ChatView 自身的 token 估算口径（与 ChatToolbar chip 显示一致），
-  // 真正发给 LLM 的拼接细节仍由 chat-engine 的 buildSystemPrompt 决定。
   const systemPromptParts = useMemo(() => {
     if (!character) {
       return { systemPrompt: 0, basicInfo: 0, personality: 0, scenario: 0, otherInfo: 0, exampleDialogue: 0 };
@@ -543,78 +538,57 @@ export default function ChatView({
     if (!memoryInjectEnabled || memories.length === 0) return 0;
     const memText = memories.map((m, i) => `${i + 1}. ${m.content}`).join('\n');
     const fullTokens = estimateClientTokens(memText);
-    // limit_inject=false（关闭增强记忆）时全量注入，后端不裁剪；
-    // limit_inject=true 时受 memory_package_token_budget 裁剪
     return limitInject ? Math.min(fullTokens, memoryPackageBudget) : fullTokens;
   }, [memories, memoryInjectEnabled, memoryPackageBudget, limitInject]);
 
-  // 从最近一轮注入记忆的 assistant 消息 metadata.last_works_catalog_injection 派生片单占用
   const lastWorksCatalogInjection = useMemo(
     () => extractLastWorksCatalogInjection(visibleMessages),
     [visibleMessages],
   );
-  // 片单与记忆同受注入开关控制；前端没有片单原文，用服务端上一轮实际注入的 token 数
   const worksCatalogTokens = memoryInjectEnabled ? (lastWorksCatalogInjection?.tokens ?? 0) : 0;
 
-  const systemPromptTokens = useMemo(() => {
-    return (
-      systemPromptParts.systemPrompt
-      + systemPromptParts.basicInfo
-      + systemPromptParts.personality
-      + systemPromptParts.scenario
-      + systemPromptParts.otherInfo
-      + systemPromptParts.exampleDialogue
-      + memoriesTokens
-      + worksCatalogTokens
-    );
-  }, [systemPromptParts, memoriesTokens, worksCatalogTokens]);
+  const systemPromptTokens = useMemo(() => (
+    systemPromptParts.systemPrompt
+    + systemPromptParts.basicInfo
+    + systemPromptParts.personality
+    + systemPromptParts.scenario
+    + systemPromptParts.otherInfo
+    + systemPromptParts.exampleDialogue
+    + memoriesTokens
+    + worksCatalogTokens
+  ), [systemPromptParts, memoriesTokens, worksCatalogTokens]);
 
-  // 估算总量（fallback 用）：当没有真实 usage 时（新对话/上游不支持）才显示
   const estimatedTokenCount = messageTokens + systemPromptTokens;
 
-  // 弹窗展示用的拆分项。fields 顺序按"出现在 system prompt 中的顺序"排列，
-  // 让用户读起来和角色卡编辑界面对得上。零 token 项也保留，避免缺失误以为统计有 bug。
-  const tokenBreakdownItems = useMemo<TokenBreakdownItem[]>(() => {
-    return [
-      { labelKey: 'token.systemPrompt', tokens: systemPromptParts.systemPrompt },
-      { labelKey: 'token.basicInfo', tokens: systemPromptParts.basicInfo },
-      { labelKey: 'token.personality', tokens: systemPromptParts.personality },
-      { labelKey: 'token.scenario', tokens: systemPromptParts.scenario },
-      { labelKey: 'token.otherInfo', tokens: systemPromptParts.otherInfo },
-      { labelKey: 'token.exampleDialogue', tokens: systemPromptParts.exampleDialogue },
-      {
-        labelKey: 'token.memories',
-        tokens: memoriesTokens,
-        detail: formatTemplate(t('token.memoriesDetail'), { count: memories.length }),
-      },
-      { labelKey: 'token.worksCatalog', tokens: worksCatalogTokens },
-      { labelKey: 'token.messages', tokens: messageTokens },
-    ];
-  }, [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memories.length, t]);
+  const tokenBreakdownItems = useMemo<TokenBreakdownItem[]>(() => [
+    { labelKey: 'token.systemPrompt', tokens: systemPromptParts.systemPrompt },
+    { labelKey: 'token.basicInfo', tokens: systemPromptParts.basicInfo },
+    { labelKey: 'token.personality', tokens: systemPromptParts.personality },
+    { labelKey: 'token.scenario', tokens: systemPromptParts.scenario },
+    { labelKey: 'token.otherInfo', tokens: systemPromptParts.otherInfo },
+    { labelKey: 'token.exampleDialogue', tokens: systemPromptParts.exampleDialogue },
+    {
+      labelKey: 'token.memories',
+      tokens: memoriesTokens,
+      detail: formatTemplate(t('token.memoriesDetail'), { count: memories.length }),
+    },
+    { labelKey: 'token.worksCatalog', tokens: worksCatalogTokens },
+    { labelKey: 'token.messages', tokens: messageTokens },
+  ], [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memories.length, t]);
 
-  // 从最近 assistant 消息 metadata.last_usage 派生真实统计。
-  // 派生逻辑抽成纯函数（extractLastRealUsage），useMemo 只调用纯函数，
-  // 避免 useMemo 回调里的复杂逻辑导致 React Compiler 放弃优化整个 ChatView 组件。
   const lastRealUsage = useMemo(
     () => extractLastRealUsage(streamingUsage, activeConvId, visibleMessages),
     [streamingUsage, activeConvId, visibleMessages],
   );
-  // 从最近 assistant 消息 metadata.last_memory_injection 派生上轮记忆注入统计
   const lastMemoryInjection = useMemo(
     () => extractLastMemoryInjection(visibleMessages),
     [visibleMessages],
   );
 
-  // chip 显示的 token 数：优先用上轮真实 prompt_tokens，无真实值时 fallback 到估算。
-  // 真实值是模型已处理的上一个请求的输入 token 数，时序上属于「上一轮」，
-  // 但比估算准确得多（估算对中文模型普遍高估 1.7-2 倍）。
   const tokenCount = lastRealUsage ? lastRealUsage.prompt_tokens : estimatedTokenCount;
-
-  // 未提取记忆的用户消息数（使用服务端返回的真实数量，不受前端分页限制）
   const unextractedCount = serverUnextractedCount;
 
-  // 模型与思考强度写的是同一份设置（含共用的 reasoning_effort_by_model），必须按操作顺序逐个落库；
-  // 失败回滚只认服务端最后确认的状态，各次操作闭包里的「上一个值」可能从未保存成功。
+  // 模型与思考强度按操作顺序串行落库；失败回滚只认服务端最后确认的状态
   const modelSettingsWritesRef = useRef<{
     chain: Promise<void>;
     pending: number;
@@ -646,7 +620,6 @@ export default function ChatView({
         showToast(err instanceof Error ? err.message : t('settings.saveFailed'), 'error');
       }
       writes.pending -= 1;
-      // 后面还排着更新的选择时不动界面；排空后若期间有写入失败，界面上的乐观值已不可信，对齐到已确认状态
       if (writes.pending > 0 || !writes.failed) return;
       writes.failed = false;
       setCurrentModel(writes.confirmed.model);
@@ -655,7 +628,6 @@ export default function ChatView({
     });
   }, [showToast, t]);
 
-  // 置顶列表每次写完整值并按操作顺序串行落库；失败的处理与模型写队列相同，排空后对齐到服务端最后确认的列表
   const pinnedModelsWritesRef = useRef({ chain: Promise.resolve(), pending: 0, failed: false, confirmed: [] as string[] });
 
   const handleTogglePinnedModel = (model: string) => {
@@ -683,9 +655,11 @@ export default function ChatView({
   };
 
   useEffect(() => {
-    fetch('/api/settings')
+    const controller = new AbortController();
+    fetch('/api/settings', { signal: controller.signal })
       .then(r => parseJsonResponse<Partial<Settings>>(r))
       .then(s => {
+        if (controller.signal.aborted) return;
         setShowTimestamps(s.show_timestamps ?? true);
         setRenderMarkdown(s.render_markdown ?? false);
         writeRenderMarkdownCache(s.render_markdown ?? false);
@@ -693,24 +667,25 @@ export default function ChatView({
         const storedEffort = s.reasoning_effort ?? 'default';
         const byModel = sanitizeReasoningEffortByModel(s.reasoning_effort_by_model);
         const effort = resolveReasoningEffortForModel(model, byModel, storedEffort);
-        setCurrentModel(model);
-        setReasoningEffort(effort);
-        setReasoningEffortByModel(byModel);
-        const pinned = sanitizePinnedModels(s.pinned_models);
-        setPinnedModels(pinned);
-        pinnedModelsWritesRef.current.confirmed = pinned;
         const writes = modelSettingsWritesRef.current;
-        writes.confirmed = { model, effort, byModel };
-        // 设置页改模型不会改思考强度；进入聊天时按该模型上次记录对齐，避免 UI 和实际请求不一致
-        if (effort !== storedEffort) {
-          // 与用户随后的切换共用同一条写队列，免得这次对齐晚到、盖掉更新的选择
-          writes.chain = writes.chain.then(() => fetch('/api/settings', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reasoning_effort: effort }),
-          }).then(() => undefined).catch(() => {
-            // 对齐失败不挡聊天：本轮仍用页面上的 effort，下次进入会再试
-          }));
+        // 若用户在首屏拉取返回前已发起模型/思考强度切换，不覆盖用户的最新选择
+        if (writes.pending === 0) {
+          setCurrentModel(model);
+          setReasoningEffort(effort);
+          setReasoningEffortByModel(byModel);
+          writes.confirmed = { model, effort, byModel };
+          if (effort !== storedEffort) {
+            writes.chain = writes.chain.then(() => fetch('/api/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ reasoning_effort: effort }),
+            }).then(() => undefined).catch(() => {}));
+          }
+        }
+        const pinned = sanitizePinnedModels(s.pinned_models);
+        if (pinnedModelsWritesRef.current.pending === 0) {
+          setPinnedModels(pinned);
+          pinnedModelsWritesRef.current.confirmed = pinned;
         }
         setMemoryPackageBudget(s.memory_engine?.memory_package_token_budget ?? 12000);
         setMemoryInjectEnabled(s.memory_inject ?? true);
@@ -718,327 +693,46 @@ export default function ChatView({
         setLimitInject(s.limit_inject ?? false);
       })
       .catch(err => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         showToast(`${t('settings.loadFailed')}: ${getErrorMessage(err)}`, 'error');
       });
+    return () => controller.abort();
   }, [showToast, t]);
 
+  const openScopedConvModal = (kind: 'delete-conv' | 'duplicate-conv' | 'reset-extraction') => {
+    if (!characterId || !activeConvId) return;
+    setScopedModal({ kind, characterId, convId: activeConvId });
+  };
+
   const openRename = () => {
-    if (!activeConversation) return;
-    setRenameValue(activeConversation.title);
-    setRenameOpen(true);
+    if (!characterId || !activeConversation) return;
+    setScopedModal({
+      kind: 'rename-conv',
+      characterId,
+      convId: activeConversation.id,
+      title: activeConversation.title,
+    });
   };
 
-  const handleRenameConv = async (nextTitle?: string) => {
-    const finalTitle = (nextTitle ?? renameValue).trim();
-    if (!activeConvId || !finalTitle) return;
-    try {
-      await expectOkResponse(await fetch(`/api/conversations/${activeConvId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: finalTitle }),
-      }));
-      setConversations(prev => prev.map(conversation => (
-        conversation.id === activeConvId ? { ...conversation, title: finalTitle } : conversation
-      )));
-      // 缓存内部按会话 id 定向修补，避免把 React state 列表（可能已属于别的角色）整体写入缓存
-      if (character?.id) patchCharacterConversation(character.id, activeConvId, { title: finalTitle });
-      setRenameOpen(false);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
-    }
-  };
-
-  const handleDeleteConv = async () => {
-    // 用 ref 取最新 activeConvId，避免被组件 re-render 之间的旧闭包污染
-    const targetConvId = activeConvIdRef.current;
-    if (!targetConvId) return;
-    const previousActiveConvId = activeConvIdRef.current;
-    const previousMessages = messagesRef.current;
-    // 关闭弹窗 + 决定下一段对话（基于 targetConvId 而不是闭包变量）
-    const next = conversations.find(conversation => conversation.id !== targetConvId) || null;
-    // 先切换到下一个对话，避免删除时消息区闪白
-    selectUserConversation(next?.id || null);
-    if (!next) clearMessages();
-    setDeleteOpen(false);
-    // ChatView 切角色不会重挂载：请求返回时界面可能已属于另一个角色，届时不能再用这里的快照去改它
-    const originCharacterId = character?.id ?? null;
-    const isSameCharacter = () => (characterRef.current?.id ?? null) === originCharacterId;
-    try {
-      // 关键点：DELETE 用上面快照下来的 targetConvId，
-      // 即便用户在 await 期间又切到别的对话也只会删自己最初确认的那一条
-      // 注意：proxy.ts 的 CSRF 校验要求写方法（含 DELETE）带 application/json 头
-      const data = await parseJsonResponse<{ ok: boolean; deletedUrls?: string[] }>(await fetch(`/api/conversations/${targetConvId}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      }));
-      try {
-        await forgetImageBlobs(data.deletedUrls ?? []);
-      } catch (error) {
-        console.warn('[image-cache] 对话删除已成功，但本地图片缓存失效失败：', error);
-      }
-      clearCachedMessages(targetConvId);
-      setConversations(prev => prev.filter(conversation => conversation.id !== targetConvId));
-      if (character?.id) removeCharacterConversation(character.id, targetConvId);
-      // refreshConversationState 按「当前」角色重拉并改选中对话，角色已换时不能拿旧角色的 next 去改新界面
-      if (isSameCharacter()) void refreshConversationState(next?.id || null);
-    } catch (err) {
-      // 只有界面还停在这次乐观删除留下的位置（角色没换、选中的仍是 next）才回滚选中对话 / 消息
-      const canRollback = isSameCharacter() && activeConvIdRef.current === (next?.id || null);
-      if (canRollback) {
-        selectUserConversation(previousActiveConvId);
-        replaceMessages(previousMessages);
-      }
-      // 被索引副本引用时删除永远不会成功，重开确认弹窗只会让人反复碰壁
-      const linkedChildren = err instanceof HttpResponseError
-        && (err.data as { code?: string } | null)?.code === 'HAS_LINKED_CHILDREN'
-        ? ((err.data as { children?: unknown[] }).children?.length ?? 0)
-        : 0;
-      // 界面已移走时也不能重开：确认弹窗删的是「当前选中」的对话，那已经不是当初确认的那一段
-      if (linkedChildren === 0 && canRollback) setDeleteOpen(true);
-      showToast(
-        linkedChildren > 0
-          ? formatTemplate(t('chat.deleteBlockedByChildren'), { count: linkedChildren })
-          : (err instanceof Error ? err.message : t('chat.deleteError')),
-        'error',
-      );
-    }
-  };
-
-  const handleSummarize = async () => {
-    if (!activeConvId || activeStreams.has(activeConvId) || summarizing) return;
-
-    // 检查是否有足够的消息可以总结
-    const nonSummaryMessages = messages.filter(m => m.role === 'user' || m.role === 'assistant');
-    if (nonSummaryMessages.length < 2) {
-      showToast(t('chat.summarizeTooFew'), 'info');
-      return;
-    }
-
-    // 总结要等模型跑完，期间主人可能切到别的对话；刷新和滚动都以发起时的对话为准
-    const conversationId = activeConvId;
-    setSummarizing(true);
-    try {
-      const res = await fetch('/api/summarize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: conversationId }),
-      });
-
-      if (!res.ok) {
-        const err = await res.json() as { error?: string };
-        throw new Error(err.error || t('chat.summarizeError'));
-      }
-
-      const data = await res.json() as { ok: boolean; message: Message; summarizedCount: number };
-      // 刷新消息列表，让总结消息出现在正确位置
-      await refreshMessagesForConversation(conversationId);
-      // 仍停留在该对话时才滚到底部看新的 summary 消息
-      if (activeConvIdRef.current === conversationId) {
-        requestAnimationFrame(() => scrollToBottom('smooth'));
-      }
-      showToast(t('chat.summarizeSuccess'), 'info');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('chat.summarizeError'));
-    } finally {
-      setSummarizing(false);
-    }
-  };
-
-  const handleDuplicateConv = async (mode: DuplicateMode) => {
-    if (!activeConvId || isStreamingHere || duplicating) return;
-    setDuplicateOpen(false);
-    setDuplicating(true);
-    try {
-      // 注意：proxy.ts 的 CSRF 校验要求写方法带 application/json 头
-      const res = await fetch(`/api/conversations/${activeConvId}/duplicate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
-      });
-      if (!res.ok) {
-        const err = await res.json() as { error?: string };
-        throw new Error(err.error || t('chat.duplicateError'));
-      }
-      const newConv = await res.json() as { id: string; title: string };
-      // 刷新对话列表，并切换到新副本
-      await refreshConversationState(newConv.id);
-      showToast(t('chat.duplicateSuccess'), 'info');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('chat.duplicateError'));
-    } finally {
-      setDuplicating(false);
-    }
-  };
-
-  // 图片管理弹窗的加载、选中、批量删除等已下沉到 ImageManagerModal 内部。
-  // 这里只保留打开/关闭开关与「删除完成后刷新主消息列表」的桥接。
-
-  // 切换提取状态弹窗逻辑（加载、选中、分页）已下沉到 ResetExtractionModal 内部。
-
-  // 切换提取状态：重置或标记指定消息
-  const handleResetExtraction = async (messageIds?: string[], action: 'reset' | 'mark' = 'reset') => {
-    if (!activeConvId) return;
-    try {
-      const res = await fetch(`/api/conversations/${activeConvId}/reset-extraction`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messageIds, action }),
-      });
-      if (!res.ok) throw new Error(t('chat.resetExtractionFail'));
-      const { resetCount } = await res.json() as { resetCount: number };
-      // 更新本地消息的 metadata
-      const targetSet = messageIds ? new Set(messageIds) : null;
-      const updateMeta = (m: Message) => {
-        if (m.role !== 'user') return m;
-        if (targetSet && !targetSet.has(m.id)) return m;
-        const meta = { ...(m.metadata as Record<string, unknown> || {}) };
-        if (action === 'mark') {
-          meta.memory_extracted = true;
-        } else {
-          delete meta.memory_extracted;
-        }
-        return { ...m, metadata: meta };
-      };
-      // 更新服务端未提取数量
-      const currentUnextractedCount = serverUnextractedCountRef.current?.convId === activeConvId
-        ? serverUnextractedCountRef.current.value
-        : readCachedMessages(activeConvId)?.unextractedCount ?? 0;
-      const nextUnextractedCount = action === 'mark'
-        ? Math.max(0, currentUnextractedCount - resetCount)
-        : currentUnextractedCount + resetCount;
-      updateMessagesForConversation(
-        activeConvId,
-        messages => messages.map(updateMeta),
-        { unextractedCount: nextUnextractedCount },
-      );
-      setServerUnextractedCountValue(activeConvId, nextUnextractedCount);
-      setResetExtractionOpen(false);
-      const actionText = action === 'mark' ? t('chat.resetActionMark') : t('chat.resetActionReset');
-      showToast(formatTemplate(t('chat.resetActionDone'), { action: actionText, count: resetCount }), 'info');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('chat.resetExtractionFail'));
-    }
-  };
-
-  // 关闭记忆弹窗：弹窗内可能增删改过记忆，重拉一次以同步顶栏记忆数与 token 估算
+  // 关闭记忆弹窗：弹窗内可能增删改过记忆，重拉一次并写入缓存以同步顶栏记忆数与 token 估算
   const handleCloseMemories = () => {
     setMemoriesOpen(false);
-    const charId = characterRef.current?.id;
-    if (!charId) return;
+    const targetCharId = chatRuntimeStore.getActiveContext().characterId;
+    if (!targetCharId) return;
     void (async () => {
       try {
-        const list = await fetchCharacterMemoryList(charId);
-        if (characterRef.current?.id !== charId) return;
-        setMemories(list);
-        updateCharacterMemories(charId, list);
+        const list = await fetchCharacterMemoryList(targetCharId);
+        updateCharacterMemories(targetCharId, list);
       } catch {
         // 静默：仅影响顶栏计数，下次提取完成或切换角色时会重新加载
       }
     })();
   };
 
-  // 手动触发记忆提取
-  const handleManualExtract = async () => {
-    if (!activeConvId || memoryExtractStatus === 'extracting') return;
-    try {
-      const res = await fetch('/api/memory-tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: activeConvId }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        showToast(data.error || t('chat.manualExtractFail'));
-        return;
-      }
-      // 开始轮询提取状态
-      void pollMemoryTask(activeConvId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('chat.manualExtractFail'));
-    }
-  };
-
   const handleArmPill = (pill: BehaviorPill | null) => {
-    // 小胶囊会把列表顶矮一截：原本停在底部就跟回底部，免得盖住最后一条；搜索跳转定位期间不插手
     const followBottom = pill !== null && armedPill === null && activeScrollTargetId === null && isMessageListNearBottom();
     armPill(pillKey, pill);
     if (followBottom) requestAnimationFrame(() => scrollToBottom('instant'));
-  };
-
-  const handleSend = async (content: string, attachments?: import('@/lib/chat-engine').AttachmentItem[]) => {
-    if (!character) return;
-    // 当前对话正在生成时不允许重复发送（但其他对话可以）
-    if (!canBeginChatSend(activeConvId, creatingConversationRef.current, activeStreamsRef.current)) return;
-
-    const creationScope = creationScopeRef.current;
-    const isCurrentCreation = () => creationScopeRef.current === creationScope;
-    let convId = activeConvId;
-    let createdNewConversation = false;
-    try {
-      if (!convId) {
-        creatingConversationRef.current = true;
-        createdNewConversation = true;
-        const response = await fetch('/api/conversations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ character_id: character.id }),
-        });
-        // 与 useNewChat 一致：先校验状态码与响应形状，再写入状态 / beginStream。
-        const conversation = parseConversation(await parseJsonResponse<unknown>(response));
-        prependCharacterConversation(character.id, conversation);
-        moveArmedPill(behaviorPillKey(null, character.id), conversation.id);
-        if (!isCurrentCreation() || activeConvIdRef.current !== activeConvId) {
-          if (isCurrentCreation()) creatingConversationRef.current = false;
-          return;
-        }
-        setConversations(prev => [conversation, ...prev]);
-        selectUserConversation(conversation.id);
-        convId = conversation.id;
-      }
-    } catch (error) {
-      if (!isCurrentCreation()) return;
-      creatingConversationRef.current = false;
-      showToast(getErrorMessage(error) || t('chat.errorGeneral'));
-      return;
-    }
-
-    const myConvId = convId!;
-
-    const displayAttachments = attachments?.map(att => (
-      att.type === 'image'
-        ? { type: att.type, name: att.name, url: att.url || att.data, mimeType: att.mimeType }
-        : att
-    ));
-
-    const tempUserMessage: Message = {
-      id: 'temp-user',
-      conversation_id: myConvId,
-      role: 'user',
-      content,
-      token_count: 0,
-      created_at: new Date().toISOString(),
-      metadata: displayAttachments && displayAttachments.length > 0 ? { attachments: displayAttachments } : {},
-    };
-
-    requestScrollToBottom();
-    updateMessagesForConversation(myConvId, messages => uniqueMessagesById([...messages, tempUserMessage]));
-
-    try {
-      // 流协议 + 显式目标自动生图统一走 sendChatStream；本处只负责 UI 前奏
-      await sendChatStream({
-        mode: 'new',
-        convId: myConvId,
-        content,
-        attachments,
-        onFailureCleanup: () => {
-          updateMessagesForConversation(myConvId, messages => messages.filter(message => message.id !== 'temp-user'));
-        },
-      });
-    } finally {
-      if (createdNewConversation && isCurrentCreation()) {
-        creatingConversationRef.current = false;
-      }
-    }
   };
 
   if (!hasCharacter) {
@@ -1072,7 +766,7 @@ export default function ChatView({
   }
 
   const activeCharacter = character as Character;
-  const memoryTypeLabel = memoryCategoryCounts[0]?.[0] || t('memory.empty');
+  const isActiveStream = isLoading && streamingConvId === activeConvId;
   const streamingMessage: Message = {
     id: 'streaming',
     conversation_id: '',
@@ -1092,7 +786,7 @@ export default function ChatView({
         renderMarkdown={renderMarkdown}
         isStreaming
         isLoading={isActiveStream ? !streamingText : true}
-        loadingLabel={webSearchingConvId !== null && webSearchingConvId === activeConvId ? t('chat.webSearching') : undefined}
+        loadingLabel={webSearchingHere ? t('chat.webSearching') : undefined}
       />
     </div>
   );
@@ -1115,7 +809,7 @@ export default function ChatView({
             memoryExtractStatus={memoryExtractStatus}
             tokenCount={tokenCount}
             isRealTokenCount={!!lastRealUsage}
-            onOpenResetExtraction={() => setResetExtractionOpen(true)}
+            onOpenResetExtraction={() => openScopedConvModal('reset-extraction')}
             onOpenMemories={() => setMemoriesOpen(true)}
             onOpenTokenBreakdown={() => setTokenBreakdownOpen(true)}
           />
@@ -1125,11 +819,13 @@ export default function ChatView({
         onOpenConvDrawer={openConvDrawer}
         onNewChat={handleNewChat}
         onRename={() => openRename()}
-        onSummarize={() => handleSummarize()}
-        onDuplicate={() => setDuplicateOpen(true)}
+        onSummarize={() => {
+          if (activeConvId) void handleSummarize(activeConvId);
+        }}
+        onDuplicate={() => openScopedConvModal('duplicate-conv')}
         onSelectMessages={startMessageSelection}
         onOpenImageManager={() => setImageManagerOpen(true)}
-        onRequestDelete={() => setDeleteOpen(true)}
+        onRequestDelete={() => openScopedConvModal('delete-conv')}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -1245,7 +941,7 @@ export default function ChatView({
       </div>
 
       <ConfirmModal
-        open={pendingDeleteMessageId !== null}
+        open={pendingDeleteMessageModal !== null}
         title={t('message.deleteConfirmTitle')}
         message={pendingDeleteVersionInfo && pendingDeleteVersionInfo.total > 1
           ? formatTemplate(t('message.deleteVersionConfirm'), {
@@ -1256,18 +952,18 @@ export default function ChatView({
         danger
         busy={deletingMessage}
         onConfirm={() => void confirmDeleteMessage()}
-        onCancel={() => setPendingDeleteMessageId(null)}
+        onCancel={() => setScopedModal(null)}
       />
 
       <ConfirmModal
-        open={pendingWebSearchDeleteId !== null}
+        open={pendingWebSearchDeleteModal !== null}
         title={t('message.webSearchDeleteTitle')}
         message={t('message.webSearchDeleteConfirm')}
         confirmLabel={t('common.delete')}
         danger
         busy={deletingWebSearch}
         onConfirm={() => void confirmDeleteWebSearch()}
-        onCancel={() => setPendingWebSearchDeleteId(null)}
+        onCancel={() => setScopedModal(null)}
       />
 
       <ConfirmModal
@@ -1285,49 +981,65 @@ export default function ChatView({
       />
 
       <ChatModals
-        renameOpen={renameOpen}
-        renameValue={renameValue}
-        onCloseRename={() => setRenameOpen(false)}
+        renameOpen={activeScopedModal?.kind === 'rename-conv'}
+        renameValue={activeScopedModal?.kind === 'rename-conv' ? activeScopedModal.title : ''}
+        onCloseRename={() => setScopedModal(null)}
         onConfirmRename={async (newTitle) => {
-          setRenameValue(newTitle);
-          await handleRenameConv(newTitle);
+          const targetCharId = activeScopedModal?.kind === 'rename-conv' ? activeScopedModal.characterId : characterId;
+          const targetConvId = activeScopedModal?.kind === 'rename-conv' ? activeScopedModal.convId : activeConvId;
+          if (!targetCharId || !targetConvId) return;
+          setScopedModal({ kind: 'rename-conv', characterId: targetCharId, convId: targetConvId, title: newTitle });
+          const ok = await handleRenameConv(targetCharId, targetConvId, newTitle);
+          if (ok) {
+            setScopedModal(prev => (
+              prev?.kind === 'rename-conv' && prev.convId === targetConvId ? null : prev
+            ));
+          }
         }}
-        deleteOpen={deleteOpen}
-        onCloseDelete={() => setDeleteOpen(false)}
-        onConfirmDelete={handleDeleteConv}
-        duplicateOpen={duplicateOpen}
-        onCloseDuplicate={() => setDuplicateOpen(false)}
-        onConfirmDuplicate={handleDuplicateConv}
-        resetExtractionOpen={resetExtractionOpen}
+        deleteOpen={activeScopedModal?.kind === 'delete-conv'}
+        onCloseDelete={() => setScopedModal(null)}
+        onConfirmDelete={async () => {
+          const targetCharId = activeScopedModal?.kind === 'delete-conv' ? activeScopedModal.characterId : characterId;
+          const targetConvId = activeScopedModal?.kind === 'delete-conv' ? activeScopedModal.convId : activeConvId;
+          if (!targetCharId || !targetConvId) return;
+          setScopedModal(null);
+          await handleDeleteConv(targetCharId, targetConvId, {
+            onRollbackReopen: () => setScopedModal({ kind: 'delete-conv', characterId: targetCharId, convId: targetConvId }),
+          });
+        }}
+        duplicateOpen={activeScopedModal?.kind === 'duplicate-conv'}
+        onCloseDuplicate={() => setScopedModal(null)}
+        onConfirmDuplicate={async (mode: DuplicateMode) => {
+          const targetCharId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.characterId : characterId;
+          const targetConvId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.convId : activeConvId;
+          if (!targetCharId || !targetConvId) return;
+          setScopedModal(null);
+          await handleDuplicateConv(targetCharId, targetConvId, mode);
+        }}
+        resetExtractionOpen={activeScopedModal?.kind === 'reset-extraction'}
         activeConvId={activeConvId}
         activeConversation={activeConversation}
         serverUnextractedCount={serverUnextractedCount}
         memoryExtractStatus={memoryExtractStatus}
-        onCloseResetExtraction={() => setResetExtractionOpen(false)}
+        onCloseResetExtraction={() => setScopedModal(null)}
         onSubmitResetExtraction={async (messageIds, action) => {
-          await handleResetExtraction(messageIds, action);
-        }}
-        onToggleIgnore={async () => {
-          if (!activeConvId) return;
-          const isIgnored = Boolean(activeConversation?.ignore_memory);
-          try {
-            await expectOkResponse(await fetch(`/api/conversations/${activeConvId}`, {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ignore_memory: !isIgnored }),
-            }));
-            setConversations(prev => prev.map(c =>
-              c.id === activeConvId ? { ...c, ignore_memory: isIgnored ? 0 : 1 } : c
+          const targetConvId = activeScopedModal?.kind === 'reset-extraction' ? activeScopedModal.convId : activeConvId;
+          if (!targetConvId) return;
+          const ok = await handleResetExtraction(targetConvId, messageIds, action);
+          if (ok) {
+            setScopedModal(prev => (
+              prev?.kind === 'reset-extraction' && prev.convId === targetConvId ? null : prev
             ));
-            if (character?.id) {
-              patchCharacterConversation(character.id, activeConvId, { ignore_memory: isIgnored ? 0 : 1 });
-            }
-            showToast(isIgnored ? t('chat.ignoreOff') : t('chat.ignoreOn'), 'info');
-          } catch (err) {
-            showToast(err instanceof Error ? err.message : t('chat.ignoreToggleFail'), 'error');
           }
         }}
-        onManualExtract={handleManualExtract}
+        onToggleIgnore={async () => {
+          if (!characterId || !activeConvId) return;
+          await handleToggleIgnoreMemory(characterId, activeConvId, Boolean(activeConversation?.ignore_memory));
+        }}
+        onManualExtract={async () => {
+          if (!characterId || !activeConvId) return;
+          await handleManualExtract(characterId, activeConvId);
+        }}
         loadExtractionStatus={fetchExtractionStatus}
         ResetExtractionModalComponent={ResetExtractionModal}
       >
@@ -1402,7 +1114,6 @@ export default function ChatView({
 
 /**
  * 从最近 assistant 消息 metadata.last_memory_injection 派生上轮记忆注入统计。
- * 与 extractLastRealUsage 同理：抽成纯函数避免 React Compiler 放弃优化整个组件。
  */
 function extractLastMemoryInjection(messages: Message[]): MemoryInjectionInfo | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -1423,9 +1134,6 @@ function extractLastMemoryInjection(messages: Message[]): MemoryInjectionInfo | 
 
 /**
  * 从最近一轮注入记忆的 assistant 消息派生作品片单占用。
- * 片单与记忆同受 memory_inject 控制，那一轮必然写了 last_memory_injection；
- * 片单为空时服务端不写 last_works_catalog_injection，所以只看这一条，不往更早的消息找，
- * 否则片单清空后还会显示过期的占用。
  */
 function extractLastWorksCatalogInjection(messages: Message[]): WorksCatalogInjectionInfo | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -1445,21 +1153,15 @@ function extractLastWorksCatalogInjection(messages: Message[]): WorksCatalogInje
 
 /**
  * 从 streamingUsage 或最近 assistant 消息 metadata.last_usage 派生真实 usage。
- *
- * 抽成纯函数（而非内联在 ChatView 的 useMemo 里）：React Compiler 对 useMemo 回调做静态分析，
- * 复杂的循环+条件+动态属性访问会让 Compiler 放弃优化整个组件，暴露 pre-existing 的 ref 错误。
- * 纯函数在独立作用域里，Compiler 只需优化 useMemo 的函数调用本身。
  */
 function extractLastRealUsage(
   streamingUsage: { convId: string; usage: RealUsage } | null,
   activeConvId: string | null,
   messages: Message[],
 ): RealUsage | null {
-  // 优先用本轮 SSE 实时上报的 streamingUsage（convId 匹配时）
   if (streamingUsage && streamingUsage.convId === activeConvId) {
     return streamingUsage.usage;
   }
-  // 否则从最近 assistant 消息的 metadata.last_usage 派生
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (msg.role !== 'assistant') continue;

@@ -182,3 +182,303 @@ export function createChatCachePersistence<T>(
     },
   };
 }
+
+export type PersistentLruStoreOptions<T> = {
+  maxEntries: number;
+  persistence: ChatCachePersistence<T>;
+  /** 写入存储与对外拷贝时使用的防御克隆函数，确保内部快照不被外部就地篡改。 */
+  clone: (value: T) => T;
+  /** 可选：落盘前转换快照（如剥离临时乐观消息）；返回 null 时跳过持久化。 */
+  beforePersist?: (value: T) => T | null;
+};
+
+export type PersistentLruStore<T> = {
+  /** 纯只读快照（稳定引用，适配 useSyncExternalStore；不克隆、不触发 LRU 变更）。 */
+  getSnapshot(key: string): T | null;
+  getServerSnapshot(): null;
+  /** 读取防御拷贝并将命中项移至 LRU 尾部。 */
+  readCopy(key: string): T | null;
+  /** 只判存在性，不做拷贝也不改变 LRU 顺序。 */
+  has(key: string): boolean;
+  /** 仅将已有 key 移至 LRU 尾部，不触发订阅通知。 */
+  touch(key: string): void;
+  /** 每 key 单调递增版本号（写入、水合填入、淘汰、删除或清空均会递增）。 */
+  getRevision(key: string): number;
+  /** 写入快照并置入 LRU 尾；默认触发 write-through 持久化与订阅通知。 */
+  set(key: string, value: T, options?: { persist?: boolean }): T;
+  /** 以防御拷贝计算下一份快照；updater 返回 null 时不做任何修改。 */
+  update(key: string, updater: (previous: T | null) => T | null, options?: { persist?: boolean }): T | null;
+  /** 单次从持久层水合尚未在内存中的快照（运行期已写入/已删除的条目优先，且活跃条目维持在 LRU 尾部）。 */
+  hydrate(): Promise<void>;
+  /** 等待首次持久层水合后再执行 readCopy。 */
+  readCopyAsync(key: string): Promise<T | null>;
+  /** 删除单个 key，同步移除持久记录并通知订阅者。 */
+  delete(key: string): void;
+  /** 清空全部内存条目与持久记录，并通知所有订阅者。 */
+  clear(): void;
+  /** 订阅单个 key 变化，返回取消订阅函数。 */
+  subscribe(key: string, listener: () => void): () => void;
+  /** 订阅任意 key 变化，返回取消订阅函数。 */
+  subscribeAny(listener: () => void): () => void;
+  size(): number;
+  /** 仅供测试替换持久层并重置水合状态。 */
+  setPersistenceForTests(next: ChatCachePersistence<T>): void;
+};
+
+/**
+ * 内存 LRU + 异步持久层（IndexedDB）write-through + 按 key 订阅的统一缓存容器。
+ * 供聊天消息缓存与角色上下文缓存共用，避免双份 LRU/水合逻辑漂移，并让缓存本身作为
+ * UI 的单一真相源（useSyncExternalStore 直接订阅）。
+ */
+export function createPersistentLruStore<T>(
+  options: PersistentLruStoreOptions<T>,
+): PersistentLruStore<T> {
+  const { maxEntries, clone, beforePersist } = options;
+  let persistence = options.persistence;
+  const entries = new Map<string, T>();
+  const revisions = new Map<string, number>();
+  const keyListeners = new Map<string, Set<() => void>>();
+  const anyListeners = new Set<() => void>();
+  let hydrationPromise: Promise<void> | null = null;
+  let hydrated = false;
+  // 记录水合完成前被显式删除/清空的条目，防止飞行中的 hydrate() 将已删除的陈旧记录回填复活。
+  let clearedAllBeforeHydrate = false;
+  const deletedBeforeHydrate = new Set<string>();
+
+  const bumpRevision = (key: string) => {
+    revisions.set(key, (revisions.get(key) ?? 0) + 1);
+  };
+
+  const emitKey = (key: string) => {
+    const listeners = keyListeners.get(key);
+    if (listeners) {
+      for (const listener of [...listeners]) listener();
+    }
+    for (const listener of [...anyListeners]) listener();
+  };
+
+  const emitKeys = (keys: Iterable<string>) => {
+    const notified = new Set<() => void>();
+    let anyChanged = false;
+    for (const key of keys) {
+      anyChanged = true;
+      const listeners = keyListeners.get(key);
+      if (listeners) {
+        for (const listener of [...listeners]) {
+          if (!notified.has(listener)) {
+            notified.add(listener);
+            listener();
+          }
+        }
+      }
+    }
+    if (anyChanged) {
+      for (const listener of [...anyListeners]) listener();
+    }
+  };
+
+  const emitAllSubscribers = () => {
+    const notified = new Set<() => void>();
+    for (const listeners of keyListeners.values()) {
+      for (const listener of [...listeners]) {
+        if (!notified.has(listener)) {
+          notified.add(listener);
+          listener();
+        }
+      }
+    }
+    for (const listener of [...anyListeners]) listener();
+  };
+
+  const schedulePersist = (key: string) => {
+    persistence.schedulePut(key, () => {
+      const snapshot = entries.get(key);
+      if (!snapshot) return null;
+      return beforePersist ? beforePersist(snapshot) : snapshot;
+    });
+  };
+
+  const trim = (): string[] => {
+    const evicted: string[] = [];
+    while (entries.size > maxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
+      persistence.remove(oldestKey);
+      bumpRevision(oldestKey);
+      evicted.push(oldestKey);
+    }
+    return evicted;
+  };
+
+  const writeInternal = (key: string, nextSnapshot: T, persist: boolean): T => {
+    if (!hydrated) {
+      deletedBeforeHydrate.delete(key);
+    }
+    entries.delete(key);
+    entries.set(key, nextSnapshot);
+    bumpRevision(key);
+    const evicted = trim();
+    if (persist) {
+      schedulePersist(key);
+    }
+    if (evicted.length > 0) {
+      emitKeys([key, ...evicted]);
+    } else {
+      emitKey(key);
+    }
+    return nextSnapshot;
+  };
+
+  const hydrate = (): Promise<void> => {
+    hydrationPromise ??= persistence.hydrate().then(loaded => {
+      hydrated = true;
+      const deletedKeys = new Set(deletedBeforeHydrate);
+      const clearedAll = clearedAllBeforeHydrate;
+      deletedBeforeHydrate.clear();
+      if (loaded.length === 0 || clearedAll) return;
+      // 运行期已写入的条目比持久层快照新：填充后把它们移回 Map 尾部，
+      // 维持「最旧在头、最新在尾」的 LRU 不变量——否则 trim 会先淘汰活跃条目并误删持久记录。
+      const existing = [...entries.entries()];
+      const insertedKeys: string[] = [];
+      for (const { id, snapshot } of loaded) {
+        if (deletedKeys.has(id) || entries.has(id)) continue;
+        entries.set(id, clone(snapshot));
+        bumpRevision(id);
+        insertedKeys.push(id);
+      }
+      for (const [id, snapshot] of existing) {
+        entries.delete(id);
+        entries.set(id, snapshot);
+      }
+      const evicted = trim();
+      const changed = new Set<string>([...insertedKeys, ...evicted]);
+      if (changed.size > 0) {
+        emitKeys(changed);
+      }
+    });
+    return hydrationPromise;
+  };
+
+  const readCopy = (key: string): T | null => {
+    const cached = entries.get(key);
+    if (!cached) return null;
+    entries.delete(key);
+    entries.set(key, cached);
+    return clone(cached);
+  };
+
+  return {
+    getSnapshot(key) {
+      return entries.get(key) ?? null;
+    },
+
+    getServerSnapshot() {
+      return null;
+    },
+
+    readCopy,
+
+    has(key) {
+      return entries.has(key);
+    },
+
+    touch(key) {
+      const cached = entries.get(key);
+      if (!cached) return;
+      entries.delete(key);
+      entries.set(key, cached);
+    },
+
+    getRevision(key) {
+      return revisions.get(key) ?? 0;
+    },
+
+    set(key, value, setOptions) {
+      const cloned = clone(value);
+      return writeInternal(key, cloned, setOptions?.persist !== false);
+    },
+
+    update(key, updater, updateOptions) {
+      const previous = entries.get(key);
+      const next = updater(previous ? clone(previous) : null);
+      if (next === null) return null;
+      const cloned = clone(next);
+      return writeInternal(key, cloned, updateOptions?.persist !== false);
+    },
+
+    hydrate,
+
+    async readCopyAsync(key) {
+      await hydrate();
+      return readCopy(key);
+    },
+
+    delete(key) {
+      if (!hydrated) {
+        deletedBeforeHydrate.add(key);
+      }
+      const existed = entries.delete(key);
+      persistence.remove(key);
+      bumpRevision(key);
+      if (existed) {
+        emitKey(key);
+      }
+    },
+
+    clear() {
+      if (!hydrated) {
+        clearedAllBeforeHydrate = true;
+        deletedBeforeHydrate.clear();
+      }
+      const keys = [...entries.keys()];
+      entries.clear();
+      persistence.removeAll();
+      for (const key of keys) {
+        bumpRevision(key);
+      }
+      for (const key of keyListeners.keys()) {
+        if (!keys.includes(key)) {
+          bumpRevision(key);
+        }
+      }
+      emitAllSubscribers();
+    },
+
+    subscribe(key, listener) {
+      let set = keyListeners.get(key);
+      if (!set) {
+        set = new Set();
+        keyListeners.set(key, set);
+      }
+      set.add(listener);
+      return () => {
+        const current = keyListeners.get(key);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) {
+          keyListeners.delete(key);
+        }
+      };
+    },
+
+    subscribeAny(listener) {
+      anyListeners.add(listener);
+      return () => {
+        anyListeners.delete(listener);
+      };
+    },
+
+    size() {
+      return entries.size;
+    },
+
+    setPersistenceForTests(next) {
+      persistence = next;
+      hydrationPromise = null;
+      hydrated = false;
+      clearedAllBeforeHydrate = false;
+      deletedBeforeHydrate.clear();
+    },
+  };
+}

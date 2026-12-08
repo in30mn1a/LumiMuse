@@ -1,9 +1,11 @@
-import { useCallback, type MutableRefObject } from 'react';
+import { useCallback } from 'react';
 import type { Message } from '@/types';
 import type { ToastType } from '@/components/ui/Toast';
 import type { AttachmentItem } from '@/lib/chat-engine';
 import { parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
+import { getCachedMessagesSnapshot } from '@/lib/chat-message-cache';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import {
   buildClientTimePayload,
   readChatSseStream,
@@ -17,12 +19,6 @@ type UpdateMessagesForConversation = (
   conversationIdToUpdate: string,
   updater: (messages: Message[]) => Message[],
 ) => void;
-
-type StreamingUsage = {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
-};
 
 /** 中段 insert 落库后：锚点 user 之后紧邻的第一条 assistant（按列表顺序） */
 function findAssistantInsertedAfterUser(messages: Message[], userMessageId: string): string | undefined {
@@ -67,23 +63,14 @@ export type SendChatStreamOpts =
     };
 
 type UseChatMessageActionsOptions = {
-  activeConvIdRef: MutableRefObject<string | null>;
-  activeStreamsRef: MutableRefObject<Set<string>>;
-  messagesRef: MutableRefObject<Message[]>;
-  beginStream: (convId: string, options?: { regenerateAssistantId?: string; insertAfterUserMessageId?: string }) => AbortController;
-  finishStream: (convId: string, options?: { clearRegenerationState?: boolean }) => void;
-  scheduleStreamingText: (convId: string, text: string) => void;
-  setStreamingUsage: (usage: { convId: string; usage: StreamingUsage } | null) => void;
-  /** 正在联网搜索的对话；搜索结束或流收尾时置空。 */
-  setWebSearchingConvId: (convId: string | null) => void;
-  pollMemoryTask: (convId: string) => void | Promise<void>;
+  pollMemoryTask: (convId: string, characterId?: string | null) => void | Promise<void>;
   /** 按已加载范围重拉并写入；返回同一份响应，供收尾的自动出图复用 */
   refreshMessagesForConversation: (conversationId: string) => Promise<MessagesResponse>;
   refreshMessageCountsForConversation: (conversationId: string) => Promise<void>;
   /** 聊天/重生成成功后局部更新对话摘要，避免全量重拉对话与记忆 */
-  touchConversation: (conversationId: string) => void;
+  touchConversation: (conversationId: string, updatedAt?: string, originCharacterId?: string | null) => void;
   updateMessagesForConversation: UpdateMessagesForConversation;
-  markSkipNextScroll: () => void;
+  markSkipNextScroll: (conversationId?: string) => void;
   showToast: (message: string, type?: ToastType) => void;
   t: (key: string) => string;
   maybeAutoGenerateImageFromMessages: (
@@ -94,14 +81,6 @@ type UseChatMessageActionsOptions = {
 };
 
 export function useChatMessageActions({
-  activeConvIdRef,
-  activeStreamsRef,
-  messagesRef,
-  beginStream,
-  finishStream,
-  scheduleStreamingText,
-  setStreamingUsage,
-  setWebSearchingConvId,
   pollMemoryTask,
   refreshMessagesForConversation,
   refreshMessageCountsForConversation,
@@ -116,8 +95,9 @@ export function useChatMessageActions({
     id: string,
     content: string,
     attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>,
+    conversationIdOverride?: string,
   ): Promise<boolean> => {
-    const viewConversationId = activeConvIdRef.current;
+    const viewConversationId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!viewConversationId) return false;
     // 返回值告诉编辑框这次编辑是否已落库：失败时编辑框要留住草稿
     let saved = false;
@@ -141,10 +121,10 @@ export function useChatMessageActions({
       showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
     }
     return saved;
-  }, [activeConvIdRef, refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
+  }, [refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
 
-  const handleDeleteMessage = useCallback(async (id: string) => {
-    const viewConversationId = activeConvIdRef.current;
+  const handleDeleteMessage = useCallback(async (id: string, conversationIdOverride?: string) => {
+    const viewConversationId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!viewConversationId) return;
     try {
       const res = await fetch(`/api/messages/${id}`, {
@@ -160,6 +140,7 @@ export function useChatMessageActions({
       }>(res);
       if (!data.ok) throw new Error(t('message.deleteFailed'));
       await invalidateDeletedImageBlobs(data.deletedUrls ?? []);
+      chatRuntimeStore.clearStreamingUsage(viewConversationId);
       if (data.deleted === 'version' && data.message) {
         updateMessagesForConversation(viewConversationId, messages => messages.map(message => (
           message.id === id
@@ -173,14 +154,17 @@ export function useChatMessageActions({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('message.deleteFailed'), 'error');
     }
-  }, [activeConvIdRef, refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
+  }, [refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
 
   /**
    * 多选批量删除：整条删除（含所有版本）。返回实际删除的条数，失败返回 null（已弹出错误提示）。
    * 后端只删属于当前对话可见范围的消息，范围外的 id 被跳过，所以以返回的 deleted 列表为准更新本地。
    */
-  const handleDeleteMessages = useCallback(async (ids: readonly string[]): Promise<number | null> => {
-    const viewConversationId = activeConvIdRef.current;
+  const handleDeleteMessages = useCallback(async (
+    ids: readonly string[],
+    conversationIdOverride?: string,
+  ): Promise<number | null> => {
+    const viewConversationId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!viewConversationId || ids.length === 0) return 0;
     try {
       const res = await fetch('/api/messages', {
@@ -196,6 +180,7 @@ export function useChatMessageActions({
       }>(res);
       if (!data.ok || !Array.isArray(data.deleted)) throw new Error(t('message.batchDeleteFailed'));
       await invalidateDeletedImageBlobs(data.deletedUrls ?? []);
+      chatRuntimeStore.clearStreamingUsage(viewConversationId);
       const deleted = new Set(data.deleted);
       updateMessagesForConversation(viewConversationId, messages => messages.filter(message => !deleted.has(message.id)));
       await refreshMessagesForConversation(viewConversationId);
@@ -204,11 +189,11 @@ export function useChatMessageActions({
       showToast(err instanceof Error ? err.message : t('message.batchDeleteFailed'), 'error');
       return null;
     }
-  }, [activeConvIdRef, refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
+  }, [refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
 
   /**
    * 一次聊天流的完整生命周期：begin → fetch/SSE → refresh → 按 mode 显式目标自动生图 → touch → finish。
-   * new / regenerate / insert 共用，避免协议双份与共享 Set 暗协议。
+   * new / regenerate / insert 共用，流运行态统一由 chatRuntimeStore 按 convId + token 隔离管理。
    */
   const sendChatStream = useCallback(async (opts: SendChatStreamOpts) => {
     const { mode, convId, content } = opts;
@@ -216,30 +201,27 @@ export function useChatMessageActions({
     const insertAfterUserMessageId = mode === 'insert' ? opts.insertAfterUserMessageId : undefined;
     const attachments = mode === 'new' ? opts.attachments : undefined;
     const onFailureCleanup = mode === 'new' ? opts.onFailureCleanup : undefined;
+    const originCharacterId = chatRuntimeStore.getActiveContext().characterId;
 
-    const controller = beginStream(convId, {
+    const { controller, token } = chatRuntimeStore.beginStream(convId, {
       regenerateAssistantId,
       insertAfterUserMessageId,
     });
     const streamConversationId = convId;
 
-    // 收尾只允许生效一次：气泡在装饰性收尾（triggerAutoImage）之前就被收掉，
-    // 该窗口内同一对话可能已开始新的流；finally 的兜底若再次执行，
-    // 会把新流的 isLoading / activeStreams / AbortController 一并清掉。
+    // 收尾只允许生效一次；同时携带 stream token，旧流迟到收尾绝不会影响新流。
     let streamSettled = false;
     const settleStream = () => {
       if (streamSettled) return;
       streamSettled = true;
-      setWebSearchingConvId(null);
-      finishStream(streamConversationId, { clearRegenerationState: mode !== 'new' });
+      chatRuntimeStore.finishStream(streamConversationId, {
+        clearRegenerationState: mode !== 'new',
+        token,
+      });
     };
 
-    // 三种 mode 均按显式目标 id 触发自动出图；定位失败则不触发（不再靠 effect 兜底）。
-    // new 模式沿用旧行为，仅在用户仍停留在该对话时出图。
-    // page 复用收尾刷新的同一份响应：它按已加载范围取回（重新生成的可能是 200 条以前的历史消息，
-    // 按条数取最新一页会找不到它而静默不出图）。曾在这里用同样参数再拉一遍，长对话每条回复多传一整段。
     const triggerAutoImage = (page: MessagesResponse) => {
-      if (mode === 'new' && activeConvIdRef.current !== streamConversationId) return;
+      if (mode === 'new' && chatRuntimeStore.getActiveContext().convId !== streamConversationId) return;
       const targetAssistantId = mode === 'regenerate'
         ? regenerateAssistantId
         : mode === 'insert'
@@ -293,18 +275,16 @@ export function useChatMessageActions({
       await readChatSseStream(response.body, {
         onChunk: text => {
           fullText += text;
-          scheduleStreamingText(streamConversationId, fullText);
+          chatRuntimeStore.scheduleStreamingText(streamConversationId, fullText, token);
         },
         onUsage: usage => {
-          if (activeConvIdRef.current === streamConversationId) {
-            setStreamingUsage({ convId: streamConversationId, usage });
-          }
+          chatRuntimeStore.setStreamingUsage(streamConversationId, usage, token);
         },
         onMemoryExtracting: () => {
-          void pollMemoryTask(streamConversationId);
+          void pollMemoryTask(streamConversationId, originCharacterId);
         },
         onSearch: event => {
-          setWebSearchingConvId(event.status === 'searching' ? streamConversationId : null);
+          chatRuntimeStore.setWebSearching(streamConversationId, event.status === 'searching', token);
           if (event.status === 'failed') {
             showToast(event.message ? `${t('chat.webSearchFailed')}: ${event.message}` : t('chat.webSearchFailed'), 'error');
           }
@@ -313,23 +293,44 @@ export function useChatMessageActions({
       });
       replyCompleted = true;
 
-      if (mode === 'regenerate') markSkipNextScroll();
+      // 对话若在读流尾部已被删除，直接退出不再刷新或复活缓存
+      if (chatRuntimeStore.getAbortReason(streamConversationId, token) === 'deleted') {
+        settleStream();
+        return;
+      }
+
+      if (mode === 'regenerate') markSkipNextScroll(streamConversationId);
       const refreshed = await refreshMessagesForConversation(streamConversationId);
 
-      // 真实消息已入列，立即收掉流式气泡；否则下方自动出图的网络往返期间
-      // 真实气泡与流式气泡会内容重复地并存（慢网下肉眼可见）。
+      // 刷新等待期间若对话已被删除，直接静默收尾，不再更新摘要或触发自动生图
+      if (chatRuntimeStore.getAbortReason(streamConversationId, token) === 'deleted') {
+        settleStream();
+        return;
+      }
+
+      // 真实消息已入列，立即收掉流式气泡，避免下方自动出图往返期间出现双气泡。
       settleStream();
 
-      // 仅局部 bump 当前对话摘要；记忆列表由 pollMemoryTask 在提取完成后刷新
-      touchConversation(streamConversationId);
+      // 仅局部 bump 当前对话摘要，携带 originCharacterId 保证切角色后仍写入原角色缓存
+      touchConversation(streamConversationId, undefined, originCharacterId);
 
       triggerAutoImage(refreshed);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
-        // 中止的部分回复已落库，仍尝试自动出图（尾部 [IMG] 块可能已流完）
-        const refreshed = await refreshMessagesForConversation(streamConversationId);
-        settleStream();
-        triggerAutoImage(refreshed);
+        const abortReason = chatRuntimeStore.getAbortReason(streamConversationId, token);
+        if (abortReason === 'deleted') {
+          // 对话已删除：静默收尾，绝不再发 GET 产生 404 或复活缓存
+          settleStream();
+          return;
+        }
+        // 用户点击停止：中止的部分回复已落库，尽力拉回并尝试自动出图
+        try {
+          const refreshed = await refreshMessagesForConversation(streamConversationId);
+          settleStream();
+          triggerAutoImage(refreshed);
+        } catch {
+          settleStream();
+        }
       } else {
         // 回复已生成、只是后面刷新列表失败时，药丸已经用掉，不挂回去
         if (pill && !replyCompleted) restoreArmedPill(convId, pill);
@@ -339,8 +340,7 @@ export function useChatMessageActions({
           const message = error instanceof Error ? error.message : String(error);
           showToast(message || t('chat.errorGeneral'), 'error');
         }
-        // 上游中途出错/断网时服务端可能已落库部分回复（api-client 先保存再抛），尽力拉回显示，
-        // 免得收掉流式气泡后这条消息要等下次进对话才可见；拉取失败不影响上面的错误提示。
+        // 上游中途出错/断网时服务端可能已落库部分回复，尽力拉回显示
         try {
           await refreshMessagesForConversation(streamConversationId);
         } catch { /* 网络已异常，静默 */ }
@@ -351,26 +351,20 @@ export function useChatMessageActions({
       settleStream();
     }
   }, [
-    activeConvIdRef,
-    beginStream,
-    finishStream,
     markSkipNextScroll,
+    maybeAutoGenerateImageFromMessages,
     pollMemoryTask,
     refreshMessagesForConversation,
-    scheduleStreamingText,
-    setStreamingUsage,
-    setWebSearchingConvId,
     showToast,
     t,
     touchConversation,
-    maybeAutoGenerateImageFromMessages,
   ]);
 
   const handleRegenerate = useCallback(async (messageId: string) => {
-    const convId = activeConvIdRef.current;
-    if (!convId || activeStreamsRef.current.has(convId)) return;
+    const convId = chatRuntimeStore.getActiveContext().convId;
+    if (!convId || chatRuntimeStore.isStreaming(convId)) return;
 
-    const currentMessages = messagesRef.current;
+    const currentMessages = getCachedMessagesSnapshot(convId)?.messages ?? [];
     const targetIndex = currentMessages.findIndex(message => message.id === messageId);
     if (targetIndex === -1) return;
     const userMessage = [...currentMessages.slice(0, targetIndex)]
@@ -384,13 +378,13 @@ export function useChatMessageActions({
       content: userMessage.content,
       regenerateAssistantId: messageId,
     });
-  }, [activeConvIdRef, activeStreamsRef, sendChatStream, messagesRef]);
+  }, [sendChatStream]);
 
   const handleRegenerateFromHere = useCallback(async (userMessageId: string) => {
-    const convId = activeConvIdRef.current;
-    if (!convId || activeStreamsRef.current.has(convId)) return;
+    const convId = chatRuntimeStore.getActiveContext().convId;
+    if (!convId || chatRuntimeStore.isStreaming(convId)) return;
 
-    const currentMessages = messagesRef.current;
+    const currentMessages = getCachedMessagesSnapshot(convId)?.messages ?? [];
     const userMessageIndex = currentMessages.findIndex(message => message.id === userMessageId);
     if (userMessageIndex === -1) return;
     const userContent = currentMessages[userMessageIndex].content;
@@ -413,10 +407,14 @@ export function useChatMessageActions({
         insertAfterUserMessageId: userMessageId,
       });
     }
-  }, [activeConvIdRef, activeStreamsRef, sendChatStream, messagesRef]);
+  }, [sendChatStream]);
 
-  const handleSwitchVersion = useCallback(async (messageId: string, versionIndex: number) => {
-    const viewConversationId = activeConvIdRef.current;
+  const handleSwitchVersion = useCallback(async (
+    messageId: string,
+    versionIndex: number,
+    conversationIdOverride?: string,
+  ) => {
+    const viewConversationId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!viewConversationId) return;
     try {
       const response = await parseJsonResponse<Message & { deletedUrls?: string[] }>(await fetch(`/api/messages/${messageId}`, {
@@ -426,6 +424,7 @@ export function useChatMessageActions({
       }));
       const { deletedUrls = [], ...updated } = response;
       await invalidateDeletedImageBlobs(deletedUrls);
+      chatRuntimeStore.clearStreamingUsage(viewConversationId);
       updateMessagesForConversation(viewConversationId, messages => messages.map(message => (
         message.id === messageId
           ? scopeMessageToConversationView(updated, viewConversationId, message)
@@ -435,11 +434,11 @@ export function useChatMessageActions({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
     }
-  }, [activeConvIdRef, refreshMessageCountsForConversation, showToast, t, updateMessagesForConversation]);
+  }, [refreshMessageCountsForConversation, showToast, t, updateMessagesForConversation]);
 
   /** 删除一条回复的联网资料：服务端连同对应用户消息上的资料一起清，本地按返回的 id 同步 */
-  const handleDeleteWebSearch = useCallback(async (assistantId: string) => {
-    const viewConversationId = activeConvIdRef.current;
+  const handleDeleteWebSearch = useCallback(async (assistantId: string, conversationIdOverride?: string) => {
+    const viewConversationId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!viewConversationId) return;
     try {
       const data = await parseJsonResponse<{ ok: boolean; cleared: string[] }>(await fetch(
@@ -448,7 +447,7 @@ export function useChatMessageActions({
       ));
       if (!data.ok || !Array.isArray(data.cleared)) throw new Error(t('message.webSearchDeleteFailed'));
       const cleared = new Set(data.cleared);
-      markSkipNextScroll();
+      markSkipNextScroll(viewConversationId);
       updateMessagesForConversation(viewConversationId, messages => messages.map(message => {
         if (!cleared.has(message.id)) return message;
         const metadata = { ...message.metadata };
@@ -459,7 +458,7 @@ export function useChatMessageActions({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('message.webSearchDeleteFailed'), 'error');
     }
-  }, [activeConvIdRef, markSkipNextScroll, showToast, t, updateMessagesForConversation]);
+  }, [markSkipNextScroll, showToast, t, updateMessagesForConversation]);
 
   return {
     sendChatStream,

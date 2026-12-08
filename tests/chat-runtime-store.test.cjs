@@ -1,0 +1,193 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+
+registerTsLoader();
+
+const root = path.resolve(__dirname, '..');
+const originalResolveFilename = Module._resolveFilename;
+
+Module._resolveFilename = function resolveFilename(request, parent, isMain, options) {
+  if (request.startsWith('@/')) {
+    const mapped = path.join(root, 'src', request.slice(2));
+    for (const candidate of [mapped, `${mapped}.ts`, `${mapped}.tsx`, path.join(mapped, 'index.ts')]) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    }
+  }
+  return originalResolveFilename.call(this, request, parent, isMain, options);
+};
+
+const {
+  IDLE_ACTIVE_CONTEXT,
+  IDLE_CHAR_FLAGS,
+  IDLE_CONV_RUNTIME,
+  createChatRuntimeStore,
+} = require(path.resolve(__dirname, '../src/lib/chat-runtime-store.ts'));
+
+function createManualScheduler() {
+  let nextId = 1;
+  const pending = new Map();
+  let cancelled = 0;
+  return {
+    get pendingCount() { return pending.size; },
+    get cancelledCount() { return cancelled; },
+    raf(cb) {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    },
+    cancelRaf(id) {
+      if (pending.delete(id)) cancelled += 1;
+    },
+    flushAll() {
+      const entries = [...pending.entries()];
+      pending.clear();
+      for (const [, cb] of entries) cb();
+    },
+  };
+}
+
+test('concurrent streams isolate webSearching, usage, text buffers, and AbortControllers per conversation', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  const streamA = store.beginStream('conv-a');
+  const streamB = store.beginStream('conv-b', { regenerateAssistantId: 'msg-b1' });
+
+  store.setWebSearching('conv-a', true, streamA.token);
+  store.setWebSearching('conv-b', true, streamB.token);
+  store.scheduleStreamingText('conv-a', 'Hello A', streamA.token);
+  store.scheduleStreamingText('conv-b', 'Hello B', streamB.token);
+  store.setStreamingUsage('conv-a', { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }, streamA.token);
+  scheduler.flushAll();
+
+  // Finishing conv-b must NOT clear conv-a's webSearching, text, usage, or AbortController
+  store.setWebSearching('conv-b', false, streamB.token);
+  store.finishStream('conv-b', { clearRegenerationState: true, token: streamB.token });
+
+  const snapA = store.getConvSnapshot('conv-a');
+  const snapB = store.getConvSnapshot('conv-b');
+  assert.equal(snapA.streaming, true);
+  assert.equal(snapA.webSearching, true);
+  assert.equal(snapA.streamingText, 'Hello A');
+  assert.deepEqual(snapA.streamingUsage, { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
+
+  assert.equal(snapB, IDLE_CONV_RUNTIME);
+  assert.deepEqual([...store.getActiveStreamsSnapshot()], ['conv-a']);
+  assert.equal(streamA.controller.signal.aborted, false);
+});
+
+test('finishStream cancels queued RAF so stale streaming text cannot resurrect after completion', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  const { token } = store.beginStream('conv-a');
+  store.scheduleStreamingText('conv-a', 'final chunk queued in RAF', token);
+  assert.equal(scheduler.pendingCount, 1);
+
+  store.finishStream('conv-a', { token });
+  assert.equal(scheduler.pendingCount, 0);
+  assert.equal(scheduler.cancelledCount, 1);
+
+  // Even if RAF were invoked late, text remains empty
+  scheduler.flushAll();
+  assert.equal(store.getConvSnapshot('conv-a').streamingText, '');
+  assert.equal(store.getConvSnapshot('conv-a').streaming, false);
+});
+
+test('stale token from a previous stream cannot mutate or finish a newer stream on the same conversation', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  const first = store.beginStream('conv-a');
+  store.finishStream('conv-a', { token: first.token });
+
+  const second = store.beginStream('conv-a');
+  store.scheduleStreamingText('conv-a', 'new text', second.token);
+  store.setWebSearching('conv-a', true, second.token);
+  scheduler.flushAll();
+
+  // Late calls from first stream are ignored
+  store.scheduleStreamingText('conv-a', 'stale text', first.token);
+  store.setWebSearching('conv-a', false, first.token);
+  store.finishStream('conv-a', { clearRegenerationState: true, token: first.token });
+  scheduler.flushAll();
+
+  const snap = store.getConvSnapshot('conv-a');
+  assert.equal(snap.streaming, true);
+  assert.equal(snap.streamToken, second.token);
+  assert.equal(snap.streamingText, 'new text');
+  assert.equal(snap.webSearching, true);
+});
+
+test('abortStream distinguishes user stop from conversation deletion and clears runtime immediately on delete', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  // User stop: aborts controller, preserves abortReason='user' for post-abort refresh
+  const userStop = store.beginStream('conv-u');
+  store.scheduleStreamingText('conv-u', 'partial', userStop.token);
+  scheduler.flushAll();
+  assert.equal(store.abortStream('conv-u', 'user'), true);
+  assert.equal(userStop.controller.signal.aborted, true);
+  assert.equal(store.getAbortReason('conv-u', userStop.token), 'user');
+  assert.equal(store.isStreaming('conv-u'), true);
+  store.finishStream('conv-u', { token: userStop.token });
+  assert.equal(store.getAbortReason('conv-u', userStop.token), null);
+
+  // Deleted conversation: immediately clears runtime + cancels RAF + marks abortReason='deleted'
+  const deleted = store.beginStream('conv-d', { regenerateAssistantId: 'a1' });
+  store.scheduleStreamingText('conv-d', 'ghost text', deleted.token);
+  assert.equal(store.abortStream('conv-d', 'deleted'), true);
+  assert.equal(deleted.controller.signal.aborted, true);
+  assert.equal(store.getAbortReason('conv-d', deleted.token), 'deleted');
+  assert.equal(store.isStreaming('conv-d'), false);
+  assert.equal(store.getConvSnapshot('conv-d'), IDLE_CONV_RUNTIME);
+  assert.equal(scheduler.pendingCount, 0);
+
+  // Aborting a non-streaming conversation is a safe no-op and never touches other streams
+  const other = store.beginStream('conv-other');
+  assert.equal(store.abortStream('conv-missing', 'user'), false);
+  assert.equal(other.controller.signal.aborted, false);
+});
+
+test('snapshots maintain referential stability for useSyncExternalStore and scope flags per character/conversation', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  assert.equal(store.getActiveContext(), IDLE_ACTIVE_CONTEXT);
+  assert.equal(store.getServerActiveContext(), IDLE_ACTIVE_CONTEXT);
+  assert.equal(store.getConvSnapshot(null), IDLE_CONV_RUNTIME);
+  assert.equal(store.getCharFlags(null), IDLE_CHAR_FLAGS);
+
+  let activeCalls = 0;
+  const unsubActive = store.subscribeActive(() => { activeCalls += 1; });
+  store.setActiveContext('char-1', 'conv-1');
+  const ctx1 = store.getActiveContext();
+  store.setActiveContext('char-1', 'conv-1'); // no-op
+  assert.equal(store.getActiveContext(), ctx1);
+  assert.equal(activeCalls, 1);
+
+  // Character creating lock only blocks sends when convId is null on that same character
+  store.setCharFlag('char-1', 'creating', true);
+  assert.equal(store.canBeginSend(null, 'char-1'), false);
+  assert.equal(store.canBeginSend(null, 'char-2'), true);
+  assert.equal(store.canBeginSend('conv-1', 'char-1'), true);
+
+  // Per-conv loadingOlder / seedingGreeting / summarizing do not bleed across conversations
+  store.setConvFlag('conv-1', 'loadingOlder', true);
+  store.setConvFlag('conv-1', 'seedingGreeting', true);
+  assert.equal(store.getConvSnapshot('conv-1').loadingOlder, true);
+  assert.equal(store.getConvSnapshot('conv-1').seedingGreeting, true);
+  assert.equal(store.getConvSnapshot('conv-2').loadingOlder, false);
+  assert.equal(store.getConvSnapshot('conv-2').seedingGreeting, false);
+
+  unsubActive();
+  store.reset();
+  assert.equal(store.getActiveContext(), IDLE_ACTIVE_CONTEXT);
+  assert.equal(store.getConvSnapshot('conv-1'), IDLE_CONV_RUNTIME);
+  assert.equal(store.getCharFlags('char-1'), IDLE_CHAR_FLAGS);
+});

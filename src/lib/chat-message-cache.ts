@@ -2,6 +2,7 @@ import type { Message } from '@/types';
 import {
   createChatCachePersistence,
   createIndexedDbBackend,
+  createPersistentLruStore,
   type ChatCachePersistence,
 } from '@/lib/chat-cache-store';
 
@@ -17,18 +18,6 @@ type CachedMessageMetadata = Partial<Omit<CachedMessages, 'messages'>>;
 type MessageUpdater = (messages: Message[]) => Message[];
 
 const MAX_CACHED_CONVERSATIONS = 55;
-const messageCache = new Map<string, CachedMessages>();
-
-// 浏览器本地持久层（IndexedDB）：write-through 副作用，SSR/不支持/出错时静默退化为 no-op。
-let persistence: ChatCachePersistence<CachedMessages> =
-  createChatCachePersistence(createIndexedDbBackend<CachedMessages>());
-let hydrationPromise: Promise<void> | null = null;
-
-/** 仅供测试注入 fake 持久层；会重置 hydration 状态。 */
-export function __setChatCachePersistenceForTests(next: ChatCachePersistence<CachedMessages>): void {
-  persistence = next;
-  hydrationPromise = null;
-}
 
 /** 乐观占位消息（发送中的 temp-user 等），仅存在于内存 UI，不落持久层、不被网络空响覆盖 */
 export function isOptimisticMessage(message: Message): boolean {
@@ -37,6 +26,47 @@ export function isOptimisticMessage(message: Message): boolean {
 
 function stripOptimisticMessages(messages: Message[]): Message[] {
   return messages.filter(message => !isOptimisticMessage(message));
+}
+
+function copyMessage(message: Message): Message {
+  return {
+    ...message,
+    metadata: structuredClone(message.metadata ?? {}),
+  };
+}
+
+function copyMessages(messages: Message[]): Message[] {
+  return messages.map(copyMessage);
+}
+
+function copySnapshot(snapshot: CachedMessages): CachedMessages {
+  return {
+    ...snapshot,
+    messages: copyMessages(snapshot.messages),
+  };
+}
+
+// 浏览器本地持久层（IndexedDB）：write-through 副作用，SSR/不支持/出错时静默退化为 no-op。
+export const chatMessageStore = createPersistentLruStore<CachedMessages>({
+  maxEntries: MAX_CACHED_CONVERSATIONS,
+  persistence: createChatCachePersistence(createIndexedDbBackend<CachedMessages>()),
+  clone: copySnapshot,
+  // 持久化时剥掉乐观占位，避免刷新后残留幽灵 temp-user
+  beforePersist: snapshot => {
+    const durableMessages = stripOptimisticMessages(snapshot.messages);
+    if (durableMessages.length === snapshot.messages.length) {
+      return snapshot;
+    }
+    return {
+      ...snapshot,
+      messages: durableMessages,
+    };
+  },
+});
+
+/** 仅供测试注入 fake 持久层；会重置 hydration 状态。 */
+export function __setChatCachePersistenceForTests(next: ChatCachePersistence<CachedMessages>): void {
+  chatMessageStore.setPersistenceForTests(next);
 }
 
 /**
@@ -69,61 +99,6 @@ export function mergeMessagesWithOptimistic(
   return uniqueMessagesById([...serverMessages, ...keepOptimistic]);
 }
 
-function schedulePersist(conversationId: string): void {
-  // 持久化时剥掉乐观占位，避免刷新后残留幽灵 temp-user
-  persistence.schedulePut(conversationId, () => {
-    const snapshot = messageCache.get(conversationId);
-    if (!snapshot) return null;
-    const durableMessages = stripOptimisticMessages(snapshot.messages);
-    if (durableMessages.length === snapshot.messages.length) {
-      return snapshot;
-    }
-    return {
-      ...snapshot,
-      messages: durableMessages,
-    };
-  });
-}
-
-/** 首次调用时把持久层快照填充到内存 Map 中**尚不存在**的 key（不覆盖本次运行已写入的新数据）。 */
-function ensureHydrated(): Promise<void> {
-  hydrationPromise ??= persistence.hydrate().then(entries => {
-    if (entries.length === 0) return;
-    // 运行期已写入的条目比持久层快照新。填充后把它们移回 Map 尾部，
-    // 维持「最旧在头、最新在尾」的 LRU 不变量——否则 trim 会先淘汰活跃会话并误删其持久记录
-    const existing = [...messageCache.entries()];
-    for (const { id, snapshot } of entries) {
-      if (!messageCache.has(id)) {
-        messageCache.set(id, snapshot);
-      }
-    }
-    for (const [id, snapshot] of existing) {
-      messageCache.delete(id);
-      messageCache.set(id, snapshot);
-    }
-    trimMessageCache();
-  });
-  return hydrationPromise;
-}
-
-function copyMessage(message: Message): Message {
-  return {
-    ...message,
-    metadata: structuredClone(message.metadata ?? {}),
-  };
-}
-
-function copyMessages(messages: Message[]): Message[] {
-  return messages.map(copyMessage);
-}
-
-function copySnapshot(snapshot: CachedMessages): CachedMessages {
-  return {
-    ...snapshot,
-    messages: copyMessages(snapshot.messages),
-  };
-}
-
 /**
  * 重新拉取「已加载范围」的分页参数：有已加载的最早 seq 时按 from_seq 取回整段，
  * 否则退回按条数取最新一页。服务端单页最多 200 条，按条数刷新会在往上翻过 200 条后
@@ -134,17 +109,30 @@ export function loadedRangePageOptions(
   pageSize: number,
   loadedLength: number,
 ): { fromSeq: number } | { limit: number } {
-  const oldestSeq = messageCache.get(conversationId)?.oldestSeq;
+  const oldestSeq = chatMessageStore.getSnapshot(conversationId)?.oldestSeq;
   return typeof oldestSeq === 'number' ? { fromSeq: oldestSeq } : { limit: Math.max(pageSize, loadedLength) };
 }
 
+/** 纯只读快照（稳定引用，适配 useSyncExternalStore；不克隆也不改 LRU 顺序）。 */
+export function getCachedMessagesSnapshot(conversationId: string): CachedMessages | null {
+  return chatMessageStore.getSnapshot(conversationId);
+}
+
+export function subscribeCachedMessages(conversationId: string, listener: () => void): () => void {
+  return chatMessageStore.subscribe(conversationId, listener);
+}
+
+export function touchCachedMessages(conversationId: string): void {
+  chatMessageStore.touch(conversationId);
+}
+
+export async function hydrateCachedMessages(conversationId: string): Promise<CachedMessages | null> {
+  await chatMessageStore.hydrate();
+  return chatMessageStore.getSnapshot(conversationId);
+}
+
 export function readCachedMessages(conversationId: string): CachedMessages | null {
-  const cached = messageCache.get(conversationId);
-  if (cached) {
-    messageCache.delete(conversationId);
-    messageCache.set(conversationId, cached);
-  }
-  return cached ? copySnapshot(cached) : null;
+  return chatMessageStore.readCopy(conversationId);
 }
 
 /**
@@ -152,31 +140,18 @@ export function readCachedMessages(conversationId: string): CachedMessages | nul
  * 用于重开浏览器后的首次进入会话（内存 Map 为空，但 IndexedDB 里可能有上次的快照）。
  */
 export async function readCachedMessagesAsync(conversationId: string): Promise<CachedMessages | null> {
-  await ensureHydrated();
-  return readCachedMessages(conversationId);
-}
-
-function trimMessageCache(): void {
-  while (messageCache.size > MAX_CACHED_CONVERSATIONS) {
-    const oldestConversationId = messageCache.keys().next().value;
-    if (!oldestConversationId) return;
-    messageCache.delete(oldestConversationId);
-    persistence.remove(oldestConversationId);
-  }
+  return chatMessageStore.readCopyAsync(conversationId);
 }
 
 export function writeCachedMessages(conversationId: string, snapshot: CachedMessages): void {
-  const previous = messageCache.get(conversationId);
-  messageCache.delete(conversationId);
-  messageCache.set(conversationId, {
-    messages: copyMessages(snapshot.messages),
+  const previous = chatMessageStore.getSnapshot(conversationId);
+  chatMessageStore.set(conversationId, {
+    messages: snapshot.messages,
     hasMore: snapshot.hasMore,
     oldestSeq: snapshot.oldestSeq,
     unextractedCount: snapshot.unextractedCount ?? previous?.unextractedCount,
     totalTokens: snapshot.totalTokens ?? previous?.totalTokens,
   });
-  trimMessageCache();
-  schedulePersist(conversationId);
 }
 
 export function uniqueMessagesById(messages: Message[]): Message[] {
@@ -188,13 +163,56 @@ export function uniqueMessagesById(messages: Message[]): Message[] {
   });
 }
 
-export function cacheMessagesResponse(conversationId: string, response: CachedMessages): Message[] {
-  const previous = messageCache.get(conversationId);
-  const nextMessages = mergeMessagesWithOptimistic(response.messages, previous?.messages);
+export function cacheMessagesResponse(
+  conversationId: string,
+  response: CachedMessages,
+  options?: {
+    preserveEarlierBeforeSeq?: number | null;
+    /** 'before-cutoff' 用于 from_seq 刷新（绝不复活 cutoff..response.oldestSeq 间被删消息）；'before-response' 用于 limit 首屏对齐（保留响应之前的全段历史避免中间断层）。 */
+    preserveMode?: 'before-cutoff' | 'before-response';
+  },
+): Message[] {
+  const previous = chatMessageStore.getSnapshot(conversationId);
+  let mergedServerMessages = response.messages;
+  let hasMore = response.hasMore;
+  let oldestSeq = response.oldestSeq;
+
+  // 若刷新请求发出期间 loadOlderMessages 已经把更早的历史页翻进缓存，
+  // 保留早页避免后到的刷新冲掉刚翻出来的历史记录。
+  // 注意：before-response 模式要求两段存在真实消息重叠，防止中间出现未加载新消息断层。
+  const preserveCutoff = options?.preserveEarlierBeforeSeq;
+  const preserveMode = options?.preserveMode ?? 'before-cutoff';
+  const responseIds = preserveMode === 'before-response'
+    ? new Set(response.messages.map(message => message.id))
+    : null;
+  const hasOverlapWithResponse = responseIds === null
+    || Boolean(previous?.messages.some(message => responseIds.has(message.id)));
+  if (
+    typeof preserveCutoff === 'number'
+    && previous
+    && typeof previous.oldestSeq === 'number'
+    && previous.oldestSeq < preserveCutoff
+    && hasOverlapWithResponse
+    && (preserveMode !== 'before-response' || (response.hasMore && typeof response.oldestSeq === 'number'))
+  ) {
+    const seqUpperBound = preserveMode === 'before-response'
+      ? (response.oldestSeq as number)
+      : (typeof response.oldestSeq === 'number' ? Math.min(preserveCutoff, response.oldestSeq) : preserveCutoff);
+    const earlierMessages = previous.messages.filter(
+      message => typeof message.seq === 'number' && message.seq < seqUpperBound,
+    );
+    if (earlierMessages.length > 0) {
+      mergedServerMessages = uniqueMessagesById([...earlierMessages, ...response.messages]);
+      hasMore = previous.hasMore;
+      oldestSeq = previous.oldestSeq;
+    }
+  }
+
+  const nextMessages = mergeMessagesWithOptimistic(mergedServerMessages, previous?.messages);
   writeCachedMessages(conversationId, {
     messages: nextMessages,
-    hasMore: response.hasMore,
-    oldestSeq: response.oldestSeq,
+    hasMore,
+    oldestSeq,
     unextractedCount: response.unextractedCount,
     totalTokens: response.totalTokens,
   });
@@ -232,22 +250,25 @@ export function updateCachedMessages(
   updater: MessageUpdater,
   metadata?: CachedMessageMetadata,
 ): CachedMessages | null {
-  // 新建会话尚无缓存时也要写入乐观消息，否则随后空列表拉取无法从 previous 合并回来
-  const previous = messageCache.get(conversationId) ?? {
-    messages: [],
-    hasMore: false,
-    oldestSeq: null,
-  };
-  const nextSnapshot = {
-    ...previous,
-    ...metadata,
-    messages: copyMessages(updater(copyMessages(previous.messages))),
-  };
-  messageCache.delete(conversationId);
-  messageCache.set(conversationId, nextSnapshot);
-  trimMessageCache();
-  schedulePersist(conversationId);
-  return copySnapshot(nextSnapshot);
+  const updated = chatMessageStore.update(conversationId, previous => {
+    const base: CachedMessages = previous ?? {
+      messages: [],
+      hasMore: false,
+      oldestSeq: null,
+    };
+    const nextMessages = updater(base.messages);
+    // 尚无缓存时只在确实产生了消息（如新建会话写入 temp-user 乐观占位）时建新快照；
+    // 纯 metadata 计数更新遇到缺失/已淘汰/已删除的对话不得捏造空消息列表污染缓存与 IndexedDB。
+    if (!previous && nextMessages.length === 0) {
+      return null;
+    }
+    return {
+      ...base,
+      ...metadata,
+      messages: nextMessages,
+    };
+  });
+  return updated ? copySnapshot(updated) : null;
 }
 
 export function updateMessagesForConversationState(
@@ -268,10 +289,8 @@ export function updateMessagesForConversationState(
 
 export function clearCachedMessages(conversationId?: string): void {
   if (conversationId) {
-    messageCache.delete(conversationId);
-    persistence.remove(conversationId);
+    chatMessageStore.delete(conversationId);
     return;
   }
-  messageCache.clear();
-  persistence.removeAll();
+  chatMessageStore.clear();
 }

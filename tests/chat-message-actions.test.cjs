@@ -64,28 +64,23 @@ function message(id, role, content) {
 }
 
 function createOptions(overrides = {}) {
-  const activeConvIdRef = { current: 'conv-a' };
-  const activeStreamsRef = { current: new Set() };
-  const activeStreamConvRef = { current: null };
-  const messagesRef = {
-    current: [
-      message('user-older', 'user', 'older question'),
-      message('assistant-older', 'assistant', 'older answer'),
-      message('user-nearest', 'user', 'nearest question'),
-      message('assistant-target', 'assistant', 'target answer'),
-    ],
-  };
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  const { writeCachedMessages } = require('../src/lib/chat-message-cache.ts');
+  const convId = overrides.activeConvId ?? 'conv-a';
+  const initialMessages = overrides.messages ?? [
+    message('user-older', 'user', 'older question'),
+    message('assistant-older', 'assistant', 'older answer'),
+    message('user-nearest', 'user', 'nearest question'),
+    message('assistant-target', 'assistant', 'target answer'),
+  ];
+  chatRuntimeStore.setActiveContext('char-a', convId);
+  writeCachedMessages(convId, {
+    messages: initialMessages,
+    hasMore: false,
+    oldestSeq: 1,
+  });
 
   return {
-    activeConvIdRef,
-    activeStreamsRef,
-    activeStreamConvRef,
-    messagesRef,
-    beginStream: () => new AbortController(),
-    finishStream: () => {},
-    scheduleStreamingText: () => {},
-    setStreamingUsage: () => {},
-    setWebSearchingConvId: () => {},
     pollMemoryTask: () => Promise.resolve(),
     refreshMessagesForConversation: () => Promise.resolve({ messages: [], hasMore: false, oldestSeq: null }),
     refreshMessageCountsForConversation: () => Promise.resolve(),
@@ -104,6 +99,10 @@ test.afterEach(() => {
   global.fetch = originalFetch;
   console.warn = originalConsoleWarn;
   imageBlobCache.forgetImageBlobs = originalForgetImageBlobs;
+  const { clearCachedMessages } = require('../src/lib/chat-message-cache.ts');
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  clearCachedMessages();
+  chatRuntimeStore.reset();
 });
 
 test.after(() => {
@@ -190,13 +189,11 @@ test('regenerate-from-here without a following assistant inserts after the selec
   };
 
   const options = createOptions({
-    messagesRef: {
-      current: [
-        message('user-older', 'user', 'older question'),
-        message('user-gap', 'user', 'gap question'),
-        message('user-after', 'user', 'later question'),
-      ],
-    },
+    messages: [
+      message('user-older', 'user', 'older question'),
+      message('user-gap', 'user', 'gap question'),
+      message('user-after', 'user', 'later question'),
+    ],
   });
 
   const { result } = renderHook(() => useChatMessageActions(options));
@@ -222,13 +219,11 @@ test('regenerate-from-here ignores a later assistant when the next message is an
   };
 
   const options = createOptions({
-    messagesRef: {
-      current: [
-        message('user-gap', 'user', 'gap question'),
-        message('user-after', 'user', 'later question'),
-        message('assistant-bottom', 'assistant', 'bottom answer'),
-      ],
-    },
+    messages: [
+      message('user-gap', 'user', 'gap question'),
+      message('user-after', 'user', 'later question'),
+      message('assistant-bottom', 'assistant', 'bottom answer'),
+    ],
   });
 
   const { result } = renderHook(() => useChatMessageActions(options));
@@ -242,10 +237,11 @@ test('regenerate-from-here ignores a later assistant when the next message is an
 
 test('regenerate refreshes the stream owner even when the active conversation changes', async () => {
   const useChatMessageActions = loadHook();
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
   const options = createOptions();
   const refreshed = [];
   global.fetch = async () => {
-    options.activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     return new Response('', { status: 200 });
   };
 
@@ -265,7 +261,14 @@ test('regenerate refreshes the stream owner even when the active conversation ch
 
 test('delete uses the response conversation id and refreshes its authoritative cache snapshot', async () => {
   const useChatMessageActions = loadHook();
-  const options = createOptions();
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  const initialMessages = [
+    message('user-older', 'user', 'older question'),
+    message('assistant-older', 'assistant', 'older answer'),
+    message('user-nearest', 'user', 'nearest question'),
+    message('assistant-target', 'assistant', 'target answer'),
+  ];
+  const options = createOptions({ messages: initialMessages });
   const refreshed = [];
   const {
     cacheMessagesResponse,
@@ -275,14 +278,14 @@ test('delete uses the response conversation id and refreshes its authoritative c
   } = require('../src/lib/chat-message-cache.ts');
   clearCachedMessages();
   writeCachedMessages('conv-a', {
-    messages: options.messagesRef.current,
+    messages: initialMessages,
     hasMore: false,
     oldestSeq: 1,
     unextractedCount: 1,
     totalTokens: 99,
   });
   global.fetch = async () => {
-    options.activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     return new Response(JSON.stringify({
       ok: true,
       deleted: 'message',
@@ -298,7 +301,7 @@ test('delete uses the response conversation id and refreshes its authoritative c
     refreshMessagesForConversation: async convId => {
       refreshed.push(convId);
       cacheMessagesResponse(convId, {
-        messages: options.messagesRef.current.filter(item => item.id !== 'assistant-target'),
+        messages: initialMessages.filter(item => item.id !== 'assistant-target'),
         hasMore: false,
         oldestSeq: 1,
         unextractedCount: 0,
@@ -455,12 +458,13 @@ test('delete failure is consumed and shown as an error toast', async () => {
 
 test('edit refreshes the message owner while version switch refreshes only its counts', async () => {
   const useChatMessageActions = loadHook();
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
   const options = createOptions();
   const refreshed = [];
   const countRefreshes = [];
   imageBlobCache.forgetImageBlobs = async () => {};
   global.fetch = async (_url, init) => {
-    options.activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     return new Response(JSON.stringify(message('assistant-target', 'assistant', init.method === 'PUT' ? 'updated' : 'unchanged')), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -474,7 +478,7 @@ test('edit refreshes the message owner while version switch refreshes only its c
   }));
   await act(async () => {
     await result.current.handleEditMessage('assistant-target', 'updated');
-    options.activeConvIdRef.current = 'conv-a';
+    chatRuntimeStore.setActiveConvId('conv-a');
     await result.current.handleSwitchVersion('assistant-target', 0);
   });
 
@@ -484,13 +488,13 @@ test('edit refreshes the message owner while version switch refreshes only its c
 
 test('inherited message mutations stay scoped to the linked conversation view', async () => {
   const useChatMessageActions = loadHook();
-  const options = createOptions();
-  options.activeConvIdRef.current = 'conv-child';
-  options.messagesRef.current = [{
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  let childMessages = [{
     ...message('assistant-target', 'assistant', 'shared answer'),
     conversation_id: 'conv-child',
     source_conversation_id: 'conv-parent',
   }];
+  const options = createOptions({ activeConvId: 'conv-child', messages: childMessages });
   const updatedConversationIds = [];
   const refreshed = [];
   const countRefreshes = [];
@@ -519,8 +523,7 @@ test('inherited message mutations stay scoped to the linked conversation view', 
       conversation_id: 'conv-parent',
       metadata: body.activeVersion === undefined ? {} : { activeVersion: 0 },
     };
-    // 操作完成前即使用户切走，也必须更新操作发起时的 linked view 缓存。
-    options.activeConvIdRef.current = 'conv-other';
+    chatRuntimeStore.setActiveConvId('conv-other');
     return new Response(JSON.stringify(response), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -531,8 +534,8 @@ test('inherited message mutations stay scoped to the linked conversation view', 
     ...options,
     updateMessagesForConversation: (convId, updater) => {
       updatedConversationIds.push(convId);
-      const next = updater(options.messagesRef.current);
-      options.messagesRef.current = next;
+      const next = updater(childMessages);
+      childMessages = next;
       if (next[0]) {
         committedConversationIds.push(next[0].conversation_id);
         committedSourceConversationIds.push(next[0].source_conversation_id);
@@ -546,8 +549,8 @@ test('inherited message mutations stay scoped to the linked conversation view', 
     await result.current.handleEditMessage('assistant-target', 'edited');
   });
 
-  options.activeConvIdRef.current = 'conv-child';
-  options.messagesRef.current = [{
+  chatRuntimeStore.setActiveConvId('conv-child');
+  childMessages = [{
     ...message('assistant-target', 'assistant', 'shared answer'),
     conversation_id: 'conv-child',
     source_conversation_id: 'conv-parent',
@@ -556,8 +559,8 @@ test('inherited message mutations stay scoped to the linked conversation view', 
     await result.current.handleDeleteMessage('assistant-target');
   });
 
-  options.activeConvIdRef.current = 'conv-child';
-  options.messagesRef.current = [{
+  chatRuntimeStore.setActiveConvId('conv-child');
+  childMessages = [{
     ...message('assistant-target', 'assistant', 'shared answer'),
     conversation_id: 'conv-child',
     source_conversation_id: 'conv-parent',
@@ -575,7 +578,6 @@ test('inherited message mutations stay scoped to the linked conversation view', 
 
 test('version switch keeps a search-loaded message outside the latest 200-message page', async () => {
   const useChatMessageActions = loadHook();
-  const options = createOptions();
   const target = {
     ...message('assistant-target', 'assistant', 'current version'),
     token_count: 3,
@@ -593,7 +595,7 @@ test('version switch keeps a search-loaded message outside the latest 200-messag
       message(`message-${index + 1}`, index % 2 === 0 ? 'user' : 'assistant', `content ${index + 1}`)
     )),
   ];
-  options.messagesRef.current = visibleMessages;
+  const options = createOptions({ messages: visibleMessages });
   const refreshed = [];
   const countRefreshes = [];
   imageBlobCache.forgetImageBlobs = async () => {};
@@ -615,12 +617,10 @@ test('version switch keeps a search-loaded message outside the latest 200-messag
     ...options,
     updateMessagesForConversation: (_convId, updater) => {
       visibleMessages = updater(visibleMessages);
-      options.messagesRef.current = visibleMessages;
     },
     refreshMessagesForConversation: async convId => {
       refreshed.push(convId);
       visibleMessages = visibleMessages.slice(-200);
-      options.messagesRef.current = visibleMessages;
     },
     refreshMessageCountsForConversation: async convId => {
       countRefreshes.push(convId);
@@ -641,6 +641,7 @@ test('version switch keeps a search-loaded message outside the latest 200-messag
 
 test('stream finish runs before auto-image, which reuses the refreshed page instead of refetching it', async () => {
   const useChatMessageActions = loadHook();
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
   const events = [];
   const encoder = new TextEncoder();
   global.fetch = async url => {
@@ -661,10 +662,18 @@ test('stream finish runs before auto-image, which reuses the refreshed page inst
     oldestSeq: 1,
   };
 
+  let wasStreaming = false;
+  const unsub = chatRuntimeStore.subscribeConv('conv-a', () => {
+    const nowStreaming = chatRuntimeStore.getConvSnapshot('conv-a').streaming;
+    if (wasStreaming && !nowStreaming) {
+      events.push('finish');
+    }
+    wasStreaming = nowStreaming;
+  });
+
   const autoImageCalls = [];
   const { result } = renderHook(() => useChatMessageActions(createOptions({
     refreshMessagesForConversation: async () => { events.push('refresh'); return refreshedPage; },
-    finishStream: () => { events.push('finish'); },
     maybeAutoGenerateImageFromMessages: (cid, messages, options) => {
       events.push('auto-image');
       autoImageCalls.push({ cid, messages, options });
@@ -673,6 +682,7 @@ test('stream finish runs before auto-image, which reuses the refreshed page inst
   await act(async () => {
     await result.current.handleRegenerate('assistant-target');
   });
+  unsub();
 
   // finish 必须早于装饰性收尾（否则真实气泡与流式气泡并存），
   // 且只能执行一次（该窗口内同一对话可能已开新流，二次 finish 会清掉新流的状态）；

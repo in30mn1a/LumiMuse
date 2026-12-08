@@ -3,6 +3,8 @@ import type { Character, Message, Settings } from '@/types';
 import { sanitizeGeneratedImages, type GeneratedImage } from '@/lib/generated-image-assets';
 import { expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
+import { getCachedMessagesSnapshot } from '@/lib/chat-message-cache';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 
 type UpdateMessagesForConversation = (
   conversationIdToUpdate: string,
@@ -11,11 +13,13 @@ type UpdateMessagesForConversation = (
 
 type UseChatImageGenerationOptions = {
   activeConvId: string | null;
-  activeConvIdRef: MutableRefObject<string | null>;
-  characterRef: MutableRefObject<Character | null>;
-  messagesRef: MutableRefObject<Message[]>;
+  /** 兼容测试注入；未传时直接读取 chatRuntimeStore.getActiveContext() */
+  activeConvIdRef?: MutableRefObject<string | null>;
+  characterRef?: MutableRefObject<Character | null>;
+  /** 兼容测试注入；未传时直接从 chatMessageStore 按对话读取最新消息 */
+  messagesRef?: MutableRefObject<Message[]>;
   updateMessagesForConversation: UpdateMessagesForConversation;
-  markSkipNextScroll: () => void;
+  markSkipNextScroll: (conversationId?: string) => void;
   showToast: (message: string, type?: 'info' | 'error') => void;
   t: (key: string) => string;
 };
@@ -27,7 +31,7 @@ type GenerateImageFn = (
   existingPrompt?: string,
   replaceImageId?: string,
   conversationIdOverride?: string,
-  /** 流刚结束后 messagesRef 可能尚未同步；自动出图传入服务端快照避免找不到消息 */
+  /** 流刚结束后本地快照可能尚未同步；自动出图传入服务端快照避免找不到消息 */
   messageSnapshot?: Message,
   /** 自动出图与流所属会话同时捕获角色，避免异步回调读取到切换后的角色 */
   characterIdSnapshot?: string | null,
@@ -55,21 +59,68 @@ export function useChatImageGeneration({
   }>>(new Map());
   const latestMessageRequestRef = useRef<Map<string, number>>(new Map());
   const inFlightMessageIdsRef = useRef<Set<string>>(new Set());
+  // 按对话记录替换失败后的 5 秒旧图恢复定时器：
+  // 切换对话或离开聊天页卸载时不得取消（让受 requestToken 校验的服务端恢复写入继续完成），
+  // 仅在对话被确认删除时按对话取消，避免向已删除对话发无效 PUT。
+  const restoreTimersByConvRef = useRef<Map<string, Set<ReturnType<typeof setTimeout>>>>(new Map());
   const [generatingImageMessageIds, setGeneratingImageMessageIds] = useState<Set<string>>(() => new Set());
 
-  const abortImageRequests = useCallback((conversationId?: string | null) => {
+  const getCurrentActiveConvId = useCallback(
+    () => (activeConvIdRef ? activeConvIdRef.current : chatRuntimeStore.getActiveContext().convId),
+    [activeConvIdRef],
+  );
+  const getCurrentCharacterId = useCallback(
+    () => (characterRef ? (characterRef.current?.id ?? null) : chatRuntimeStore.getActiveContext().characterId),
+    [characterRef],
+  );
+  const getMessagesForConv = useCallback((conversationId: string | null): Message[] => {
+    if (messagesRef) return messagesRef.current;
+    if (!conversationId) return [];
+    return getCachedMessagesSnapshot(conversationId)?.messages ?? [];
+  }, [messagesRef]);
+
+  /** 严格按指定对话 ID 中止在途生图请求，绝不因空值误杀其他对话。 */
+  const abortImageRequestsForConversation = useCallback((
+    conversationId: string,
+    options?: { cancelRestoreTimers?: boolean },
+  ) => {
+    if (!conversationId) return;
     for (const [requestId, request] of activeImageRequestsRef.current.entries()) {
-      if (conversationId && request.conversationId !== conversationId) continue;
+      if (request.conversationId !== conversationId) continue;
+      if (!request.controller.signal.aborted) request.controller.abort();
+      activeImageRequestsRef.current.delete(requestId);
+    }
+    if (options?.cancelRestoreTimers) {
+      const timers = restoreTimersByConvRef.current.get(conversationId);
+      if (timers) {
+        for (const timer of timers) clearTimeout(timer);
+        restoreTimersByConvRef.current.delete(conversationId);
+      }
+    }
+  }, []);
+
+  /** 仅用于组件卸载时中止全部在途生图请求（不取消已排队的旧图恢复定时器，防止服务器永久保留 failed 状态）。 */
+  const abortAllImageRequests = useCallback(() => {
+    for (const [requestId, request] of activeImageRequestsRef.current.entries()) {
       if (!request.controller.signal.aborted) request.controller.abort();
       activeImageRequestsRef.current.delete(requestId);
     }
   }, []);
 
   useEffect(() => {
+    const convIdToAbort = activeConvId;
     return () => {
-      abortImageRequests(activeConvId);
+      if (convIdToAbort) {
+        abortImageRequestsForConversation(convIdToAbort);
+      }
     };
-  }, [abortImageRequests, activeConvId]);
+  }, [abortImageRequestsForConversation, activeConvId]);
+
+  useEffect(() => {
+    return () => {
+      abortAllImageRequests();
+    };
+  }, [abortAllImageRequests]);
 
   const isCurrentImageRequest = useCallback((
     requestId: number,
@@ -79,10 +130,10 @@ export function useChatImageGeneration({
     const request = activeImageRequestsRef.current.get(requestId);
     return request?.controller === controller
       && request.conversationId === conversationId
-      && activeConvIdRef.current === conversationId
-      && request.characterId === (characterRef.current?.id ?? null)
+      && getCurrentActiveConvId() === conversationId
+      && request.characterId === getCurrentCharacterId()
       && !controller.signal.aborted;
-  }, [activeConvIdRef, characterRef]);
+  }, [getCurrentActiveConvId, getCurrentCharacterId]);
 
   const handleGenerateImage = useCallback<GenerateImageFn>(async (
     messageId,
@@ -92,13 +143,13 @@ export function useChatImageGeneration({
     messageSnapshot,
     characterIdSnapshot,
   ) => {
-    const targetConversationId = conversationIdOverride || activeConvIdRef.current;
+    const targetConversationId = conversationIdOverride || getCurrentActiveConvId();
     if (!targetConversationId) return false;
     const targetCharacterId = characterIdSnapshot === undefined
-      ? (characterRef.current?.id ?? null)
+      ? getCurrentCharacterId()
       : characterIdSnapshot;
 
-    const currentMessages = messagesRef.current;
+    const currentMessages = getMessagesForConv(targetConversationId);
     const targetFromList = currentMessages.find(m => m.id === messageId);
     const targetMsg = targetFromList
       ?? (messageSnapshot?.id === messageId ? messageSnapshot : undefined);
@@ -132,21 +183,14 @@ export function useChatImageGeneration({
       characterId: targetCharacterId,
     });
 
-    const canWriteImageRequest = (allowCompletedRequest = false) => {
-      if (allowCompletedRequest) {
-        return !controller.signal.aborted && latestMessageRequestRef.current.get(messageId) === requestId;
-      }
-      return isCurrentImageRequest(requestId, targetConversationId, controller);
-    };
+    const canWriteImageRequest = () => isCurrentImageRequest(requestId, targetConversationId, controller);
 
     const persistImages = async (
       updater: (images: ImageEntry[]) => ImageEntry[],
-      options?: { allowCompletedRequest?: boolean; clearInlinePrompt?: boolean },
+      options?: { clearInlinePrompt?: boolean },
     ) => {
-      if (!canWriteImageRequest(options?.allowCompletedRequest)) return workingMeta;
-      // PUT 对 metadata 是浅合并：整份开始时的快照回写，会把生图期间别处写入的 metadata
-      // （重新生成的 versions、删掉的其它图片等）盖回旧值，被删的图还会因文件已清理变成破图。
-      // 所以只提交图片相关的键，并以最新本地状态为底，只替换本任务改动过的图片。
+      if (!canWriteImageRequest()) return workingMeta;
+      // PUT 对 metadata 是浅合并：只提交图片相关的键，并以最新本地状态为底叠加本任务改动。
       const workingImages = sanitizeGeneratedImages(workingMeta.generatedImages);
       const workingById = new Map(workingImages.map(image => [image.id, JSON.stringify(image)]));
       const changedImages = updater(workingImages).filter(image => workingById.get(image.id) !== JSON.stringify(image));
@@ -158,14 +202,13 @@ export function useChatImageGeneration({
           ...changedImages.filter(image => !baseIds.has(image.id)),
         ];
       };
-      const latestMessage = messagesRef.current.find(m => m.id === messageId);
+      const latestMessage = getMessagesForConv(targetConversationId).find(m => m.id === messageId);
       const patch: Pick<Message['metadata'], 'generatedImages' | 'inlineImagePrompt'> = {
         generatedImages: overlayChangedImages(
           latestMessage ? sanitizeGeneratedImages(latestMessage.metadata?.generatedImages) : workingImages,
         ),
       };
       // 随对话生成的提示词只免费复用一次：成功出图后清掉，避免删图再点仍用旧词。
-      // 注意 PUT /api/messages 对 metadata 是浅合并，delete 掉的 key 不会落库，必须写显式空值
       if (options?.clearInlinePrompt) {
         patch.inlineImagePrompt = '';
       }
@@ -176,14 +219,13 @@ export function useChatImageGeneration({
         body: JSON.stringify({ metadata: patch }),
       }));
       workingMeta = { ...workingMeta, ...patch };
-      if (!canWriteImageRequest(options?.allowCompletedRequest)) return workingMeta;
-      markSkipNextScroll();
+      if (!canWriteImageRequest()) return workingMeta;
+      markSkipNextScroll(targetConversationId);
       updateMessagesForConversation(targetConversationId, messages => {
         let found = false;
         const next = messages.map(m => {
           if (m.id !== messageId) return m;
           found = true;
-          // 以 PUT 返回时的最新本地图片为底叠加本任务的改动，PUT 往返期间别处删掉的图不会在本地复活
           return {
             ...m,
             metadata: {
@@ -193,7 +235,7 @@ export function useChatImageGeneration({
             },
           };
         });
-        // messagesRef 尚未同步新消息时，用快照补一条，否则 pending 气泡永远不出现
+        // 本地快照尚未同步新消息时，用快照补一条，否则 pending 气泡永远不出现
         if (!found && messageSnapshot?.id === messageId) {
           return [...next, { ...messageSnapshot, metadata: workingMeta }];
         }
@@ -233,9 +275,6 @@ export function useChatImageGeneration({
     const inlineImagePrompt = typeof (targetMsg.metadata as Record<string, unknown> | undefined)?.inlineImagePrompt === 'string'
       ? ((targetMsg.metadata as Record<string, unknown>).inlineImagePrompt as string).trim()
       : '';
-    // existingPrompt：调用方显式传入（自动出图的内联词 / 卡片重生成的旧词 / 用户编辑后的词）
-    // 否则才回退 metadata.inlineImagePrompt（消息上的「随对话」免费提示词）
-    // 成功出图后一律清掉 inlineImagePrompt：它只该服务「本轮首次出图」，删图再点应重新生成提示词
     let generatedPrompt = (existingPrompt || inlineImagePrompt || '').trim();
 
     try {
@@ -319,10 +358,15 @@ export function useChatImageGeneration({
       showToast(message, 'error');
 
       if (replaceImageId) {
-        setTimeout(async () => {
+        const timer = setTimeout(async () => {
+          const convTimers = restoreTimersByConvRef.current.get(targetConversationId);
+          if (convTimers) {
+            convTimers.delete(timer);
+            if (convTimers.size === 0) restoreTimersByConvRef.current.delete(targetConversationId);
+          }
           try {
             if (latestMessageRequestRef.current.get(messageId) !== requestId) return;
-            const currentMsg = messagesRef.current.find(m => m.id === messageId);
+            const currentMsg = getMessagesForConv(targetConversationId).find(m => m.id === messageId);
             const currentMeta = currentMsg
               ? { ...(currentMsg.metadata as Record<string, unknown> || {}) }
               : { ...workingMeta };
@@ -335,6 +379,12 @@ export function useChatImageGeneration({
             console.warn('[image-gen] 恢复旧图片状态失败：', restoreErr);
           }
         }, 5000);
+        let convTimers = restoreTimersByConvRef.current.get(targetConversationId);
+        if (!convTimers) {
+          convTimers = new Set();
+          restoreTimersByConvRef.current.set(targetConversationId, convTimers);
+        }
+        convTimers.add(timer);
       }
       return true;
     } finally {
@@ -360,7 +410,16 @@ export function useChatImageGeneration({
         return next;
       });
     }
-  }, [activeConvIdRef, characterRef, isCurrentImageRequest, markSkipNextScroll, messagesRef, showToast, t, updateMessagesForConversation]);
+  }, [
+    getCurrentActiveConvId,
+    getCurrentCharacterId,
+    getMessagesForConv,
+    isCurrentImageRequest,
+    markSkipNextScroll,
+    showToast,
+    t,
+    updateMessagesForConversation,
+  ]);
 
   useEffect(() => {
     generateImageRef.current = handleGenerateImage;
@@ -372,15 +431,15 @@ export function useChatImageGeneration({
     options?: { assistantMessageId?: string; retry?: boolean },
   ) => {
     try {
-      if (activeConvIdRef.current !== cid) return;
-      const targetCharacterId = characterRef.current?.id ?? null;
+      if (getCurrentActiveConvId() !== cid) return;
+      const targetCharacterId = getCurrentCharacterId();
       const settingsRes = await fetch('/api/settings');
       const s = await parseJsonResponse<Partial<Settings>>(settingsRes);
       const imgCfg = s.image_gen;
       if (!imgCfg?.enabled) return;
       if (
-        activeConvIdRef.current !== cid
-        || (characterRef.current?.id ?? null) !== targetCharacterId
+        getCurrentActiveConvId() !== cid
+        || getCurrentCharacterId() !== targetCharacterId
       ) return;
 
       // 发送链路统一传入显式 assistantMessageId；无目标时不猜末尾气泡，避免 mid-insert 误打
@@ -428,10 +487,9 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(`${t('chat.autoImageGenFailed')}: ${getErrorMessage(err)}`, 'error');
     }
-  }, [activeConvIdRef, characterRef, showToast, t]);
+  }, [getCurrentActiveConvId, getCurrentCharacterId, showToast, t]);
 
-  // 只提交本次改动的键（PUT 对 metadata 是浅合并），本地再把服务端落库后的值并入最新 state：
-  // 整份快照回写会把请求期间别处写入的 metadata 盖回旧值。
+  // 只提交本次改动的键（PUT 对 metadata 是浅合并），本地再把服务端落库后的值并入最新 state。
   const saveImageMetadata = useCallback(async (targetMsg: Message, patch: Pick<Message['metadata'], 'generatedImages' | 'inlineImagePrompt'>) => {
     const updated = await parseJsonResponse<Message & { deletedUrls?: string[] }>(await fetch(`/api/messages/${targetMsg.id}`, {
       method: 'PUT',
@@ -439,7 +497,7 @@ export function useChatImageGeneration({
       body: JSON.stringify({ metadata: patch }),
     }));
     const applyToState = () => {
-      markSkipNextScroll();
+      markSkipNextScroll(targetMsg.conversation_id);
       updateMessagesForConversation(targetMsg.conversation_id, messages => messages.map(m => {
         if (m.id !== targetMsg.id) return m;
         const metadata = { ...m.metadata, generatedImages: updated.metadata.generatedImages };
@@ -452,7 +510,7 @@ export function useChatImageGeneration({
 
   const handleDeleteImage = useCallback(async (messageId: string, imgId: string, versionId?: string) => {
     try {
-      const targetMsg = messagesRef.current.find(m => m.id === messageId);
+      const targetMsg = getMessagesForConv(getCurrentActiveConvId()).find(m => m.id === messageId);
       if (!targetMsg) return;
       const existingImages = sanitizeGeneratedImages(targetMsg.metadata?.generatedImages);
 
@@ -482,8 +540,6 @@ export function useChatImageGeneration({
         }];
       });
 
-      // 消息上已无任何生成图时，一并清掉随对话缓存的提示词，避免删光后点生图仍复用旧词。
-      // PUT /api/messages 对 metadata 是浅合并：缺失的 key 保留库中旧值，必须发显式空值而非 delete
       const { updated, applyToState } = await saveImageMetadata(
         targetMsg,
         nextImages.length === 0
@@ -500,18 +556,17 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('message.deleteFailed'), 'error');
     }
-  }, [messagesRef, saveImageMetadata, showToast, t]);
+  }, [getCurrentActiveConvId, getMessagesForConv, saveImageMetadata, showToast, t]);
 
   const handleEditImagePrompt = useCallback(async (messageId: string, imgId: string, newPrompt: string) => {
     try {
-      const targetMsg = messagesRef.current.find(m => m.id === messageId);
+      const targetMsg = getMessagesForConv(getCurrentActiveConvId()).find(m => m.id === messageId);
       if (!targetMsg) return;
       const existingImages = sanitizeGeneratedImages(targetMsg.metadata?.generatedImages);
       const generatedImages = existingImages.map(img => {
         if (img.id !== imgId) return img;
 
         const versions = img.versions && img.versions.length > 0 ? [...img.versions] : img.url ? [{ id: img.id, url: img.url, prompt: img.prompt }] : [];
-        // 还没有出过图（失败/占位）的条目没有版本可改，只更新提示词
         if (versions.length === 0) return { ...img, prompt: newPrompt };
         const activeVersion = typeof img.activeVersion === 'number' && img.activeVersion >= 0 && img.activeVersion < versions.length
           ? img.activeVersion
@@ -530,11 +585,11 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
     }
-  }, [messagesRef, saveImageMetadata, showToast, t]);
+  }, [getCurrentActiveConvId, getMessagesForConv, saveImageMetadata, showToast, t]);
 
   const handleSetPrimaryImage = useCallback(async (messageId: string, imgId: string, versionId: string) => {
     try {
-      const targetMsg = messagesRef.current.find(m => m.id === messageId);
+      const targetMsg = getMessagesForConv(getCurrentActiveConvId()).find(m => m.id === messageId);
       if (!targetMsg) return;
       const existingImages = sanitizeGeneratedImages(targetMsg.metadata?.generatedImages);
       const generatedImages = existingImages.map(img => {
@@ -558,7 +613,7 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
     }
-  }, [messagesRef, saveImageMetadata, showToast, t]);
+  }, [getCurrentActiveConvId, getMessagesForConv, saveImageMetadata, showToast, t]);
 
   return {
     handleGenerateImage,
@@ -567,6 +622,7 @@ export function useChatImageGeneration({
     handleDeleteImage,
     handleEditImagePrompt,
     handleSetPrimaryImage,
+    abortImageRequestsForConversation,
   };
 }
 

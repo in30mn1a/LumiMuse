@@ -1,135 +1,175 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Message } from '@/types';
 import { fetchMessagesPage, type MessagesResponse } from '@/lib/chat-stream-client';
 import {
-  applyMessagesResponseToState,
+  cacheMessagesResponse,
+  getCachedMessagesSnapshot,
+  hydrateCachedMessages,
   loadedRangePageOptions,
-  readCachedMessages,
-  readCachedMessagesAsync,
+  subscribeCachedMessages,
+  touchCachedMessages,
   uniqueMessagesById,
   updateCachedMessages,
-  updateMessagesForConversationState,
 } from '@/lib/chat-message-cache';
+import { chatRuntimeStore, IDLE_CONV_RUNTIME } from '@/lib/chat-runtime-store';
+
+export type ScrollIntent = {
+  seq: number;
+  convId: string;
+  kind: 'initial-load' | 'target';
+  targetMessageId?: string;
+  targetImageId?: string | null;
+};
 
 type UseMessagePagingOptions = {
   activeConvId: string | null;
-  activeConvIdRef: MutableRefObject<string | null>;
   targetConversationId?: string | null;
   targetMessageId?: string | null;
+  targetImageId?: string | null;
   targetRequestId?: number | null;
   pageSize: number;
-  onTargetMessageLoaded: (id: string) => void;
-  onInitialMessagesLoaded: () => void;
   onError?: (message: string) => void;
 };
 
+const EMPTY_MESSAGES: Message[] = [];
+const noopSubscribe = () => () => {};
 const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
 
 export function useMessagePaging({
   activeConvId,
-  activeConvIdRef,
   targetConversationId,
   targetMessageId,
+  targetImageId,
   targetRequestId,
   pageSize,
-  onTargetMessageLoaded,
-  onInitialMessagesLoaded,
   onError,
 }: UseMessagePagingOptions) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [hasOlderMessages, setHasOlderMessages] = useState(false);
-  const [oldestLoadedSeq, setOldestLoadedSeq] = useState<number | null>(null);
-  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  // 单一真相源：按 activeConvId 直接订阅消息缓存，切换对话零串台、零双写
+  const subscribeMessages = useCallback(
+    (listener: () => void) => (activeConvId ? subscribeCachedMessages(activeConvId, listener) : noopSubscribe()),
+    [activeConvId],
+  );
+  const getMessagesSnapshot = useCallback(
+    () => (activeConvId ? getCachedMessagesSnapshot(activeConvId) : null),
+    [activeConvId],
+  );
+  const cachedSnapshot = useSyncExternalStore(
+    subscribeMessages,
+    getMessagesSnapshot,
+    () => null,
+  );
+
+  const subscribeRuntime = useCallback(
+    (listener: () => void) => (activeConvId ? chatRuntimeStore.subscribeConv(activeConvId, listener) : noopSubscribe()),
+    [activeConvId],
+  );
+  const getRuntimeSnapshot = useCallback(
+    () => (activeConvId ? chatRuntimeStore.getConvSnapshot(activeConvId) : IDLE_CONV_RUNTIME),
+    [activeConvId],
+  );
+  const convRuntime = useSyncExternalStore(
+    subscribeRuntime,
+    getRuntimeSnapshot,
+    chatRuntimeStore.getServerConvSnapshot,
+  );
+
+  const messages = cachedSnapshot?.messages ?? EMPTY_MESSAGES;
+  const hasOlderMessages = cachedSnapshot?.hasMore ?? false;
+  const loadingOlderMessages = convRuntime.loadingOlder;
+  const serverUnextractedCount = cachedSnapshot?.unextractedCount ?? 0;
+  const snapshotTotalTokens = cachedSnapshot?.totalTokens;
+  const serverTotalTokens = useMemo(
+    () => (activeConvId && snapshotTotalTokens !== undefined
+      ? { convId: activeConvId, value: snapshotTotalTokens }
+      : null),
+    [activeConvId, snapshotTotalTokens],
+  );
+
   const [messagePagingError, setMessagePagingError] = useState<string | null>(null);
   // 首屏消息已落定（缓存/网络已应用，或网络失败）的对话；与 activeConvId 不一致即仍在加载。
   const [initialLoad, setInitialLoad] = useState<{ convId: string; error: string | null } | null>(null);
-  // 服务端返回的真实未提取消息数量（不受前端分页限制）
-  const [serverUnextractedCountState, setServerUnextractedCountState] = useState<{ convId: string; value: number } | null>(null);
-  const serverUnextractedCountRef = useRef(serverUnextractedCountState);
-  // 服务端返回的整对话 token 总和（自最后一条 summary 起，无 summary 则全量），用于分页未加载完时正确显示。
-  // 带 convId 是为了切换对话时能识别"旧值过期"，避免新对话短暂显示旧对话的 token 数。
-  const [serverTotalTokens, setServerTotalTokens] = useState<{ convId: string; value: number } | null>(null);
-  const messagesRef = useRef<Message[]>(messages);
-  const onTargetMessageLoadedRef = useRef(onTargetMessageLoaded);
-  const onInitialMessagesLoadedRef = useRef(onInitialMessagesLoaded);
+  const [scrollSignal, setScrollSignal] = useState<ScrollIntent | null>(null);
+
+  const activeConvIdRef = useRef(activeConvId);
+  const scrollSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
+  const refreshSeqByConvRef = useRef<Map<string, number>>(new Map());
+  const initialLoadAbortRef = useRef<Map<string, AbortController>>(new Map());
+  const refreshAbortRef = useRef<Map<string, AbortController>>(new Map());
+  const loadOlderAbortRef = useRef<Map<string, AbortController>>(new Map());
+
+  useLayoutEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
 
   useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
-
-  useEffect(() => {
-    onTargetMessageLoadedRef.current = onTargetMessageLoaded;
-    onInitialMessagesLoadedRef.current = onInitialMessagesLoaded;
     onErrorRef.current = onError;
-  }, [onError, onInitialMessagesLoaded, onTargetMessageLoaded]);
+  }, [onError]);
 
   useEffect(() => {
-    serverUnextractedCountRef.current = serverUnextractedCountState;
-  }, [serverUnextractedCountState]);
-
-  const serverUnextractedCount = activeConvId && serverUnextractedCountState?.convId === activeConvId
-    ? serverUnextractedCountState.value
-    : 0;
-
-  const visibleMessages = useMemo(
-    () => activeConvId ? messages.filter(message => message.conversation_id === activeConvId) : [],
-    [activeConvId, messages],
-  );
-  const initialMessagesLoading = Boolean(activeConvId) && initialLoad?.convId !== activeConvId;
-  const initialMessagesError = initialLoad?.convId === activeConvId ? initialLoad.error : null;
-  const activeTargetMessageId = activeConvId === targetConversationId ? targetMessageId : null;
-  const activeTargetRequestId = activeTargetMessageId ? targetRequestId : null;
-
-  const setServerUnextractedCountValue = useCallback((convId: string, count: number) => {
-    const next = { convId, value: count };
-    serverUnextractedCountRef.current = next;
-    setServerUnextractedCountState(next);
+    const initialControllers = initialLoadAbortRef.current;
+    const refreshControllers = refreshAbortRef.current;
+    const olderControllers = loadOlderAbortRef.current;
+    return () => {
+      for (const controller of initialControllers.values()) controller.abort();
+      initialControllers.clear();
+      for (const controller of refreshControllers.values()) controller.abort();
+      refreshControllers.clear();
+      for (const controller of olderControllers.values()) controller.abort();
+      olderControllers.clear();
+    };
   }, []);
 
-  const updateServerCounts = useCallback((convId: string, unextractedCount?: number, totalTokens?: number) => {
-    if (unextractedCount !== undefined) {
-      setServerUnextractedCountValue(convId, unextractedCount);
-    }
-    if (totalTokens !== undefined) {
-      setServerTotalTokens({ convId, value: totalTokens });
-    }
-  }, [setServerUnextractedCountValue]);
+  const visibleMessages = useMemo(
+    () => (activeConvId ? messages.filter(message => message.conversation_id === activeConvId) : EMPTY_MESSAGES),
+    [activeConvId, messages],
+  );
+  const activeTargetMessageId = activeConvId === targetConversationId ? targetMessageId : null;
+  const activeTargetRequestId = activeTargetMessageId ? targetRequestId : null;
+  const hasHydratedCacheForActive = Boolean(activeConvId && cachedSnapshot !== null);
+  const initialMessagesLoading = Boolean(activeConvId)
+    && !hasHydratedCacheForActive
+    && initialLoad?.convId !== activeConvId;
+  const initialMessagesError = initialLoad?.convId === activeConvId ? initialLoad.error : null;
+
+  const emitScrollIntent = useCallback((intent: Omit<ScrollIntent, 'seq'>) => {
+    const seq = ++scrollSeqRef.current;
+    setScrollSignal({ seq, ...intent });
+  }, []);
+
+  const updateServerCounts = useCallback((conversationId: string, unextractedCount?: number, totalTokens?: number) => {
+    const metadata: Partial<Omit<MessagesResponse, 'messages'>> = {};
+    if (unextractedCount !== undefined) metadata.unextractedCount = unextractedCount;
+    if (totalTokens !== undefined) metadata.totalTokens = totalTokens;
+    if (Object.keys(metadata).length === 0) return;
+    // 只写对应对话的缓存快照，绝不串写到当前活跃的另一段对话
+    updateCachedMessages(conversationId, current => current, metadata);
+  }, []);
 
   const updateMessagesForConversation = useCallback((
     conversationIdToUpdate: string,
     updater: (messages: Message[]) => Message[],
     metadata?: Partial<Omit<MessagesResponse, 'messages'>>,
   ) => {
-    updateMessagesForConversationState(conversationIdToUpdate, updater, {
-      getActiveConversationId: () => activeConvIdRef.current,
-      updateMessages: nextUpdater => setMessages(prev => nextUpdater(prev)),
-    }, metadata);
-  }, [activeConvIdRef]);
+    updateCachedMessages(conversationIdToUpdate, updater, metadata);
+  }, []);
 
-  const applyMessagesResponse = useCallback((conversationIdToApply: string, response: MessagesResponse): boolean => {
-    const applied = applyMessagesResponseToState(conversationIdToApply, response, {
-      getActiveConversationId: () => activeConvIdRef.current,
-      replaceMessages: setMessages,
-      setHasOlderMessages,
-      setOldestLoadedSeq,
-      setServerUnextractedCount: count => setServerUnextractedCountValue(conversationIdToApply, count),
-      setServerTotalTokens,
-    });
-    if (applied) {
+  const applyMessagesResponse = useCallback((
+    conversationIdToApply: string,
+    response: MessagesResponse,
+    options?: {
+      preserveEarlierBeforeSeq?: number | null;
+      preserveMode?: 'before-cutoff' | 'before-response';
+    },
+  ): boolean => {
+    cacheMessagesResponse(conversationIdToApply, response, options);
+    const isCurrent = activeConvIdRef.current === conversationIdToApply;
+    if (isCurrent) {
       setInitialLoad(prev => prev?.convId === conversationIdToApply && prev.error === null
         ? prev
         : { convId: conversationIdToApply, error: null });
     }
-    return applied;
-  }, [activeConvIdRef, setServerUnextractedCountValue]);
-
-  const clearMessages = useCallback(() => {
-    setMessages([]);
-  }, []);
-
-  const replaceMessages = useCallback((nextMessages: Message[]) => {
-    setMessages(nextMessages);
+    return isCurrent;
   }, []);
 
   const reportMessagePagingError = useCallback((error: unknown) => {
@@ -141,57 +181,166 @@ export function useMessagePaging({
 
   useEffect(() => {
     if (!activeConvId) return;
-    const ctl = new AbortController();
-    const needsTarget = Boolean(activeTargetMessageId);
     const loadingConvId = activeConvId;
-    // stale-while-revalidate 竞态守卫：网络响应已应用后，迟到的本地持久快照不得再覆盖
+    const needsTarget = Boolean(activeTargetMessageId);
+    const ctl = new AbortController();
+    const initialLoadAbortMap = initialLoadAbortRef.current;
+    initialLoadAbortMap.set(loadingConvId, ctl);
+    // 切换对话时仅提升 LRU 位置；同步检查缓存是否已命中
+    const cached = getCachedMessagesSnapshot(loadingConvId);
+    if (cached) {
+      touchCachedMessages(loadingConvId);
+    }
+
+    // 若新建对话正在写入开场白（seedingGreeting），跳过首次冗余空 GET，
+    // 避免空列表晚到把刚刚落库的开场白覆写清空。
+    if (!needsTarget && chatRuntimeStore.getConvSnapshot(loadingConvId).seedingGreeting) {
+      queueMicrotask(() => {
+        if (ctl.signal.aborted) return;
+        setInitialLoad({ convId: loadingConvId, error: null });
+        emitScrollIntent({ convId: loadingConvId, kind: 'initial-load' });
+      });
+      return () => {
+        ctl.abort();
+        if (initialLoadAbortMap.get(loadingConvId) === ctl) {
+          initialLoadAbortMap.delete(loadingConvId);
+        }
+      };
+    }
+
     let networkApplied = false;
+    // 一旦本地缓存（内存或 IndexedDB）已经触发过首次滚底，后续后台 SWR 网络对齐不再重复拽回底部
+    let initialScrollEmitted = false;
+    const emitInitialScrollOnce = () => {
+      if (initialScrollEmitted || ctl.signal.aborted) return;
+      initialScrollEmitted = true;
+      emitScrollIntent({ convId: loadingConvId, kind: 'initial-load' });
+    };
+
     if (!needsTarget) {
-      const cached = readCachedMessages(loadingConvId);
       if (cached) {
-        onInitialMessagesLoadedRef.current();
         queueMicrotask(() => {
-          applyMessagesResponse(loadingConvId, cached);
+          if (ctl.signal.aborted) return;
+          setInitialLoad(prev => prev?.convId === loadingConvId && prev.error === null
+            ? prev
+            : { convId: loadingConvId, error: null });
+          emitInitialScrollOnce();
         });
       } else {
         // 重开浏览器后内存缓存为空：尝试用 IndexedDB 里上次的快照即时渲染，网络照常刷新
-        void readCachedMessagesAsync(loadingConvId).then(persisted => {
+        void hydrateCachedMessages(loadingConvId).then(persisted => {
           if (!persisted || networkApplied || ctl.signal.aborted) return;
-          if (applyMessagesResponse(loadingConvId, persisted)) {
-            onInitialMessagesLoadedRef.current();
-          }
+          if (activeConvIdRef.current !== loadingConvId) return;
+          touchCachedMessages(loadingConvId);
+          setInitialLoad({ convId: loadingConvId, error: null });
+          emitInitialScrollOnce();
         });
       }
     }
-    // 搜索跳转只取「目标 ~ 最新」这段（服务端保证目标在内），不再拉整段对话
-    fetchMessagesPage(loadingConvId, { limit: pageSize, aroundMessageId: activeTargetMessageId, signal: ctl.signal })
-      .then(response => {
-        networkApplied = true;
-        setMessagePagingError(null);
-        if (!applyMessagesResponse(loadingConvId, response)) return;
 
-        if (activeTargetMessageId) {
-          const idx = response.messages.findIndex(m => m.id === activeTargetMessageId);
-          if (idx !== -1) {
-            onTargetMessageLoadedRef.current(activeTargetMessageId);
+    // 搜索定位启动时立即中止在途普通刷新并推进序号，防止旧普通刷新后到冲掉目标消息窗口
+    if (needsTarget) {
+      refreshAbortRef.current.get(loadingConvId)?.abort();
+    }
+    const requestSeq = (refreshSeqByConvRef.current.get(loadingConvId) ?? 0) + 1;
+    refreshSeqByConvRef.current.set(loadingConvId, requestSeq);
+    const requestedFromSeq = !needsTarget && typeof cached?.oldestSeq === 'number'
+      ? cached.oldestSeq
+      : null;
+
+    // 搜索跳转只取「目标 ~ 最新」这段（服务端保证目标在内），不再拉整段对话
+    fetchMessagesPage(loadingConvId, {
+      limit: pageSize,
+      aroundMessageId: activeTargetMessageId,
+      signal: ctl.signal,
+    })
+      .then(async response => {
+        if (ctl.signal.aborted) return;
+        // 非定位的首屏 GET 遇到更新的权威刷新则让位；
+        // 显式搜索定位请求不被并发普通刷新的序号否决，避免流式收尾刷新吞掉搜索跳转。
+        if (!needsTarget && (refreshSeqByConvRef.current.get(loadingConvId) ?? 0) > requestSeq) return;
+
+        let finalResponse = response;
+        let applyOptions: {
+          preserveEarlierBeforeSeq?: number | null;
+          preserveMode?: 'before-cutoff' | 'before-response';
+        } | undefined;
+
+        if (!needsTarget) {
+          const latestBeforeApply = getCachedMessagesSnapshot(loadingConvId);
+          const expandedEarlierDuringSwr = typeof requestedFromSeq === 'number'
+            && latestBeforeApply
+            && typeof latestBeforeApply.oldestSeq === 'number'
+            && latestBeforeApply.oldestSeq < requestedFromSeq;
+
+          if (expandedEarlierDuringSwr && response.hasMore) {
+            // SWR 飞行期间用户已上翻出更早历史，且服务端仍有更多消息（limit 页可能与已翻历史脱节）：
+            // 按当前最早已加载 seq 重拉权威连续段，确保显示范围和 hasMore/oldestSeq 严格一致、不缺页。
+            const continuousFromSeq = latestBeforeApply.oldestSeq as number;
+            const continuousResponse = await fetchMessagesPage(loadingConvId, {
+              fromSeq: continuousFromSeq,
+              signal: ctl.signal,
+            });
+            if (ctl.signal.aborted) return;
+            if ((refreshSeqByConvRef.current.get(loadingConvId) ?? 0) > requestSeq) return;
+            finalResponse = continuousResponse;
+            applyOptions = { preserveEarlierBeforeSeq: continuousFromSeq, preserveMode: 'before-cutoff' };
+          } else {
+            applyOptions = { preserveEarlierBeforeSeq: requestedFromSeq, preserveMode: 'before-response' };
           }
         } else {
-          onInitialMessagesLoadedRef.current();
+          // 定位请求落定时再次推进序号并中止期间并发发起的普通刷新，防止后者晚到把搜索窗口冲回最新一页
+          refreshSeqByConvRef.current.set(
+            loadingConvId,
+            (refreshSeqByConvRef.current.get(loadingConvId) ?? 0) + 1,
+          );
+          refreshAbortRef.current.get(loadingConvId)?.abort();
+        }
+
+        networkApplied = true;
+        setMessagePagingError(null);
+        const applied = applyMessagesResponse(loadingConvId, finalResponse, applyOptions);
+        if (!applied) return;
+
+        if (activeTargetMessageId) {
+          const idx = finalResponse.messages.findIndex(m => m.id === activeTargetMessageId);
+          if (idx !== -1) {
+            emitScrollIntent({
+              convId: loadingConvId,
+              kind: 'target',
+              targetMessageId: activeTargetMessageId,
+              targetImageId: targetImageId ?? null,
+            });
+          }
+        } else {
+          emitInitialScrollOnce();
         }
       })
       .catch(error => {
-        if (isAbortError(error)) return;
+        if (isAbortError(error) || ctl.signal.aborted) return;
         const message = reportMessagePagingError(error);
         // 没有任何快照落定时记为失败，避免空列表被当成「对话为空」；已有缓存快照则保留。
-        if (!ctl.signal.aborted) {
-          setInitialLoad(prev => prev?.convId === loadingConvId ? prev : { convId: loadingConvId, error: message });
-        }
-    });
-    return () => ctl.abort();
-  }, [activeConvId, activeTargetMessageId, activeTargetRequestId, applyMessagesResponse, pageSize, reportMessagePagingError]);
+        setInitialLoad(prev => prev?.convId === loadingConvId ? prev : { convId: loadingConvId, error: message });
+      });
+
+    return () => {
+      ctl.abort();
+      if (initialLoadAbortMap.get(loadingConvId) === ctl) {
+        initialLoadAbortMap.delete(loadingConvId);
+      }
+    };
+  }, [
+    activeConvId,
+    activeTargetMessageId,
+    activeTargetRequestId,
+    applyMessagesResponse,
+    emitScrollIntent,
+    pageSize,
+    reportMessagePagingError,
+    targetImageId,
+  ]);
 
   // 页面重新可见时刷新未提取数量（处理后台提取完成但前端不知道的情况）。
-  // 只用整对话计数：服务端首页请求不论 limit 都会算，limit: 1 免得每次切回前台拉整页消息
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && activeConvId) {
@@ -210,72 +359,121 @@ export function useMessagePaging({
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [activeConvId, activeConvIdRef, reportMessagePagingError, updateServerCounts]);
+  }, [activeConvId, reportMessagePagingError, updateServerCounts]);
+
+  /** 删除对话时中止该对话全部在途消息加载/刷新/翻页请求，并推进序号防止迟到响应复活缓存。 */
+  const cancelConversationPaging = useCallback((conversationIdToCancel: string) => {
+    refreshSeqByConvRef.current.set(
+      conversationIdToCancel,
+      (refreshSeqByConvRef.current.get(conversationIdToCancel) ?? 0) + 1,
+    );
+    const initialCtl = initialLoadAbortRef.current.get(conversationIdToCancel);
+    if (initialCtl) {
+      initialCtl.abort();
+      initialLoadAbortRef.current.delete(conversationIdToCancel);
+    }
+    const refreshCtl = refreshAbortRef.current.get(conversationIdToCancel);
+    if (refreshCtl) {
+      refreshCtl.abort();
+      refreshAbortRef.current.delete(conversationIdToCancel);
+    }
+    const olderCtl = loadOlderAbortRef.current.get(conversationIdToCancel);
+    if (olderCtl) {
+      olderCtl.abort();
+      loadOlderAbortRef.current.delete(conversationIdToCancel);
+    }
+    chatRuntimeStore.setConvFlag(conversationIdToCancel, 'loadingOlder', false);
+  }, []);
+
+  const refreshMessagesForConversation = useCallback(async (conversationIdToRefresh: string) => {
+    const cached = getCachedMessagesSnapshot(conversationIdToRefresh);
+    const loadedLength = cached?.messages.length ?? 0;
+    const pageOpts = loadedRangePageOptions(conversationIdToRefresh, pageSize, loadedLength);
+    const requestedFromSeq = 'fromSeq' in pageOpts ? pageOpts.fromSeq : null;
+    const requestSeq = (refreshSeqByConvRef.current.get(conversationIdToRefresh) ?? 0) + 1;
+    refreshSeqByConvRef.current.set(conversationIdToRefresh, requestSeq);
+    refreshAbortRef.current.get(conversationIdToRefresh)?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current.set(conversationIdToRefresh, controller);
+
+    try {
+      const response = await fetchMessagesPage(conversationIdToRefresh, {
+        ...pageOpts,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || (refreshSeqByConvRef.current.get(conversationIdToRefresh) ?? 0) !== requestSeq) {
+        return response;
+      }
+      setMessagePagingError(null);
+      applyMessagesResponse(conversationIdToRefresh, response, {
+        preserveEarlierBeforeSeq: requestedFromSeq,
+        preserveMode: 'before-cutoff',
+      });
+      return response;
+    } catch (error) {
+      if (isAbortError(error) && controller.signal.aborted) {
+        return { messages: [], hasMore: false, oldestSeq: null };
+      }
+      throw error;
+    } finally {
+      if (refreshAbortRef.current.get(conversationIdToRefresh) === controller) {
+        refreshAbortRef.current.delete(conversationIdToRefresh);
+      }
+    }
+  }, [applyMessagesResponse, pageSize]);
 
   const refreshMessages = useCallback(async () => {
     const convId = activeConvIdRef.current;
     if (!convId) return;
-    // 用 ref 读取最新 messages 长度，避免 callback 引用因 messages 变化而频繁重建
-    const response = await fetchMessagesPage(convId, loadedRangePageOptions(convId, pageSize, messagesRef.current.length));
-    setMessagePagingError(null);
-    applyMessagesResponse(convId, response);
-  }, [activeConvIdRef, applyMessagesResponse, pageSize]);
-
-  const refreshMessagesForConversation = useCallback(async (conversationIdToRefresh: string) => {
-    const cached = readCachedMessages(conversationIdToRefresh);
-    const loadedLength = activeConvIdRef.current === conversationIdToRefresh
-      ? messagesRef.current.length
-      : cached?.messages.length ?? 0;
-    const response = await fetchMessagesPage(conversationIdToRefresh, loadedRangePageOptions(conversationIdToRefresh, pageSize, loadedLength));
-    setMessagePagingError(null);
-    applyMessagesResponse(conversationIdToRefresh, response);
-    return response;
-  }, [activeConvIdRef, applyMessagesResponse, pageSize]);
+    await refreshMessagesForConversation(convId);
+  }, [refreshMessagesForConversation]);
 
   const refreshMessageCountsForConversation = useCallback(async (conversationIdToRefresh: string) => {
     const { unextractedCount, totalTokens } = await fetchMessagesPage(conversationIdToRefresh, { limit: 1 });
-    const metadata: Partial<Omit<MessagesResponse, 'messages'>> = {};
-    if (unextractedCount !== undefined) metadata.unextractedCount = unextractedCount;
-    if (totalTokens !== undefined) metadata.totalTokens = totalTokens;
-    updateMessagesForConversation(conversationIdToRefresh, messages => messages, metadata);
-    if (activeConvIdRef.current === conversationIdToRefresh) {
-      updateServerCounts(conversationIdToRefresh, unextractedCount, totalTokens);
-    }
+    updateServerCounts(conversationIdToRefresh, unextractedCount, totalTokens);
     setMessagePagingError(null);
-  }, [activeConvIdRef, updateMessagesForConversation, updateServerCounts]);
+  }, [updateServerCounts]);
 
   const loadOlderMessages = useCallback(async () => {
-    if (!activeConvId || !hasOlderMessages || oldestLoadedSeq === null || loadingOlderMessages) return;
     const loadingConvId = activeConvId;
-    setLoadingOlderMessages(true);
+    if (!loadingConvId) return;
+    const currentSnapshot = getCachedMessagesSnapshot(loadingConvId);
+    if (!currentSnapshot || !currentSnapshot.hasMore || currentSnapshot.oldestSeq === null) return;
+    if (chatRuntimeStore.getConvSnapshot(loadingConvId).loadingOlder) return;
+
+    const expectedOldestSeq = currentSnapshot.oldestSeq;
+    loadOlderAbortRef.current.get(loadingConvId)?.abort();
+    const controller = new AbortController();
+    loadOlderAbortRef.current.set(loadingConvId, controller);
+    chatRuntimeStore.setConvFlag(loadingConvId, 'loadingOlder', true);
     try {
       const { messages: olderMessages, hasMore, oldestSeq } = await fetchMessagesPage(loadingConvId, {
         limit: pageSize,
-        beforeSeq: oldestLoadedSeq,
+        beforeSeq: expectedOldestSeq,
+        signal: controller.signal,
       });
-      if (activeConvIdRef.current !== loadingConvId) return;
+      if (controller.signal.aborted) return;
+      const latest = getCachedMessagesSnapshot(loadingConvId);
+      // 期间若会话已做过搜索跳转或其他范围替换（oldestSeq 变化），丢弃陈旧早页避免拼接错位
+      if (!latest || latest.oldestSeq !== expectedOldestSeq) return;
       setMessagePagingError(null);
-      const mergeOlderMessages = (currentMessages: Message[]) => uniqueMessagesById([
-        ...olderMessages,
-        ...currentMessages,
-      ]);
-      updateCachedMessages(loadingConvId, mergeOlderMessages, {
-        hasMore,
-        oldestSeq,
-      });
-      setMessages(currentMessages => mergeOlderMessages(currentMessages));
-      setHasOlderMessages(hasMore);
-      setOldestLoadedSeq(oldestSeq);
+      updateCachedMessages(
+        loadingConvId,
+        currentMessages => uniqueMessagesById([...olderMessages, ...currentMessages]),
+        { hasMore, oldestSeq },
+      );
     } catch (error) {
       if (!isAbortError(error)) reportMessagePagingError(error);
     } finally {
-      setLoadingOlderMessages(false);
+      if (loadOlderAbortRef.current.get(loadingConvId) === controller) {
+        loadOlderAbortRef.current.delete(loadingConvId);
+      }
+      chatRuntimeStore.setConvFlag(loadingConvId, 'loadingOlder', false);
     }
-  }, [activeConvId, activeConvIdRef, hasOlderMessages, loadingOlderMessages, oldestLoadedSeq, pageSize, reportMessagePagingError]);
+  }, [activeConvId, pageSize, reportMessagePagingError]);
 
   return {
     messages,
-    messagesRef,
     visibleMessages,
     hasOlderMessages,
     loadingOlderMessages,
@@ -283,18 +481,16 @@ export function useMessagePaging({
     initialMessagesError,
     messagePagingError,
     serverUnextractedCount,
-    serverUnextractedCountRef,
     serverTotalTokens,
+    scrollSignal,
     applyMessagesResponse,
     updateMessagesForConversation,
-    clearMessages,
-    replaceMessages,
     refreshMessages,
     refreshMessagesForConversation,
     refreshMessageCountsForConversation,
     loadOlderMessages,
     updateServerCounts,
-    setServerUnextractedCountValue,
+    cancelConversationPaging,
   };
 }
 

@@ -80,11 +80,13 @@ function createHookRuntime(hookFactory, optionsFactory) {
   const refValues = [];
   const callbackValues = [];
   const memoValues = [];
+  const externalStores = [];
   let stateCursor = 0;
   let refCursor = 0;
   let callbackCursor = 0;
   let memoCursor = 0;
   let effectCursor = 0;
+  let storeCursor = 0;
   const effects = [];
   let currentResult;
   let isRendering = false;
@@ -115,8 +117,27 @@ function createHookRuntime(hookFactory, optionsFactory) {
       return callbackValues[index].callback;
     },
     useEffect: runEffect,
-    useLayoutEffect: callback => {
-      callback();
+    useLayoutEffect: runEffect,
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      const index = storeCursor;
+      storeCursor += 1;
+      const previous = externalStores[index];
+      const snapshot = getSnapshot();
+      if (!previous || previous.subscribe !== subscribe) {
+        previous?.unsubscribe?.();
+        const entry = { subscribe, getSnapshot, snapshot, unsubscribe: null };
+        externalStores[index] = entry;
+        entry.unsubscribe = subscribe(() => {
+          const next = entry.getSnapshot();
+          if (Object.is(entry.snapshot, next)) return;
+          entry.snapshot = next;
+          if (!isRendering) render();
+        });
+      } else {
+        previous.getSnapshot = getSnapshot;
+        previous.snapshot = snapshot;
+      }
+      return snapshot;
     },
     useMemo: (factory, deps) => {
       const index = memoCursor;
@@ -161,6 +182,7 @@ function createHookRuntime(hookFactory, optionsFactory) {
     callbackCursor = 0;
     memoCursor = 0;
     effectCursor = 0;
+    storeCursor = 0;
     currentResult = hook(optionsFactory());
     isRendering = false;
     return currentResult;
@@ -172,6 +194,10 @@ function createHookRuntime(hookFactory, optionsFactory) {
     },
     render,
     unmount() {
+      for (const entry of externalStores) {
+        entry?.unsubscribe?.();
+      }
+      externalStores.length = 0;
       for (const effect of effects) {
         effect?.cleanup?.();
       }
@@ -200,6 +226,8 @@ function createDelayedStateHookRuntime(hookFactory, optionsFactory) {
     useLayoutEffect: callback => {
       callback();
     },
+    useMemo: factory => factory(),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useRef: initialValue => {
       const index = refCursor;
       refCursor += 1;
@@ -355,9 +383,13 @@ test('conversation loader exposes refresh errors while preserving current state'
       }),
     );
 
+    const { clearCharacterContext, writeCharacterContext } = require('../src/lib/character-context-cache.ts');
+    clearCharacterContext();
+    writeCharacterContext('char-a', {
+      conversations: [{ id: 'conv-a', character_id: 'char-a', title: 'current' }],
+      memories: [{ id: 'mem-a', character_id: 'char-a', category: 'preference', content: 'keep me' }],
+    });
     runtime.render();
-    runtime.current.setConversations([{ id: 'conv-a', character_id: 'char-a', title: 'current' }]);
-    runtime.current.setMemories([{ id: 'mem-a', character_id: 'char-a', category: 'preference', content: 'keep me' }]);
 
     await runtime.current.refreshConversationState();
 
@@ -365,6 +397,7 @@ test('conversation loader exposes refresh errors while preserving current state'
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-a']);
     assert.deepEqual(runtime.current.memories.map(item => item.id), ['mem-a']);
     runtime.unmount();
+    clearCharacterContext();
   } finally {
     global.fetch = originalFetch;
   }
@@ -404,9 +437,13 @@ test('conversation loader rejects a failed memories response without replacing u
       }),
     );
 
+    const { clearCharacterContext, writeCharacterContext } = require('../src/lib/character-context-cache.ts');
+    clearCharacterContext();
+    writeCharacterContext('char-a', {
+      conversations: [{ id: 'conv-old', character_id: 'char-a', title: 'current' }],
+      memories: [{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }],
+    });
     runtime.render();
-    runtime.current.setConversations([{ id: 'conv-old', character_id: 'char-a', title: 'current' }]);
-    runtime.current.setMemories([{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }]);
 
     await runtime.current.refreshConversationState();
 
@@ -414,6 +451,7 @@ test('conversation loader rejects a failed memories response without replacing u
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-old']);
     assert.deepEqual(runtime.current.memories.map(item => item.id), ['mem-old']);
     runtime.unmount();
+    clearCharacterContext();
   } finally {
     global.fetch = originalFetch;
   }
@@ -673,32 +711,40 @@ test('SettingsPage extracts the image generation section into a focused settings
   assert.match(imageSection, /ArtistString/);
 });
 
-test('chat streaming marks an active stream in the ref before React applies state updaters', () => {
-  const runtime = createDelayedStateHookRuntime(
-    reactMock => {
-      const { useChatStreaming } = requireFreshWithMocks('../src/hooks/chat/useChatStreaming.ts', {
-        react: reactMock,
-      });
-      return useChatStreaming;
-    },
-    () => ({ activeConvId: 'conv-a' }),
-  );
+test('chat streaming marks an active stream synchronously in the runtime store before React applies state updaters', () => {
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  chatRuntimeStore.reset();
+  try {
+    const runtime = createDelayedStateHookRuntime(
+      reactMock => {
+        const { useChatStreaming } = requireFreshWithMocks('../src/hooks/chat/useChatStreaming.ts', {
+          react: reactMock,
+        });
+        return useChatStreaming;
+      },
+      () => ({ activeConvId: 'conv-a' }),
+    );
 
-  runtime.render();
-  const controller = runtime.current.beginStream('conv-a');
+    runtime.render();
+    const { controller } = runtime.current.beginStream('conv-a');
 
-  assert.equal(controller.signal.aborted, false);
-  assert.equal(
-    runtime.current.activeStreamsRef.current.has('conv-a'),
-    true,
-    'duplicate-send guards need the ref before React schedules the activeStreams state update',
-  );
+    assert.equal(controller.signal.aborted, false);
+    assert.equal(
+      chatRuntimeStore.isStreaming('conv-a'),
+      true,
+      'duplicate-send guards read synchronous store state immediately after beginStream',
+    );
 
-  runtime.flushStateUpdates();
-  assert.equal(runtime.current.activeStreams.has('conv-a'), true);
+    runtime.flushStateUpdates();
+    assert.equal(runtime.current.activeStreams.has('conv-a'), true);
+  } finally {
+    chatRuntimeStore.reset();
+  }
 });
 
 test('chat streaming restores the active conversation and ignores another stream finishing in the background', () => {
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  chatRuntimeStore.reset();
   let activeConvId = 'conv-a';
   let frameCallback = null;
   const originalRequestAnimationFrame = global.requestAnimationFrame;
@@ -707,7 +753,9 @@ test('chat streaming restores the active conversation and ignores another stream
     frameCallback = callback;
     return 1;
   };
-  global.cancelAnimationFrame = () => {};
+  global.cancelAnimationFrame = () => {
+    frameCallback = null;
+  };
 
   try {
     const runtime = createHookRuntime(
@@ -730,17 +778,16 @@ test('chat streaming restores the active conversation and ignores another stream
 
     activeConvId = 'conv-b';
     runtime.render();
-    runtime.render();
     runtime.current.beginStream('conv-b');
     runtime.current.scheduleStreamingText('conv-b', 'partial B');
     frameCallback();
     assert.equal(runtime.current.streamingText, 'partial B');
 
     scheduleFromAStart('conv-a', 'continued A from old callback');
+    frameCallback?.();
     assert.equal(runtime.current.streamingText, 'partial B', 'an old A callback must not overwrite visible B text');
 
     activeConvId = 'conv-a';
-    runtime.render();
     runtime.render();
     assert.equal(runtime.current.streamingText, 'continued A from old callback');
 
@@ -758,13 +805,17 @@ test('chat streaming restores the active conversation and ignores another stream
 
     runtime.current.beginStream('conv-a');
     assert.equal(runtime.current.streamingText, '', 'finished streams must not retain their old buffer');
+    runtime.unmount();
   } finally {
+    chatRuntimeStore.reset();
     global.requestAnimationFrame = originalRequestAnimationFrame;
     global.cancelAnimationFrame = originalCancelAnimationFrame;
   }
 });
 
 test('chat streaming old finish callback cannot clear the newly active conversation', () => {
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  chatRuntimeStore.reset();
   let activeConvId = 'conv-a';
   let frameCallback = null;
   const originalRequestAnimationFrame = global.requestAnimationFrame;
@@ -773,7 +824,9 @@ test('chat streaming old finish callback cannot clear the newly active conversat
     frameCallback = callback;
     return 1;
   };
-  global.cancelAnimationFrame = () => {};
+  global.cancelAnimationFrame = () => {
+    frameCallback = null;
+  };
 
   try {
     const runtime = createHookRuntime(
@@ -792,7 +845,6 @@ test('chat streaming old finish callback cannot clear the newly active conversat
 
     activeConvId = 'conv-b';
     runtime.render();
-    runtime.render();
     runtime.current.beginStream('conv-b');
     runtime.current.scheduleStreamingText('conv-b', 'visible B');
     frameCallback();
@@ -801,7 +853,9 @@ test('chat streaming old finish callback cannot clear the newly active conversat
     assert.equal(runtime.current.streamingText, 'visible B');
     assert.equal(runtime.current.isLoading, true);
     assert.equal(runtime.current.activeStreams.has('conv-b'), true);
+    runtime.unmount();
   } finally {
+    chatRuntimeStore.reset();
     global.requestAnimationFrame = originalRequestAnimationFrame;
     global.cancelAnimationFrame = originalCancelAnimationFrame;
   }

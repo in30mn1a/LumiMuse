@@ -1,27 +1,29 @@
-import { useCallback, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { Character, Conversation, Message } from '@/types';
-import type { MessagesResponse } from '@/lib/chat-stream-client';
 import { writeCachedMessages } from '@/lib/chat-message-cache';
-import { prependCharacterConversation } from '@/lib/character-context-cache';
+import {
+  hasCharacterContext,
+  prependCharacterConversation,
+  writeCharacterContext,
+} from '@/lib/character-context-cache';
+import { chatRuntimeStore, IDLE_CHAR_FLAGS } from '@/lib/chat-runtime-store';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 
 type UseNewChatOptions = {
   character: Character | null;
-  setConversations: Dispatch<SetStateAction<Conversation[]>>;
   selectActiveConvId: (conversationId: string | null) => void;
-  applyMessagesResponse: (conversationId: string, response: MessagesResponse) => boolean;
-  clearMessages: () => void;
-  clearStreamingText: () => void;
   refreshConversationState: (preferredActiveId?: string | null) => Promise<void>;
   showToast: (message: string, type?: 'error' | 'info') => void;
   t: (key: string) => string;
 };
 
+const noopSubscribe = () => () => {};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** 校验 POST /api/conversations 响应形状；ChatView 自动建对话路径也复用此函数。 */
+/** 校验 POST /api/conversations 响应形状；自动建对话路径也复用此函数。 */
 export function parseConversation(data: unknown): Conversation {
   if (!isRecord(data)
     || typeof data.id !== 'string'
@@ -61,63 +63,86 @@ function initializeEmptyMessages(conversationId: string): void {
 
 export function useNewChat({
   character,
-  setConversations,
   selectActiveConvId,
-  applyMessagesResponse,
-  clearMessages,
-  clearStreamingText,
   refreshConversationState,
   showToast,
   t,
 }: UseNewChatOptions) {
-  const [creating, setCreating] = useState(false);
-  const [creatingCharacterId, setCreatingCharacterId] = useState(character?.id);
-  if (creatingCharacterId !== character?.id) {
-    setCreatingCharacterId(character?.id);
-    setCreating(false);
-  }
+  const characterId = character?.id ?? null;
+  const subscribeFlags = useCallback(
+    (listener: () => void) => (characterId ? chatRuntimeStore.subscribeCharFlags(characterId, listener) : noopSubscribe()),
+    [characterId],
+  );
+  const getFlags = useCallback(
+    () => (characterId ? chatRuntimeStore.getCharFlags(characterId) : IDLE_CHAR_FLAGS),
+    [characterId],
+  );
+  const { creating } = useSyncExternalStore(
+    subscribeFlags,
+    getFlags,
+    chatRuntimeStore.getServerCharFlags,
+  );
+
   const scopeRef = useRef(0);
-  const pendingRef = useRef(false);
   useLayoutEffect(() => {
     scopeRef.current += 1;
-    pendingRef.current = false;
-    return () => { scopeRef.current += 1; };
-  }, [character?.id]);
+    return () => {
+      scopeRef.current += 1;
+      if (characterId) {
+        chatRuntimeStore.setCharFlag(characterId, 'creating', false);
+      }
+    };
+  }, [characterId]);
 
   const handleNewChat = useCallback(async () => {
-    if (!character || pendingRef.current) return;
+    if (!character) return;
+    const originCharacterId = character.id;
+    if (chatRuntimeStore.getCharFlags(originCharacterId).creating) return;
+
     const scope = scopeRef.current;
     const isCurrent = () => scope === scopeRef.current;
-    pendingRef.current = true;
-    setCreating(true);
+    chatRuntimeStore.setCharFlag(originCharacterId, 'creating', true);
+    let seedingConvId: string | null = null;
     try {
       const response = await fetch('/api/conversations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ character_id: character.id }),
+        body: JSON.stringify({ character_id: originCharacterId }),
       });
       const conversation = parseConversation(await parseJsonResponse<unknown>(response));
-      prependCharacterConversation(character.id, conversation);
+      if (hasCharacterContext(originCharacterId)) {
+        prependCharacterConversation(originCharacterId, conversation);
+      } else {
+        writeCharacterContext(originCharacterId, { conversations: [conversation], memories: [] });
+      }
       if (!isCurrent()) return;
-      setConversations(prev => [conversation, ...prev]);
+
+      // 若角色有开场白，在选中对话前先打开 seedingGreeting 围栏，
+      // 阻止 useMessagePaging 立刻发出冗余空 GET 把刚写入的开场白覆写掉。
+      if (character.greeting) {
+        seedingConvId = conversation.id;
+        chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', true);
+      }
       initializeEmptyMessages(conversation.id);
-      clearMessages();
       selectActiveConvId(conversation.id);
-      clearStreamingText();
 
       if (character.greeting) {
         try {
           const greetingResponse = await fetch('/api/messages', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ conversation_id: conversation.id, role: 'assistant', content: character.greeting, token_count: 0 }),
+            body: JSON.stringify({
+              conversation_id: conversation.id,
+              role: 'assistant',
+              content: character.greeting,
+              token_count: 0,
+            }),
           });
           const greetingMessage = parseGreetingMessage(
             await parseJsonResponse<unknown>(greetingResponse),
             conversation.id,
           );
-          if (!isCurrent()) return;
-          applyMessagesResponse(conversation.id, {
+          writeCachedMessages(conversation.id, {
             messages: [greetingMessage],
             hasMore: false,
             oldestSeq: typeof greetingMessage.seq === 'number' ? greetingMessage.seq : null,
@@ -125,8 +150,12 @@ export function useNewChat({
             totalTokens: greetingMessage.token_count,
           });
         } catch (error) {
-          if (!isCurrent()) return;
-          showToast(`${t('chat.greetingCreateFailed')}: ${getErrorMessage(error)}`, 'error');
+          if (isCurrent()) {
+            showToast(`${t('chat.greetingCreateFailed')}: ${getErrorMessage(error)}`, 'error');
+          }
+        } finally {
+          chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', false);
+          seedingConvId = null;
         }
       }
 
@@ -135,19 +164,17 @@ export function useNewChat({
       if (!isCurrent()) return;
       showToast(`${t('common.operationFailed')}: ${getErrorMessage(error)}`, 'error');
     } finally {
+      if (seedingConvId) {
+        chatRuntimeStore.setConvFlag(seedingConvId, 'seedingGreeting', false);
+      }
       if (isCurrent()) {
-        pendingRef.current = false;
-        setCreating(false);
+        chatRuntimeStore.setCharFlag(originCharacterId, 'creating', false);
       }
     }
   }, [
-    applyMessagesResponse,
     character,
-    clearMessages,
-    clearStreamingText,
     refreshConversationState,
     selectActiveConvId,
-    setConversations,
     showToast,
     t,
   ]);

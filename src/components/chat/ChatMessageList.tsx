@@ -186,10 +186,13 @@ function ChatMessageList(
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
 
+  const listScopeKey = filtered[0]?.conversation_id ?? null;
+
   usePrependScrollAnchor({
     scrollContainerRef,
     items: filtered,
     totalSize,
+    scopeKey: listScopeKey,
   });
 
   // 当父组件设定 activeScrollTargetId（例如搜索跳转）但目标 row 还没渲染时，主动滚到对应 index，
@@ -229,14 +232,15 @@ function ChatMessageList(
   // 但纯文本追加偶尔会在同一帧内多次变化，强制在 streamingText 变化时再触发一次 re-measure，
   // 让虚拟列表 totalSize / 后续 row 偏移及时跟上，避免「跟随滚动到底部」时少几个像素。
   useEffect(() => {
-    if (!isStreamingHere || !streamingTargetId) return;
-    const idx = filtered.findIndex(m => m.id === streamingTargetId);
+    const activeRowId = streamingTargetId ?? streamingInsertAfterUserId;
+    if (!isStreamingHere || !activeRowId) return;
+    const idx = filtered.findIndex(m => m.id === activeRowId);
     if (idx === -1) return;
     // virtualItems 已渲染时才会有真实 DOM；不在窗口内则无需测量
     if (!virtualItems.some(v => v.index === idx)) return;
     const el = document.querySelector(`[data-virtual-index="${idx}"]`) as HTMLElement | null;
     if (el) virtualizer.measureElement(el);
-  }, [streamingText, streamingTargetId, isStreamingHere, filtered, virtualItems, virtualizer]);
+  }, [streamingText, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualItems, virtualizer]);
 
   // 暴露给 React 的 row ref —— 同时收集 virtualizer 测量需要的 element。
   const setRowRef = useCallback(

@@ -55,11 +55,13 @@ function createHookRuntime(hookFactory, optionsFactory, { replayStateUpdaters = 
   const refValues = [];
   const callbackValues = [];
   const memoValues = [];
+  const externalStores = [];
   let stateCursor = 0;
   let refCursor = 0;
   let callbackCursor = 0;
   let memoCursor = 0;
   let effectCursor = 0;
+  let storeCursor = 0;
   const effects = [];
   let currentResult;
   let isRendering = false;
@@ -90,6 +92,28 @@ function createHookRuntime(hookFactory, optionsFactory, { replayStateUpdaters = 
       return callbackValues[index].callback;
     },
     useEffect: runEffect,
+    useLayoutEffect: runEffect,
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      const index = storeCursor;
+      storeCursor += 1;
+      const previous = externalStores[index];
+      const snapshot = getSnapshot();
+      if (!previous || previous.subscribe !== subscribe) {
+        previous?.unsubscribe?.();
+        const entry = { subscribe, getSnapshot, snapshot, unsubscribe: null };
+        externalStores[index] = entry;
+        entry.unsubscribe = subscribe(() => {
+          const next = entry.getSnapshot();
+          if (Object.is(entry.snapshot, next)) return;
+          entry.snapshot = next;
+          if (!isRendering) render();
+        });
+      } else {
+        previous.getSnapshot = getSnapshot;
+        previous.snapshot = snapshot;
+      }
+      return snapshot;
+    },
     useMemo: (factory, deps) => {
       const index = memoCursor;
       memoCursor += 1;
@@ -139,6 +163,7 @@ function createHookRuntime(hookFactory, optionsFactory, { replayStateUpdaters = 
     callbackCursor = 0;
     memoCursor = 0;
     effectCursor = 0;
+    storeCursor = 0;
     currentResult = hook(optionsFactory());
     isRendering = false;
     return currentResult;
@@ -150,6 +175,10 @@ function createHookRuntime(hookFactory, optionsFactory, { replayStateUpdaters = 
     },
     render,
     cleanup() {
+      for (const entry of externalStores) {
+        entry?.unsubscribe?.();
+      }
+      externalStores.length = 0;
       for (const effect of effects) {
         effect?.cleanup?.();
       }
@@ -293,7 +322,13 @@ test('message paging restarts the same target for each distinct jump request', a
     await Promise.resolve();
     await Promise.resolve();
     assert.deepEqual(requests, [{ conversationId: 'conv-a', around: 'target' }]);
-    assert.deepEqual(loadedTargets, ['target']);
+    assert.deepEqual(runtime.current.scrollSignal, {
+      seq: 1,
+      convId: 'conv-a',
+      kind: 'target',
+      targetMessageId: 'target',
+      targetImageId: null,
+    });
 
     targetRequestId = 2;
     runtime.render();
@@ -303,7 +338,13 @@ test('message paging restarts the same target for each distinct jump request', a
       { conversationId: 'conv-a', around: 'target' },
       { conversationId: 'conv-a', around: 'target' },
     ]);
-    assert.deepEqual(loadedTargets, ['target', 'target']);
+    assert.deepEqual(runtime.current.scrollSignal, {
+      seq: 2,
+      convId: 'conv-a',
+      kind: 'target',
+      targetMessageId: 'target',
+      targetImageId: null,
+    });
   } finally {
     await new Promise(resolve => setTimeout(resolve, 0));
     runtime?.cleanup();
@@ -363,7 +404,11 @@ test('message paging applies a target only to its owning conversation', async ()
     await Promise.resolve();
     await Promise.resolve();
     assert.deepEqual(requests, [{ conversationId: 'conv-b', around: null }]);
-    assert.equal(initialLoads, 1);
+    assert.deepEqual(runtime.current.scrollSignal, {
+      seq: 1,
+      convId: 'conv-b',
+      kind: 'initial-load',
+    });
   } finally {
     await new Promise(resolve => setTimeout(resolve, 0));
     runtime?.cleanup();
@@ -732,11 +777,10 @@ test('older-page merge keeps the React updater pure and preserves cached server 
 
     const loadOlder = runtime.current.loadOlderMessages();
     runtime.current.updateMessagesForConversation('conv-a', current => [...current, optimisticMessage]);
-    runtime.current.messagesRef.current = [firstMessage];
     resolveOlder();
     await loadOlder;
 
-    assert.equal(pagingCacheWrites, 1);
+    assert.equal(pagingCacheWrites, 2);
     assert.deepEqual(runtime.current.visibleMessages.map(message => message.id), ['msg-1', 'msg-61', 'msg-temp']);
     const cached = realMessageCache.readCachedMessages('conv-a');
     assert.deepEqual(cached.messages.map(message => message.id), ['msg-1', 'msg-61', 'msg-temp']);

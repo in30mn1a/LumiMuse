@@ -2,18 +2,15 @@
 
 import type { ComponentProps, ComponentType, ReactNode } from 'react';
 import dynamic from 'next/dynamic';
-import type { Character, Conversation } from '@/types';
+import type { Conversation } from '@/types';
 import RenameConvModal from './RenameConvModal';
 import DeleteConvModal from './DeleteConvModal';
 import DuplicateConvModal, { type DuplicateMode } from './DuplicateConvModal';
 import type ResetExtractionModalType from './ResetExtractionModal';
-import type { TokenBreakdownItem, RealUsage, MemoryInjectionInfo } from './TokenBreakdownModal';
 
 type ResetExtractionModalProps = ComponentProps<typeof ResetExtractionModalType>;
 
 const DefaultResetExtractionModal = dynamic(() => import('./ResetExtractionModal'));
-const DefaultImageManagerModal = dynamic(() => import('./ImageManagerModal'));
-const DefaultTokenBreakdownModal = dynamic(() => import('./TokenBreakdownModal'));
 
 export interface ChatModalsProps {
   renameOpen: boolean;
@@ -37,16 +34,6 @@ export interface ChatModalsProps {
   onManualExtract: () => Promise<void>;
   loadExtractionStatus: ResetExtractionModalProps['loadExtractionStatus'];
   ResetExtractionModalComponent?: ComponentType<ResetExtractionModalProps>;
-  imageManagerOpen?: boolean;
-  character?: Character | null;
-  onCloseImageManager?: () => void;
-  onAfterBatchDelete?: () => Promise<void>;
-  showToast?: (message: string, type?: 'error' | 'info') => void;
-  tokenBreakdownOpen?: boolean;
-  onCloseTokenBreakdown?: () => void;
-  tokenBreakdownItems?: TokenBreakdownItem[];
-  lastRealUsage?: RealUsage | null;
-  lastMemoryInjection?: MemoryInjectionInfo | null;
   children?: ReactNode;
 }
 
@@ -72,16 +59,6 @@ export function ChatModals({
   onManualExtract,
   loadExtractionStatus,
   ResetExtractionModalComponent = DefaultResetExtractionModal,
-  imageManagerOpen,
-  character,
-  onCloseImageManager,
-  onAfterBatchDelete,
-  showToast,
-  tokenBreakdownOpen,
-  onCloseTokenBreakdown,
-  tokenBreakdownItems,
-  lastRealUsage,
-  lastMemoryInjection,
   children,
 }: ChatModalsProps) {
   return (
@@ -123,26 +100,6 @@ export function ChatModals({
           onToggleIgnore={onToggleIgnore}
           onManualExtract={onManualExtract}
           loadExtractionStatus={loadExtractionStatus}
-        />
-      )}
-
-      {!children && imageManagerOpen && character && onCloseImageManager && onAfterBatchDelete && showToast && (
-        <DefaultImageManagerModal
-          open={imageManagerOpen}
-          character={character}
-          onClose={onCloseImageManager}
-          onAfterBatchDelete={onAfterBatchDelete}
-          showToast={showToast}
-        />
-      )}
-
-      {!children && tokenBreakdownOpen && onCloseTokenBreakdown && tokenBreakdownItems && (
-        <DefaultTokenBreakdownModal
-          open={tokenBreakdownOpen}
-          onClose={onCloseTokenBreakdown}
-          items={tokenBreakdownItems}
-          lastRealUsage={lastRealUsage ?? null}
-          lastMemoryInjection={lastMemoryInjection ?? null}
         />
       )}
 

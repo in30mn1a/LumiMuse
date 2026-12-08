@@ -94,6 +94,7 @@ const mocks = {
       handleDeleteImage: noop,
       handleEditImagePrompt: noop,
       handleSetPrimaryImage: noop,
+      abortImageRequestsForConversation: noop,
     }),
   },
   'next/dynamic': {
@@ -169,6 +170,7 @@ test.afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
   console.error = originalConsoleError;
+  require(path.join(root, 'src/lib/chat-runtime-store.ts')).chatRuntimeStore.reset();
 });
 test.after(() => {
   Module._resolveFilename = originalResolveFilename;

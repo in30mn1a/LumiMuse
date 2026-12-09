@@ -33,18 +33,19 @@ import { Character, CharacterGroup, Conversation } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { formatShortDate } from '@/lib/chat-view-utils';
-import { parseJsonResponse } from '@/lib/http';
+import { expectOkResponse, HttpResponseError, parseJsonResponse } from '@/lib/http';
 import {
+  enqueueCharacterLayoutWrite,
   getCharacterGroupsCache,
   getCharacterListCache,
   loadCharacterList,
-  setCharacterLayoutCache,
+  saveCharacterGroupName,
+  saveCharacterLayout,
   setCharacterListCache,
   subscribeCharacterGroups,
   subscribeCharacterList,
 } from '@/lib/character-list-cache';
 import {
-  applyCharacterLayout,
   buildCharacterLayout,
   characterLayoutPayload,
   combineCharacters,
@@ -82,7 +83,7 @@ import CharacterGroupEditor, { type CharacterGroupEditResult } from './Character
  * 主列表与分组页各记各的：从分组返回时回到进入前的位置。
  */
 let savedScrollTop = 0;
-let savedGroupScroll: { groupId: string; top: number } | null = null;
+const savedGroupScroll = new Map<string, number>();
 
 /** 当前打开的分组页、上次处理过的选中角色（模块级，抽屉重挂载后保持） */
 let savedOpenGroupId: string | null = null;
@@ -92,18 +93,6 @@ let savedExpandedChatId: string | null = null;
 
 /** 选中角色卡下方直接列出的最近对话条数；其余走「全部 N 个对话」打开对话抽屉 */
 const SIDEBAR_CONVERSATION_PREVIEW = 5;
-
-/**
- * 排序 / 分组写请求串行发送：新建分组后马上改名时，PATCH 不会抢在建组的 PUT 前面到达服务端。
- * 本地乐观更新不等队列，立即生效。
- */
-let layoutWriteQueue: Promise<unknown> = Promise.resolve();
-
-function enqueueLayoutWrite<T>(task: () => Promise<T>): Promise<T> {
-  const run = layoutWriteQueue.then(task, task);
-  layoutWriteQueue = run.catch(() => undefined);
-  return run;
-}
 
 /** 选中角色的对话列表；数据与操作都来自 ChatView，侧栏只负责展示 */
 export interface SidebarChat {
@@ -549,7 +538,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   useLayoutEffect(() => {
     if (!scrollRef.current) return;
     scrollRef.current.scrollTop = openGroupKey
-      ? (savedGroupScroll?.groupId === openGroupKey ? savedGroupScroll.top : 0)
+      ? (savedGroupScroll.get(openGroupKey) ?? 0)
       : savedScrollTop;
   }, [openGroupKey]);
 
@@ -622,23 +611,21 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     };
   }, [retryRevision, t]);
 
-  /** 乐观写入布局：先改本地缓存（多实例同步），再整体 PUT；失败则回滚 */
-  const commitLayout = async (next: CharacterLayoutEntry[]) => {
-    const previousCharacters = getCharacterListCache() ?? characters;
-    const previousGroups = getCharacterGroupsCache() ?? groups;
-    const applied = applyCharacterLayout(previousCharacters, previousGroups, next);
-    setCharacterLayoutCache(applied.characters, applied.groups);
+  /** 乐观写入布局，并让服务端校验本次操作采用的基准。 */
+  const commitLayout = async (base: CharacterLayoutEntry[], next: CharacterLayoutEntry[]) => {
     try {
-      const res = await enqueueLayoutWrite(() => fetch('/api/characters/reorder', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: characterLayoutPayload(next) }),
-      }));
-      if (!res.ok) throw new Error('reorder failed');
+      const saved = await saveCharacterLayout(base, next, async () => {
+        const response = await fetch('/api/characters/reorder', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ baseItems: characterLayoutPayload(base), items: characterLayoutPayload(next) }),
+        });
+        await expectOkResponse(response);
+      });
+      if (!saved) setListError(t('sidebar.layoutConflict'));
     } catch (err) {
-      console.warn('[character-reorder] 排序持久化失败，已回滚：', err);
-      setListError(t('common.operationFailed'));
-      setCharacterLayoutCache(previousCharacters, previousGroups);
+      const conflict = err instanceof HttpResponseError && err.status === 409;
+      setListError(t(conflict ? 'sidebar.layoutConflict' : 'common.operationFailed'));
     }
   };
 
@@ -646,17 +633,21 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     setListError('');
     const targetGroupId = openGroup?.id ?? null;
     try {
-      const newCharacter = await parseJsonResponse<Character>(await fetch('/api/characters', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: t('char.newCharacterName') }),
-      }));
-      setCharacterListCache([newCharacter, ...(getCharacterListCache() ?? characters)]);
+      const newCharacter = await enqueueCharacterLayoutWrite(async () => {
+        const created = await parseJsonResponse<Character>(await fetch('/api/characters', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: t('char.newCharacterName') }),
+        }));
+        setCharacterListCache([created, ...(getCharacterListCache() ?? characters)]);
+        return created;
+      });
       if (targetGroupId) {
         // 在分组页里新建：直接放进这个分组的最前面
         const current = buildCharacterLayout(getCharacterListCache() ?? [], getCharacterGroupsCache() ?? groups);
-        void commitLayout(insertIntoGroup(current, newCharacter.id, targetGroupId, 0));
-        savedGroupScroll = { groupId: targetGroupId, top: 0 };
+        const next = insertIntoGroup(current, newCharacter.id, targetGroupId, 0);
+        if (!sameCharacterLayout(current, next)) void commitLayout(current, next);
+        savedGroupScroll.set(targetGroupId, 0);
       } else {
         // 新角色插在列表顶部，编辑完返回时要能直接看到它
         savedScrollTop = 0;
@@ -670,23 +661,18 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   };
 
   const renameGroup = async (groupId: string, name: string) => {
-    const current = getCharacterGroupsCache() ?? groups;
-    const previousName = current.find(group => group.id === groupId)?.name;
-    if (previousName === undefined || previousName === name) return;
-    const withName = (list: CharacterGroup[], value: string) => list.map(group => (group.id === groupId ? { ...group, name: value } : group));
-    setCharacterLayoutCache(getCharacterListCache() ?? characters, withName(current, name));
     try {
-      const res = await enqueueLayoutWrite(() => fetch(`/api/character-groups/${encodeURIComponent(groupId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
-      }));
-      if (!res.ok) throw new Error('rename failed');
+      await saveCharacterGroupName(groupId, name, async () => {
+        const response = await fetch(`/api/character-groups/${encodeURIComponent(groupId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        await expectOkResponse(response);
+      });
     } catch (err) {
-      console.warn('[character-group] 分组改名失败，已回滚：', err);
+      console.warn('[character-group] 分组改名失败：', err);
       setListError(t('common.operationFailed'));
-      // 只回滚名字，不动这期间可能发生的其他排序
-      setCharacterLayoutCache(getCharacterListCache() ?? characters, withName(getCharacterGroupsCache() ?? [], previousName));
     }
   };
 
@@ -738,7 +724,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     }
 
     if (sameCharacterLayout(next, layout)) return;
-    void commitLayout(next);
+    void commitLayout(layout, next);
   };
 
   const handleGroupSave = (groupId: string, result: CharacterGroupEditResult) => {
@@ -752,13 +738,13 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
       next = renameCharacterGroupInLayout(next, groupId, result.name);
       void renameGroup(groupId, result.name);
     }
-    if (!sameCharacterLayout(next, layout)) void commitLayout(next);
+    if (!sameCharacterLayout(next, layout)) void commitLayout(layout, next);
   };
 
   const handleGroupDissolve = (groupId: string) => {
     setEditingGroupId(null);
     const next = dissolveCharacterGroup(layout, groupId);
-    if (!sameCharacterLayout(next, layout)) void commitLayout(next);
+    if (!sameCharacterLayout(next, layout)) void commitLayout(layout, next);
   };
 
   const membersOf = (group: CharacterGroupEntry) => group.members
@@ -852,7 +838,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
           data-sidebar-scroll
           onScroll={e => {
             const top = e.currentTarget.scrollTop;
-            if (openGroupKey) savedGroupScroll = { groupId: openGroupKey, top };
+            if (openGroupKey) savedGroupScroll.set(openGroupKey, top);
             else savedScrollTop = top;
           }}
           className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-3 pb-4"

@@ -763,3 +763,80 @@ test('batch delete failure keeps the messages and reports the error', async () =
   assert.equal(updated, false);
   assert.deepEqual(toasts, [{ messageText: 'Conversation not found', type: 'error' }]);
 });
+
+test('web-search deletion updates the linked view and preserves a newer search received before the response', async () => {
+  const useChatMessageActions = loadHook();
+  const source = { title: '新闻', url: 'https://news.example/story' };
+  const newerUser = {
+    ...message('question', 'user', 'question'),
+    metadata: { web_search: { search_id: 'new-search' } },
+  };
+  const newerReply = {
+    ...message('reply', 'assistant', 'new reply'),
+    metadata: { web_search_id: 'new-search', web_search_sources: [source] },
+  };
+  const previousReply = {
+    ...message('other-reply', 'assistant', 'other reply'),
+    metadata: { web_search_id: 'old-search', web_search_sources: [source], activeVersion: 0 },
+  };
+  let visibleMessages = [
+    { ...newerUser, metadata: { web_search: { search_id: 'old-search' } } },
+    { ...newerReply, metadata: { ...newerReply.metadata, web_search_id: 'old-search' } },
+    previousReply,
+  ];
+  let finishDelete;
+  let requestUrl;
+  global.fetch = url => {
+    requestUrl = url;
+    return new Promise(resolve => { finishDelete = resolve; });
+  };
+  const { result } = renderHook(() => useChatMessageActions(createOptions({
+    updateMessagesForConversation: (convId, updater) => {
+      assert.equal(convId, 'conv child');
+      visibleMessages = updater(visibleMessages);
+    },
+  })));
+
+  const pending = result.current.handleDeleteWebSearch('reply', 'old-search', 'conv child');
+  visibleMessages = [newerUser, newerReply, previousReply];
+  finishDelete(new Response(JSON.stringify({
+    ok: true,
+    cleared: ['question', 'reply', 'other-reply'],
+    clearedSearchData: true,
+    searchId: 'old-search',
+  }), { headers: { 'Content-Type': 'application/json' } }));
+  await act(async () => pending);
+
+  const params = new URL(requestUrl, 'http://localhost').searchParams;
+  assert.equal(params.get('conversation_id'), 'conv child');
+  assert.equal(params.get('search_id'), 'old-search');
+  assert.deepEqual(visibleMessages, [
+    newerUser,
+    newerReply,
+    { ...previousReply, metadata: { activeVersion: 0 } },
+  ]);
+});
+
+test('web-search deletion sends the empty legacy identifier and refreshes the original view on conflict', async () => {
+  const useChatMessageActions = loadHook();
+  const refreshed = [];
+  const toasts = [];
+  let request;
+  global.fetch = async (url, init) => {
+    request = { params: new URL(url, 'http://localhost').searchParams, init };
+    return new Response(JSON.stringify({ error: 'Search results changed' }), { status: 409 });
+  };
+  const { result } = renderHook(() => useChatMessageActions(createOptions({
+    updateMessagesForConversation: () => assert.fail('a conflict must leave the cached messages alone'),
+    refreshMessagesForConversation: async convId => { refreshed.push(convId); },
+    showToast: (messageText, type) => toasts.push({ messageText, type }),
+  })));
+
+  await act(async () => result.current.handleDeleteWebSearch('reply', null, 'conv child'));
+
+  assert.equal(request.params.get('conversation_id'), 'conv child');
+  assert.equal(request.params.get('search_id'), '');
+  assert.equal(request.init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(refreshed, ['conv child']);
+  assert.deepEqual(toasts, [{ messageText: 'message.webSearchDeleteConflict', type: 'error' }]);
+});

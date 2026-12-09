@@ -19,6 +19,12 @@ type PromptMaps = Record<TaskPromptKind, Record<string, string>>;
 type PromptLoadStatus = 'loading' | 'ready' | 'error';
 type PromptSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
+// 同一页面的编辑器共享保存队列。切换角色或标签页时，在途请求仍可能写入全局设置。
+const promptSaveChains: Record<TaskPromptKind, Promise<void>> = {
+  background: Promise.resolve(),
+  image_prompt: Promise.resolve(),
+};
+
 interface TaskModelValue {
   background_provider_id: string;
   background_model: string;
@@ -71,10 +77,6 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
   const putPending = useRef<{ kind: TaskPromptKind; model: string; prompt: string } | null>(null);
   const promptsRequestIdRef = useRef(0);
   const saveSeqRef = useRef<Record<TaskPromptKind, number>>({ background: 0, image_prompt: 0 });
-  const saveChainRef = useRef<Record<TaskPromptKind, Promise<void>>>({
-    background: Promise.resolve(),
-    image_prompt: Promise.resolve(),
-  });
 
   const executePutPrompt = useCallback(async (
     kind: TaskPromptKind,
@@ -124,23 +126,13 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
     kind: TaskPromptKind,
     model: string,
     prompt: string,
-    options?: { keepalive?: boolean },
+    keepalive = false,
   ) => {
-    if (options?.keepalive) {
-      // 页面/组件卸载时直接发送，不等前置 Promise 链，尽可能在页面关闭前发出。
-      void executePutPrompt(kind, model, prompt, true);
-      return;
-    }
-    // 同一类别的 PUT 串行发出，避免快速连续保存时网络乱序导致旧值覆写新值。
-    saveChainRef.current[kind] = saveChainRef.current[kind]
+    // 同一类别的 PUT 串行发出，卸载触发的保存也按编辑顺序写入。
+    promptSaveChains[kind] = promptSaveChains[kind]
       .catch(() => {})
-      .then(() => executePutPrompt(kind, model, prompt, false));
+      .then(() => executePutPrompt(kind, model, prompt, keepalive));
   }, [executePutPrompt]);
-
-  const sendPromptRef = useRef(sendPrompt);
-  useEffect(() => {
-    sendPromptRef.current = sendPrompt;
-  }, [sendPrompt]);
 
   const flushPrompt = useCallback(() => {
     if (putTimer.current) {
@@ -165,7 +157,7 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
     }, 500);
   }, [flushPrompt]);
 
-  // 仅在真正卸载时 flush，依赖保持为空数组，避免切换语言等重渲染误触发卸载清理。
+  // 卸载时把最后一条修改追加到当前队列。
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -177,10 +169,10 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
       const pending = putPending.current;
       putPending.current = null;
       if (pending) {
-        sendPromptRef.current(pending.kind, pending.model, pending.prompt, { keepalive: true });
+        sendPrompt(pending.kind, pending.model, pending.prompt, true);
       }
     };
-  }, []);
+  }, [sendPrompt]);
 
   const loadTaskPrompts = useCallback(async () => {
     const requestId = ++promptsRequestIdRef.current;
@@ -189,7 +181,7 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
     try {
       // 若有待发修改先刷出并等待在途写入完成，避免读到覆盖前的旧快照。
       flushPrompt();
-      await Promise.allSettled([saveChainRef.current.background, saveChainRef.current.image_prompt]);
+      await Promise.allSettled(Object.values(promptSaveChains));
       const promptsData = await parseJsonResponse<PromptMaps>(await fetch('/api/task-model-prompts'));
       if (!mountedRef.current || promptsRequestIdRef.current !== requestId) return;
       setPromptMaps({

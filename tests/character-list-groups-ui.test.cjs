@@ -220,6 +220,99 @@ test('dragging past the middle still reorders like before', async () => {
   assert.ok(view.container.querySelector('[data-character-group]') === null);
 });
 
+test('consecutive drags send their own base layouts and a refresh waits for the queued writes', async () => {
+  const { view } = renderList({ characters: [character('alice', 0), character('bob', 1), character('carol', 2)] });
+  await view.findByText('Carol');
+  const { refreshCharacterList } = require('../src/lib/character-list-cache.ts');
+  const calls = [];
+  const pendingPuts = [];
+  global.fetch = (url, init) => {
+    calls.push(String(url));
+    if (url === '/api/characters/reorder') {
+      return new Promise(resolve => pendingPuts.push({ body: JSON.parse(init.body), resolve }));
+    }
+    assert.equal(url, '/api/characters?include=groups');
+    return Promise.resolve(json({ characters: [character('carol', 0), character('alice', 1), character('bob', 2)], groups: [] }));
+  };
+
+  layOut(['Alice', 'Bob', 'Carol'].map(name => card(view, name)));
+  await pointerDrag(card(view, 'Alice'), 20, 122);
+  layOut(['Bob', 'Carol', 'Alice'].map(name => card(view, name)));
+  await pointerDrag(card(view, 'Bob'), 20, 122);
+  const refresh = refreshCharacterList();
+  assert.deepEqual(calls, ['/api/characters/reorder']);
+  const items = ids => ids.map(id => ({ type: 'character', id }));
+  assert.deepEqual(pendingPuts[0].body, {
+    baseItems: items(['alice', 'bob', 'carol']), items: items(['bob', 'carol', 'alice']),
+  });
+  await act(async () => pendingPuts[0].resolve(json({ ok: true })));
+  assert.deepEqual(calls, ['/api/characters/reorder', '/api/characters/reorder']);
+  assert.deepEqual(pendingPuts[1].body, {
+    baseItems: items(['bob', 'carol', 'alice']), items: items(['carol', 'alice', 'bob']),
+  });
+  await act(async () => {
+    pendingPuts[1].resolve(json({ ok: true }));
+    await refresh;
+  });
+  assert.deepEqual(calls, ['/api/characters/reorder', '/api/characters/reorder', '/api/characters?include=groups']);
+});
+
+for (const firstSaved of [false, true]) {
+  const rejected = firstSaved ? 'a rejected second drag' : 'two rejected drags';
+  test(`${rejected} and a failed refresh restore the last saved order`, async () => {
+    const { view } = renderList({ characters: [character('alice', 0), character('bob', 1), character('carol', 2)] });
+    await view.findByText('Carol');
+    const pendingPuts = [];
+    let requestedRefresh = false;
+    global.fetch = (url) => {
+      if (url === '/api/characters/reorder') {
+        return new Promise(resolve => pendingPuts.push(resolve));
+      }
+      assert.equal(url, '/api/characters?include=groups');
+      requestedRefresh = true;
+      return Promise.resolve(json({ error: 'Unavailable' }, 503));
+    };
+
+    const initialOrder = ['Alice', 'Bob', 'Carol'];
+    const afterFirstDrag = ['Bob', 'Carol', 'Alice'];
+    layOut(initialOrder.map(name => card(view, name)));
+    await pointerDrag(card(view, 'Alice'), 20, 122);
+    layOut(afterFirstDrag.map(name => card(view, name)));
+    await pointerDrag(card(view, 'Bob'), 20, 122);
+
+    await act(async () => pendingPuts[0](firstSaved ? json({ ok: true }) : json({ error: 'Unavailable' }, 503)));
+    await act(async () => pendingPuts[1](json({ error: 'Character layout has changed' }, 409)));
+    assert.ok(requestedRefresh);
+    const savedOrder = firstSaved ? afterFirstDrag : initialOrder;
+    assert.deepEqual(
+      view.getAllByRole('button').filter(element => element.getAttribute('aria-roledescription') === 'sortable')
+        .map(element => element.textContent),
+      savedOrder.map(name => card(view, name).textContent),
+    );
+  });
+}
+
+test('a rejected stale reorder refreshes the sidebar and shows the group created elsewhere', async () => {
+  const { view } = renderList({
+    characters: [character('alice', 0), character('bob', 1), character('carol', 2), character('dan', 3)],
+  });
+  await view.findByText('Dan');
+  global.fetch = async (url) => {
+    if (url === '/api/characters/reorder') return json({ error: 'Character layout has changed' }, 409);
+    assert.equal(url, '/api/characters?include=groups');
+    return json({
+      characters: [character('alice', 0, 'g1'), character('bob', 1, 'g1'), character('carol', 1), character('dan', 2)],
+      groups: [{ id: 'g1', name: 'Group A', sort_order: 0 }],
+    });
+  };
+  layOut(['Alice', 'Bob', 'Carol', 'Dan'].map(name => card(view, name)));
+  await pointerDrag(card(view, 'Carol'), 108, 166);
+  assert.match((await view.findByRole('alert')).textContent, /sidebar\.layoutConflict/);
+  await openGroup(view, 'Group A');
+  assert.ok(view.getByText('Alice'));
+  assert.ok(view.getByText('Bob'));
+});
+
 test('clicking a group opens its own list, and back returns to the full list', async () => {
   const { view } = renderList(travelers());
   await view.findByText('旅伴');
@@ -236,6 +329,33 @@ test('clicking a group opens its own list, and back returns to the full list', a
   assert.ok(view.getByText('Alice'));
   assert.ok(view.getByText('Bob'));
   assert.ok(view.queryByText('Xia') === null);
+});
+
+test('each group and the main list restore their own scroll positions', async () => {
+  const { view } = renderList({
+    characters: [character('alice', 0, 'g1'), character('bob', 0, 'g2')],
+    groups: [{ id: 'g1', name: 'Group A', sort_order: 0 }, { id: 'g2', name: 'Group B', sort_order: 1 }],
+  });
+  const scroller = view.container.querySelector('[data-sidebar-scroll]');
+  const scrollTo = top => {
+    scroller.scrollTop = top;
+    fireEvent.scroll(scroller);
+  };
+  const back = () => fireEvent.click(view.getByRole('button', { name: 'sidebar.groupBack' }));
+  await view.findByText('Group A');
+  scrollTo(150);
+  await openGroup(view, 'Group A');
+  scrollTo(310);
+  back();
+  assert.equal(scroller.scrollTop, 150);
+  await openGroup(view, 'Group B');
+  scrollTo(80);
+  back();
+  await openGroup(view, 'Group A');
+  assert.equal(scroller.scrollTop, 310);
+  back();
+  await openGroup(view, 'Group B');
+  assert.equal(scroller.scrollTop, 80);
 });
 
 test('selecting a grouped character from elsewhere opens that group page', async () => {
@@ -294,6 +414,31 @@ test('the group editor on the group page renames and removes members in one save
   assert.ok(view.queryByText('Xia') === null);
   assert.ok(view.getByText('Yun'));
 });
+
+for (const renameSucceeded of [false, true]) {
+  test(`a failed member move restores membership and keeps the ${renameSucceeded ? 'saved' : 'original'} name`, async () => {
+    const { view } = renderList(travelers());
+    await openGroup(view);
+    const requests = [];
+    global.fetch = async (url) => {
+      requests.push(url);
+      if (url === '/api/character-groups/g1' && renameSucceeded) return json({ name: '远行的人' });
+      return json({ error: 'Unavailable' }, 503);
+    };
+
+    fireEvent.click(view.getByRole('button', { name: 'sidebar.groupEdit：旅伴' }));
+    const dialog = await view.findByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '远行的人' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'sidebar.groupRemoveMember：Xia' }));
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'common.save' })));
+
+    assert.ok(requests.includes('/api/characters/reorder'));
+    assert.ok(requests.includes('/api/characters?include=groups'));
+    assert.ok(view.getByRole('heading', { name: renameSucceeded ? '远行的人' : '旅伴' }));
+    assert.ok(view.getByText('Xia'));
+    assert.ok(view.getByText('Yun'));
+  });
+}
 
 test('dissolving a group from its page returns to the list with members in place', async () => {
   const { view, calls } = renderList(travelers());
@@ -398,6 +543,45 @@ test('creating a character on the group page puts it into that group', async () 
   select('newbie');
   assert.ok(view.getByRole('heading', { name: '旅伴' }));
   delete global.sessionStorage;
+});
+
+test('failed group moves keep a character created between them in the main list', async () => {
+  const restoreRects = emulateFixedOverlayRects();
+  const { view, selections } = renderList(travelers());
+  const requests = [];
+  const pendingPuts = [];
+  global.sessionStorage = window.sessionStorage;
+  try {
+    await openGroup(view);
+    global.fetch = (url) => {
+      requests.push(url);
+      if (url === '/api/characters/reorder' && pendingPuts.length === 0) {
+        return new Promise(resolve => pendingPuts.push(resolve));
+      }
+      if (url === '/api/characters') return Promise.resolve(json(character('newbie', -1), 201));
+      return Promise.resolve(json({ error: 'Unavailable' }, 503));
+    };
+
+    setRect(view.container.querySelector('[data-group-header]'), 0, 56);
+    setRect(card(view, 'Xia'), 60, 40);
+    setRect(card(view, 'Yun'), 104, 40);
+    await pointerDrag(card(view, 'Xia'), 80, 130);
+    await act(async () => fireEvent.click(view.getByRole('button', { name: 'sidebar.create' })));
+    assert.deepEqual(requests, ['/api/characters/reorder']);
+    await act(async () => pendingPuts[0](json({ error: 'Unavailable' }, 503)));
+
+    assert.deepEqual(selections, ['newbie']);
+    assert.deepEqual(requests.slice(0, 3), ['/api/characters/reorder', '/api/characters', '/api/characters/reorder']);
+    assert.ok(requests.includes('/api/characters?include=groups'));
+    assert.ok(view.queryByText('Newbie') === null);
+    const members = view.getAllByRole('button').filter(element => element.getAttribute('aria-roledescription') === 'sortable');
+    assert.deepEqual(members.map(element => element.textContent), ['Xia', 'Yun'].map(name => card(view, name).textContent));
+    fireEvent.click(view.getByRole('button', { name: 'sidebar.groupBack' }));
+    assert.ok(view.getByText('Newbie'));
+  } finally {
+    restoreRects();
+    delete global.sessionStorage;
+  }
 });
 
 test('Escape closes only the group editor, not an enclosing drawer modal', async () => {

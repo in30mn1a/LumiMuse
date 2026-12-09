@@ -13,6 +13,7 @@ import { listCharacterGroups } from '@/lib/character-group-store';
 import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
 import { loadTaskModelPromptsForCharacter } from '@/lib/character-task-models';
 import { loadAllTaskModelPrompts } from '@/lib/task-model-prompts';
+import { parseProfileSourceMessageIds } from '@/lib/profile-source-message-ids';
 import type { WorkEntry } from '@/types';
 
 /**
@@ -239,20 +240,11 @@ function parseJsonArray(value: unknown): unknown[] {
   }
 }
 
-/**
- * 序列化画像行：open_threads 在 DB 里是 JSON 字符串，导出时保持字符串形式，
- * 导入端会重新解析。其余字段都是 TEXT，直接透传。
- */
+/** 画像字段与版本快照沿用原格式，来源消息导出为数组，运行时回滚计数不写入备份。 */
 function serializeProfile(row: Record<string, unknown>) {
-  return { ...row };
-}
-
-/**
- * 序列化画像版本行：snapshot_json 在 DB 里是 JSON 字符串（画像快照），
- * 导出时保持字符串形式，导入端直接写入。
- */
-function serializeProfileVersion(row: Record<string, unknown>) {
-  return { ...row };
+  const profile: Record<string, unknown> = { ...row, source_msg_ids: parseProfileSourceMessageIds(row.source_msg_ids) };
+  delete profile.rollback_revision;
+  return profile;
 }
 
 /**
@@ -283,7 +275,7 @@ function loadProfileVersionsForCharacter(db: ReturnType<typeof getDb>, character
   if (!tableExists(db, 'character_memory_profile_versions')) return [];
   return (db.prepare(
     'SELECT * FROM character_memory_profile_versions WHERE character_id = ? ORDER BY version_number ASC',
-  ).all(characterId) as Record<string, unknown>[]).map(serializeProfileVersion);
+  ).all(characterId) as Record<string, unknown>[]).map(serializeProfile);
 }
 
 function loadEmbeddingsForCharacter(db: ReturnType<typeof getDb>, characterId: string): Record<string, unknown>[] {
@@ -305,7 +297,7 @@ function loadAllProfileVersions(db: ReturnType<typeof getDb>): Record<string, un
   if (!tableExists(db, 'character_memory_profile_versions')) return [];
   return (db.prepare(
     'SELECT * FROM character_memory_profile_versions ORDER BY character_id, version_number ASC',
-  ).all() as Record<string, unknown>[]).map(serializeProfileVersion);
+  ).all() as Record<string, unknown>[]).map(serializeProfile);
 }
 
 function loadAllEmbeddings(db: ReturnType<typeof getDb>): Record<string, unknown>[] {

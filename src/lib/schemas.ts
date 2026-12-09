@@ -542,10 +542,9 @@ export const messageCreateSchema = z.object({
 export type MessageCreate = z.infer<typeof messageCreateSchema>;
 
 // --------- /api/messages DELETE（批量删除） ---------
-export const MAX_MESSAGE_BATCH_DELETE = 500;
 export const messageBatchDeleteSchema = z.object({
   conversation_id: z.string().min(1).max(64),
-  ids: z.array(z.string().min(1).max(64)).min(1).max(MAX_MESSAGE_BATCH_DELETE),
+  ids: z.array(z.string().min(1).max(64)).min(1),
 });
 export type MessageBatchDelete = z.infer<typeof messageBatchDeleteSchema>;
 

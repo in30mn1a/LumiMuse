@@ -164,13 +164,45 @@ test('route reports a rejected key without echoing it', async () => {
   assert.doesNotMatch(error, /pst-secret-value/);
 });
 
+test('route hides saved keys when creating an authorization header throws', async () => {
+  const route = loadRoute({
+    savedKey: 'pst-synthetic-test\nsecond-line',
+    safeFetch: async (_url, init) => {
+      new Headers(init.headers);
+      throw new Error('Expected the malformed header to throw');
+    },
+  });
+
+  const response = await post(route, { api_key: API_KEY_MASK });
+  assert.equal(response.status, 502);
+  const { error } = await response.json();
+  assert.doesNotMatch(error, /pst-synthetic-test|second-line|Bearer/i);
+});
+
+test('route distinguishes request and response-body timeouts from malformed replies', async () => {
+  const cases = [
+    [async () => { throw new DOMException('Request timeout', 'TimeoutError'); }, 'NovelAI 账户查询超时'],
+    [async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { throw new DOMException('Body read aborted', 'AbortError'); },
+    }), 'NovelAI 账户查询超时'],
+    [async () => new Response('invalid JSON'), 'NovelAI 返回的账户信息无法识别'],
+  ];
+
+  for (const [safeFetch, error] of cases) {
+    const route = loadRoute({ savedKey: 'pst-saved', safeFetch });
+    const response = await post(route, {});
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error });
+  }
+});
+
 test('route maps upstream failures to 502', async () => {
   const cases = [
     async () => ({ ok: false, status: 500 }),
     async () => ({ ok: true, status: 200, json: async () => ({ unexpected: true }) }),
-    async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('not json'); } }),
     async () => { throw new Error('connect failed'); },
-    async () => { throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }); },
   ];
   for (const safeFetch of cases) {
     const route = loadRoute({ savedKey: 'pst-saved', safeFetch });

@@ -58,7 +58,7 @@ interface Props {
   onDeleteImage: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage: (messageId: string, imgId: string, versionId: string) => void;
-  onDeleteWebSearch: (id: string) => void;
+  onDeleteWebSearch: (id: string, searchId: string | null) => void;
   /** 多选模式：每条消息变成一个可勾选的整体，气泡内的操作按钮不再响应 */
   selectMode?: boolean;
   selectedIds?: ReadonlySet<string>;

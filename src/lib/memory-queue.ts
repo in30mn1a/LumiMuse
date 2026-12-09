@@ -15,6 +15,7 @@ import { Message } from '@/types';
 import { loadSettings } from '@/lib/settings';
 import { enqueueMemoryProfilePatchExtraction, triggerMemoryProfileQueue } from '@/lib/memory-profile';
 import { parseStoredTimestamp } from '@/lib/memory-time-cutoff';
+import { resolveMessageScope } from '@/lib/conversation-chain';
 import { enqueueWorksCatalogUpdate, triggerWorksCatalogQueue } from '@/lib/works-catalog-update';
 import { structuredLog } from '@/lib/structured-log';
 import { formatExtractionTimestamp } from '@/lib/chat-time';
@@ -41,6 +42,61 @@ type ExtractionTaskRow = {
   error_message: string | null;
   status: string;
 };
+
+type ExtractionMessage = {
+  id: string;
+  role: string;
+  content: string;
+  metadata: string;
+  created_at: string;
+  seq: number;
+};
+
+function captureProfileSource(
+  db: ReturnType<typeof getDb>,
+  conversationId: string,
+  messages: readonly ExtractionMessage[],
+  messageRefs: Record<string, string>,
+): { sourceTime: string | null; sourceMessageIds: string[] } {
+  const includedIds = new Set(Object.values(messageRefs));
+  const sources = messages.filter(message => includedIds.has(message.id));
+  const lastSource = sources.at(-1);
+  if (!lastSource) return { sourceTime: null, sourceMessageIds: [] };
+
+  // 导入历史中较晚的 seq 可能带有较早的时间戳。取前缀时间上界，避免
+  // 这些来源在重生成时按时间放行。只有实际进入提取文本的消息才用作顺序证明。
+  let sourceTime: string | null = null;
+  let latestMs = -Infinity;
+  let firstSeqAtLatest = Infinity;
+  function observe({ seq, created_at }: Pick<ExtractionMessage, 'seq' | 'created_at'>) {
+    const ms = parseStoredTimestamp(created_at);
+    if (ms === null || ms < latestMs || (ms === latestMs && seq >= firstSeqAtLatest)) return;
+    sourceTime = created_at;
+    latestMs = ms;
+    firstSeqAtLatest = seq;
+  }
+  for (const source of sources) observe(source);
+
+  const scope = resolveMessageScope(db, conversationId);
+  const earliestCandidateTime = Number.isFinite(latestMs) ? new Date(latestMs).toISOString() : null;
+  // 先在 SQLite 筛掉较早的常见 UTC 格式，其他导入格式仍交给 parseStoredTimestamp。
+  const history = db.prepare(`
+    SELECT MIN(seq) AS seq, created_at FROM messages
+    WHERE ${scope.sql} AND seq <= ? AND role IN ('user', 'assistant')
+      AND CASE
+        WHEN created_at GLOB '????-??-??T??:??:??.???Z' OR created_at GLOB '????-??-?? ??:??:??'
+        THEN COALESCE(julianday(created_at) >= julianday(?), 1)
+        ELSE 1
+      END
+    GROUP BY created_at
+  `).iterate(...scope.params, lastSource.seq, earliestCandidateTime) as Iterable<Pick<ExtractionMessage, 'seq' | 'created_at'>>;
+  for (const message of history) observe(message);
+
+  return {
+    sourceTime,
+    sourceMessageIds: sources.filter(message => message.seq >= firstSeqAtLatest).map(message => message.id),
+  };
+}
 
 function formatExtractionMessage(
   message: { role: string; content: string; created_at: string },
@@ -342,7 +398,7 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
       `SELECT * FROM messages
        WHERE id IN (SELECT value FROM json_each(?))
        ORDER BY seq ASC, created_at ASC`
-    ).all(JSON.stringify(messageIds)) as Array<{ id: string; role: string; content: string; metadata: string; created_at: string }>;
+    ).all(JSON.stringify(messageIds)) as ExtractionMessage[];
 
     if (messages.length > 0) {
       // 查询角色名称，用于拼装对话文本
@@ -357,6 +413,19 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
       if (!convText) {
         extractionTaskQueue.complete(db, task);
         return { claimed: 1 };
+      }
+
+      // 与提取正文同时读取，避免模型调用期间插入历史回复后，消息序号来自不同快照。
+      let profileSource: ReturnType<typeof captureProfileSource> = { sourceTime: null, sourceMessageIds: [] };
+      try {
+        profileSource = captureProfileSource(db, task.conversation_id, messages, messageRefs);
+      } catch (profileErr) {
+        structuredLog('warn', 'memory.profile.source_unavailable', {
+          taskId: task.id,
+          characterId: task.character_id,
+          conversationId: task.conversation_id,
+          operation: 'capture_profile_source',
+        }, profileErr);
       }
 
       // 崩溃恢复：若记忆结果已 durable 提交，只补齐 metadata 与 task 状态，不再次调用 LLM。
@@ -391,14 +460,7 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
         // 画像 patch 是较慢的后台 LLM 调用，trigger 为 fire-and-forget；失败不得影响提取主流程。
         // 已提交恢复路径也允许再入队：画像队列自身有去重/幂等保护，丢一次补一次更安全。
         try {
-          // 画像的信息时刻取本批对话的最晚消息时间，重新生成历史回复时据此挑选当时的画像。
-          const sourceTime = messages.reduce<string | null>(
-            (latest, message) => (parseStoredTimestamp(message.created_at) ?? -Infinity) > (parseStoredTimestamp(latest) ?? -Infinity)
-              ? message.created_at
-              : latest,
-            null,
-          );
-          enqueueMemoryProfilePatchExtraction(task.character_id, convText, 'memory_extraction', db, { sourceTime });
+          enqueueMemoryProfilePatchExtraction(task.character_id, convText, 'memory_extraction', db, profileSource);
           triggerMemoryProfileQueue();
         } catch (profileErr) {
           structuredLog('error', 'memory.profile.enqueue_failed', {

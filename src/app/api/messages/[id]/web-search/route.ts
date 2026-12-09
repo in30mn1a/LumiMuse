@@ -7,11 +7,16 @@ import { clearReplyWebSearch } from '@/lib/message-mutations';
  * id 是助手消息；资料本体在它对应的用户消息上，见 clearReplyWebSearch。
  */
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const cleared = clearReplyWebSearch(getDb(), id);
-  if (cleared === null) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  return NextResponse.json({ ok: true, cleared });
+  const { searchParams } = new URL(request.url);
+  const conversationId = searchParams.get('conversation_id') ?? undefined;
+  const searchId = searchParams.get('search_id');
+  // 省略参数时兼容旧客户端；空参数表示点击时看到的是没有标识的旧资料。
+  const result = clearReplyWebSearch(getDb(), id, conversationId, searchId === '' ? null : searchId ?? undefined);
+  if (!result) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (result.conflict) return NextResponse.json({ error: 'Search results changed' }, { status: 409 });
+  return NextResponse.json({ ok: true, ...result });
 }

@@ -199,6 +199,8 @@ test('getDb 迁移会创建 character_memory_profiles 表与 11.1 字段', () =>
         'pinned_summary',
         'updated_at',
         'source_time',
+        'source_msg_ids',
+        'rollback_revision',
       ]);
 
       const taskColumns = db
@@ -233,6 +235,7 @@ test('getDb 迁移会创建 character_memory_profiles 表与 11.1 字段', () =>
         'task_id',
         'created_at',
         'source_time',
+        'source_msg_ids',
         'superseded',
       ]);
       db.close();

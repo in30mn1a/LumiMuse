@@ -1,5 +1,8 @@
 import type { Character, CharacterGroup } from '@/types';
+import { applyCharacterLayout, buildCharacterLayout, sameCharacterLayout, type CharacterLayoutEntry } from '@/lib/character-groups';
 import { parseJsonResponse } from '@/lib/http';
+
+type CharacterListData = { characters: Character[]; groups: CharacterGroup[] };
 
 /**
  * 模块级角色列表缓存：
@@ -12,7 +15,10 @@ import { parseJsonResponse } from '@/lib/http';
  */
 let cache: Character[] | null = null;
 let groupCache: CharacterGroup[] | null = null;
+// 保留最近一次已确认的状态，失败时不会回到上一笔尚未保存的乐观布局。
+let savedLayout: CharacterListData = { characters: [], groups: [] };
 let inflight: Promise<Character[]> | null = null;
+let layoutWriteQueue: Promise<unknown> | null = null;
 let writeEpoch = 0;
 const listeners = new Set<(characters: Character[]) => void>();
 const groupListeners = new Set<(groups: CharacterGroup[]) => void>();
@@ -26,6 +32,17 @@ export function getCharacterListCache(): Character[] | null {
 
 export function getCharacterGroupsCache(): CharacterGroup[] | null {
   return groupCache;
+}
+
+/** 同一页面的布局请求串行发送，保证后一笔写入的基准可以承接上一笔。 */
+export function enqueueCharacterLayoutWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = (layoutWriteQueue ?? Promise.resolve()).then(write);
+  const tail = result.catch(() => undefined);
+  layoutWriteQueue = tail;
+  void tail.then(() => {
+    if (layoutWriteQueue === tail) layoutWriteQueue = null;
+  });
+  return result;
 }
 
 function publish(characters: Character[], groups: CharacterGroup[] | null): void {
@@ -42,14 +59,69 @@ function publish(characters: Character[], groups: CharacterGroup[] | null): void
 }
 
 export function setCharacterListCache(next: Character[]): void {
+  // 创建和删除已经保存。同步角色集合，同时保留排序操作各自的确认状态。
+  const nextById = new Map(next.map(character => [character.id, character]));
+  const savedCharacters = savedLayout.characters.flatMap(saved => {
+    const current = nextById.get(saved.id);
+    if (!current) return [];
+    nextById.delete(saved.id);
+    return [{ ...current, group_id: saved.group_id, sort_order: saved.sort_order }];
+  });
+  savedLayout = { ...savedLayout, characters: [...nextById.values(), ...savedCharacters] };
   writeEpoch += 1;
   publish(next, null);
 }
 
 /** 同时写入角色与分组（分组拖拽、改名等乐观更新） */
-export function setCharacterLayoutCache(characters: Character[], groups: CharacterGroup[]): void {
+function setCharacterLayoutCache({ characters, groups }: CharacterListData): void {
   writeEpoch += 1;
   publish(characters, groups);
+}
+
+async function recoverCharacterLayout(): Promise<void> {
+  // 等后续写入一并结算，以便保留其中已保存的排序、改名和角色创建。
+  while (layoutWriteQueue) await layoutWriteQueue;
+  if (cache !== savedLayout.characters || groupCache !== savedLayout.groups) {
+    setCharacterLayoutCache(savedLayout);
+    inflight = null;
+  }
+  // 跨页面冲突仍需要读取最新布局；读取失败时已恢复到本地最后确认的状态。
+  await loadCharacterList();
+}
+
+function enqueueOptimisticLayoutWrite(write: () => Promise<void>): Promise<void> {
+  return enqueueCharacterLayoutWrite(write).catch(error => {
+    void recoverCharacterLayout().catch(() => {});
+    throw error;
+  });
+}
+
+export async function saveCharacterLayout(
+  base: CharacterLayoutEntry[],
+  next: CharacterLayoutEntry[],
+  persist: () => Promise<void>,
+): Promise<boolean> {
+  const characters = cache ?? [];
+  const groups = groupCache ?? [];
+  if (!sameCharacterLayout(base, buildCharacterLayout(characters, groups))) return false;
+  setCharacterLayoutCache(applyCharacterLayout(characters, groups, next));
+  await enqueueOptimisticLayoutWrite(async () => {
+    await persist();
+    savedLayout = applyCharacterLayout(savedLayout.characters, savedLayout.groups, next);
+  });
+  return true;
+}
+
+export async function saveCharacterGroupName(groupId: string, name: string, persist: () => Promise<void>): Promise<void> {
+  const groups = groupCache ?? [];
+  const group = groups.find(group => group.id === groupId);
+  if (!group || group.name === name) return;
+  const withName = (list: CharacterGroup[]) => list.map(group => group.id === groupId ? { ...group, name } : group);
+  setCharacterLayoutCache({ characters: cache ?? [], groups: withName(groups) });
+  await enqueueOptimisticLayoutWrite(async () => {
+    await persist();
+    savedLayout = { ...savedLayout, groups: withName(savedLayout.groups) };
+  });
 }
 
 export function subscribeCharacterList(listener: (characters: Character[]) => void): () => void {
@@ -73,7 +145,7 @@ function isCharacterGroup(value: unknown): value is CharacterGroup {
 }
 
 /** 兼容两种返回：{ characters, groups }（带分组）与旧的纯数组 */
-function readListPayload(data: unknown): { characters: Character[]; groups: CharacterGroup[] } {
+function readListPayload(data: unknown): CharacterListData {
   if (Array.isArray(data)) return { characters: data as Character[], groups: [] };
   const payload = (data ?? {}) as { characters?: unknown; groups?: unknown };
   return {
@@ -86,6 +158,8 @@ function readListPayload(data: unknown): { characters: Character[]; groups: Char
 
 /** 拉取角色列表；并发请求合并为同一 inflight，成功后写入缓存并通知订阅者。 */
 export function loadCharacterList(): Promise<Character[]> {
+  // 抽屉重挂载和其他角色变更触发的 GET 都等本地写入结算，避免把中途读取的数据库状态覆盖到乐观布局。
+  if (layoutWriteQueue) return layoutWriteQueue.then(loadCharacterList);
   if (inflight) return inflight;
 
   const epochAtStart = writeEpoch;
@@ -93,15 +167,16 @@ export function loadCharacterList(): Promise<Character[]> {
   const request: Promise<Character[]> = fetch(CHARACTER_LIST_URL)
     .then((response) => parseJsonResponse<unknown>(response))
     .then((data) => {
-      const { characters, groups } = readListPayload(data);
+      const loaded = readListPayload(data);
       // 飞行期间若发生过乐观写入，丢弃陈旧 GET，保留本地缓存
       if (writeEpoch !== epochAtStart) {
-        return cache ?? characters;
+        return cache ?? loaded.characters;
       }
       // 直接写 cache + 通知，不走 setCharacterListCache，避免无意义抬高 epoch
       // （否则会让后续并发语义变脆）；服务端权威列表覆盖本地
-      publish(characters, groups);
-      return characters;
+      savedLayout = loaded;
+      publish(loaded.characters, loaded.groups);
+      return loaded.characters;
     })
     .finally(() => {
       if (inflight === request) inflight = null;
@@ -122,7 +197,9 @@ export function refreshCharacterList(): Promise<Character[]> {
 export function resetCharacterListCache(): void {
   cache = null;
   groupCache = null;
+  savedLayout = { characters: [], groups: [] };
   inflight = null;
+  layoutWriteQueue = null;
   writeEpoch = 0;
   listeners.clear();
   groupListeners.clear();

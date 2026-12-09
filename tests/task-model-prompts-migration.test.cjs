@@ -12,6 +12,7 @@ const {
   migrateCharacterTaskPromptsToGlobal,
 } = require('../src/lib/character-task-settings-migration.ts');
 const { loadTaskModelPrompts, setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
+const { MAX_TASK_PROMPT_MODELS } = require('../src/lib/background-system-prompt.ts');
 
 function freshLegacyDb() {
   const db = new Database(':memory:');
@@ -88,6 +89,27 @@ test('compares mixed SQLite datetime and ISO updated_at values by actual timesta
 
     migrateCharacterTaskPromptsToGlobal(db);
     assert.equal(loadTaskModelPrompts(db, 'background').m, 'later-sqlite');
+  } finally {
+    db.close();
+  }
+});
+
+test('migration preserves the union of legacy prompts beyond the manual entry quota', () => {
+  const db = freshLegacyDb();
+  try {
+    const prompts = Object.fromEntries(Array.from({ length: MAX_TASK_PROMPT_MODELS }, (_, index) => [
+      `model-${index}`, `prompt-${index}`,
+    ]));
+    const extra = { 'current-model': 'current-prompt' };
+    insertCharacter(db, 'older', '2026-06-01 00:00:00', prompts, prompts);
+    insertCharacter(db, 'newer', '2026-06-02 00:00:00', extra, extra);
+
+    migrateCharacterTaskPromptsToGlobal(db);
+
+    assert.deepEqual(loadTaskModelPrompts(db, 'background'), { ...prompts, ...extra });
+    assert.deepEqual(loadTaskModelPrompts(db, 'image_prompt'), { ...prompts, ...extra });
+    assert.equal(characterColumns(db).has('background_system_prompt_by_model'), false);
+    assert.equal(characterColumns(db).has('image_prompt_system_prompt_by_model'), false);
   } finally {
     db.close();
   }

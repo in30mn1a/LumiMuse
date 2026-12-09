@@ -18,6 +18,7 @@ import {
   metadataWithTokenCountProvenance,
 } from '@/lib/message-token-provenance';
 import { mergeIdLists } from '@/lib/works-catalog';
+import { remapProfileSourceMessageIds } from '@/lib/profile-source-message-ids';
 
 type ConversationRow = {
   id: string;
@@ -138,6 +139,7 @@ type MemoryProfileRow = {
   pinned_summary: string;
   updated_at: string;
   source_time: string | null;
+  source_msg_ids: string | null;
 };
 
 type MemoryProfileVersionRow = {
@@ -149,6 +151,7 @@ type MemoryProfileVersionRow = {
   task_id: number | null;
   created_at: string;
   source_time: string | null;
+  source_msg_ids: string | null;
   superseded: number;
 };
 
@@ -639,8 +642,8 @@ export async function POST(
         db.prepare(`
           INSERT INTO character_memory_profiles (
             character_id, profile_name, relationship_state, recent_story_state,
-            emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at, source_time
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at, source_time, source_msg_ids
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           newCharacterId,
           profile.profile_name,
@@ -652,13 +655,14 @@ export async function POST(
           profile.pinned_summary,
           profile.updated_at,
           profile.source_time ?? null,
+          remapProfileSourceMessageIds(profile.source_msg_ids, newMessageIdMap),
         );
       }
 
       const insertProfileVersion = db.prepare(`
         INSERT INTO character_memory_profile_versions (
-          character_id, version_number, snapshot_json, reason, task_id, created_at, source_time, superseded
-        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+          character_id, version_number, snapshot_json, reason, task_id, created_at, source_time, source_msg_ids, superseded
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)
       `);
       for (const version of profileVersions) {
         insertProfileVersion.run(
@@ -668,6 +672,7 @@ export async function POST(
           version.reason,
           version.created_at,
           version.source_time ?? null,
+          remapProfileSourceMessageIds(version.source_msg_ids, newMessageIdMap),
           version.superseded ? 1 : 0,
         );
       }

@@ -74,7 +74,7 @@ type ScopedModal =
   | { kind: 'duplicate-conv'; characterId: string; convId: string }
   | { kind: 'reset-extraction'; characterId: string; convId: string }
   | { kind: 'delete-message'; characterId: string; convId: string; messageId: string }
-  | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string }
+  | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string; searchId: string | null }
   | null;
 
 interface Props {
@@ -434,25 +434,23 @@ export default function ChatView({
     }
   };
 
-  const requestDeleteWebSearch = useCallback((id: string) => {
+  const requestDeleteWebSearch = useCallback((id: string, searchId: string | null) => {
     const { characterId: currentCharId, convId: currentConvId } = chatRuntimeStore.getActiveContext();
     if (!currentCharId || !currentConvId) return;
-    setScopedModal({ kind: 'delete-web-search', characterId: currentCharId, convId: currentConvId, messageId: id });
+    setScopedModal({ kind: 'delete-web-search', characterId: currentCharId, convId: currentConvId, messageId: id, searchId });
   }, []);
 
   const pendingWebSearchDeleteModal = activeScopedModal?.kind === 'delete-web-search' ? activeScopedModal : null;
 
   const confirmDeleteWebSearch = async () => {
     if (!pendingWebSearchDeleteModal) return;
-    const { convId, messageId } = pendingWebSearchDeleteModal;
+    const { convId, messageId, searchId } = pendingWebSearchDeleteModal;
     setDeletingWebSearch(true);
     try {
-      await handleDeleteWebSearch(messageId, convId);
+      await handleDeleteWebSearch(messageId, searchId, convId);
     } finally {
       setDeletingWebSearch(false);
-      setScopedModal(prev => (
-        prev?.kind === 'delete-web-search' && prev.convId === convId && prev.messageId === messageId ? null : prev
-      ));
+      setScopedModal(prev => prev === pendingWebSearchDeleteModal ? null : prev);
     }
   };
 

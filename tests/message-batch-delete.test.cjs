@@ -168,11 +168,11 @@ test('DELETE /api/messages rejects bad bodies and unknown conversations without 
   const missingConversation = await route.DELETE(jsonRequest({ ids: ['a1'] }));
   assert.equal(missingConversation.status, 400);
 
-  const tooMany = await route.DELETE(jsonRequest({
+  const invalidId = await route.DELETE(jsonRequest({
     conversation_id: 'conv-a',
-    ids: Array.from({ length: 501 }, (_, i) => `id-${i}`),
+    ids: ['a1', 'x'.repeat(65)],
   }));
-  assert.equal(tooMany.status, 400);
+  assert.equal(invalidId.status, 400);
 
   const unknown = await route.DELETE(jsonRequest({ conversation_id: 'nope', ids: ['a1'] }));
   assert.equal(unknown.status, 404);
@@ -181,6 +181,29 @@ test('DELETE /api/messages rejects bad bodies and unknown conversations without 
   assert.equal(invalidJson.status, 400);
 
   assert.deepEqual(remainingIds(db), ['a1']);
+});
+
+test('DELETE /api/messages removes more than 500 selected messages in the linked view', async () => {
+  const db = createDb();
+  try {
+    insertMessage(db, { id: 'parent-shared', conversationId: 'conv-a', seq: 2 });
+    insertMessage(db, { id: 'parent-hidden', conversationId: 'conv-a', seq: 3 });
+    insertMessage(db, { id: 'unrelated', conversationId: 'conv-b', seq: 1 });
+    const childIds = Array.from({ length: 501 }, (_, index) => `child-${index}`);
+    childIds.forEach((id, index) => insertMessage(db, { id, conversationId: 'conv-child', seq: index + 3 }));
+    const route = loadRoute(db);
+    const response = await route.DELETE(jsonRequest({
+      conversation_id: 'conv-child',
+      ids: [...childIds, 'parent-shared', 'parent-hidden', 'unrelated', childIds[0]],
+    }));
+    assert.equal(response.status, 200);
+    const { deleted } = await response.json();
+    assert.equal(deleted.length, childIds.length + 1);
+    assert.deepEqual(new Set(deleted), new Set([...childIds, 'parent-shared']));
+    assert.deepEqual(remainingIds(db), ['parent-hidden', 'unrelated']);
+  } finally {
+    db.close();
+  }
 });
 
 test('DELETE /api/messages cleans up images only the deleted messages still referenced', async () => {

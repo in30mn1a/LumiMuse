@@ -55,6 +55,32 @@ function loadRouteWithDb(db, { unauthorized = false } = {}) {
   }
 }
 
+function loadBackupRoutesWithDb(db) {
+  const originalLoad = Module._load;
+  Module._load = function mockedLoad(request, parent, isMain) {
+    if (request === '@/lib/db') return { getDb: () => db };
+    if (request === '@/lib/route-auth') return { requireAuth: async () => null };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const importPath = require.resolve('../src/app/api/import/route.ts');
+    const exportPath = require.resolve('../src/app/api/export/route.ts');
+    delete require.cache[importPath];
+    delete require.cache[exportPath];
+    return { importer: require(importPath), exporter: require(exportPath) };
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+function importRequest(body) {
+  return {
+    headers: new Headers(),
+    nextUrl: new URL('http://localhost/api/import?include_memories=0&include_conversations=0&include_profiles=0'),
+    async text() { return JSON.stringify(body); },
+  };
+}
+
 function jsonRequest(body, { raw } = {}) {
   return {
     async json() {
@@ -190,6 +216,74 @@ test('mergeImportedTaskModelPrompts lifts legacy character columns by recency an
   }
 });
 
+test('/api/import restores prompts from a legacy top-level character card with extra metadata', async () => {
+  const { __migrateForTests } = require('../src/lib/db.ts');
+  const db = new Database(':memory:');
+  try {
+    __migrateForTests(db);
+    const { importer } = loadBackupRoutesWithDb(db);
+    const imported = await importer.POST(importRequest({
+      name: 'Legacy fixture',
+      characters: { related: 'Supporting character fixture' },
+      background_model: 'm',
+      background_system_prompt_by_model: { m: 'legacy background' },
+      image_prompt_model: 'm',
+      image_prompt_system_prompt_by_model: JSON.stringify({ m: 'legacy image' }),
+    }));
+    assert.equal(imported.status, 200);
+    assert.equal((await imported.json()).imported, 1);
+    assert.deepEqual(loadAllTaskModelPrompts(db), {
+      background: { m: 'legacy background' },
+      image_prompt: { m: 'legacy image' },
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('backups and the task resolver preserve prompts beyond the manual entry quota', async () => {
+  const { __migrateForTests } = require('../src/lib/db.ts');
+  const { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } = require('../src/lib/character-task-models.ts');
+  const source = new Database(':memory:');
+  const target = new Database(':memory:');
+  try {
+    __migrateForTests(source);
+    __migrateForTests(target);
+    source.prepare('INSERT INTO characters (id, name, background_model) VALUES (?, ?, ?)')
+      .run('character', 'Backup fixture', 'current-model');
+    const prompts = Object.fromEntries(Array.from({ length: MAX_TASK_PROMPT_MODELS }, (_, index) => [
+      `model-${index}`, `prompt-${index}`,
+    ]));
+    prompts['current-model'] = 'source prompt';
+    replaceTaskModelPrompts(source, 'background', prompts);
+
+    const { exporter } = loadBackupRoutesWithDb(source);
+    const single = await exporter.GET({
+      nextUrl: new URL('http://localhost/api/export?type=character&id=character'),
+    });
+    assert.equal(single.status, 200);
+    assert.deepEqual(JSON.parse(await single.text()).task_model_prompts.background, {
+      'current-model': 'source prompt',
+    });
+    const all = await exporter.GET({ nextUrl: new URL('http://localhost/api/export?type=all') });
+    assert.equal(all.status, 200);
+    const backup = JSON.parse(await all.text());
+    assert.deepEqual(backup.task_model_prompts.background, prompts);
+
+    setTaskModelPrompt(target, 'background', 'model-0', 'local prompt');
+    const { importer } = loadBackupRoutesWithDb(target);
+    const imported = await importer.POST(importRequest(backup));
+    assert.equal(imported.status, 200);
+    assert.deepEqual(loadTaskModelPrompts(target, 'background'), { ...prompts, 'model-0': 'local prompt' });
+    const { id } = target.prepare('SELECT id FROM characters WHERE name = ?').get('Backup fixture');
+    const task = { character: loadCharacterTaskModels(target, id), kind: 'background' };
+    assert.equal(resolveCharacterTaskSystemPrompt(task, 'current-model'), 'source prompt');
+  } finally {
+    source.close();
+    target.close();
+  }
+});
+
 test('/api/task-model-prompts GET/PUT enforces auth, validation, quota, and empty-string deletion', async () => {
   const db = freshDb();
   try {
@@ -249,6 +343,33 @@ test('/api/task-model-prompts GET/PUT enforces auth, validation, quota, and empt
       200,
     );
     assert.equal(loadTaskModelPrompts(db, 'background')['overflow-model'], 'now-fits');
+  } finally {
+    db.close();
+  }
+});
+
+test('/api/task-model-prompts can read, update and delete imported entries above the manual quota', async () => {
+  const db = freshDb();
+  try {
+    const fullMap = Object.fromEntries(Array.from({ length: MAX_TASK_PROMPT_MODELS }, (_, index) => [
+      `model-${index}`, `prompt-${index}`,
+    ]));
+    replaceTaskModelPrompts(db, 'background', fullMap);
+    mergeImportedTaskModelPrompts(db, { task_model_prompts: { background: { extra: 'imported' } } });
+
+    const route = loadRouteWithDb(db);
+    const initial = await route.GET({});
+    assert.deepEqual((await initial.json()).background, { ...fullMap, extra: 'imported' });
+
+    const update = await route.PUT(jsonRequest({ kind: 'background', model: 'extra', prompt: 'updated' }));
+    assert.equal(update.status, 200);
+    assert.deepEqual((await update.json()).background, { ...fullMap, extra: 'updated' });
+
+    const rejected = await route.PUT(jsonRequest({ kind: 'background', model: 'new', prompt: 'new' }));
+    assert.equal(rejected.status, 400);
+    const cleared = await route.PUT(jsonRequest({ kind: 'background', model: 'extra', prompt: '' }));
+    assert.equal(cleared.status, 200);
+    assert.deepEqual((await cleared.json()).background, fullMap);
   } finally {
     db.close();
   }

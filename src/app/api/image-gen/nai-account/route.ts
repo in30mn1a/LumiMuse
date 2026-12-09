@@ -5,9 +5,13 @@ import { readJsonObject } from '@/lib/request-json';
 import { API_KEY_MASK } from '@/lib/constants';
 import { formatZodFieldErrors, naiAccountBodySchema } from '@/lib/schemas';
 import { NAI_OFFICIAL_SUBSCRIPTION_URL, parseNaiSubscription } from '@/lib/nai-account';
-import { publicErrorMessage } from '@/lib/public-error';
 
 const QUERY_TIMEOUT_MS = 15_000;
+const QUERY_TIMEOUT_MESSAGE = 'NovelAI 账户查询超时';
+
+function isQueryTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
 
 /**
  * 查询官方 NovelAI 账户的订阅档位、Anlas 余额与 Opus 免费额度（只读，不扣费）。
@@ -42,9 +46,8 @@ export async function POST(request: NextRequest) {
       signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
     });
   } catch (err) {
-    const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     return NextResponse.json(
-      { error: timedOut ? 'NovelAI 账户查询超时' : publicErrorMessage(err, 'NovelAI 账户查询失败') },
+      { error: isQueryTimeout(err) ? QUERY_TIMEOUT_MESSAGE : 'NovelAI 账户查询失败' },
       { status: 502 },
     );
   }
@@ -62,8 +65,10 @@ export async function POST(request: NextRequest) {
   let data: unknown = null;
   try {
     data = await response.json();
-  } catch {
-    // 落到下面的「无法识别」
+  } catch (err) {
+    if (isQueryTimeout(err)) {
+      return NextResponse.json({ error: QUERY_TIMEOUT_MESSAGE }, { status: 502 });
+    }
   }
   const account = parseNaiSubscription(data);
   if (!account) {

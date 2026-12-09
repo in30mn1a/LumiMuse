@@ -14,6 +14,11 @@ const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const { memoryBusinessSnapshot } = require('../src/lib/memory-mutations.ts');
 const { retrieveRelevantMemories } = require('../src/lib/memory-engine.ts');
+const { executeMemorySummaryArchive } = require('../src/lib/memory-archive.ts');
+const {
+  buildMemoryEmbeddingText, hashEmbeddingText, loadReadyMemoryEmbeddings, processMemoryEmbeddingTasks, upsertMemoryEmbedding,
+} = require('../src/lib/memory-embeddings.ts');
+const { normalizeMemoryRow } = require('../src/lib/memory-normalization.ts');
 const { createMemoryProposal, createMemoryProposalSchema, NO_EVIDENCE_NOTE } = require('../src/lib/agent/proposals.ts');
 const { applyProposalDecision, proposalDecisionSchema } = require('../src/lib/agent/proposal-apply.ts');
 const { createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
@@ -21,6 +26,7 @@ const { startAgentRun, finishAgentRun } = require('../src/lib/agent/runs.ts');
 const { runAgentTurn } = require('../src/lib/agent/loop.ts');
 const { AGENT_TOOLS } = require('../src/lib/agent/tools/index.ts');
 const proposalRoute = require('../src/app/api/agent/proposals/[id]/route.ts');
+const archiveRoute = require('../src/app/api/memory-archive/route.ts');
 
 const T0 = '2026-10-01T00:00:00.000Z';
 const SETTINGS = {
@@ -648,4 +654,72 @@ test('apply update on archived and summarized memories preserves archive status/
   assert.deepEqual(embeddingTaskIds(ctx.db), []);
   assert.equal(revisions(ctx.db, proposal.itemIds[0]).length, 1);
   assert.equal(revisions(ctx.db, proposal.itemIds[1]).length, 1);
+});
+
+test('manual archive undo discards stale vectors after an Agent edit and rebuilds them from the restored text', async t => {
+  const ctx = setup(t);
+  const { db } = ctx;
+  const characterId = 'char-a';
+  const editedId = 'm-walk1';
+  const unchangedId = 'm-walk2';
+  const batchId = 'batch-restored';
+  const summaryId = 'summary-restored';
+  const index = { provider: 'openai-compatible', model: 'fake-model', dimension: 2, db };
+  const embeddingText = id => buildMemoryEmbeddingText(normalizeMemoryRow(memory(db, id)));
+  for (const id of [editedId, unchangedId]) {
+    upsertMemoryEmbedding({
+      ...index, memoryId: id, characterId, embedding: [1, 0], embeddingTextHash: hashEmbeddingText(embeddingText(id)),
+    });
+  }
+  upsertMemoryEmbedding({
+    ...index, model: 'older-model', memoryId: editedId, characterId, embedding: [1, 0],
+    embeddingTextHash: hashEmbeddingText(embeddingText(editedId)),
+  });
+  executeMemorySummaryArchive(db, {
+    batchId, characterId, summaryMemoryId: summaryId, summaryContent: '散步回忆',
+    coveredMemoryIds: [editedId, unchangedId], now: now(),
+  });
+  const proposal = propose(ctx, [
+    item('update', { memory_id: editedId, fields: { content: '和主人搭火车去海边', tags: ['旅行'] }, evidence }),
+  ]);
+  assert.equal(decide(ctx, proposal.id, proposal.itemIds).items[0].state, 'applied');
+  assert.equal(memory(db, editedId).status, 'archived');
+  assert.deepEqual(embeddingTaskIds(db), []);
+
+  const undo = () => archiveRoute.POST(jsonRequest('/api/memory-archive', 'POST', {
+    action: 'undo', character_id: characterId, batch_id: batchId,
+  }));
+  const storedVectors = db.prepare('SELECT model, embedding_text_hash FROM memory_embeddings WHERE memory_id = ? ORDER BY model');
+  const beforeUndo = storedVectors.all(editedId);
+  db.exec(`
+    CREATE TRIGGER fail_restore_index BEFORE INSERT ON memory_embedding_tasks
+    BEGIN SELECT RAISE(ABORT, 'failed to write index task'); END;
+  `);
+  assert.equal((await undo()).status, 500);
+  assert.equal(memory(db, editedId).status, 'archived');
+  assert.ok(memory(db, summaryId));
+  assert.deepEqual(storedVectors.all(editedId), beforeUndo);
+  assert.deepEqual(embeddingTaskIds(db), []);
+  db.exec('DROP TRIGGER fail_restore_index');
+
+  const response = await undo();
+  assert.equal(response.status, 200);
+  assert.equal(memory(db, editedId).status, 'active');
+  assert.equal(memory(db, summaryId), undefined);
+  assert.deepEqual(loadReadyMemoryEmbeddings(characterId, index).map(row => row.memory_id), [unchangedId]);
+  assert.deepEqual(loadReadyMemoryEmbeddings(characterId, { ...index, model: 'older-model' }), []);
+  assert.deepEqual(embeddingTaskIds(db), [editedId]);
+
+  assert.equal((await undo()).status, 200);
+  assert.deepEqual(embeddingTaskIds(db), [editedId]);
+  const processed = await processMemoryEmbeddingTasks(index, {
+    db,
+    embed: async text => {
+      assert.equal(text, embeddingText(editedId));
+      return [0, 1];
+    },
+  });
+  assert.deepEqual(processed, { processed: 1, failed: 0 });
+  const rebuilt = loadReadyMemoryEmbeddings(characterId, index).find(row => row.memory_id === editedId);
+  assert.equal(rebuilt.embedding_text_hash, hashEmbeddingText(embeddingText(editedId)));
 });

@@ -289,7 +289,9 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      source_time TEXT
+      source_time TEXT,
+      source_msg_ids TEXT,
+      rollback_revision INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS character_memory_profile_update_tasks (
@@ -316,6 +318,7 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       task_id INTEGER,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       source_time TEXT,
+      source_msg_ids TEXT,
       superseded INTEGER NOT NULL DEFAULT 0
     );
 
@@ -334,6 +337,13 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
   if (profileCols.length > 0 && !profileCols.some(c => c.name === 'source_time')) {
     db.exec(`ALTER TABLE character_memory_profiles ADD COLUMN source_time TEXT`);
   }
+  // 与 source_time 同时刻的全部来源消息；旧画像缺少依据时保留 NULL。
+  if (!profileCols.some(c => c.name === 'source_msg_ids')) {
+    db.exec(`ALTER TABLE character_memory_profiles ADD COLUMN source_msg_ids TEXT`);
+  }
+  if (!profileCols.some(c => c.name === 'rollback_revision')) {
+    db.exec(`ALTER TABLE character_memory_profiles ADD COLUMN rollback_revision INTEGER NOT NULL DEFAULT 0`);
+  }
 
   const taskCols = db.prepare("PRAGMA table_info(character_memory_profile_update_tasks)").all() as { name: string }[];
   if (taskCols.length > 0 && !taskCols.some(c => c.name === 'claim_token')) {
@@ -349,6 +359,9 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
   const versionCols = db.prepare("PRAGMA table_info(character_memory_profile_versions)").all() as { name: string }[];
   if (versionCols.length > 0 && !versionCols.some(c => c.name === 'source_time')) {
     db.exec(`ALTER TABLE character_memory_profile_versions ADD COLUMN source_time TEXT`);
+  }
+  if (!versionCols.some(c => c.name === 'source_msg_ids')) {
+    db.exec(`ALTER TABLE character_memory_profile_versions ADD COLUMN source_msg_ids TEXT`);
   }
   // superseded：回滚到更早版本后，被跳过的那些版本置 1，不再算作当前画像的历史。
   if (versionCols.length > 0 && !versionCols.some(c => c.name === 'superseded')) {

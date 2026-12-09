@@ -540,6 +540,31 @@ export function enqueueMemoryEmbeddingTask(
   return result.inserted || result.revived;
 }
 
+/** 在恢复归档原文的事务内作废过时向量并安排重建，正文未变的向量可以直接复用。 */
+export function enqueueStaleMemoryEmbeddings(
+  db: Database.Database,
+  characterId: string,
+  memoryIds: readonly string[],
+): boolean {
+  if (memoryIds.length === 0) return false;
+  ensureMemoryEmbeddingTables(db);
+  const memories = db.prepare(`
+    SELECT m.* FROM memories m
+    WHERE m.character_id = ? AND m.status = 'active'
+      AND m.id IN (SELECT value FROM json_each(?))
+      AND EXISTS (SELECT 1 FROM memory_embeddings e WHERE e.memory_id = m.id)
+  `).all(characterId, JSON.stringify(memoryIds)) as Memory[];
+  const removeStale = db.prepare('DELETE FROM memory_embeddings WHERE memory_id = ? AND embedding_text_hash != ?');
+  let needsProcessing = false;
+  for (const memory of memories) {
+    const currentHash = hashEmbeddingText(buildMemoryEmbeddingText(normalizeMemoryRow(memory)));
+    if (removeStale.run(memory.id, currentHash).changes === 0) continue;
+    enqueueMemoryEmbeddingTask(memory.id, characterId, 'updated', db);
+    needsProcessing = true;
+  }
+  return needsProcessing;
+}
+
 export function enqueueRebuildMemoryEmbeddings(
   characterId: string,
   db: Database.Database = getDb(),

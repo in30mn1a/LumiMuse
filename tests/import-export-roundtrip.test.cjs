@@ -180,7 +180,9 @@ function createImportDb() {
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL,
-      source_time TEXT
+      source_time TEXT,
+      source_msg_ids TEXT,
+      rollback_revision INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE character_memory_profile_versions (
@@ -192,6 +194,7 @@ function createImportDb() {
       task_id INTEGER,
       created_at TEXT NOT NULL,
       source_time TEXT,
+      source_msg_ids TEXT,
       superseded INTEGER NOT NULL DEFAULT 0
     );
 
@@ -1076,6 +1079,8 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.equal(profile.user_profile_summary, '主人喜欢猫');
   assert.deepEqual(parseJson(profile.open_threads), ['未完成约定']);
   assert.equal(profile.source_time, '2026-05-31T23:00:00.000Z');
+  assert.equal(profile.source_msg_ids, null);
+  assert.equal(profile.rollback_revision, 0);
 
   // 验证画像版本历史：character_id 重映射，version_number 保留，snapshot_json 透传
   const versions = db.prepare(
@@ -1093,6 +1098,7 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.equal(versions[0].superseded, 0);
   assert.equal(versions[1].source_time, '2026-06-01T23:00:00.000Z');
   assert.equal(versions[1].superseded, 1);
+  assert.deepEqual(versions.map(row => row.source_msg_ids), [null, null]);
 
   // 验证 embedding：memory_id 重映射到新记忆 id，character_id 重映射到 target-char
   const newMemory = db.prepare('SELECT * FROM memories WHERE content = ?').get('一起养了猫');
@@ -1109,6 +1115,70 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.ok(Math.abs(restoredBuffer.readFloatLE(4) - 0.2) < 1e-6);
   assert.ok(Math.abs(restoredBuffer.readFloatLE(8) - 0.3) < 1e-6);
   assert.ok(Math.abs(restoredBuffer.readFloatLE(12) - 0.4) < 1e-6);
+});
+
+test('/api/import clears incomplete profile source IDs and preserves the local rollback revision', async () => {
+  const db = createImportDb();
+  try {
+    const sourceTime = '2026-06-01T00:00:00.000Z';
+    db.prepare(`
+      INSERT INTO character_memory_profiles (character_id, source_time, source_msg_ids, updated_at, rollback_revision)
+      VALUES ('target-char', ?, '["local-message"]', ?, 7)
+    `).run(sourceTime, sourceTime);
+
+    const payload = {
+      conversations: [{
+        character_id: 'backup-char',
+        messages: [{ id: 'backup-message', role: 'user', content: 'Imported source', created_at: sourceTime }],
+      }, {
+        character_id: 'different-char',
+        messages: [{ id: 'backup-message', role: 'user', content: 'Source of a different character', created_at: sourceTime }],
+      }],
+      memory_profile: {
+        character_id: 'backup-char',
+        relationship_state: 'Imported profile',
+        source_time: sourceTime,
+        source_msg_ids: ['backup-message', 'missing-message'],
+        rollback_revision: 99,
+      },
+      memory_profile_versions: [
+        ['backup-message', 'missing-message'],
+        ['backup-message', 17],
+        ['backup-message', '   '],
+        '[]',
+        '[',
+        '["backup-message"]',
+        [['backup-message', 'missing-copy']],
+        [['missing-source', 'missing-copy'], 'backup-message'],
+        [['backup-message', 17]],
+      ].map((source_msg_ids, index) => ({
+        character_id: 'backup-char',
+        version_number: index + 1,
+        source_time: sourceTime,
+        source_msg_ids,
+      })),
+    };
+    const response = await loadImportRoute(db).POST(importRequest(payload, 'target_character_id=target-char&include_character=0'));
+    assert.equal(response.status, 200);
+    const profile = db.prepare(`
+      SELECT relationship_state, source_time, source_msg_ids, rollback_revision FROM character_memory_profiles
+      WHERE character_id = 'target-char'
+    `).get();
+    assert.deepEqual(profile, {
+      relationship_state: 'Imported profile',
+      source_time: sourceTime,
+      source_msg_ids: null,
+      rollback_revision: 7,
+    });
+    const { id } = db.prepare('SELECT id FROM messages WHERE content = ?').get('Imported source');
+    const versions = db.prepare('SELECT source_time, source_msg_ids FROM character_memory_profile_versions ORDER BY version_number').all();
+    assert.deepEqual(versions.map(row => row.source_time), Array(9).fill(sourceTime));
+    assert.deepEqual(versions.map(row => row.source_msg_ids), [
+      null, null, null, null, null, JSON.stringify([id]), JSON.stringify([id]), null, null,
+    ]);
+  } finally {
+    db.close();
+  }
 });
 
 test('/api/import preserves explicit embedding normalized=0', async () => {
@@ -1750,6 +1820,7 @@ test('/api/export response imports unchanged into a second database with stable 
   const sourceUserMessageId = 'source-user-msg';
   const sourceAssistantMessageId = 'source-assistant-msg';
   const sourceMemoryId = 'source-memory';
+  const profileSourceTime = '2026-07-03T00:02:00.000Z';
 
   sourceDb.prepare(`
     INSERT INTO characters (
@@ -1797,7 +1868,7 @@ test('/api/export response imports unchanged into a second database with stable 
     'user',
     '请记住我们的约定',
     8,
-    '2026-07-03T00:01:00.000Z',
+    profileSourceTime,
     JSON.stringify({ mood: 'hopeful', memory_extracted: true }),
     7,
   );
@@ -1810,7 +1881,7 @@ test('/api/export response imports unchanged into a second database with stable 
     'assistant',
     '我会一直记得',
     6,
-    '2026-07-03T00:02:00.000Z',
+    profileSourceTime,
     JSON.stringify({ tone: 'warm' }),
     19,
   );
@@ -1842,8 +1913,9 @@ test('/api/export response imports unchanged into a second database with stable 
   sourceDb.prepare(`
     INSERT INTO character_memory_profiles (
       character_id, profile_name, relationship_state, recent_story_state,
-      emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      emotional_baseline, open_threads, user_profile_summary, pinned_summary, updated_at,
+      source_time, source_msg_ids, rollback_revision
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 4)
   `).run(
     sourceCharacterId,
     '长期陪伴画像',
@@ -1854,6 +1926,8 @@ test('/api/export response imports unchanged into a second database with stable 
     '用户重视长期连续性',
     '不能忘记约定',
     '2026-07-04T00:00:00.000Z',
+    profileSourceTime,
+    JSON.stringify([sourceUserMessageId, sourceAssistantMessageId]),
   );
   const profileSnapshot = {
     character_id: sourceCharacterId,
@@ -1862,8 +1936,8 @@ test('/api/export response imports unchanged into a second database with stable 
   };
   sourceDb.prepare(`
     INSERT INTO character_memory_profile_versions (
-      character_id, version_number, snapshot_json, reason, task_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?)
+      character_id, version_number, snapshot_json, reason, task_id, created_at, source_time, source_msg_ids
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     sourceCharacterId,
     4,
@@ -1871,6 +1945,8 @@ test('/api/export response imports unchanged into a second database with stable 
     'profile_update',
     27,
     '2026-07-04T00:00:00.000Z',
+    profileSourceTime,
+    JSON.stringify([sourceAssistantMessageId, sourceUserMessageId]),
   );
   const embeddingBuffer = Buffer.alloc(12);
   embeddingBuffer.writeFloatLE(0.25, 0);
@@ -1911,6 +1987,13 @@ test('/api/export response imports unchanged into a second database with stable 
   assert.equal(exportedPayload.character.name, '串联测试角色');
   assert.equal(exportedPayload.character.memory_chat_injection_mode, 'vector');
   assert.equal(exportedPayload.character.image_prompt_other_requirements, imagePromptRequirements);
+  assert.equal(Object.hasOwn(exportedPayload.memory_profile, 'rollback_revision'), false);
+  assert.deepEqual(exportedPayload.memory_profile.source_msg_ids, [sourceUserMessageId, sourceAssistantMessageId]);
+  assert.deepEqual(exportedPayload.memory_profile_versions[0].source_msg_ids, [sourceAssistantMessageId, sourceUserMessageId]);
+  const allExport = await exportRoute.GET({ nextUrl: new URL('http://test.local/api/export?type=all') });
+  const allExportPayload = JSON.parse(await allExport.text());
+  assert.deepEqual(allExportPayload.memory_profiles.find(row => row.character_id === sourceCharacterId), exportedPayload.memory_profile);
+  assert.deepEqual(allExportPayload.memory_profile_versions, exportedPayload.memory_profile_versions);
 
   const importRoute = loadImportRoute(targetDb);
   const importResponse = await importRoute.POST(rawImportRequest(
@@ -1996,6 +2079,9 @@ test('/api/export response imports unchanged into a second database with stable 
   assert.equal(importedProfile.profile_name, '长期陪伴画像');
   assert.equal(importedProfile.relationship_state, '彼此信任');
   assert.deepEqual(parseJson(importedProfile.open_threads), ['下次继续咖啡馆的话题']);
+  assert.equal(importedProfile.source_time, profileSourceTime);
+  assert.deepEqual(parseJson(importedProfile.source_msg_ids), importedMessages.map(message => message.id));
+  assert.equal(importedProfile.rollback_revision, 0);
 
   const importedVersion = targetDb.prepare(
     'SELECT * FROM character_memory_profile_versions WHERE character_id = ? AND version_number = ?',
@@ -2003,6 +2089,8 @@ test('/api/export response imports unchanged into a second database with stable 
   assert.equal(importedVersion.reason, 'profile_update');
   assert.equal(importedVersion.task_id, 27);
   assert.deepEqual(parseJson(importedVersion.snapshot_json), profileSnapshot);
+  assert.equal(importedVersion.source_time, profileSourceTime);
+  assert.deepEqual(parseJson(importedVersion.source_msg_ids), [importedMessages[1].id, importedMessages[0].id]);
 
   const importedEmbedding = targetDb.prepare(
     'SELECT * FROM memory_embeddings WHERE memory_id = ?',

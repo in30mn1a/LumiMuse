@@ -1,6 +1,11 @@
 import type Database from 'better-sqlite3';
 import type { CharacterGroup } from '@/types';
-import type { CharacterLayoutEntry } from '@/lib/character-groups';
+import {
+  buildCharacterLayout,
+  sameCharacterLayout,
+  type CharacterLayoutEntry,
+  type LayoutCharacter,
+} from '@/lib/character-groups';
 
 /**
  * 侧边栏角色分组的数据库读写。
@@ -67,8 +72,13 @@ export function nextTopLevelSortOrder(db: Database.Database): number {
  * - 新分组按载荷里的名字创建；已有分组只更新顺序，不覆盖名字（改名走单独接口，避免旧页面覆盖新名字）
  * - 布局里没出现的角色保持原样；不存在的角色 id 忽略
  * - 最后清理没有成员的分组（包括被解散的）
+ * - 提供基准布局时，顺序或分组成员已变更则拒绝整次写入
  */
-export function applyCharacterLayoutToDb(db: Database.Database, items: CharacterLayoutEntry[]): void {
+export function applyCharacterLayoutToDb(
+  db: Database.Database,
+  items: CharacterLayoutEntry[],
+  baseItems?: CharacterLayoutEntry[],
+): boolean {
   const now = new Date().toISOString();
   const updateCharacter = db.prepare('UPDATE characters SET group_id = ?, sort_order = ? WHERE id = ?');
   const upsertGroup = db.prepare(`
@@ -77,7 +87,14 @@ export function applyCharacterLayoutToDb(db: Database.Database, items: Character
     ON CONFLICT(id) DO UPDATE SET sort_order = excluded.sort_order
   `);
 
-  db.transaction(() => {
+  return db.transaction(() => {
+    if (baseItems) {
+      const characters = db.prepare(
+        'SELECT id, group_id, sort_order FROM characters ORDER BY sort_order ASC, updated_at DESC',
+      ).all() as LayoutCharacter[];
+      const current = buildCharacterLayout(characters, listCharacterGroups(db));
+      if (!sameCharacterLayout(current, baseItems)) return false;
+    }
     items.forEach((item, index) => {
       if (item.type === 'character') {
         updateCharacter.run(null, index, item.id);
@@ -89,7 +106,8 @@ export function applyCharacterLayoutToDb(db: Database.Database, items: Character
       });
     });
     pruneEmptyCharacterGroups(db);
-  })();
+    return true;
+  }).immediate();
 }
 
 export function renameCharacterGroup(db: Database.Database, id: string, name: string): CharacterGroup | null {

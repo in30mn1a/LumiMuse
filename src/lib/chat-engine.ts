@@ -807,7 +807,7 @@ export async function runChat(
     try {
       // 惰性导入：未开启联网的聊天不加载搜索模块。
       const { runWebSearchForChat } = await import('@/lib/search/web-search-loop');
-      const webSearch = await runWebSearchForChat({
+      const searchResult = await runWebSearchForChat({
         settings,
         characterId: conversation.character_id,
         characterName: character.name,
@@ -815,6 +815,7 @@ export async function runChat(
         timeContext: effectiveTimeContext,
         signal: options.signal,
       });
+      const webSearch = { ...searchResult, search_id: crypto.randomUUID() };
       // 搜索要等很久，期间这条消息可能被改过；重读一次再写，且不能把内存里的 base64 附件写回库。
       const row = db.prepare('SELECT metadata FROM messages WHERE id = ?').get(replyTargetUserId) as { metadata: string } | undefined;
       if (row) {
@@ -838,8 +839,10 @@ export async function runChat(
       callbacks.onSearch?.({ status: 'failed', error });
     }
   }
-  const webSearchSources = usableWebSearch(contextMessages
-    .find(message => message.id === replyTargetUserId)?.metadata.web_search)?.sources;
+  const replyWebSearch = usableWebSearch(contextMessages
+    .find(message => message.id === replyTargetUserId)?.metadata.web_search);
+  const webSearchSources = replyWebSearch?.sources;
+  const webSearchId = replyWebSearch?.search_id;
 
   let memoryContents: string[] | string = [];
   // 上一轮记忆注入统计：注入条数 + 实际 token 数（来自 workingMemoryPackage 或 fallback）
@@ -852,13 +855,14 @@ export async function runChat(
   const memoryCutoff = historicalMessage && historyUpperBound
     ? { cutoff: historicalMessage.created_at, ...historyUpperBound }
     : undefined;
-  const lookupSourceMessage = memoryCutoff
+  const sourceMessageQuery = memoryCutoff
     ? db.prepare(`SELECT created_at, CASE WHEN ${scope.sql} THEN seq END AS seq FROM messages WHERE id = ?`)
     : undefined;
+  const lookupSourceMessage = sourceMessageQuery
+    ? (messageId: string) => sourceMessageQuery.get(...scope.params, messageId) as MemorySourceMessage | undefined
+    : undefined;
   const memoryFilter = memoryCutoff && lookupSourceMessage
-    ? createMemoryTimeCutoffFilter(memoryCutoff, messageId => (
-      lookupSourceMessage.get(...scope.params, messageId) as MemorySourceMessage | undefined
-    ))
+    ? createMemoryTimeCutoffFilter(memoryCutoff, lookupSourceMessage)
     : undefined;
   if (chatSettings.memory_inject) {
     // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
@@ -878,7 +882,7 @@ export async function runChat(
         queryText,
         settings: retrievalSettings,
         memoryFilter,
-        profileCutoff: memoryCutoff,
+        profileCutoff: memoryCutoff && { ...memoryCutoff, lookupSourceMessage },
       });
       if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
         structuredLog('warn', 'memory.full_inject_oversize', {
@@ -1079,6 +1083,11 @@ export async function runChat(
       } else {
         delete meta.web_search_sources;
       }
+      if (webSearchId) {
+        meta.web_search_id = webSearchId;
+      } else {
+        delete meta.web_search_id;
+      }
       meta.token_count_provenance = tokenResult.provenance;
 
       // 用事务包裹两条 UPDATE，保持与新建分支对称、避免半成功状态
@@ -1119,6 +1128,7 @@ export async function runChat(
       if (webSearchSources?.length) {
         meta.web_search_sources = webSearchSources;
       }
+      if (webSearchId) meta.web_search_id = webSearchId;
       // insert-after-user：shift + INSERT 必须同一事务；锚点失效时抛错拒绝静默尾插
       // （流式/非流式路径会把异常传到 route 的 onError 或 catch，向前端发 error 事件）
       if (options?.insertAssistantAfterUserId) {

@@ -140,6 +140,13 @@ function addTaskPollingScopeTables(db) {
 
 function addQueueSupportTables(db) {
   db.exec(`
+    CREATE TABLE conversations (
+      id TEXT PRIMARY KEY,
+      character_id TEXT NOT NULL,
+      ignore_memory INTEGER NOT NULL DEFAULT 0,
+      parent_id TEXT,
+      parent_seq_end INTEGER
+    );
     CREATE TABLE messages (
       id TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL DEFAULT 'conv-a',
@@ -533,15 +540,6 @@ test('/api/memory-tasks POST rejects non-object JSON bodies', async () => {
 test('/api/memory-tasks POST matches message-count semantics for non-boolean processed flags', async () => {
   const db = createMemoryTasksDb();
   addQueueSupportTables(db);
-  db.exec(`
-    CREATE TABLE conversations (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL,
-      ignore_memory INTEGER NOT NULL DEFAULT 0,
-      parent_id TEXT,
-      parent_seq_end INTEGER
-    );
-  `);
   db.prepare("INSERT INTO conversations (id, character_id, ignore_memory) VALUES ('conv-bad-meta', 'char-a', 0)").run();
   db.prepare(`
     INSERT INTO messages (id, conversation_id, role, content, metadata, created_at, seq)
@@ -572,15 +570,6 @@ test('/api/memory-tasks POST matches message-count semantics for non-boolean pro
 test('/api/memory-tasks POST extracts the linked seq timeline and skips already processed inherited users', async () => {
   const db = createMemoryTasksDb();
   addQueueSupportTables(db);
-  db.exec(`
-    CREATE TABLE conversations (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL,
-      ignore_memory INTEGER NOT NULL DEFAULT 0,
-      parent_id TEXT,
-      parent_seq_end INTEGER
-    );
-  `);
   db.prepare(`
     INSERT INTO conversations (id, character_id, ignore_memory, parent_id, parent_seq_end)
     VALUES
@@ -664,14 +653,21 @@ test('memory-queue removes active-task message IDs across linked views and dedup
   await waitForNoActiveTasks(db);
 });
 
-test('memory-queue dates the profile update by the latest source message, not by extraction time', async () => {
+test('memory-queue records every included message at the latest visible profile source time', async () => {
   const db = createMemoryTasksDb();
   addQueueSupportTables(db);
+  db.exec(`
+    INSERT INTO conversations (id, character_id, parent_id, parent_seq_end)
+    VALUES ('profile-parent', 'char-a', NULL, NULL), ('conv-profile', 'char-a', 'profile-parent', 1);
+  `);
   db.prepare(`
     INSERT INTO messages (id, conversation_id, role, content, metadata, created_at, seq)
     VALUES
-      ('profile-user', 'conv-profile', 'user', '虚构的周末计划', '{}', '2026-08-23T00:00:00.000Z', 1),
-      ('profile-answer', 'conv-profile', 'assistant', '虚构的回复', '{}', '2026-08-23 00:00:05', 2)
+      ('profile-user', 'profile-parent', 'user', '虚构的周末计划', '{}', '2026-08-23T00:00:00.000Z', 1),
+      ('profile-hidden-parent', 'profile-parent', 'assistant', '分叉点后的父对话回复', '{}', '2026-08-23T01:00:00.000Z', 2),
+      ('profile-answer', 'conv-profile', 'assistant', '虚构的回复', '{}', '2026-08-23 00:00:05', 2),
+      ('profile-same-time', 'conv-profile', 'assistant', '同一时刻的另一条回复', '{}', '2026-08-23T00:00:05.000Z', 3),
+      ('profile-empty', 'conv-profile', 'assistant', '', '{}', '2026-08-23T00:00:06.000Z', 4)
   `).run();
 
   const profileEnqueues = [];
@@ -684,7 +680,7 @@ test('memory-queue dates the profile update by the latest source message, not by
     },
     '@/lib/memory-profile': {
       enqueueMemoryProfilePatchExtraction: (characterId, _sourceText, reason, _db, options) => {
-        profileEnqueues.push({ characterId, reason, sourceTime: options?.sourceTime });
+        profileEnqueues.push({ characterId, reason, ...options });
       },
       triggerMemoryProfileQueue: () => {},
     },
@@ -697,6 +693,8 @@ test('memory-queue dates the profile update by the latest source message, not by
   queue.enqueueExtraction('char-a', 'conv-profile', [
     { id: 'profile-user', role: 'user' },
     { id: 'profile-answer', role: 'assistant' },
+    { id: 'profile-same-time', role: 'assistant' },
+    { id: 'profile-empty', role: 'assistant' },
   ]);
   await waitForNoActiveTasks(db);
 
@@ -705,6 +703,7 @@ test('memory-queue dates the profile update by the latest source message, not by
     characterId: 'char-a',
     reason: 'memory_extraction',
     sourceTime: '2026-08-23 00:00:05',
+    sourceMessageIds: ['profile-answer', 'profile-same-time'],
   }]);
 });
 
@@ -1477,23 +1476,11 @@ test('memory-queue keeps legacy task rows usable when diagnostic columns are abs
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-    CREATE TABLE messages (
-      id TEXT PRIMARY KEY,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      seq INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE characters (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL
-    );
   `);
-  db.prepare("INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝')").run();
+  addQueueSupportTables(db);
   db.prepare(`
-    INSERT INTO messages (id, role, content, metadata, created_at, seq)
-    VALUES ('msg-user-legacy-fail', 'user', '请记住这件事。', '{}', '2026-06-05T00:00:00.000Z', 1)
+    INSERT INTO messages (id, conversation_id, role, content, metadata, created_at, seq)
+    VALUES ('msg-user-legacy-fail', 'conv-legacy-fail', 'user', '请记住这件事。', '{}', '2026-06-05T00:00:00.000Z', 1)
   `).run();
 
   const queue = requireFreshWithMocks('../src/lib/memory-queue.ts', {

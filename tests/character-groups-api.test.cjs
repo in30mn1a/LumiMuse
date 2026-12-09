@@ -120,6 +120,61 @@ test('layout writes keep existing group names and prune groups that lost every m
   }
 });
 
+test('a stale layout cannot dissolve a newer group and the current layout can still reorder it', async () => {
+  const db = createDb();
+  try {
+    const { reorder, group } = routes(db);
+    const baseItems = ['a', 'b', 'c', 'd'].map(id => ({ type: 'character', id }));
+    const groupedItems = [
+      { type: 'group', id: 'g1', name: '好友', members: ['a', 'b'] },
+      ...baseItems.slice(2),
+    ];
+    const put = body => reorder.PUT(jsonRequest('/api/characters/reorder', 'PUT', body));
+    assert.equal((await put({ baseItems, items: groupedItems })).status, 200);
+
+    const stale = await put({ baseItems, items: [baseItems[0], baseItems[1], baseItems[3], baseItems[2]] });
+    assert.equal(stale.status, 409);
+    assert.deepEqual(rows(db), [['a', 'g1', 0], ['b', 'g1', 1], ['c', null, 1], ['d', null, 2]]);
+
+    const renamed = await group.PATCH(jsonRequest('/api/character-groups/g1', 'PATCH', { name: '新名字' }), {
+      params: Promise.resolve({ id: 'g1' }),
+    });
+    assert.equal(renamed.status, 200);
+    const retry = await put({
+      baseItems: groupedItems,
+      items: [groupedItems[0], groupedItems[2], groupedItems[1]],
+    });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(rows(db), [['a', 'g1', 0], ['b', 'g1', 1], ['c', null, 2], ['d', null, 1]]);
+    assert.equal(db.prepare("SELECT name FROM character_groups WHERE id = 'g1'").get().name, '新名字');
+  } finally {
+    db.close();
+  }
+});
+
+test('a new or removed character invalidates an earlier layout basis', async () => {
+  const db = createDb();
+  try {
+    const { reorder, characters } = routes(db);
+    const baseItems = ['a', 'b', 'c', 'd'].map(id => ({ type: 'character', id }));
+    const body = { baseItems, items: baseItems.slice().reverse() };
+    const put = () => reorder.PUT(jsonRequest('/api/characters/reorder', 'PUT', body));
+    const created = await characters.POST(jsonRequest('/api/characters', 'POST', { name: 'New' }));
+    assert.equal(created.status, 201);
+    const createdId = (await created.json()).id;
+    const withNew = rows(db);
+    assert.equal((await put()).status, 409);
+    assert.deepEqual(rows(db), withNew);
+
+    db.prepare('DELETE FROM characters WHERE id IN (?, ?)').run(createdId, 'b');
+    const withRemoved = rows(db);
+    assert.equal((await put()).status, 409);
+    assert.deepEqual(rows(db), withRemoved);
+  } finally {
+    db.close();
+  }
+});
+
 test('reorder rejects malformed or duplicated layouts without touching the database', async () => {
   const db = createDb();
   try {

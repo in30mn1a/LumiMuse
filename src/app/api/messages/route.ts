@@ -204,11 +204,10 @@ export async function DELETE(request: NextRequest) {
   if (!conversation) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
 
   const scope = buildChainMessageScope(resolveConversationChain(db, conversation_id));
-  const placeholders = ids.map(() => '?').join(',');
   const { deletedIds, previousFileUrls } = db.transaction(() => {
     const rows = db.prepare(
-      `SELECT * FROM messages WHERE ${scope.sql} AND id IN (${placeholders})`,
-    ).all(...scope.params, ...ids) as Array<Record<string, unknown>>;
+      `SELECT * FROM messages WHERE ${scope.sql} AND id IN (SELECT value FROM json_each(?))`,
+    ).all(...scope.params, JSON.stringify(ids)) as Array<Record<string, unknown>>;
     const urls = new Set<string>();
     const remove = db.prepare('DELETE FROM messages WHERE id = ?');
     const removed: string[] = [];

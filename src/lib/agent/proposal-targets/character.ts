@@ -5,6 +5,7 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { LEGACY_CHARACTER_PROMPT_COLUMNS } from '@/lib/character-task-settings-migration';
 import {
   applyCharacterCardCreate,
   applyCharacterCardUpdate,
@@ -103,10 +104,14 @@ export function createCharacter(
 
 /**
  * 排序不算改动：在侧边栏拖动任意角色都会重写全部角色的 sort_order。
- * 只比对批准时快照里的列，之后迁移新增的列不会让历史创建项全部无法撤销。
+ * 兼容已迁出的提示词列。早于分组功能的快照按未分组处理。
  */
 function isCreatedCharacterUnchanged(current: CreatedCharacterSnapshot, created: CreatedCharacterSnapshot): boolean {
-  return Object.keys(created).every(key => key === 'sort_order' || current[key] === created[key]);
+  if (created.group_id === undefined && current.group_id != null) return false;
+  return Object.entries(created).every(([key, value]) =>
+    key === 'sort_order'
+    || current[key] === value
+    || (!Object.hasOwn(current, key) && LEGACY_CHARACTER_PROMPT_COLUMNS.some(column => column === key)));
 }
 
 export function applyCharacterItem(

@@ -3,8 +3,7 @@ import { estimateTokens } from '@/lib/token-counter';
 import { Memory, Settings } from '@/types';
 import { inferMemoryDefaults } from '@/lib/memory-category';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
-import { CharacterMemoryProfile, readMemoryProfile, readMemoryProfileAsOf, renderMemoryProfile } from '@/lib/memory-profile';
-import type { MemoryTimeCutoff } from '@/lib/memory-time-cutoff';
+import { readMemoryProfile, readMemoryProfileAsOf, renderMemoryProfile, type CharacterMemoryProfile, type MemoryProfileCutoff } from '@/lib/memory-profile';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import {
   EmbeddingAdapterConfig,
@@ -123,8 +122,6 @@ export interface RetrieveWorkingMemoryOptions {
    */
   profileCutoff?: MemoryProfileCutoff;
 }
-
-type MemoryProfileCutoff = Pick<MemoryTimeCutoff, 'cutoff' | 'inclusive'>;
 
 function loadDefaultMemoryProfile(characterId: string, cutoff?: MemoryProfileCutoff): CharacterMemoryProfile | null {
   return cutoff ? readMemoryProfileAsOf(characterId, cutoff) : readMemoryProfile(characterId);

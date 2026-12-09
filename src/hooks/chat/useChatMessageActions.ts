@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import type { Message } from '@/types';
 import type { ToastType } from '@/components/ui/Toast';
 import type { AttachmentItem } from '@/lib/chat-engine';
-import { parseJsonResponse } from '@/lib/http';
+import { HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import { getCachedMessagesSnapshot } from '@/lib/chat-message-cache';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
@@ -436,29 +436,48 @@ export function useChatMessageActions({
     }
   }, [refreshMessageCountsForConversation, showToast, t, updateMessagesForConversation]);
 
-  /** 删除一条回复的联网资料：服务端连同对应用户消息上的资料一起清，本地按返回的 id 同步 */
-  const handleDeleteWebSearch = useCallback(async (assistantId: string, conversationIdOverride?: string) => {
+  /** 按会话内的搜索标识同步，保留等待响应期间收到的新资料。 */
+  const handleDeleteWebSearch = useCallback(async (assistantId: string, searchId: string | null, conversationIdOverride?: string) => {
     const viewConversationId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!viewConversationId) return;
+    const params = new URLSearchParams({ conversation_id: viewConversationId, search_id: searchId ?? '' });
     try {
-      const data = await parseJsonResponse<{ ok: boolean; cleared: string[] }>(await fetch(
-        `/api/messages/${assistantId}/web-search`,
+      const data = await parseJsonResponse<{
+        ok: boolean;
+        cleared: string[];
+        clearedSearchData: boolean;
+        searchId: string | null;
+      }>(await fetch(
+        `/api/messages/${assistantId}/web-search?${params}`,
         { method: 'DELETE', headers: { 'Content-Type': 'application/json' } },
       ));
       if (!data.ok || !Array.isArray(data.cleared)) throw new Error(t('message.webSearchDeleteFailed'));
+      if (data.cleared.length === 0) return;
       const cleared = new Set(data.cleared);
       markSkipNextScroll(viewConversationId);
       updateMessagesForConversation(viewConversationId, messages => messages.map(message => {
         if (!cleared.has(message.id)) return message;
         const metadata = { ...message.metadata };
-        delete metadata.web_search;
-        delete metadata.web_search_sources;
+        if (message.role === 'user') {
+          if (metadata.web_search?.search_id !== data.searchId) return message;
+          delete metadata.web_search;
+        } else {
+          if ((metadata.web_search_id || null) !== data.searchId) return message;
+          delete metadata.web_search_id;
+          delete metadata.web_search_sources;
+        }
         return { ...message, metadata };
       }));
+      if (!data.clearedSearchData) showToast(t('message.webSearchDeleteSourcesOnly'), 'info');
     } catch (err) {
+      if (err instanceof HttpResponseError && err.status === 409) {
+        showToast(t('message.webSearchDeleteConflict'), 'error');
+        await refreshMessagesForConversation(viewConversationId).catch(() => undefined);
+        return;
+      }
       showToast(err instanceof Error ? err.message : t('message.webSearchDeleteFailed'), 'error');
     }
-  }, [markSkipNextScroll, showToast, t, updateMessagesForConversation]);
+  }, [markSkipNextScroll, refreshMessagesForConversation, showToast, t, updateMessagesForConversation]);
 
   return {
     sendChatStream,

@@ -10,7 +10,7 @@ import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
 import { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
 import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
 import { chatCompletion, REASONING_SAFE_MAX_TOKENS } from '@/lib/api-client';
-import { enqueueMemoryEmbeddingTask } from '@/lib/memory-embeddings';
+import { enqueueMemoryEmbeddingTask, enqueueStaleMemoryEmbeddings } from '@/lib/memory-embeddings';
 import { loadArchiveSources } from '@/lib/memory-mutations';
 import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
 import { AI_ARCHIVE_PROMPT } from '@/lib/prompt-templates';
@@ -182,8 +182,21 @@ export async function POST(request: NextRequest) {
     if (!requestedBatchId) {
       return NextResponse.json({ error: 'batch_id is required for undo' }, { status: 400 });
     }
-    const result = undoMemorySummaryArchiveBatch(getDb(), { batchId, characterId, now });
-    return NextResponse.json({ ok: true, result });
+    try {
+      const db = getDb();
+      const { result, needsProcessing } = db.transaction(() => {
+        const result = undoMemorySummaryArchiveBatch(db, { batchId, characterId, now });
+        const needsProcessing = enqueueStaleMemoryEmbeddings(db, characterId, result.restoredMemoryIds);
+        return { result, needsProcessing };
+      })();
+      if (needsProcessing) triggerMemoryIndexProcessing();
+      return NextResponse.json({ ok: true, result });
+    } catch (error) {
+      return NextResponse.json(
+        { error: 'Failed to undo memory archive batch', detail: publicErrorMessage(error, 'internal error') },
+        { status: 500 },
+      );
+    }
   }
 
   // ── AI 归档：LLM 挑选记忆、按主题分组并生成摘要 ─────────────────────

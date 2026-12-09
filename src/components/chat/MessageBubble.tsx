@@ -46,7 +46,7 @@ interface Props {
   onEditImagePrompt?: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage?: (messageId: string, imgId: string, versionId: string) => void;
   /** 删除这条回复依据的联网资料（来源行上的删除按钮） */
-  onDeleteWebSearch?: (id: string) => void;
+  onDeleteWebSearch?: (id: string, searchId: string | null) => void;
   /** 多选消息中：整条气泡只作为勾选目标，隐藏自身的操作按钮（触屏上它们默认常显） */
   selectionMode?: boolean;
 }
@@ -708,7 +708,9 @@ function MessageBubbleInner({
       {!isUser && !isStreaming && (
         <WebSearchSources
           sources={message.metadata?.web_search_sources}
-          onDelete={onDeleteWebSearch && !isLoading && !selectionMode ? () => onDeleteWebSearch(message.id) : undefined}
+          onDelete={onDeleteWebSearch && !isLoading && !selectionMode
+            ? () => onDeleteWebSearch(message.id, message.metadata?.web_search_id || null)
+            : undefined}
         />
       )}
       {/* ── 生成的图片（气泡正下方，缩进对齐气泡） ── */}

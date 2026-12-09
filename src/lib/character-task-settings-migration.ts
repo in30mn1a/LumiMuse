@@ -13,7 +13,7 @@ export const CHARACTER_TASK_SETTINGS_MIGRATED_KEY = 'character_task_settings_mig
 /** 把角色上的按模型提示词汇总到全局注册表的迁移标记。 */
 export const CHARACTER_TASK_PROMPTS_GLOBAL_KEY = 'task_model_prompts_global_v1';
 
-const LEGACY_CHARACTER_PROMPT_COLUMNS = [
+export const LEGACY_CHARACTER_PROMPT_COLUMNS = [
   'background_system_prompt_by_model',
   'image_prompt_system_prompt_by_model',
 ] as const;

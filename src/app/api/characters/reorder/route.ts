@@ -22,12 +22,14 @@ const layoutItemSchema = z.discriminatedUnion('type', [
   }),
 ]);
 
-const layoutSchema = z.array(layoutItemSchema).min(1).max(MAX_LAYOUT_ITEMS);
+const layoutSchema = z.array(layoutItemSchema).max(MAX_LAYOUT_ITEMS);
 
 /** 校验布局：角色、分组各自不能重复出现；新分组名字非法时退回默认名 */
-function parseLayout(raw: unknown): { ok: true; items: CharacterLayoutEntry[] } | { ok: false; error: string } {
+function parseLayout(raw: unknown, allowEmpty = false): { ok: true; items: CharacterLayoutEntry[] } | { ok: false; error: string } {
   const parsed = layoutSchema.safeParse(raw);
-  if (!parsed.success) return { ok: false, error: 'items must be a non-empty layout array' };
+  if (!parsed.success || (!allowEmpty && parsed.data.length === 0)) {
+    return { ok: false, error: allowEmpty ? 'baseItems must be a layout array' : 'items must be a non-empty layout array' };
+  }
 
   const seenCharacters = new Set<string>();
   const seenGroups = new Set<string>();
@@ -56,19 +58,21 @@ function parseLayout(raw: unknown): { ok: true; items: CharacterLayoutEntry[] } 
 
 /**
  * 批量更新侧边栏角色顺序
- * - { items: [...] }：完整布局（含分组），见 applyCharacterLayoutToDb
+ * - { items: [...], baseItems?: [...] }：完整布局与操作者所见的基准布局，见 applyCharacterLayoutToDb
  * - { ids: string[] }：旧格式，只按数组顺序写入角色 sort_order（0,1,2...），不改分组归属
  */
 export async function PUT(request: NextRequest) {
   const body = await readJsonObject(request);
   if (!body.ok) return body.response;
 
-  const db = getDb();
-
   if (body.data.items !== undefined) {
     const layout = parseLayout(body.data.items);
     if (!layout.ok) return NextResponse.json({ error: layout.error }, { status: 400 });
-    applyCharacterLayoutToDb(db, layout.items);
+    const base = body.data.baseItems === undefined ? null : parseLayout(body.data.baseItems, true);
+    if (base && !base.ok) return NextResponse.json({ error: base.error }, { status: 400 });
+    if (!applyCharacterLayoutToDb(getDb(), layout.items, base?.items)) {
+      return NextResponse.json({ error: 'Character layout has changed' }, { status: 409 });
+    }
     return NextResponse.json({ ok: true });
   }
 
@@ -76,6 +80,7 @@ export async function PUT(request: NextRequest) {
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id): id is string => typeof id === 'string')) {
     return NextResponse.json({ error: 'ids must be a non-empty array' }, { status: 400 });
   }
+  const db = getDb();
 
   const update = db.prepare('UPDATE characters SET sort_order = ? WHERE id = ?');
 

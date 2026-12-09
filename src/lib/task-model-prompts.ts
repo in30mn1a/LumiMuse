@@ -92,8 +92,8 @@ export function collectLatestPromptsFromCharacterRows(
   }
 
   return {
-    background: sanitizeBackgroundSystemPromptByModel(Object.fromEntries(picked.background)),
-    image_prompt: sanitizeBackgroundSystemPromptByModel(Object.fromEntries(picked.image_prompt)),
+    background: Object.fromEntries(picked.background),
+    image_prompt: Object.fromEntries(picked.image_prompt),
   };
 }
 
@@ -177,16 +177,12 @@ export function mergeImportedTaskModelPrompts(db: Database.Database, payload: un
       image_prompt: sanitizeBackgroundSystemPromptByModel(incomingRecord.image_prompt),
     };
   } else {
-    const legacyRows: Record<string, unknown>[] = [];
-    const pushRows = (value: unknown) => {
-      if (Array.isArray(value)) {
-        for (const item of value) if (isPlainObject(item)) legacyRows.push(item);
-      } else if (isPlainObject(value)) {
-        legacyRows.push(value);
-      }
-    };
-    pushRows(payload.characters);
-    pushRows(payload.character);
+    const legacyRows = Array.isArray(payload.characters) ? payload.characters.filter(isPlainObject) : [];
+    if (isPlainObject(payload.character)) legacyRows.push(payload.character);
+    // 兼容角色字段直接位于 JSON 顶层的旧版 LumiMuse 角色卡。
+    if (legacyRows.length === 0 && typeof payload.name === 'string' && payload.name) {
+      legacyRows.push(payload);
+    }
     if (legacyRows.length === 0) return;
     incomingByKind = collectLatestPromptsFromCharacterRows(legacyRows);
   }

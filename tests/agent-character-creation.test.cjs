@@ -223,6 +223,41 @@ test('批准后迁移给角色表新增列，不影响撤销原样的新角色',
   assert.deepEqual(characters(ctx.db), []);
 });
 
+test('迁移删除旧提示词列后可撤销原样的历史角色，仍保护后来编辑或分组的角色', t => {
+  const ctx = setup(t);
+  ctx.db.exec(`
+    ALTER TABLE characters ADD COLUMN background_system_prompt_by_model TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE characters ADD COLUMN image_prompt_system_prompt_by_model TEXT NOT NULL DEFAULT '{}';
+    DELETE FROM settings WHERE key = 'task_model_prompts_global_v1';
+  `);
+  const unchanged = propose(ctx, { name: '保持原样' });
+  const edited = propose(ctx, { name: '后来编辑' });
+  const grouped = propose(ctx, { name: '后来分组' });
+  for (const proposal of [unchanged, edited, grouped]) {
+    assert.equal(approve(ctx, proposal).items[0].state, 'applied');
+  }
+  // 分组推出前批准的新角色快照还没有 group_id。
+  ctx.db.prepare(`
+    UPDATE agent_proposal_items SET result_json = json_remove(result_json, '$.created_character.group_id') WHERE id = ?
+  `).run(grouped.itemId);
+  const snapshot = getProposalView(ctx.db, unchanged.id).items[0].result.created_character;
+  assert.equal(snapshot.background_system_prompt_by_model, '{}');
+  assert.equal(snapshot.image_prompt_system_prompt_by_model, '{}');
+
+  __migrateForTests(ctx.db);
+  const columns = ctx.db.pragma('table_info(characters)').map(column => column.name);
+  assert.equal(columns.includes('background_system_prompt_by_model'), false);
+  assert.equal(columns.includes('image_prompt_system_prompt_by_model'), false);
+  ctx.db.prepare('UPDATE characters SET personality = ? WHERE id = ?').run('补充性格', edited.characterId);
+  ctx.db.exec("INSERT INTO character_groups (id, name) VALUES ('group-a', '常用角色')");
+  ctx.db.prepare("UPDATE characters SET group_id = 'group-a' WHERE id = ?").run(grouped.characterId);
+
+  assert.deepEqual(undoProposalItem(ctx.db, unchanged.id, unchanged.itemId, T2), { ok: true });
+  assert.equal(undoProposalItem(ctx.db, edited.id, edited.itemId, T2).status, 409);
+  assert.equal(undoProposalItem(ctx.db, grouped.id, grouped.itemId, T2).status, 409);
+  assert.deepEqual(characters(ctx.db).map(row => row.name).sort(), ['后来分组', '后来编辑']);
+});
+
 test('已有对话、记忆、Agent 关联及未来新增关联表时拒绝撤销并保留数据', async t => {
   for (const related of ['conversation', 'memory', 'session', 'future-table']) {
     await t.test(related, subtest => {

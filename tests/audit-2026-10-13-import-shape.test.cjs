@@ -127,7 +127,9 @@ function createImportDb() {
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL,
-      source_time TEXT
+      source_time TEXT,
+      source_msg_ids TEXT,
+      rollback_revision INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE character_memory_profile_versions (
@@ -139,6 +141,7 @@ function createImportDb() {
       task_id INTEGER,
       created_at TEXT NOT NULL,
       source_time TEXT,
+      source_msg_ids TEXT,
       superseded INTEGER NOT NULL DEFAULT 0
     );
 

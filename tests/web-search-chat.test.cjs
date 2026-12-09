@@ -111,6 +111,7 @@ async function chat(body) {
     }),
   }));
   const sse = await response.text();
+  assert.equal(response.status, 200, sse);
   const events = sse.split('\n\n').filter(Boolean).map(part => {
     const [eventLine, dataLine] = part.split('\n');
     return { event: eventLine.slice('event: '.length), data: JSON.parse(dataLine.slice('data: '.length)) };
@@ -128,6 +129,16 @@ const messageRow = (db, role) => {
   const row = db.prepare('SELECT id, metadata FROM messages WHERE role = ? ORDER BY seq DESC LIMIT 1').get(role);
   return { id: row.id, metadata: JSON.parse(row.metadata) };
 };
+
+const readMetadata = (db, id) => JSON.parse(db.prepare('SELECT metadata FROM messages WHERE id = ?').get(id).metadata);
+
+function deleteWebSearch(id, conversationId, searchId) {
+  const { DELETE } = require('../src/app/api/messages/[id]/web-search/route.ts');
+  const url = new URL('http://localhost/api/messages/' + id + '/web-search');
+  if (conversationId) url.searchParams.set('conversation_id', conversationId);
+  if (searchId !== undefined) url.searchParams.set('search_id', searchId ?? '');
+  return DELETE(new Request(url, { method: 'DELETE' }), { params: Promise.resolve({ id }) });
+}
 
 test('search results reach the reply, are saved, and stay byte-stable on later turns', async t => {
   const db = setup(t);
@@ -151,7 +162,10 @@ test('search results reach the reply, are saved, and stay byte-stable on later t
   assert.equal(savedUser.summary, SUMMARY);
   assert.deepEqual(savedUser.sources, SOURCES);
   assert.deepEqual(savedUser.queries, ['潮汐 票房']);
+  assert.match(savedUser.search_id, /^[\da-f-]{36}$/i);
   assert.deepEqual(messageRow(db, 'assistant').metadata.web_search_sources, SOURCES);
+  assert.equal(messageRow(db, 'assistant').metadata.web_search_id, savedUser.search_id);
+  assert.ok(!JSON.stringify(firstRequest).includes(savedUser.search_id));
 
   // 下一轮不联网：不再搜索，上一轮请求是这一轮请求的严格前缀（资料仍在、逐字不变）
   upstream = [];
@@ -173,12 +187,14 @@ test('regenerate reuses saved results when the switch is off and replaces them w
   await chat({ content: '《潮汐》好看吗？', web_search: true });
   const assistantId = messageRow(db, 'assistant').id;
   const userId = messageRow(db, 'user').id;
+  const initialSearch = readMetadata(db, userId).web_search;
 
   upstream = [];
   await chat({ content: '', regenerate_assistant_id: assistantId, skip_user_insert: true });
   assert.equal(upstream.length, 1, 'switch off: no search requests');
   assert.ok(chatRequests()[0].messages.at(-1).content.includes(SUMMARY));
   assert.deepEqual(messageRow(db, 'assistant').metadata.web_search_sources, SOURCES);
+  assert.equal(readMetadata(db, assistantId).web_search_id, initialSearch.search_id);
 
   db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(JSON.stringify({
     web_search: { summary: '旧资料', sources: [], queries: [], searched_at: '2026-11-01T00:00:00.000Z' },
@@ -189,6 +205,36 @@ test('regenerate reuses saved results when the switch is off and replaces them w
   const content = chatRequests()[0].messages.at(-1).content;
   assert.ok(content.includes(SUMMARY));
   assert.ok(!content.includes('旧资料'));
+  const replaced = readMetadata(db, userId).web_search;
+  assert.notEqual(replaced.search_id, initialSearch.search_id);
+  assert.equal(readMetadata(db, assistantId).web_search_id, replaced.search_id);
+});
+
+test('deleting from a stale view cannot clear the new search on a regenerated reply', async t => {
+  const db = setup(t);
+  await chat({ content: '《潮汐》好看吗？', web_search: true });
+  const assistant = messageRow(db, 'assistant');
+  const userId = messageRow(db, 'user').id;
+
+  await chat({ content: '', regenerate_assistant_id: assistant.id, skip_user_insert: true, web_search: true });
+  assert.equal(messageRow(db, 'assistant').id, assistant.id);
+  const currentUserMeta = readMetadata(db, userId);
+  const currentReplyMeta = readMetadata(db, assistant.id);
+  const currentSearchId = currentUserMeta.web_search.search_id;
+  assert.notEqual(currentSearchId, assistant.metadata.web_search_id);
+  assert.equal(currentReplyMeta.web_search_id, currentSearchId);
+
+  for (const staleSearchId of [assistant.metadata.web_search_id, null]) {
+    const response = await deleteWebSearch(assistant.id, 'conv', staleSearchId);
+    assert.equal(response.status, 409);
+    assert.deepEqual(readMetadata(db, userId), currentUserMeta);
+    assert.deepEqual(readMetadata(db, assistant.id), currentReplyMeta);
+  }
+
+  const response = await deleteWebSearch(assistant.id, 'conv', currentSearchId);
+  assert.equal(response.status, 200);
+  assert.equal(readMetadata(db, userId).web_search, undefined);
+  assert.equal(readMetadata(db, assistant.id).web_search_sources, undefined);
 });
 
 // 2026-11-15：修复前存下的资料整段是 DSML 文本，重新生成时搜索失败就沿用了它。
@@ -226,16 +272,18 @@ test('deleting a reply\'s web results clears only that turn, from the reply and 
   const firstUserId = messageRow(db, 'user').id;
   const firstAssistantId = messageRow(db, 'assistant').id;
   // 两轮资料要能区分：第一轮改成另一段摘要，删第二轮时它必须原样留下
-  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(JSON.stringify({
-    web_search: { summary: '第一轮资料', sources: SOURCES, queries: [], searched_at: '2026-11-15T00:00:00.000Z' },
-  }), firstUserId);
+  const firstUser = readMetadata(db, firstUserId);
+  firstUser.web_search.summary = '第一轮资料';
+  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(JSON.stringify(firstUser), firstUserId);
   await chat({ content: '票房呢？', web_search: true });
   const secondUserId = messageRow(db, 'user').id;
   const secondAssistantId = messageRow(db, 'assistant').id;
 
   const response = await remove(secondAssistantId);
   assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).cleared.sort(), [secondAssistantId, secondUserId].sort());
+  const result = await response.json();
+  assert.deepEqual(result.cleared.sort(), [secondAssistantId, secondUserId].sort());
+  assert.equal(result.clearedSearchData, true);
   assert.equal(metadataOf(secondUserId).web_search, undefined);
   assert.equal(metadataOf(secondAssistantId).web_search_sources, undefined);
   assert.equal(metadataOf(firstUserId).web_search.summary, '第一轮资料');
@@ -248,6 +296,101 @@ test('deleting a reply\'s web results clears only that turn, from the reply and 
   assert.ok(!history.includes(SUMMARY));
 
   assert.equal((await remove(secondUserId)).status, 404, 'only assistant replies carry a delete button');
+});
+
+test('deleting web results after the triggering user message was removed preserves the previous turn', async t => {
+  const db = setup(t);
+  await chat({ content: '《潮汐》是新片吗？', web_search: true });
+  const firstUser = messageRow(db, 'user');
+  const firstAssistant = messageRow(db, 'assistant');
+  await chat({ content: '那票房呢？', web_search: true });
+  const secondUser = messageRow(db, 'user');
+  const secondAssistant = messageRow(db, 'assistant');
+  assert.equal(secondUser.metadata.web_search.summary, firstUser.metadata.web_search.summary);
+  assert.deepEqual(secondUser.metadata.web_search.sources, firstUser.metadata.web_search.sources);
+  db.prepare('DELETE FROM messages WHERE id = ?').run(secondUser.id);
+
+  const response = await deleteWebSearch(secondAssistant.id);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.cleared, [secondAssistant.id]);
+  assert.equal(result.clearedSearchData, false);
+  assert.deepEqual(readMetadata(db, firstUser.id), firstUser.metadata);
+  assert.deepEqual(readMetadata(db, firstAssistant.id), firstAssistant.metadata);
+  assert.equal(readMetadata(db, secondAssistant.id).web_search_sources, undefined);
+  assert.notEqual(firstUser.metadata.web_search.search_id, secondUser.metadata.web_search.search_id);
+});
+
+test('clearing an older reply leaves the newer search and reply for the same question intact', async t => {
+  const db = setup(t);
+  const content = '那票房呢？';
+  await chat({ content, web_search: true });
+  const user = messageRow(db, 'user');
+  const oldAssistant = messageRow(db, 'assistant');
+  const inserted = await chat({ content, skip_user_insert: true, insert_assistant_after_user_id: user.id, web_search: true });
+  assert.ok(inserted.events.some(item => item.event === 'done'));
+  const newAssistant = db.prepare("SELECT id FROM messages WHERE role = 'assistant' AND id != ?").get(oldAssistant.id).id;
+  const replacedUserMeta = readMetadata(db, user.id);
+  const newAssistantMeta = readMetadata(db, newAssistant);
+
+  const response = await deleteWebSearch(oldAssistant.id);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.cleared, [oldAssistant.id]);
+  assert.equal(result.clearedSearchData, false);
+  assert.deepEqual(readMetadata(db, user.id), replacedUserMeta);
+  assert.deepEqual(readMetadata(db, newAssistant), newAssistantMeta);
+  assert.equal(readMetadata(db, oldAssistant.id).web_search_sources, undefined);
+  assert.notEqual(replacedUserMeta.web_search.search_id, user.metadata.web_search.search_id);
+  assert.equal(newAssistantMeta.web_search_id, replacedUserMeta.web_search.search_id);
+});
+
+test('a legacy reply can remove its links without guessing which user cache to delete', async t => {
+  const db = setup(t);
+  await chat({ content: '那票房呢？', web_search: true });
+  const user = messageRow(db, 'user');
+  const assistant = messageRow(db, 'assistant');
+  delete user.metadata.web_search.search_id;
+  delete assistant.metadata.web_search_id;
+  const setMetadata = db.prepare('UPDATE messages SET metadata = ? WHERE id = ?');
+  setMetadata.run(JSON.stringify(user.metadata), user.id);
+  setMetadata.run(JSON.stringify(assistant.metadata), assistant.id);
+
+  const response = await deleteWebSearch(assistant.id, 'conv', null);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.cleared, [assistant.id]);
+  assert.equal(result.clearedSearchData, false);
+  assert.deepEqual(readMetadata(db, user.id), user.metadata);
+  assert.equal(readMetadata(db, assistant.id).web_search_sources, undefined);
+});
+
+test('removing sources in a linked view clears matching replies and notes within that view', async t => {
+  const db = setup(t);
+  const content = '那票房呢？';
+  await chat({ content, web_search: true });
+  const user = messageRow(db, 'user');
+  const parentAssistant = messageRow(db, 'assistant');
+  const createLinked = db.prepare("INSERT INTO conversations (id, character_id, title, parent_id, parent_seq_end) VALUES (?, 'char', ?, 'conv', 2)");
+  createLinked.run('child', '分支');
+  createLinked.run('sibling', '另一个分支');
+  for (const conversation_id of ['child', 'sibling']) {
+    const inserted = await chat({ conversation_id, content, skip_user_insert: true, insert_assistant_after_user_id: user.id });
+    assert.ok(inserted.events.some(item => item.event === 'done'));
+  }
+  const assistantOf = conversationId => db.prepare("SELECT id FROM messages WHERE role = 'assistant' AND conversation_id = ?")
+    .get(conversationId).id;
+  const childAssistant = assistantOf('child');
+  const siblingAssistant = assistantOf('sibling');
+  assert.equal((await deleteWebSearch(childAssistant, 'sibling')).status, 404);
+
+  const response = await deleteWebSearch(parentAssistant.id, 'child');
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(new Set(result.cleared), new Set([user.id, parentAssistant.id, childAssistant]));
+  assert.equal(result.clearedSearchData, true);
+  assert.equal(readMetadata(db, childAssistant).web_search_sources, undefined);
+  assert.deepEqual(readMetadata(db, siblingAssistant).web_search_sources, SOURCES);
 });
 
 test('a failed search does not block the reply', async t => {

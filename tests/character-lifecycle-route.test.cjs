@@ -165,7 +165,9 @@ function createCharacterDb() {
       user_profile_summary TEXT NOT NULL DEFAULT '',
       pinned_summary TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL,
-      source_time TEXT
+      source_time TEXT,
+      source_msg_ids TEXT,
+      rollback_revision INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE character_memory_profile_versions (
@@ -177,6 +179,7 @@ function createCharacterDb() {
       task_id INTEGER,
       created_at TEXT NOT NULL,
       source_time TEXT,
+      source_msg_ids TEXT,
       superseded INTEGER NOT NULL DEFAULT 0
     );
 
@@ -659,6 +662,19 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
   const route = loadDuplicateRoute(db, assets);
 
   try {
+    const { created_at: sourceTime } = db.prepare("SELECT created_at FROM messages WHERE id = 'msg-assistant'").get();
+    db.prepare(`
+      UPDATE character_memory_profiles
+      SET source_time = ?, source_msg_ids = '["msg-assistant"]', rollback_revision = 3
+      WHERE character_id = 'char-source'
+    `).run(sourceTime);
+    const updateProfileVersion = db.prepare(`
+      UPDATE character_memory_profile_versions SET source_time = ?, source_msg_ids = ?
+      WHERE character_id = 'char-source' AND version_number = ?
+    `);
+    updateProfileVersion.run(sourceTime, '["msg-assistant","missing-message"]', 1);
+    updateProfileVersion.run(sourceTime, '["msg-assistant"]', 2);
+
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
     const payload = await response.json();
 
@@ -770,10 +786,12 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(copiedProfile.profile_name, '陪伴画像');
     assert.equal(copiedProfile.relationship_state, '彼此信任');
     assert.equal(copiedProfile.open_threads, JSON.stringify(['一起听歌', '准备旅行']));
-    assert.equal(copiedProfile.source_time, '2026-01-01T00:00:00.000Z');
+    assert.equal(copiedProfile.source_time, sourceTime);
+    assert.deepEqual(JSON.parse(copiedProfile.source_msg_ids), [copiedAssistant.id]);
+    assert.equal(copiedProfile.rollback_revision, 0);
 
     const copiedVersions = db.prepare(`
-      SELECT version_number, snapshot_json, reason, task_id, created_at, source_time, superseded
+      SELECT version_number, snapshot_json, reason, task_id, created_at, source_time, source_msg_ids, superseded
       FROM character_memory_profile_versions
       WHERE character_id = ?
       ORDER BY version_number ASC
@@ -785,9 +803,11 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.ok(copiedVersions.every(row => JSON.parse(row.snapshot_json).character_id === payload.id));
     // 副本按时间挑历史画像的依据要与原角色一致
     assert.deepEqual(copiedVersions.map(row => [row.source_time, row.superseded]), [
-      [null, 0],
-      ['2026-01-01T00:00:00.000Z', 1],
+      [sourceTime, 0],
+      [sourceTime, 1],
     ]);
+    assert.equal(copiedVersions[0].source_msg_ids, null);
+    assert.deepEqual(JSON.parse(copiedVersions[1].source_msg_ids), [copiedAssistant.id]);
 
     const copiedConfig = db.prepare(
       'SELECT * FROM character_memory_configs WHERE character_id = ?'

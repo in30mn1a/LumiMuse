@@ -151,6 +151,8 @@ export interface MessageMetadata {
   web_search?: WebSearchData;
   /** 助手消息：本轮回复依据的联网来源，仅供界面展示。 */
   web_search_sources?: WebSearchSource[];
+  /** 助手消息：本轮回复采用的联网资料标识。 */
+  web_search_id?: string;
   /** 助手消息：本轮注入的作品片单条数与 token 数；本轮没注入片单时不写。 */
   last_works_catalog_injection?: { count: number; tokens: number };
   [key: string]: unknown;
@@ -162,6 +164,8 @@ export interface WebSearchSource {
 }
 
 export interface WebSearchData {
+  /** 搜索结果写入聊天历史时分配，旧记录可能没有。 */
+  search_id?: string;
   summary: string;
   sources: WebSearchSource[];
   queries: string[];

@@ -21,6 +21,8 @@ export type ScrollIntent = {
   targetImageId?: string | null;
 };
 
+export type WaitForScrollIdle = (signal: AbortSignal) => Promise<void> | void;
+
 type UseMessagePagingOptions = {
   activeConvId: string | null;
   targetConversationId?: string | null;
@@ -115,7 +117,10 @@ export function useMessagePaging({
       initialControllers.clear();
       for (const controller of refreshControllers.values()) controller.abort();
       refreshControllers.clear();
-      for (const controller of olderControllers.values()) controller.abort();
+      for (const [convId, controller] of olderControllers) {
+        controller.abort();
+        chatRuntimeStore.setConvFlag(convId, 'loadingOlder', false);
+      }
       olderControllers.clear();
     };
   }, []);
@@ -434,7 +439,7 @@ export function useMessagePaging({
     setMessagePagingError(null);
   }, [updateServerCounts]);
 
-  const loadOlderMessages = useCallback(async () => {
+  const loadOlderMessages = useCallback(async (waitForScrollIdle?: WaitForScrollIdle) => {
     const loadingConvId = activeConvId;
     if (!loadingConvId) return;
     const currentSnapshot = getCachedMessagesSnapshot(loadingConvId);
@@ -453,6 +458,11 @@ export function useMessagePaging({
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
+      if (activeConvIdRef.current === loadingConvId) {
+        const scrollIdle = waitForScrollIdle?.(controller.signal);
+        if (scrollIdle) await scrollIdle;
+      }
+      if (controller.signal.aborted) return;
       const latest = getCachedMessagesSnapshot(loadingConvId);
       // 期间若会话已做过搜索跳转或其他范围替换（oldestSeq 变化），丢弃陈旧早页避免拼接错位
       if (!latest || latest.oldestSeq !== expectedOldestSeq) return;
@@ -467,8 +477,8 @@ export function useMessagePaging({
     } finally {
       if (loadOlderAbortRef.current.get(loadingConvId) === controller) {
         loadOlderAbortRef.current.delete(loadingConvId);
+        chatRuntimeStore.setConvFlag(loadingConvId, 'loadingOlder', false);
       }
-      chatRuntimeStore.setConvFlag(loadingConvId, 'loadingOlder', false);
     }
   }, [activeConvId, pageSize, reportMessagePagingError]);
 

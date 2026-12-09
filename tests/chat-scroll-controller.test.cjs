@@ -109,7 +109,7 @@ test('top sentinel observer stays stable when only message count changes', () =>
   assert.notEqual(effectEnd, -1, 'missing observer effect end');
 
   const observerEffect = hook.slice(effectStart, effectEnd);
-  assert.match(observerEffect, /loadOlderMessagesRef\.current\(\)/);
+  assert.match(observerEffect, /loadOlderFromScroll\(\)/);
   assert.doesNotMatch(
     observerEffect,
     /messages\.length/,

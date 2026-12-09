@@ -1,11 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, type MouseEvent, type Ref, type RefObject } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent, type Ref, type RefObject } from 'react';
+import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 import type { Message, Character } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatDateLabel, getVersionInfo, isSameDay } from '@/lib/chat-view-utils';
-import { usePrependScrollAnchor, useScrollTargetVirtualizer } from '@/hooks/chat/useChatScrollController';
+import {
+  shouldAdjustVirtualItemScroll,
+  usePrependScrollAnchor,
+  useScrollTargetVirtualizer,
+} from '@/hooks/chat/useChatScrollController';
 import { sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
@@ -73,6 +77,30 @@ const EMPTY_SELECTION: ReadonlySet<string> = new Set();
 function selectionPreview(content: string): string {
   const flat = content.replace(/\s+/g, ' ').trim();
   return flat.length > 40 ? `${flat.slice(0, 40)}…` : flat;
+}
+
+/** 绑定虚拟列表行高变化时的滚位补偿策略（TanStack Virtual 将该回调暴露为实例属性）。 */
+function bindVirtualizerSizeAdjustment(
+  virtualizer: Virtualizer<HTMLDivElement, Element>,
+  listContainerRef: RefObject<HTMLDivElement | null>,
+): void {
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const scrollOffset = (instance.scrollOffset ?? 0) + instance.scrollAdjustments;
+    const isFirstMeasure = !instance.itemSizeCache.has(item.key);
+    // 首次测量沿用虚拟锚点的坐标。重测时以内层列表为原点，判断整行是否已滚出视口。
+    const viewportTop = isFirstMeasure ? scrollOffset : scrollOffset - (listContainerRef.current?.offsetTop ?? 0);
+    return shouldAdjustVirtualItemScroll(item.start, item.end, viewportTop, isFirstMeasure);
+  };
+}
+
+/** 补偿顶部控件高度变化时，同时更新容器和虚拟列表的偏移。 */
+function syncVirtualizerScrollOffset(
+  virtualizer: Virtualizer<HTMLDivElement, Element>,
+  scroller: HTMLDivElement | null,
+  offset: number,
+): void {
+  if (scroller) scroller.scrollTop = offset;
+  virtualizer.scrollOffset = offset;
 }
 
 /**
@@ -171,19 +199,34 @@ function ChatMessageList(
     if (warmImageUrlsKey) warmImageBlobs(warmImageUrlsKey.split('\n'));
   }, [warmImageUrlsKey]);
 
+  const innerContainerRef = useRef<HTMLDivElement | null>(null);
+
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual intentionally returns imperative helpers used only inside this list.
   const virtualizer = useVirtualizer({
     count: filtered.length,
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => 120,
-    getItemKey: index => filtered[index]?.id ?? index,
+    // 按会话维度隔离 item key，避免链式对话切换共享父消息 id 时误触发 anchorTo:'end'
+    getItemKey: index => {
+      const message = filtered[index];
+      return message ? `${message.conversation_id}:${message.id}` : index;
+    },
     overscan: 8,
+    // 头部插入更早消息时在 render 阶段先将 scrollOffset 对齐到原锚点消息，
+    // 避免先挂载顶部新消息并同步测量导致原消息被下推数千像素、或被陈旧 offset 覆盖回顶部。
+    // 禁用库内 wasAtEnd 贴底（流式跟随由 useChatScrollController 独立接管）。
+    anchorTo: 'end',
+    scrollEndThreshold: -1,
     // 流式生成最后一条消息时，让对应 row 总是被测量；其它 row 默认走 measureElement。
     measureElement:
       typeof window !== 'undefined' && typeof ResizeObserver !== 'undefined'
         ? element => element.getBoundingClientRect().height
         : undefined,
   });
+
+  useLayoutEffect(() => {
+    bindVirtualizerSizeAdjustment(virtualizer, innerContainerRef);
+  }, [virtualizer]);
 
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
@@ -192,6 +235,11 @@ function ChatMessageList(
 
   usePrependScrollAnchor({
     scrollContainerRef,
+    listContainerRef: innerContainerRef,
+    getVirtualScrollOffset: () => virtualizer.scrollOffset,
+    syncVirtualScrollOffset: (offset) => {
+      syncVirtualizerScrollOffset(virtualizer, scrollContainerRef.current, offset);
+    },
     items: filtered,
     totalSize,
     scopeKey: listScopeKey,
@@ -244,10 +292,10 @@ function ChatMessageList(
     if (el) virtualizer.measureElement(el);
   }, [streamingText, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualItems, virtualizer]);
 
-  // 暴露给 React 的 row ref —— 同时收集 virtualizer 测量需要的 element。
+  // 暴露给 React 的 row ref —— 同时收集与解绑 virtualizer 测量需要的 element。
   const setRowRef = useCallback(
     (node: HTMLDivElement | null) => {
-      if (node) virtualizer.measureElement(node);
+      virtualizer.measureElement(node);
     },
     [virtualizer],
   );
@@ -261,7 +309,7 @@ function ChatMessageList(
       // 原生锚定会把视口钉在上一条稳定气泡上，与跟随滚底互相拉扯（移动端表现为回跳）。
       // lg+ 用内边距把消息列限宽 50rem 居中，不改虚拟列表的 DOM 结构。
       // 手机底部不加内边距：最后一条消息自带 mb-4，与输入框的间距和消息之间一致。
-      className="[overflow-anchor:none] min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-4 md:px-5 md:py-5 lg:px-[max(1.5rem,calc((100%-50rem)/2))]"
+      className="[overflow-anchor:none] relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-4 md:px-5 md:py-5 lg:px-[max(1.5rem,calc((100%-50rem)/2))]"
     >
       {isEmpty && loadingThread && (
         <ContentState mode="loading" title={t('common.loading')} className="py-6" />
@@ -293,6 +341,7 @@ function ChatMessageList(
           只有 visibleMessages 非空才渲染，避免空容器抢占空间。 */}
       {filtered.length > 0 && (
         <div
+          ref={innerContainerRef}
           style={{
             height: totalSize,
             width: '100%',

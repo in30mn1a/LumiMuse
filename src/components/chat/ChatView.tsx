@@ -293,6 +293,7 @@ export default function ChatView({
     messagesEndRef,
     topSentinelRef,
     scrollContainerRef,
+    loadOlderFromScroll,
     markSkipNextScroll,
     requestScrollToBottom,
     isMessageListNearBottom,
@@ -863,7 +864,7 @@ export default function ChatView({
               messagesEndRef={messagesEndRef}
               topSentinelRef={topSentinelRef}
               scrollContainerRef={scrollContainerRef}
-              onLoadOlder={() => void loadOlderMessages()}
+              onLoadOlder={loadOlderFromScroll}
               onEdit={handleEditMessage}
               onDelete={requestDeleteMessage}
               onRegenerate={handleRegenerate}

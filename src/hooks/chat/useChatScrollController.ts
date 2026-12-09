@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import type { ScrollIntent } from './useMessagePaging';
+import type { ScrollIntent, WaitForScrollIdle } from './useMessagePaging';
 
 type IdentifiedMessage = {
   id: string;
@@ -30,11 +30,16 @@ type UseChatScrollControllerOptions = {
   streamingConvId: string | null;
   hasOlderMessages?: boolean;
   scrollSignal?: ScrollIntent | null;
-  loadOlderMessages: () => void | Promise<void>;
+  loadOlderMessages: (waitForScrollIdle?: WaitForScrollIdle) => void | Promise<void>;
 };
 
 type UsePrependScrollAnchorOptions<T extends IdentifiedMessage> = {
   scrollContainerRef: RefObject<HTMLDivElement | null>;
+  /** 虚拟列表内部定位容器，用于感知列表上方按钮显示/消失引起的高度差。 */
+  listContainerRef?: RefObject<HTMLDivElement | null>;
+  /** 启用 virtualizer 自带 anchorTo:'end' 时提供偏移读写，用于补偿顶部按钮高度差。 */
+  getVirtualScrollOffset?: () => number | null;
+  syncVirtualScrollOffset?: (offset: number) => void;
   items: readonly T[];
   totalSize: number;
   /** 切换对话时传入 conversationId，避免链式对话共享父消息 id 触发误跳。 */
@@ -82,6 +87,8 @@ const PENDING_SCROLL_MAX_ATTEMPTS = 180;
  * iOS 上虚拟列表会把这类修正攒到滚动停止约 150ms 之后才写入，所以窗口必须明显长于它。
  */
 const TARGET_STABLE_FRAMES = 20;
+// 略长于虚拟列表的 150 ms 滚动和触摸收尾窗口。
+const IOS_SCROLL_IDLE_DELAY_MS = 160;
 
 type ActiveScrollTarget = {
   id: string;
@@ -89,6 +96,76 @@ type ActiveScrollTarget = {
   imageId: string | null;
   requestId: number;
 };
+
+function isIOSScrollEnvironment(): boolean {
+  return /iP(hone|od|ad)/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 0);
+}
+
+function observeScrollIdle(scroller: HTMLDivElement) {
+  const waiters = new Set<() => void>();
+  let touching = false;
+  let idleAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const release = () => {
+    for (const finish of waiters) finish();
+  };
+
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!touching && waiters.size > 0) {
+      timer = setTimeout(release, Math.ceil(Math.max(0, idleAt - performance.now())));
+    }
+  };
+
+  const onScroll = () => {
+    idleAt = performance.now() + IOS_SCROLL_IDLE_DELAY_MS;
+    schedule();
+  };
+  const onTouchStart = () => {
+    touching = true;
+    schedule();
+  };
+  const hasScrollerTouches = (event: TouchEvent) => Array.from(event.touches ?? []).some(
+    touch => touch.target instanceof Node && scroller.contains(touch.target),
+  );
+  const onTouchEnd = (event: TouchEvent) => {
+    touching = hasScrollerTouches(event);
+    onScroll();
+  };
+  const onTouchCancel = (event: TouchEvent) => {
+    // 当前虚拟列表库只监听 touchend。取消最后一个触点时也释放它的触摸状态。
+    if (!hasScrollerTouches(event)) scroller.dispatchEvent(new Event('touchend'));
+  };
+  scroller.addEventListener('scroll', onScroll, { passive: true });
+  scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+  scroller.addEventListener('touchend', onTouchEnd, { passive: true });
+  scroller.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+  const wait: WaitForScrollIdle = signal => {
+    if (signal.aborted || (!touching && performance.now() >= idleAt)) return;
+    return new Promise<void>(resolve => {
+      const finish = () => {
+        waiters.delete(finish);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      waiters.add(finish);
+      signal.addEventListener('abort', finish, { once: true });
+      schedule();
+    });
+  };
+  const stop = () => {
+    scroller.removeEventListener('scroll', onScroll);
+    scroller.removeEventListener('touchstart', onTouchStart);
+    scroller.removeEventListener('touchend', onTouchEnd);
+    scroller.removeEventListener('touchcancel', onTouchCancel);
+    clearTimeout(timer);
+    release();
+  };
+  return { wait, stop };
+}
 
 export function isScrollMetricsNearBottom(metrics: ScrollMetrics, threshold = 180): boolean {
   return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight < threshold;
@@ -117,6 +194,23 @@ export function getTargetMessageIndex<T extends IdentifiedMessage>(
   return messages.findIndex(message => message.id === targetMessageId);
 }
 
+/**
+ * 虚拟行高度变化时是否应同步补偿 scrollTop：
+ * - 首次测量（估算高度 -> 真实高度）：凡顶部在当前视口上方（start < scrollOffset）都必须补偿，
+ *   保持视口内原有消息纹丝不动；
+ * - 二次重测（如视口上方图片懒加载完成后改变宽高比）：凡整行完全在视口上方（end <= scrollOffset）
+ *   无论滚动方向都应补偿，避免向上翻阅历史时被上方图片撑开往下推；跨过视口顶边的行不补偿，
+ *   避免流式增长把视口往下拽。
+ */
+export function shouldAdjustVirtualItemScroll(
+  itemStart: number,
+  itemEnd: number,
+  scrollOffset: number,
+  isFirstMeasure: boolean,
+): boolean {
+  return isFirstMeasure ? itemStart < scrollOffset : itemEnd <= scrollOffset;
+}
+
 export function getPrependAnchorScrollTop({
   currentScrollTop,
   previousFirstId,
@@ -133,44 +227,80 @@ export function getPrependAnchorScrollTop({
 
 export function usePrependScrollAnchor<T extends IdentifiedMessage>({
   scrollContainerRef,
+  listContainerRef,
+  getVirtualScrollOffset,
+  syncVirtualScrollOffset,
   items,
   totalSize,
   scopeKey,
 }: UsePrependScrollAnchorOptions<T>): void {
+  const virtualCallbacksRef = useRef({ getVirtualScrollOffset, syncVirtualScrollOffset });
+  useLayoutEffect(() => {
+    virtualCallbacksRef.current = { getVirtualScrollOffset, syncVirtualScrollOffset };
+  });
+
   const lastScopeKeyRef = useRef<string | null | undefined>(scopeKey);
   const lastFirstIdRef = useRef<string | null>(null);
   const lastTotalSizeRef = useRef(0);
+  const lastListTopRef = useRef<number | null>(null);
+  const usesVirtualAnchor = Boolean(getVirtualScrollOffset && syncVirtualScrollOffset);
 
   useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
     const firstId = items[0]?.id ?? null;
+    const nextListTop = listContainerRef?.current?.offsetTop ?? null;
     if (lastScopeKeyRef.current !== scopeKey) {
       lastScopeKeyRef.current = scopeKey;
       lastFirstIdRef.current = firstId;
       lastTotalSizeRef.current = totalSize;
+      lastListTopRef.current = nextListTop;
       return;
     }
     if (!scroller) {
       lastFirstIdRef.current = firstId;
       lastTotalSizeRef.current = totalSize;
+      lastListTopRef.current = nextListTop;
       return;
     }
 
-    const nextScrollTop = getPrependAnchorScrollTop({
-      currentScrollTop: scroller.scrollTop,
-      previousFirstId: lastFirstIdRef.current,
-      previousTotalSize: lastTotalSizeRef.current,
-      nextFirstId: firstId,
-      nextIds: items.map(item => item.id),
-      nextTotalSize: totalSize,
-    });
-    if (nextScrollTop !== scroller.scrollTop) {
-      scroller.scrollTop = nextScrollTop;
+    if (usesVirtualAnchor) {
+      const { getVirtualScrollOffset: readOffset, syncVirtualScrollOffset: writeOffset } = virtualCallbacksRef.current;
+      const previousFirstId = lastFirstIdRef.current;
+      const didPrepend = Boolean(
+        previousFirstId
+        && firstId
+        && previousFirstId !== firstId
+        && items.some((item, idx) => idx > 0 && item.id === previousFirstId),
+      );
+      const prevListTop = lastListTopRef.current;
+      const headerDelta = prevListTop !== null && nextListTop !== null && prevListTop !== nextListTop
+        ? nextListTop - prevListTop
+        : 0;
+
+      if (headerDelta !== 0 && (didPrepend || scroller.scrollTop > 0)) {
+        // 列表上方非虚拟区高度变化（如翻到最早一页时「加载更早消息」按钮消失）
+        // 不在虚拟项测量范围内，同步补偿滚动容器与虚拟列表内部偏移。
+        const target = Math.max(0, (readOffset?.() ?? scroller.scrollTop) + headerDelta);
+        writeOffset?.(target);
+      }
+    } else {
+      const nextScrollTop = getPrependAnchorScrollTop({
+        currentScrollTop: scroller.scrollTop,
+        previousFirstId: lastFirstIdRef.current,
+        previousTotalSize: lastTotalSizeRef.current,
+        nextFirstId: firstId,
+        nextIds: items.map(item => item.id),
+        nextTotalSize: totalSize,
+      });
+      if (nextScrollTop !== scroller.scrollTop) {
+        scroller.scrollTop = nextScrollTop;
+      }
     }
 
     lastFirstIdRef.current = firstId;
     lastTotalSizeRef.current = totalSize;
-  }, [items, scopeKey, scrollContainerRef, totalSize]);
+    lastListTopRef.current = nextListTop;
+  }, [items, listContainerRef, scopeKey, scrollContainerRef, totalSize, usesVirtualAnchor]);
 }
 
 export function useScrollTargetVirtualizer<T extends IdentifiedMessage>({
@@ -250,7 +380,9 @@ export function useChatScrollController({
   const skipScrollRef = useRef(false);
   const forceScrollToBottomRef = useRef(false);
   const previousMessagesRef = useRef(messages);
+  const previousMessagesConvIdRef = useRef(activeConvId);
   const loadOlderMessagesRef = useRef(loadOlderMessages);
+  const waitForScrollIdleRef = useRef<WaitForScrollIdle | null>(null);
   const lastScrollSignalSeqRef = useRef(0);
 
   useEffect(() => {
@@ -264,6 +396,22 @@ export function useChatScrollController({
   const topSentinelRef = useCallback((node: HTMLDivElement | null) => {
     topSentinelNodeRef.current = node;
     setTopSentinelElement(node);
+  }, []);
+
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!topSentinelElement || !scroller || !isIOSScrollEnvironment()) return;
+    const { wait, stop } = observeScrollIdle(scroller);
+    waitForScrollIdleRef.current = wait;
+    return () => {
+      waitForScrollIdleRef.current = null;
+      stop();
+    };
+  }, [topSentinelElement]);
+
+  const loadOlderFromScroll = useCallback(() => {
+    // 立即请求旧页。在 iOS 上等滚动稳定后再插入旧页，避免虚拟布局与真实滚位分离。
+    void loadOlderMessagesRef.current(signal => waitForScrollIdleRef.current?.(signal));
   }, []);
 
   const isMessageListNearBottom = useCallback(() => {
@@ -368,6 +516,8 @@ export function useChatScrollController({
         }
         if (el && (interrupted || stableFrames >= TARGET_STABLE_FRAMES || attempts >= PENDING_SCROLL_MAX_ATTEMPTS)) {
           pendingScrollRef.current = null;
+          // 目标已经落位（或被用户手动滚动接管），取消尚未收尾的初始滚底，避免同对话跳转完又被拽回底部
+          scrollToBottomOnLoadRef.current = false;
           setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
           clearHighlightTimer();
           const timer = setTimeout(() => {
@@ -380,6 +530,7 @@ export function useChatScrollController({
         }
         if (interrupted || attempts >= PENDING_SCROLL_MAX_ATTEMPTS) {
           pendingScrollRef.current = null;
+          if (interrupted) scrollToBottomOnLoadRef.current = false;
           setHighlightedId(current => current === id ? null : current);
           setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
           return;
@@ -390,10 +541,12 @@ export function useChatScrollController({
       raf = requestAnimationFrame(scrollToTargetWhenRendered);
       scroller?.addEventListener('wheel', interrupt, { passive: true });
       scroller?.addEventListener('pointerdown', interrupt);
+      scroller?.addEventListener('touchstart', interrupt, { passive: true });
       return () => {
         cancelAnimationFrame(raf);
         scroller?.removeEventListener('wheel', interrupt);
         scroller?.removeEventListener('pointerdown', interrupt);
+        scroller?.removeEventListener('touchstart', interrupt);
       };
     }
 
@@ -520,7 +673,12 @@ export function useChatScrollController({
 
   useEffect(() => {
     const previousMessages = previousMessagesRef.current;
+    const previousConvId = previousMessagesConvIdRef.current;
     previousMessagesRef.current = messages;
+    previousMessagesConvIdRef.current = activeConvId;
+    if (previousConvId !== activeConvId) {
+      return;
+    }
     if (skipScrollRef.current) {
       skipScrollRef.current = false;
       return;
@@ -542,19 +700,24 @@ export function useChatScrollController({
       });
       return () => cancelAnimationFrame(raf);
     }
-  }, [isMessageListNearBottom, messages, scrollToBottom]);
+  }, [activeConvId, isMessageListNearBottom, messages, scrollToBottom]);
 
+  // 目标落在顶端时哨兵可能持续可见，定位结束后重新观测才能收到当前可见状态。
   useEffect(() => {
     const sentinel = topSentinelElement;
     if (!sentinel) return;
     const observer = new IntersectionObserver(entries => {
-      if (entries[0].isIntersecting && !scrollToBottomOnLoadRef.current) {
-        void loadOlderMessagesRef.current();
+      if (
+        entries[0].isIntersecting
+        && !scrollToBottomOnLoadRef.current
+        && !pendingScrollRef.current
+      ) {
+        loadOlderFromScroll();
       }
-    }, { threshold: 0.1 });
+    }, { root: scrollContainerRef.current, threshold: 0.1 });
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [topSentinelElement]);
+  }, [activeScrollTarget, loadOlderFromScroll, topSentinelElement]);
 
   return {
     highlightedId,
@@ -562,6 +725,7 @@ export function useChatScrollController({
     messagesEndRef,
     topSentinelRef,
     scrollContainerRef,
+    loadOlderFromScroll,
     pendingScrollRef,
     scrollToBottomOnLoadRef,
     setHighlightedId,

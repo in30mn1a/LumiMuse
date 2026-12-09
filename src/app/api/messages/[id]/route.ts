@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { parseMessageMetadata, serializeMessage } from '@/lib/messages';
 import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/message-assets';
-import { messageUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { removeMessageImageVersion, sanitizeGeneratedImages } from '@/lib/generated-image-assets';
+import { messageUpdateSchema, formatZodFieldErrors, MAX_MESSAGE_GENERATED_IMAGES } from '@/lib/schemas';
 import type { MessageAttachment, MessageMetadata } from '@/types';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import { applyMessageEdit } from '@/lib/message-mutations';
+
+class GeneratedImageLimitError extends Error {}
 
 function mergeMessageMetadata(
   current: Record<string, unknown>,
@@ -53,7 +56,7 @@ export async function PUT(
       if (!Array.isArray(metadata.generatedImages)) return;
       let changed = false;
       metadata.generatedImages = metadata.generatedImages.map(image => {
-        if (image.id !== cancellation.imageId || image.requestToken !== cancellation.requestToken
+        if (image?.id !== cancellation.imageId || image.requestToken !== cancellation.requestToken
           || (cancellation.restoreFailed
             ? image.status !== 'failed' || !image.url
             : image.status !== 'pending_prompt' && image.status !== 'pending_image')) return image;
@@ -68,7 +71,20 @@ export async function PUT(
   const previousFileUrls = collectMessageLocalAssetUrls(existing);
 
   // 用事务包裹多个 UPDATE，避免中途失败留下不一致状态
-  db.transaction(() => {
+  const updateMessage = db.transaction(() => {
+    if (body.imageDeletion) {
+      const latest = db.prepare('SELECT metadata FROM messages WHERE id = ?').get(id) as { metadata: unknown };
+      const metadata = parseMessageMetadata(latest.metadata);
+      if (!Array.isArray(metadata.generatedImages)) return;
+      const { imageId, versionId } = body.imageDeletion;
+      const next = removeMessageImageVersion(metadata.generatedImages, imageId, versionId);
+      if (next === metadata.generatedImages) return;
+      metadata.generatedImages = next;
+      if (next.length === 0) metadata.inlineImagePrompt = '';
+      db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(JSON.stringify(metadata), id);
+      return;
+    }
+
     if (body.activeVersion !== undefined) {
       let meta: Record<string, unknown> = {};
       meta = parseMessageMetadata(existing.metadata);
@@ -97,6 +113,25 @@ export async function PUT(
       const currentMeta = parseMessageMetadata(latest?.metadata ?? existing.metadata);
       const incomingMeta = { ...(body.metadata ?? {}) };
       delete incomingMeta.token_count_provenance;
+      // 局部写入保留未选中条目的原始存档，避免抹去旧格式或扩展字段中的图片引用。
+      if (body.imageUpdateIds && Array.isArray(incomingMeta.generatedImages)) {
+        const updateIdSet = new Set(body.imageUpdateIds);
+        const currentImages = Array.isArray(currentMeta.generatedImages) ? currentMeta.generatedImages : [];
+        const incomingById = new Map(
+          sanitizeGeneratedImages(incomingMeta.generatedImages)
+            .filter(image => updateIdSet.has(image.id))
+            .map(image => [image.id, image]),
+        );
+        const currentIds = new Set(currentImages.map(image => image?.id));
+        const additions = [...incomingById.values()].filter(image => !currentIds.has(image.id));
+        if (additions.length > 0 && currentImages.length + additions.length > MAX_MESSAGE_GENERATED_IMAGES) {
+          throw new GeneratedImageLimitError();
+        }
+        incomingMeta.generatedImages = [
+          ...currentImages.map(image => incomingById.get(image?.id) ?? image),
+          ...additions,
+        ];
+      }
       // body.content !== undefined && body.metadata !== undefined 时，
       // currentMeta 已是上方刚写入的最新 versions/attachments。
       let mergedMeta = mergeMessageMetadata(currentMeta, incomingMeta);
@@ -117,7 +152,15 @@ export async function PUT(
         db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(JSON.stringify(mergedMeta), id);
       }
     }
-  })();
+  });
+  try {
+    updateMessage();
+  } catch (error) {
+    if (!(error instanceof GeneratedImageLimitError)) throw error;
+    return NextResponse.json({
+      error: 'A message can contain at most ' + MAX_MESSAGE_GENERATED_IMAGES + ' generated images',
+    }, { status: 400 });
+  }
 
   // deleteUnreferencedLocalAssets 涉及文件 IO，必须在事务外执行
   const deletedUrls = await deleteUnreferencedLocalAssets(db, previousFileUrls);

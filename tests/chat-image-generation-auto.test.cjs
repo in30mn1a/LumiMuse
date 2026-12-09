@@ -96,7 +96,7 @@ test('handleGenerateImage no longer hard-depends on characterRef for starting', 
   assert.match(hookSource, /if \(!targetConversationId\) return false;/);
 });
 
-test('inlineImagePrompt is one-shot: cleared after successful image gen and when last image is deleted', () => {
+test('inlineImagePrompt is one-shot in generation and gallery cleanup', () => {
   // 成功出图时一律清掉 metadata.inlineImagePrompt（含自动出图把内联词当 existingPrompt 传入的路径）
   assert.match(hookSource, /clearInlinePrompt/);
   assert.match(hookSource, /clearInlinePrompt: true/);
@@ -104,11 +104,6 @@ test('inlineImagePrompt is one-shot: cleared after successful image gen and when
   assert.match(hookSource, /patch\.inlineImagePrompt = ''/);
   assert.doesNotMatch(hookSource, /delete (patch|workingMeta)\.inlineImagePrompt/);
   assert.doesNotMatch(hookSource, /delete meta\.generatedImages/);
-  // 气泡内删光最后一张图时也清（同样必须显式空值：generatedImages: [] + inlineImagePrompt: ''）
-  assert.match(
-    hookSource,
-    /nextImages\.length === 0\s*\? \{ generatedImages: nextImages, inlineImagePrompt: '' \}/,
-  );
   // 图片管理批量删除走服务端 removeGeneratedImageReferences（整体重写 metadata，delete 生效），同样在图删光时清
   const assetsSource = fs.readFileSync(
     path.join(root, 'src/lib/generated-image-assets.ts'),

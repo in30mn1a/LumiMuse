@@ -27,6 +27,7 @@ export const MAX_LARGE_TEXT = 32 * 1024;       // personality / system_prompt
 const MAX_MEDIUM_TEXT = 16 * 1024;      // 描述类字段
 export const MAX_MEMORY_CONTENT = 8 * 1024;
 export const MAX_MESSAGE_CONTENT = 100 * 1024;
+export const MAX_MESSAGE_GENERATED_IMAGES = 100;
 export const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_TOTAL_TEXT_ATTACHMENT_CHARS = MAX_MESSAGE_CONTENT;
 export const MAX_TAGS = 20;
@@ -344,7 +345,7 @@ export const messageMetadataSchema: z.ZodType<Record<string, unknown>> = z.loose
   }).optional(),
   versions: z.array(messageVersionSchema).max(100).optional(),
   activeVersion: z.number().int().nonnegative().optional(),
-  generatedImages: z.array(generatedImageSchema).max(100).optional(),
+  generatedImages: z.array(generatedImageSchema).max(MAX_MESSAGE_GENERATED_IMAGES).optional(),
 });
 
 // --------- /api/chat ---------
@@ -555,6 +556,11 @@ export const messageUpdateSchema = z.object({
     requestToken: z.string().min(1).max(128),
     error: z.string().max(MAX_MESSAGE_CONTENT),
     restoreFailed: z.boolean().optional(),
+  }).optional(),
+  imageUpdateIds: z.array(z.string().max(64)).min(1).max(50).optional(),
+  imageDeletion: z.object({
+    imageId: z.string().max(64),
+    versionId: z.string().max(64).optional(),
   }).optional(),
   content: z.string().max(MAX_MESSAGE_CONTENT).optional(),
   metadata: messageMetadataSchema.optional(),

@@ -129,6 +129,38 @@ export function normalizeGeneratedImageVersions(image: GeneratedImage): Array<Ge
     : [];
 }
 
+/** 删除气泡中的一个图片版本，保留其他图片的原始存档字段。 */
+export function removeMessageImageVersion(
+  images: GeneratedImage[],
+  imageId: string,
+  versionId?: string,
+): GeneratedImage[] {
+  let changed = false;
+  const next = images.flatMap(raw => {
+    if (raw?.id !== imageId) return [raw];
+    const [image] = sanitizeGeneratedImages([raw]);
+    if (!image) return [raw];
+    const versions = image.versions ?? (image.url ? [{ id: image.id, url: image.url, prompt: image.prompt }] : []);
+    let index: number;
+    if (versionId !== undefined) {
+      index = versions.findIndex(version => version.id === versionId);
+    } else if (image.activeVersion !== undefined && image.activeVersion < versions.length) {
+      index = image.activeVersion;
+    } else {
+      index = Math.max(versions.findIndex(version => version.url === image.url && version.prompt === image.prompt), 0);
+    }
+    if (index < 0) return [raw];
+
+    changed = true;
+    const remaining = versions.filter((_, versionIndex) => versionIndex !== index);
+    if (remaining.length === 0) return [];
+    const activeVersion = Math.min(index, remaining.length - 1);
+    const { url, prompt } = remaining[activeVersion];
+    return [{ ...raw, url, prompt, versions: remaining, activeVersion }];
+  });
+  return changed ? next : images;
+}
+
 function getActiveVersionIndex(image: GeneratedImage, versions: Array<GeneratedImageVersion>): number {
   if (typeof image.activeVersion === 'number' && image.activeVersion >= 0 && image.activeVersion < versions.length) {
     return image.activeVersion;

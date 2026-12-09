@@ -42,6 +42,7 @@ interface Props {
   onSwitchVersion?: (id: string, versionIndex: number) => void;
   onGenerateImage?: (id: string, existingPrompt?: string, replaceImageId?: string) => void;
   isGeneratingImage?: boolean;
+  generatingImageIds?: ReadonlySet<string>;
   onDeleteImage?: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt?: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage?: (messageId: string, imgId: string, versionId: string) => void;
@@ -336,6 +337,7 @@ function MessageBubbleInner({
   onSwitchVersion,
   onGenerateImage,
   isGeneratingImage,
+  generatingImageIds,
   onDeleteImage,
   onEditImagePrompt,
   onSetPrimaryImage,
@@ -728,7 +730,7 @@ function MessageBubbleInner({
                 initialIndex={getActiveImageIndex(img)}
                 messageId={message.id}
                 onRegenerate={onGenerateImage}
-                isGenerating={isGeneratingImage}
+                isGenerating={generatingImageIds !== undefined ? generatingImageIds.has(img.id) : isGeneratingImage}
                 onDelete={onDeleteImage}
                 onEditPrompt={onEditImagePrompt}
                 onSetPrimary={(versionId) => onSetPrimaryImage?.(message.id, img.id, versionId)}

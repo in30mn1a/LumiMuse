@@ -1376,14 +1376,14 @@ test('chat image generation writes only its own image keys over the latest state
     }
     assert.equal(messageBodies.length, 2);
     const finalImages = messageBodies.at(-1).metadata.generatedImages;
-    assert.equal(finalImages.filter(image => ![keptImage.id, deletedImage.id, lateDeletedImage.id].includes(image.id)).length, 1);
-    assert.ok(!finalImages.some(image => image.id === deletedImage.id), 'an image deleted during generation must not be written back');
-    assert.ok(finalImages.some(image => image.id === keptImage.id));
+    assert.equal(finalImages.length, 1, 'only the target image is sent to the server');
+    assert.deepEqual(messageBodies.at(-1).imageUpdateIds, [finalImages[0].id]);
     assert.ok(finalImages.some(image => image.url === '/api/files/generated/new.png' && image.status === 'ready'));
 
     const localMeta = messagesRef.current[0].metadata;
     assert.equal(localMeta.activeVersion, 1, 'local metadata written elsewhere during generation must survive');
     assert.equal(localMeta.versions.length, 2);
+    assert.ok(localMeta.generatedImages.some(image => image.id === keptImage.id));
     assert.ok(!localMeta.generatedImages.some(image => image.id === deletedImage.id));
     assert.ok(
       !localMeta.generatedImages.some(image => image.id === lateDeletedImage.id),

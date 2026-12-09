@@ -176,7 +176,7 @@ export function ImageGenCard({
             <RefreshIcon className="h-3.5 w-3.5" />
           </button>
           <button
-            onClick={() => { onDelete?.(messageId, img.id); setShowImgActions(false); }}
+            onClick={() => { onDelete?.(messageId, img.id, allImages[myIndex]?.id); setShowImgActions(false); }}
             className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-red-600/80 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             title={t('message.imageDeleteTitle')}
           >

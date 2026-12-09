@@ -55,6 +55,7 @@ interface Props {
   onSwitchVersion: (id: string, versionIndex: number) => void;
   onGenerateImage: (id: string, existingPrompt?: string, replaceImageId?: string) => void;
   generatingImageMessageIds: ReadonlySet<string>;
+  generatingImageIdsByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
   onDeleteImage: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage: (messageId: string, imgId: string, versionId: string) => void;
@@ -122,6 +123,7 @@ function ChatMessageList(
     onSwitchVersion,
     onGenerateImage,
     generatingImageMessageIds,
+    generatingImageIdsByMessage,
     onDeleteImage,
     onEditImagePrompt,
     onSetPrimaryImage,
@@ -348,6 +350,7 @@ function ChatMessageList(
                         onSwitchVersion={onSwitchVersion}
                         onGenerateImage={onGenerateImage}
                         isGeneratingImage={generatingImageMessageIds.has(message.id)}
+                        generatingImageIds={generatingImageIdsByMessage?.get(message.id)}
                         onDeleteImage={onDeleteImage}
                         onEditImagePrompt={onEditImagePrompt}
                         onSetPrimaryImage={onSetPrimaryImage}

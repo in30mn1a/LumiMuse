@@ -330,6 +330,7 @@ export default function ChatView({
   const {
     handleGenerateImage,
     generatingImageMessageIds,
+    generatingImageIdsByMessage,
     maybeAutoGenerateImageFromMessages,
     handleDeleteImage,
     handleEditImagePrompt,
@@ -870,6 +871,7 @@ export default function ChatView({
               onSwitchVersion={handleSwitchVersion}
               onGenerateImage={handleGenerateImage}
               generatingImageMessageIds={generatingImageMessageIds}
+              generatingImageIdsByMessage={generatingImageIdsByMessage}
               onDeleteImage={handleDeleteImage}
               onEditImagePrompt={handleEditImagePrompt}
               onSetPrimaryImage={handleSetPrimaryImage}

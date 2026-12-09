@@ -88,6 +88,10 @@ interface Props {
   /** 搜索结果快照给出的精确原文命中区间 */
   searchHighlightRanges?: readonly TextHighlightRange[];
   onSearchTargetConsumed?: (requestId: number) => void;
+  /** 用户直接切换或新建会话时，通知首页废弃仍在等待的旧导航。 */
+  onManualConversationNavigation?: () => void;
+  /** 包含尚在等待加载角色的导航意图。 */
+  getNavigationGeneration?: () => number;
   onOpenSidebar?: () => void;
   onOpenSearch?: () => void;
   /** 从图片管理跳到图片所在的消息（可能属于同角色的另一段对话） */
@@ -104,6 +108,8 @@ export default function ChatView({
   targetRequestId,
   searchHighlightRanges,
   onSearchTargetConsumed,
+  onManualConversationNavigation,
+  getNavigationGeneration,
   onOpenSidebar,
   onOpenSearch,
   onJumpToImage,
@@ -161,6 +167,7 @@ export default function ChatView({
     activeConversation,
     loadingThread,
     conversationLoadError,
+    finishConversationListUpdate,
     refreshConversationState,
     touchConversation,
     reorderConversations,
@@ -212,6 +219,11 @@ export default function ChatView({
     }
   }, [onSearchTargetConsumed, selectActiveConvId, targetRequestId]);
 
+  const requestConversationSelection = useCallback((id: string) => {
+    onManualConversationNavigation?.();
+    selectUserConversation(id);
+  }, [onManualConversationNavigation, selectUserConversation]);
+
   const {
     streamingText,
     hiddenMessageId,
@@ -262,7 +274,10 @@ export default function ChatView({
 
   const { creating, handleNewChat } = useNewChat({
     character,
+    getNavigationGeneration,
+    onManualConversationNavigation,
     selectActiveConvId: selectNewConversation,
+    finishConversationListUpdate,
     refreshConversationState,
     showToast,
     t,
@@ -281,11 +296,11 @@ export default function ChatView({
       characterId,
       conversations,
       activeConversationId: activeConvId,
-      onSelectConversation: selectUserConversation,
+      onSelectConversation: requestConversationSelection,
       onNewChat: requestNewChat,
       onShowAll: openConvDrawer,
     } : null);
-  }, [activeConvId, characterId, conversations, onSidebarChatChange, openConvDrawer, requestNewChat, selectUserConversation]);
+  }, [activeConvId, characterId, conversations, onSidebarChatChange, openConvDrawer, requestConversationSelection, requestNewChat]);
 
   const {
     highlightedId,
@@ -377,6 +392,7 @@ export default function ChatView({
     handleSend,
   } = useChatConversationActions({
     character,
+    getNavigationGeneration,
     selectUserConversation,
     refreshConversationState,
     refreshMessagesForConversation,
@@ -817,7 +833,7 @@ export default function ChatView({
         onOpenSidebar={onOpenSidebar}
         onOpenSearch={onOpenSearch}
         onOpenConvDrawer={openConvDrawer}
-        onNewChat={handleNewChat}
+        onNewChat={requestNewChat}
         onRename={() => openRename()}
         onSummarize={() => {
           if (activeConvId) void handleSummarize(activeConvId);
@@ -1049,7 +1065,7 @@ export default function ChatView({
           open={convDrawerOpen}
           conversations={conversations}
           activeConvId={activeConvId}
-          onSelect={selectUserConversation}
+          onSelect={requestConversationSelection}
           onNewChat={requestNewChat}
           reorderPending={reorderingConversations}
           onReorder={(orderedIds, previousIds) => {

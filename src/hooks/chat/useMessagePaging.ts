@@ -3,6 +3,7 @@ import type { Message } from '@/types';
 import { fetchMessagesPage, type MessagesResponse } from '@/lib/chat-stream-client';
 import {
   cacheMessagesResponse,
+  getCachedMessagesRangeStart,
   getCachedMessagesSnapshot,
   hydrateCachedMessages,
   loadedRangePageOptions,
@@ -249,14 +250,14 @@ export function useMessagePaging({
     }
     const requestSeq = (refreshSeqByConvRef.current.get(loadingConvId) ?? 0) + 1;
     refreshSeqByConvRef.current.set(loadingConvId, requestSeq);
-    const requestedFromSeq = !needsTarget && typeof cached?.oldestSeq === 'number'
-      ? cached.oldestSeq
-      : null;
-
     // 搜索跳转只取「目标 ~ 最新」这段（服务端保证目标在内），不再拉整段对话
+    // 普通切换时校验完整的已加载范围，避免从缓存显示的历史被最新一页替换。
+    const pageOpts = needsTarget
+      ? { limit: pageSize, aroundMessageId: activeTargetMessageId }
+      : loadedRangePageOptions(loadingConvId, pageSize, cached?.messages.length ?? 0);
+    const requestedFromSeq = 'fromSeq' in pageOpts ? pageOpts.fromSeq : null;
     fetchMessagesPage(loadingConvId, {
-      limit: pageSize,
-      aroundMessageId: activeTargetMessageId,
+      ...pageOpts,
       signal: ctl.signal,
     })
       .then(async response => {
@@ -266,32 +267,23 @@ export function useMessagePaging({
         if (!needsTarget && (refreshSeqByConvRef.current.get(loadingConvId) ?? 0) > requestSeq) return;
 
         let finalResponse = response;
-        let applyOptions: {
-          preserveEarlierBeforeSeq?: number | null;
-          preserveMode?: 'before-cutoff' | 'before-response';
-        } | undefined;
+        let preserveEarlierBeforeSeq = requestedFromSeq;
 
         if (!needsTarget) {
-          const latestBeforeApply = getCachedMessagesSnapshot(loadingConvId);
-          const expandedEarlierDuringSwr = typeof requestedFromSeq === 'number'
-            && latestBeforeApply
-            && typeof latestBeforeApply.oldestSeq === 'number'
-            && latestBeforeApply.oldestSeq < requestedFromSeq;
-
-          if (expandedEarlierDuringSwr && response.hasMore) {
-            // SWR 飞行期间用户已上翻出更早历史，且服务端仍有更多消息（limit 页可能与已翻历史脱节）：
-            // 按当前最早已加载 seq 重拉权威连续段，确保显示范围和 hasMore/oldestSeq 严格一致、不缺页。
-            const continuousFromSeq = latestBeforeApply.oldestSeq as number;
-            const continuousResponse = await fetchMessagesPage(loadingConvId, {
-              fromSeq: continuousFromSeq,
+          const latestFromSeq = getCachedMessagesRangeStart(loadingConvId);
+          const checkedFromSeq = requestedFromSeq ?? response.oldestSeq;
+          if (response.hasMore
+            && typeof latestFromSeq === 'number'
+            && typeof checkedFromSeq === 'number'
+            && latestFromSeq < checkedFromSeq) {
+            // 并发上翻或冷启动读盘带来了首个请求未覆盖的历史，重新校验已展示的完整范围。
+            finalResponse = await fetchMessagesPage(loadingConvId, {
+              fromSeq: latestFromSeq,
               signal: ctl.signal,
             });
             if (ctl.signal.aborted) return;
             if ((refreshSeqByConvRef.current.get(loadingConvId) ?? 0) > requestSeq) return;
-            finalResponse = continuousResponse;
-            applyOptions = { preserveEarlierBeforeSeq: continuousFromSeq, preserveMode: 'before-cutoff' };
-          } else {
-            applyOptions = { preserveEarlierBeforeSeq: requestedFromSeq, preserveMode: 'before-response' };
+            preserveEarlierBeforeSeq = latestFromSeq;
           }
         } else {
           // 定位请求落定时再次推进序号并中止期间并发发起的普通刷新，防止后者晚到把搜索窗口冲回最新一页
@@ -304,7 +296,9 @@ export function useMessagePaging({
 
         networkApplied = true;
         setMessagePagingError(null);
-        const applied = applyMessagesResponse(loadingConvId, finalResponse, applyOptions);
+        const applied = applyMessagesResponse(loadingConvId, finalResponse, {
+          preserveEarlierBeforeSeq,
+        });
         if (!applied) return;
 
         if (activeTargetMessageId) {
@@ -464,13 +458,13 @@ export function useMessagePaging({
       }
       if (controller.signal.aborted) return;
       const latest = getCachedMessagesSnapshot(loadingConvId);
-      // 期间若会话已做过搜索跳转或其他范围替换（oldestSeq 变化），丢弃陈旧早页避免拼接错位
-      if (!latest || latest.oldestSeq !== expectedOldestSeq) return;
+      // 搜索跳转会改变起点。刷新也可能确认更早历史已删除，令游标保持原值但翻页失效。
+      if (!latest?.hasMore || latest.oldestSeq !== expectedOldestSeq) return;
       setMessagePagingError(null);
       updateCachedMessages(
         loadingConvId,
         currentMessages => uniqueMessagesById([...olderMessages, ...currentMessages]),
-        { hasMore, oldestSeq },
+        { hasMore, oldestSeq: oldestSeq ?? expectedOldestSeq },
       );
     } catch (error) {
       if (!isAbortError(error)) reportMessagePagingError(error);

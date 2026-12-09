@@ -792,3 +792,167 @@ test('older-page merge keeps the React updater pure and preserves cached server 
     global.document = originalDocument;
   }
 });
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(resolvePromise => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
+for (const olderPageFirst of [false, true]) {
+  test(`fully validated history wins when a stale older page applies ${olderPageFirst ? 'before' : 'after'} refresh`, async () => {
+    const originalDocument = global.document;
+    global.document = {
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const conversationId = 'conv-deleted-history';
+    const makeMessage = seq => ({ id: `msg-${seq}`, conversation_id: conversationId, seq });
+    const deleted = makeMessage(1);
+    const retained = makeMessage(2);
+    const initial = { messages: [retained], hasMore: true, oldestSeq: 2 };
+    const authoritative = { ...initial, hasMore: false };
+    const stalePage = { messages: [deleted], hasMore: false, oldestSeq: 1 };
+    const readyToMergeOlder = deferred();
+    const scrollIdle = deferred();
+    const refresh = deferred();
+    const realMessageCache = require('../src/lib/chat-message-cache.ts');
+    realMessageCache.writeCachedMessages(conversationId, initial);
+    let requestedInitial = false;
+    const fetchMessagesPage = async (_, options) => {
+      if (options.beforeSeq === 2) return stalePage;
+      if (!requestedInitial) {
+        requestedInitial = true;
+        return initial;
+      }
+      return refresh.promise;
+    };
+    const runtime = createHookRuntime(
+      reactMock => requireFreshWithMocks('../src/hooks/chat/useMessagePaging.ts', {
+        react: reactMock,
+        '@/lib/chat-stream-client': { fetchMessagesPage },
+      }).useMessagePaging,
+      () => ({ activeConvId: conversationId, pageSize: 1 }),
+    );
+
+    try {
+      runtime.render();
+      await new Promise(resolve => setImmediate(resolve));
+      const loadOlder = runtime.current.loadOlderMessages(() => {
+        readyToMergeOlder.resolve();
+        return scrollIdle.promise;
+      });
+      await readyToMergeOlder.promise;
+      const refreshing = runtime.current.refreshMessagesForConversation(conversationId);
+      const applyOlder = async () => { scrollIdle.resolve(); await loadOlder; };
+      const applyRefresh = async () => { refresh.resolve(authoritative); await refreshing; };
+      if (olderPageFirst) {
+        await applyOlder();
+        assert.deepEqual(runtime.current.visibleMessages.map(message => message.id), [deleted.id, retained.id]);
+        await applyRefresh();
+      } else {
+        await applyRefresh();
+        await applyOlder();
+      }
+      assert.deepEqual(runtime.current.visibleMessages.map(message => message.id), [retained.id]);
+      assert.equal(runtime.current.hasOlderMessages, false);
+      assert.equal(runtime.current.loadingOlderMessages, false);
+    } finally {
+      runtime.cleanup();
+      scrollIdle.resolve();
+      refresh.resolve(authoritative);
+      realMessageCache.clearCachedMessages(conversationId);
+      global.document = originalDocument;
+    }
+  });
+}
+
+for (const cacheSource of ['memory', 'hydration', 'missing-cursor']) {
+  test(`initial revalidation keeps the ${cacheSource} message range and removes deleted rows`, async () => {
+    const originalDocument = global.document;
+    global.document = {
+      visibilityState: 'hidden',
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    const conversationId = `conv-revalidate-${cacheSource}`;
+    const makeMessage = seq => ({
+      id: `msg-${seq}`,
+      conversation_id: conversationId,
+      role: 'user',
+      content: `message ${seq}`,
+      created_at: '2026-06-08T00:00:00.000Z',
+      token_count: 1,
+      seq,
+      metadata: {},
+    });
+    const missingCursor = cacheSource === 'missing-cursor';
+    const cached = {
+      messages: [3, 4, 5, 6, 7, 8].map(makeMessage),
+      hasMore: !missingCursor,
+      oldestSeq: missingCursor ? null : 3,
+    };
+    const expectedRange = [3, 5, 6, 7, 8, 9, 10, 11];
+    const serverMessages = (missingCursor ? expectedRange : [1, 2, ...expectedRange]).map(makeMessage);
+    const network = deferred();
+    const hydration = deferred();
+    const requests = [];
+    const realMessageCache = require('../src/lib/chat-message-cache.ts');
+    realMessageCache.clearCachedMessages(conversationId);
+    if (cacheSource !== 'hydration') realMessageCache.writeCachedMessages(conversationId, cached);
+
+    const fetchMessagesPage = async (_, options) => {
+      requests.push({ fromSeq: options.fromSeq ?? null, limit: options.limit ?? null });
+      await network.promise;
+      const messages = options.fromSeq === undefined
+        ? serverMessages.slice(-options.limit)
+        : serverMessages.filter(message => message.seq >= options.fromSeq);
+      return { messages, hasMore: messages.length < serverMessages.length, oldestSeq: messages[0].seq };
+    };
+
+    const runtime = createHookRuntime(
+      reactMock => requireFreshWithMocks('../src/hooks/chat/useMessagePaging.ts', {
+        react: reactMock,
+        '@/lib/chat-stream-client': { fetchMessagesPage },
+        '@/lib/chat-message-cache': {
+          ...realMessageCache,
+          hydrateCachedMessages: async id => {
+            await hydration.promise;
+            realMessageCache.writeCachedMessages(id, cached);
+            return realMessageCache.getCachedMessagesSnapshot(id);
+          },
+        },
+      }).useMessagePaging,
+      () => ({ activeConvId: conversationId, pageSize: 3 }),
+    );
+
+    try {
+      runtime.render();
+      if (cacheSource === 'hydration') {
+        assert.deepEqual(requests, [{ fromSeq: null, limit: 3 }]);
+        assert.equal(runtime.current.initialMessagesLoading, true);
+        hydration.resolve();
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(runtime.current.visibleMessages.map(message => message.seq), [3, 4, 5, 6, 7, 8]);
+      const initialScroll = runtime.current.scrollSignal;
+      assert.equal(initialScroll.kind, 'initial-load');
+
+      network.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+
+      assert.deepEqual(runtime.current.visibleMessages.map(message => message.seq), expectedRange);
+      assert.deepEqual(runtime.current.scrollSignal, initialScroll);
+      assert.deepEqual(requests, [
+        ...(cacheSource === 'hydration' ? [{ fromSeq: null, limit: 3 }] : []),
+        { fromSeq: 3, limit: null },
+      ]);
+    } finally {
+      runtime.cleanup();
+      network.resolve();
+      realMessageCache.clearCachedMessages(conversationId);
+      global.document = originalDocument;
+    }
+  });
+}

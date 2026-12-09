@@ -24,6 +24,7 @@ import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { parseConversation } from './useNewChat';
 import { behaviorPillKey, moveArmedPill } from './useBehaviorPill';
 import type { SendChatStreamOpts } from './useChatMessageActions';
+import type { UseConversationLoaderResult } from './useConversationLoader';
 
 type UpdateMessagesForConversation = (
   conversationIdToUpdate: string,
@@ -33,8 +34,9 @@ type UpdateMessagesForConversation = (
 
 type UseChatConversationActionsOptions = {
   character: Character | null;
+  getNavigationGeneration?: () => number;
   selectUserConversation: (id: string | null) => void;
-  refreshConversationState: (nextActiveId?: string | null) => Promise<void>;
+  refreshConversationState: UseConversationLoaderResult['refreshConversationState'];
   refreshMessagesForConversation: (conversationId: string) => Promise<unknown>;
   updateMessagesForConversation: UpdateMessagesForConversation;
   sendChatStream: (opts: SendChatStreamOpts) => Promise<void>;
@@ -55,6 +57,7 @@ type UseChatConversationActionsOptions = {
  */
 export function useChatConversationActions({
   character,
+  getNavigationGeneration,
   selectUserConversation,
   refreshConversationState,
   refreshMessagesForConversation,
@@ -220,6 +223,8 @@ export function useChatConversationActions({
     if (!targetConvId || chatRuntimeStore.isStreaming(targetConvId)) return;
     if (chatRuntimeStore.getCharFlags(targetCharacterId).duplicating) return;
 
+    const selectionAtStart = chatRuntimeStore.getActiveContext();
+    const navigationAtStart = getNavigationGeneration?.();
     chatRuntimeStore.setCharFlag(targetCharacterId, 'duplicating', true);
     try {
       const res = await fetch(`/api/conversations/${targetConvId}/duplicate`, {
@@ -232,9 +237,12 @@ export function useChatConversationActions({
         throw new Error(err.error || t('chat.duplicateError'));
       }
       const newConv = await res.json() as { id: string; title: string };
-      // 仅当用户仍停留在原角色时才刷新并切入新副本，防止请求期间切角色被强行劫持
+      // 仍在原角色时更新列表。列表请求完成后再核对发起复制时的会话选择。
       if (chatRuntimeStore.getActiveContext().characterId === targetCharacterId) {
-        await refreshConversationState(newConv.id);
+        await refreshConversationState(newConv.id, () => (
+          chatRuntimeStore.getActiveContext() === selectionAtStart
+          && getNavigationGeneration?.() === navigationAtStart
+        ));
       }
       showToast(t('chat.duplicateSuccess'), 'info');
     } catch (err) {
@@ -242,7 +250,7 @@ export function useChatConversationActions({
     } finally {
       chatRuntimeStore.setCharFlag(targetCharacterId, 'duplicating', false);
     }
-  }, [refreshConversationState, showToast, t]);
+  }, [getNavigationGeneration, refreshConversationState, showToast, t]);
 
   const handleResetExtraction = useCallback(async (
     targetConvId: string,

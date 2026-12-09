@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent, type Ref, type RefObject } from 'react';
-import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
+import { useVirtualizer, type VirtualItem, type Virtualizer } from '@tanstack/react-virtual';
 import type { Message, Character } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatDateLabel, getVersionInfo, isSameDay } from '@/lib/chat-view-utils';
@@ -93,7 +93,7 @@ function bindVirtualizerSizeAdjustment(
   };
 }
 
-/** 补偿顶部控件高度变化时，同时更新容器和虚拟列表的偏移。 */
+/** 补偿列表布局变化时，同时更新容器和虚拟列表的偏移。 */
 function syncVirtualizerScrollOffset(
   virtualizer: Virtualizer<HTMLDivElement, Element>,
   scroller: HTMLDivElement | null,
@@ -101,6 +101,71 @@ function syncVirtualizerScrollOffset(
 ): void {
   if (scroller) scroller.scrollTop = offset;
   virtualizer.scrollOffset = offset;
+}
+
+type CommittedChatLayout = {
+  items: readonly Message[];
+  rows: readonly VirtualItem[];
+  listTop: number;
+  scrollTop: number;
+  viewportHeight: number;
+};
+
+type DeletionAnchor = { index: number; visualTop: number | null };
+
+/** 当前视口顶端的消息被删除时，优先接续原来在它下方的保留消息。 */
+function findDeletionAnchor(
+  previous: CommittedChatLayout,
+  items: readonly Message[],
+  visibleMessages: readonly Message[],
+): DeletionAnchor | null {
+  if (
+    items.length === 0
+    || items.length >= previous.items.length
+    || items[0].conversation_id !== previous.items[0]?.conversation_id
+  ) return null;
+
+  const viewportTop = previous.scrollTop - previous.listTop;
+  const viewportBottom = viewportTop + previous.viewportHeight;
+  const removedRow = previous.rows.find(row => row.end > viewportTop);
+  if (!removedRow || removedRow.start >= viewportBottom) return null;
+
+  const removedId = previous.items[removedRow.index]?.id;
+  // visibleMessages 包含重新生成时暂时隐藏的占位行，只有实际删除才恢复阅读位置。
+  if (!removedId || visibleMessages.some(message => message.id === removedId)) return null;
+
+  const nextIndexes = new Map(items.map((message, index) => [message.id, index]));
+  const successor = previous.items.findIndex((message, index) => index > removedRow.index && nextIndexes.has(message.id));
+  const replacement = successor >= 0
+    ? successor
+    : previous.items.findLastIndex((message, index) => index < removedRow.index && nextIndexes.has(message.id));
+  if (replacement < 0) return null;
+
+  const row = previous.rows.find(item => item.index === replacement);
+  const wasVisible = row && row.end > viewportTop && row.start < viewportBottom;
+  return {
+    index: nextIndexes.get(previous.items[replacement].id)!,
+    visualTop: wasVisible ? row.start - viewportTop : null,
+  };
+}
+
+function restoreDeletionAnchor(
+  virtualizer: Virtualizer<HTMLDivElement, Element>,
+  scroller: HTMLDivElement,
+  listTop: number,
+  anchor: DeletionAnchor,
+): void {
+  // 读入本次布局中同步修改的行高，再按滚动容器可达范围定位。
+  virtualizer.getTotalSize();
+  const row = virtualizer.measurementsCache[anchor.index];
+  if (!row) return;
+  // 旧视口之外的保留行按虚拟坐标对齐，避免首次测量把其自身误当作视口上方的行补偿。
+  const target = anchor.visualTop === null ? row.start : row.start + listTop - anchor.visualTop;
+  const offset = Math.max(0, Math.min(target, scroller.scrollHeight - scroller.clientHeight));
+  if (offset === scroller.scrollTop && offset === virtualizer.scrollOffset) return;
+  syncVirtualizerScrollOffset(virtualizer, scroller, offset);
+  // DOM 滚位和虚拟偏移已同步，随后派发的 scroll 事件可能被虚拟器识别为无移动。
+  virtualizer.options.onChange?.(virtualizer, false);
 }
 
 /**
@@ -200,6 +265,7 @@ function ChatMessageList(
   }, [warmImageUrlsKey]);
 
   const innerContainerRef = useRef<HTMLDivElement | null>(null);
+  const previousLayoutRef = useRef<CommittedChatLayout | null>(null);
 
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual intentionally returns imperative helpers used only inside this list.
   const virtualizer = useVirtualizer({
@@ -244,6 +310,40 @@ function ChatMessageList(
     totalSize,
     scopeKey: listScopeKey,
   });
+
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const trackScroll = () => {
+      if (previousLayoutRef.current) previousLayoutRef.current.scrollTop = scroller.scrollTop;
+    };
+    // 虚拟器可能在滚动监听器里同步渲染，先记录这次滚动的实际偏移。
+    scroller.addEventListener('scroll', trackScroll, { capture: true, passive: true });
+    return () => scroller.removeEventListener('scroll', trackScroll, true);
+  }, [scrollContainerRef]);
+
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    const list = innerContainerRef.current;
+    const previous = previousLayoutRef.current;
+    if (!scroller || !list) {
+      previousLayoutRef.current = null;
+      return;
+    }
+
+    const listTop = list.offsetTop;
+    if (previous && !activeScrollTargetId) {
+      const anchor = findDeletionAnchor(previous, filtered, visibleMessages);
+      if (anchor) restoreDeletionAnchor(virtualizer, scroller, listTop, anchor);
+    }
+    previousLayoutRef.current = {
+      items: filtered,
+      rows: virtualItems,
+      listTop,
+      scrollTop: scroller.scrollTop,
+      viewportHeight: scroller.clientHeight,
+    };
+  }, [activeScrollTargetId, filtered, scrollContainerRef, virtualItems, virtualizer, visibleMessages]);
 
   // 当父组件设定 activeScrollTargetId（例如搜索跳转）但目标 row 还没渲染时，主动滚到对应 index，
   // 让 virtualizer 把它挂上 DOM。父组件随后 document.getElementById('msg-${id}').scrollIntoView()

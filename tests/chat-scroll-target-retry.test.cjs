@@ -292,7 +292,7 @@ function flushUntilSettled(raf, probe, maxFrames = 60) {
   return frames;
 }
 
-function renderScrollControllerProbe({ getActiveConvId, getMessages, renderTarget = true, scrollCalls }) {
+function renderScrollControllerProbe({ getActiveConvId, getMessages, getStreamingText, renderTarget = true, scrollCalls }) {
   let current;
   const emptyMessages = [];
   function Probe() {
@@ -301,9 +301,9 @@ function renderScrollControllerProbe({ getActiveConvId, getMessages, renderTarge
       visibleMessages: currentMessages,
       messages: currentMessages,
       activeConvId: getActiveConvId(),
-      streamingText: '',
+      streamingText: getStreamingText?.() ?? '',
       streamingTargetId: null,
-      streamingConvId: null,
+      streamingConvId: getStreamingText ? getActiveConvId() : null,
       loadOlderMessages: () => {},
     });
     return React.createElement(
@@ -493,7 +493,7 @@ test('keeps correcting until the virtual list stops moving the target', () => {
   }
 });
 
-for (const eventType of ['wheel', 'pointerdown']) {
+for (const eventType of ['wheel', 'pointerdown', 'touchstart']) {
   test(`stops correcting as soon as the user takes over (${eventType})`, () => {
     const raf = installManualRaf();
     const timers = installManualTimers();
@@ -515,6 +515,212 @@ for (const eventType of ['wheel', 'pointerdown']) {
     } finally {
       cleanup();
       timers.restore();
+      raf.restore();
+    }
+  });
+}
+
+test('a message snapshot change cannot restart an interrupted jump', () => {
+  const raf = installManualRaf();
+  const timers = installManualTimers();
+  const scrollCalls = [];
+  let messages = [{ id: 'target' }];
+  try {
+    const probe = renderScrollControllerProbe({
+      getActiveConvId: () => 'conv-a',
+      getMessages: () => messages,
+      scrollCalls,
+    });
+    act(() => probe.current.markTargetForScroll('target'));
+    act(() => raf.flush());
+    const callsBefore = scrollCalls.length;
+
+    act(() => probe.current.scrollContainerRef.current.dispatchEvent(new window.Event('wheel')));
+    messages = [{ id: 'target', metadata: { generatedImages: [] } }];
+    probe.rerender();
+    act(() => raf.flush());
+
+    assert.equal(scrollCalls.length, callsBefore, '同帧收到新快照后也应留在用户手动选择的位置');
+    assert.equal(probe.current.activeScrollTargetId, null);
+
+    act(() => probe.current.markTargetForScroll('target'));
+    act(() => raf.flush());
+    assert.ok(scrollCalls.length > callsBefore, '再次选择同一目标应开启一次新的定位');
+  } finally {
+    cleanup();
+    timers.restore();
+    raf.restore();
+  }
+});
+
+function mockScrollMetrics(scroller, metrics) {
+  Object.defineProperties(scroller, {
+    clientHeight: { get: () => metrics.clientHeight },
+    scrollHeight: { get: () => metrics.scrollHeight },
+    scrollTop: {
+      get: () => metrics.scrollTop,
+      set: value => { metrics.scrollTop = Math.max(0, Math.min(value, metrics.scrollHeight - metrics.clientHeight)); },
+    },
+  });
+}
+
+test('streaming chunks follow the bottom only outside a target jump', () => {
+  const raf = installManualRaf();
+  const timers = installManualTimers();
+  const scrollCalls = [];
+  let streamingText = '';
+  try {
+    const probe = renderScrollControllerProbe({
+      getActiveConvId: () => 'conv-a',
+      getStreamingText: () => streamingText,
+      scrollCalls,
+    });
+    const scroller = probe.current.scrollContainerRef.current;
+    mockScrollMetrics(scroller, { clientHeight: 400, scrollHeight: 1400, scrollTop: 880 });
+    act(() => probe.current.markTargetForScroll('target'));
+    act(() => raf.flush());
+    streamingText = 'first chunk';
+    probe.rerender();
+    assert.equal(scroller.scrollTop, 880, '目标靠近底部时也不能被流式分片拉离');
+
+    flushUntilSettled(raf, probe);
+    streamingText = 'first chunk, second chunk';
+    probe.rerender();
+    assert.equal(scroller.scrollTop, 1000, '定位结束后，新的分片仍能跟随底部');
+  } finally {
+    cleanup();
+    timers.restore();
+    raf.restore();
+  }
+});
+
+test('a scheduled bottom-follow frame yields to a newer target jump', () => {
+  const raf = installManualRaf();
+  const timers = installManualTimers();
+  const scrollCalls = [];
+  let messages = [{ id: 'target' }];
+  try {
+    const probe = renderScrollControllerProbe({
+      getActiveConvId: () => 'conv-a',
+      getMessages: () => messages,
+      scrollCalls,
+    });
+    mockScrollMetrics(probe.current.scrollContainerRef.current, {
+      clientHeight: 400, scrollHeight: 1400, scrollTop: 1000,
+    });
+    messages = [...messages, { id: 'new-message' }];
+    probe.rerender();
+    assert.equal(raf.pendingCount(), 1, '末尾追加已排入置底帧');
+
+    act(() => probe.current.markTargetForScroll('target'));
+    act(() => raf.flush());
+    assert.deepEqual(scrollCalls.map(call => call.node), ['target']);
+  } finally {
+    cleanup();
+    timers.restore();
+    raf.restore();
+  }
+});
+
+function installManualResizeObserver() {
+  const previousResizeObserver = global.ResizeObserver;
+  const observers = new Map();
+  global.ResizeObserver = class FakeResizeObserver {
+    elements = new Set();
+    constructor(callback) { this.callback = callback; }
+    observe(element) { this.elements.add(element); observers.set(element, this.callback); }
+    disconnect() { for (const element of this.elements) observers.delete(element); }
+  };
+  return {
+    notify(element) { act(() => observers.get(element)?.()); },
+    restore() { global.ResizeObserver = previousResizeObserver; },
+  };
+}
+
+test('shrinking the viewport preserves bottom pinning without moving history or a pending jump', () => {
+  const raf = installManualRaf();
+  const resize = installManualResizeObserver();
+  try {
+    const probe = renderScrollControllerProbe({ getActiveConvId: () => 'conv-a', scrollCalls: [] });
+    const scroller = probe.current.scrollContainerRef.current;
+    const metrics = { clientHeight: 400, scrollHeight: 2000, scrollTop: 1600 };
+    mockScrollMetrics(scroller, metrics);
+    const notifyResize = () => resize.notify(scroller);
+    notifyResize();
+
+    metrics.clientHeight = 300;
+    notifyResize();
+    assert.equal(scroller.scrollTop, 1700, '输入框变高后应该继续显示最新一条消息');
+
+    scroller.scrollTop = 1650;
+    metrics.clientHeight = 250;
+    notifyResize();
+    assert.equal(scroller.scrollTop, 1650, '用户在底部附近读历史时应留在当前行');
+
+    scroller.scrollTop = 1750;
+    act(() => probe.current.markTargetForScroll('target'));
+    metrics.clientHeight = 200;
+    notifyResize();
+    assert.equal(scroller.scrollTop, 1750, '调整视口高度时待完成的目标定位仍优先');
+
+    act(() => scroller.dispatchEvent(new window.Event('touchstart')));
+    scroller.scrollTop = 1800;
+    metrics.clientHeight = 160;
+    metrics.scrollHeight = 2500;
+    notifyResize();
+    assert.equal(scroller.scrollTop, 2340, '缩窄和缩矮引起气泡重排仍应保持贴底');
+  } finally {
+    cleanup();
+    resize.restore();
+    raf.restore();
+  }
+});
+
+for (const interruption of ['none', 'scroll up', 'wheel before scrolling', 'new target']) {
+  test(`delayed list measurement after viewport shrink respects scrolling ownership (${interruption})`, () => {
+    const raf = installManualRaf();
+    const resize = installManualResizeObserver();
+    try {
+      const scrollCalls = [];
+      const probe = renderScrollControllerProbe({ getActiveConvId: () => 'conv-a', scrollCalls });
+      const scroller = probe.current.scrollContainerRef.current;
+      const metrics = { clientHeight: 717, scrollHeight: 18704, scrollTop: 17987 };
+      mockScrollMetrics(scroller, metrics);
+      resize.notify(scroller);
+
+      metrics.clientHeight = 357;
+      metrics.scrollHeight = 18832;
+      resize.notify(scroller);
+      assert.equal(scroller.scrollTop, 18475);
+      act(() => raf.flush());
+
+      if (interruption === 'scroll up') {
+        scroller.scrollTop = 18175;
+        act(() => scroller.dispatchEvent(new window.Event('scroll')));
+      } else if (interruption === 'wheel before scrolling') {
+        act(() => scroller.dispatchEvent(new window.Event('wheel')));
+      } else if (interruption === 'new target') {
+        act(() => probe.current.markTargetForScroll('target'));
+      }
+      const stoppedAt = scroller.scrollTop;
+      metrics.scrollHeight = 18870;
+      resize.notify(scroller.firstElementChild);
+      const expected = interruption === 'none' ? 18513 : stoppedAt;
+      assert.equal(scroller.scrollTop, expected);
+
+      act(() => raf.flush());
+      assert.equal(scroller.scrollTop, expected);
+      if (interruption === 'new target') {
+        assert.ok(scrollCalls.some(call => call.node === 'target'));
+      }
+      if (interruption === 'none') {
+        metrics.scrollHeight += 38;
+        resize.notify(scroller.firstElementChild);
+        assert.equal(scroller.scrollTop, expected, 'unrelated growth after the resize must not acquire bottom follow');
+      }
+    } finally {
+      cleanup();
+      resize.restore();
       raf.restore();
     }
   });

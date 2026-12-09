@@ -51,6 +51,9 @@ let latestInput = null;
 let latestList = null;
 let latestModals = null;
 let latestConfirmModals = [];
+let latestSidebar = null;
+let latestSearch = null;
+let latestDrawer = null;
 const abortedImageConvs = [];
 
 const scrollControllerStub = {
@@ -71,6 +74,14 @@ const mocks = {
   '@/lib/i18n-context': { useTranslation: () => ({ t: translate }) },
   '@/components/ui/icons': new Proxy({}, { get: () => () => React.createElement('span') }),
   '@/components/ui/Toast': { useToast: () => ({ showToast }) },
+  '@/components/sidebar/Sidebar': {
+    __esModule: true,
+    default: props => { latestSidebar = props; return null; },
+  },
+  '@/components/search/GlobalSearch': {
+    __esModule: true,
+    default: props => { latestSearch = props; return null; },
+  },
   '@/components/ui/ConfirmModal': {
     __esModule: true,
     default: props => {
@@ -100,7 +111,9 @@ const mocks = {
     default: props => React.createElement('div', { 'data-loading-label': props.loadingLabel || '' }),
   },
   './ChatToolbar': { __esModule: true, default: () => null },
-  './ConversationListPanels': { ConversationDrawer: () => null },
+  './ConversationListPanels': {
+    ConversationDrawer: props => { latestDrawer = props; return null; },
+  },
   './ChatHeader': {
     __esModule: true,
     default: props => {
@@ -137,6 +150,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
 };
 
 const ChatView = require(path.join(root, 'src/components/chat/ChatView.tsx')).default;
+const Home = require(path.join(root, 'src/app/page.tsx')).default;
 const { chatRuntimeStore } = require(path.join(root, 'src/lib/chat-runtime-store.ts'));
 const {
   clearCachedMessages,
@@ -228,6 +242,9 @@ test.beforeEach(() => {
   latestList = null;
   latestModals = null;
   latestConfirmModals = [];
+  latestSidebar = null;
+  latestSearch = null;
+  latestDrawer = null;
   clearCachedMessages();
   clearCharacterContext();
   chatRuntimeStore.reset();
@@ -247,6 +264,167 @@ test.after(() => {
   delete global.IS_REACT_ACT_ENVIRONMENT;
   restoreDom();
 });
+
+function renderHome(t) {
+  const previousStorage = Object.getOwnPropertyDescriptor(global, 'sessionStorage');
+  Object.defineProperty(global, 'sessionStorage', { configurable: true, value: window.sessionStorage });
+  t.after(() => {
+    if (previousStorage) Object.defineProperty(global, 'sessionStorage', previousStorage);
+    else delete global.sessionStorage;
+  });
+  render(React.createElement(Home));
+}
+
+for (const action of ['sidebar selection', 'drawer selection', 'sidebar new chat', 'drawer new chat', 'header new chat', 'repeated sidebar new chat']) {
+  test(`manual ${action} wins over a pending cross-character search`, async t => {
+    const charA = makeCharacter('char-current');
+    const charB = makeCharacter('char-search');
+    const source = makeConversation(charA.id, 'conv-source');
+    const sibling = makeConversation(charA.id, 'conv-sibling');
+    const newChat = makeConversation(charA.id, 'conv-new');
+    const searchChat = makeConversation(charB.id, 'conv-search');
+    const searchGate = deferred();
+    const createGate = deferred();
+    let createRequests = 0;
+    let created = false;
+    let searchRequested = false;
+
+    global.fetch = async (url, init = {}) => {
+      const path = new URL(url, 'http://localhost');
+      if (path.pathname === `/api/characters/${charA.id}`) return json(charA);
+      if (path.pathname === `/api/characters/${charB.id}`) {
+        searchRequested = true;
+        await searchGate.promise;
+        return json(charB);
+      }
+      if (path.pathname === '/api/settings') return json({ model: 'm' });
+      if (path.pathname === '/api/conversations' && init.method === 'POST') {
+        assert.equal(JSON.parse(init.body).character_id, charA.id);
+        createRequests += 1;
+        await createGate.promise;
+        created = true;
+        return json(newChat, 201);
+      }
+      if (path.pathname === '/api/conversations') {
+        const rows = path.searchParams.get('character_id') === charB.id
+          ? [searchChat]
+          : created ? [newChat, source, sibling] : [source, sibling];
+        return json(rows, 200, { 'X-Has-More': 'false' });
+      }
+      if (path.pathname === '/api/memories') return json([]);
+      if (path.pathname === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
+      throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
+    };
+
+    renderHome(t);
+    await act(async () => { latestSidebar.onCharacterSelect(charA.id, charA); });
+    await waitFor(() => assert.equal(latestSidebar.chat?.activeConversationId, source.id));
+    let searchJump;
+    act(() => { searchJump = latestSearch.onConversationSelect(charB.id, searchChat.id, 'search-target'); });
+    assert.equal(searchRequested, true);
+    if (action.startsWith('drawer')) {
+      act(() => { latestHeader.onOpenConvDrawer(); });
+      await waitFor(() => assert.equal(latestDrawer?.open, true));
+    }
+    const navigate = {
+      'sidebar selection': () => latestSidebar.chat.onSelectConversation(sibling.id),
+      'drawer selection': () => latestDrawer.onSelect(sibling.id),
+      'sidebar new chat': () => latestSidebar.chat.onNewChat(),
+      'drawer new chat': () => latestDrawer.onNewChat(),
+      'header new chat': () => latestHeader.onNewChat(),
+      'repeated sidebar new chat': () => {
+        latestSidebar.chat.onNewChat();
+        latestSidebar.chat.onNewChat();
+      },
+    };
+    act(() => { navigate[action](); });
+    const selecting = action.endsWith('selection');
+    assert.equal(createRequests, selecting ? 0 : 1);
+    if (selecting) await waitFor(() => assert.equal(latestSidebar.chat?.activeConversationId, sibling.id));
+
+    await act(async () => { searchGate.resolve(); await searchJump; });
+    assert.equal(latestSidebar.selectedCharacterId, charA.id);
+    await act(async () => { createGate.resolve(); });
+    assert.equal(latestSidebar.chat?.activeConversationId, selecting ? sibling.id : newChat.id);
+  });
+}
+
+for (const operation of ['new chat', 'linked branch']) {
+  for (const scope of ['same conversation', 'another character']) {
+    test(`a later search of ${scope} keeps its selection during ${operation}`, async t => {
+      const charA = makeCharacter('char-current');
+      const charB = makeCharacter('char-search');
+      const source = makeConversation(charA.id, 'conv-source');
+      const created = makeConversation(charA.id, 'conv-created');
+      const searchConv = makeConversation(charB.id, 'conv-search');
+      const createGate = deferred();
+      const searchGate = deferred();
+      let createStarted = false;
+      let createFinished = false;
+      let creationRefreshFinished = false;
+      const otherCharacter = scope === 'another character';
+      const targetConversation = otherCharacter ? searchConv : source;
+      const createPath = operation === 'new chat' ? '/api/conversations' : `/api/conversations/${source.id}/duplicate`;
+
+      global.fetch = async (url, init = {}) => {
+        const path = new URL(url, 'http://localhost');
+        if (path.pathname === `/api/characters/${charA.id}`) return json(charA);
+        if (path.pathname === `/api/characters/${charB.id}`) {
+          await searchGate.promise;
+          return json(charB);
+        }
+        if (path.pathname === '/api/settings') return json({ model: 'm' });
+        if (path.pathname === createPath && init.method === 'POST') {
+          createStarted = true;
+          await createGate.promise;
+          createFinished = true;
+          return json(created, 201);
+        }
+        if (path.pathname === '/api/conversations') {
+          const rows = path.searchParams.get('character_id') === charB.id
+            ? [searchConv]
+            : createFinished ? [created, source] : [source];
+          if (rows[0] === created) creationRefreshFinished = true;
+          return json(rows, 200, { 'X-Has-More': 'false' });
+        }
+        if (path.pathname === '/api/memories') return json([]);
+        if (path.pathname === '/api/messages') {
+          const messages = path.searchParams.get('conversation_id') === targetConversation.id
+            ? [makeMessage(targetConversation.id, 'target', 1)] : [];
+          return json({ messages, hasMore: false, oldestSeq: messages[0]?.seq ?? null });
+        }
+        throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
+      };
+
+      renderHome(t);
+      await act(async () => { latestSidebar.onCharacterSelect(charA.id, charA); });
+      await waitFor(() => assert.equal(latestSidebar.chat?.activeConversationId, source.id));
+      if (operation === 'linked branch') {
+        act(() => { latestHeader.onDuplicate(); });
+        await waitFor(() => assert.equal(latestModals.duplicateOpen, true));
+        act(() => { void latestModals.onConfirmDuplicate('linked'); });
+      } else {
+        act(() => { latestHeader.onNewChat(); });
+      }
+      assert.equal(createStarted, true);
+
+      let searchJump;
+      act(() => {
+        searchJump = latestSearch.onConversationSelect(targetConversation.character_id, targetConversation.id, 'target');
+      });
+      if (!otherCharacter) await act(() => searchJump);
+      await act(async () => { createGate.resolve(); });
+      await waitFor(() => {
+        assert.equal(creationRefreshFinished, true);
+        assert.ok(latestSidebar.chat.conversations.some(row => row.id === created.id));
+      });
+      assert.equal(latestSidebar.chat.activeConversationId, source.id);
+
+      await act(async () => { searchGate.resolve(); await searchJump; });
+      assert.equal(latestSidebar.chat.activeConversationId, targetConversation.id);
+    });
+  }
+}
 
 test('concurrent streams isolate webSearching indicator across conversations in ChatView', async () => {
   const charA = makeCharacter('char-ws');
@@ -458,6 +636,122 @@ test('new chat greeting write is fenced from initial empty GET /api/messages ove
   assert.deepEqual(readCachedMessages('conv-greet-1')?.messages.map(m => m.id), ['msg-greet']);
 });
 
+for (const phase of ['creation', 'list refresh']) {
+  test(`new chat preserves a later sibling selection during ${phase} and saves its greeting`, async () => {
+    const character = makeCharacter('char-new-chat', { greeting: 'Welcome!' });
+    const source = makeConversation(character.id, 'conv-source');
+    const sibling = makeConversation(character.id, 'conv-sibling');
+    const created = makeConversation(character.id, 'conv-created');
+    const greeting = makeMessage(created.id, 'greeting', 1, 'assistant', character.greeting);
+    const createGate = deferred();
+    const refreshGate = deferred();
+    let createdOnServer = false;
+    let refreshing = false;
+    let sidebarChat;
+
+    global.fetch = async (url, init = {}) => {
+      const path = new URL(url, 'http://localhost').pathname;
+      if (path === '/api/settings') return json({ model: 'm' });
+      if (path === '/api/conversations' && init.method === 'POST') {
+        await createGate.promise;
+        createdOnServer = true;
+        return json(created, 201);
+      }
+      if (path === '/api/conversations') {
+        if (!createdOnServer) return json([source, sibling], 200, { 'X-Has-More': 'false' });
+        refreshing = true;
+        await refreshGate.promise;
+        return json([created, source, sibling], 200, { 'X-Has-More': 'false' });
+      }
+      if (path === '/api/memories') return json([]);
+      if (path === '/api/messages' && init.method === 'POST') {
+        assert.equal(JSON.parse(init.body).conversation_id, created.id);
+        return json(greeting, 201);
+      }
+      if (path === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
+      throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
+    };
+
+    render(React.createElement(ChatView, {
+      character,
+      conversationId: source.id,
+      onSidebarChatChange: chat => { sidebarChat = chat; },
+    }));
+    await waitFor(() => assert.equal(sidebarChat?.conversations.length, 2));
+    act(() => { latestHeader.onNewChat(); });
+    if (phase === 'list refresh') {
+      await act(async () => { createGate.resolve(); });
+      assert.equal(sidebarChat.activeConversationId, created.id);
+      assert.equal(refreshing, true);
+    }
+
+    act(() => { sidebarChat.onSelectConversation(sibling.id); });
+    await waitFor(() => assert.equal(sidebarChat.activeConversationId, sibling.id));
+    await act(async () => { createGate.resolve(); refreshGate.resolve(); });
+    assert.equal(sidebarChat.activeConversationId, sibling.id);
+    assert.deepEqual(sidebarChat.conversations.map(row => row.id), [created.id, source.id, sibling.id]);
+    assert.deepEqual(readCachedMessages(created.id)?.messages, [greeting]);
+  });
+}
+
+test('older character revalidation keeps a new chat in the list while its greeting is pending', async () => {
+  const character = makeCharacter('char-new-chat', { greeting: 'Welcome!' });
+  const source = makeConversation(character.id, 'conv-source');
+  const created = makeConversation(character.id, 'conv-created');
+  const greeting = makeMessage(created.id, 'greeting', 1, 'assistant', character.greeting);
+  const oldListGate = deferred();
+  const greetingGate = deferred();
+  let oldListRequested = false;
+  let greetingRequested = false;
+  let sidebarChat;
+
+  writeCharacterContext(character.id, { conversations: [source], memories: [] });
+  global.fetch = async (url, init = {}) => {
+    const path = new URL(url, 'http://localhost').pathname;
+    if (path === '/api/settings') return json({ model: 'm' });
+    if (path === '/api/conversations' && init.method === 'POST') return json(created, 201);
+    if (path === '/api/conversations') {
+      if (!oldListRequested) {
+        oldListRequested = true;
+        await oldListGate.promise;
+        return json([source], 200, { 'X-Has-More': 'false' });
+      }
+      return json([created, source], 200, { 'X-Has-More': 'false' });
+    }
+    if (path === '/api/memories') return json([]);
+    if (path === '/api/messages' && init.method === 'POST') {
+      greetingRequested = true;
+      await greetingGate.promise;
+      return json(greeting, 201);
+    }
+    if (path === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
+    throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
+  };
+
+  render(React.createElement(ChatView, {
+    character,
+    conversationId: source.id,
+    onSidebarChatChange: chat => { sidebarChat = chat; },
+  }));
+  await waitFor(() => {
+    assert.equal(oldListRequested, true);
+    assert.equal(sidebarChat?.activeConversationId, source.id);
+  });
+  act(() => { sidebarChat.onNewChat(); });
+  await waitFor(() => {
+    assert.equal(greetingRequested, true);
+    assert.equal(sidebarChat?.activeConversationId, created.id);
+  });
+
+  await act(async () => { oldListGate.resolve(); });
+  assert.deepEqual(sidebarChat.conversations.map(row => row.id), [created.id, source.id]);
+  assert.equal(sidebarChat.activeConversationId, created.id);
+
+  await act(async () => { greetingGate.resolve(); });
+  assert.deepEqual(readCachedMessages(created.id)?.messages, [greeting]);
+  assert.equal(sidebarChat.activeConversationId, created.id);
+});
+
 test('scoped confirmation modals automatically close when switching conversations', async () => {
   const charA = makeCharacter('char-modal');
   const convA = makeConversation('char-modal', 'conv-m1');
@@ -564,6 +858,115 @@ test('duplicating a conversation does not hijack selection if user switches char
 
   assert.equal(sidebarChat.characterId, 'char-dup-b');
   assert.equal(sidebarChat.activeConversationId, 'conv-b2', 'late duplicate of char A must not overwrite char B selection');
+});
+
+for (const change of ['during creation', 'during list refresh', 'away and back', 'none']) {
+  test(`creating a linked branch respects same-character selection changes (${change})`, async () => {
+    const character = makeCharacter('char-linked');
+    const source = makeConversation(character.id, 'conv-source');
+    const other = makeConversation(character.id, 'conv-other');
+    const branch = makeConversation(character.id, 'conv-linked', { parent_conversation_id: source.id });
+    const duplicateGate = deferred();
+    const refreshGate = deferred();
+    let created = false;
+    let refreshing = false;
+    let sidebarChat;
+
+    global.fetch = async (url, init = {}) => {
+      const path = new URL(url, 'http://localhost').pathname;
+      if (path === '/api/settings') return json({ model: 'm' });
+      if (path === `/api/conversations/${source.id}/duplicate` && init.method === 'POST') {
+        assert.equal(JSON.parse(init.body).mode, 'linked');
+        await duplicateGate.promise;
+        created = true;
+        return json({ id: branch.id, title: branch.title }, 201);
+      }
+      if (path === '/api/conversations') {
+        if (!created) return json([source, other], 200, { 'X-Has-More': 'false' });
+        refreshing = true;
+        await refreshGate.promise;
+        return json([branch, source, other], 200, { 'X-Has-More': 'false' });
+      }
+      if (path === '/api/memories') return json([]);
+      if (path === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
+      throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
+    };
+
+    render(React.createElement(ChatView, {
+      character,
+      conversationId: source.id,
+      onSidebarChatChange: chat => { sidebarChat = chat; },
+    }));
+    await waitFor(() => assert.equal(sidebarChat?.conversations.length, 2));
+    act(() => { latestHeader.onDuplicate(); });
+    await waitFor(() => assert.equal(latestModals.duplicateOpen, true));
+    let duplicatePromise;
+    act(() => { duplicatePromise = latestModals.onConfirmDuplicate('linked'); });
+
+    const select = async (id) => {
+      act(() => { sidebarChat.onSelectConversation(id); });
+      await waitFor(() => assert.equal(sidebarChat.activeConversationId, id));
+    };
+    if (change === 'during creation' || change === 'away and back') await select(other.id);
+    if (change === 'away and back') await select(source.id);
+
+    await act(async () => { duplicateGate.resolve(); });
+    await waitFor(() => assert.equal(refreshing, true));
+    if (change === 'during list refresh') await select(other.id);
+
+    await act(async () => { refreshGate.resolve(); await duplicatePromise; });
+    assert.ok(sidebarChat.conversations.some(conversation => conversation.id === branch.id));
+    const expectedActiveId = change === 'none' ? branch.id : change === 'away and back' ? source.id : other.id;
+    assert.equal(sidebarChat.activeConversationId, expectedActiveId);
+  });
+}
+
+test('a linked branch stays selected and discoverable after an older character list returns', async () => {
+  const character = makeCharacter('char-branch-list');
+  const source = makeConversation(character.id, 'conv-source');
+  const sibling = makeConversation(character.id, 'conv-sibling');
+  const branch = makeConversation(character.id, 'conv-branch', { parent_conversation_id: source.id });
+  const oldListGate = deferred();
+  let oldListRequested = false;
+  let sidebarChat;
+
+  writeCharacterContext(character.id, { conversations: [source, sibling], memories: [] });
+  global.fetch = async (url, init = {}) => {
+    const path = new URL(url, 'http://localhost').pathname;
+    if (path === '/api/settings') return json({ model: 'm' });
+    if (path === `/api/conversations/${source.id}/duplicate` && init.method === 'POST') {
+      return json({ id: branch.id, title: branch.title }, 201);
+    }
+    if (path === '/api/conversations') {
+      if (!oldListRequested) {
+        oldListRequested = true;
+        await oldListGate.promise;
+        return json([source, sibling], 200, { 'X-Has-More': 'false' });
+      }
+      return json([branch, source, sibling], 200, { 'X-Has-More': 'false' });
+    }
+    if (path === '/api/memories') return json([]);
+    if (path === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
+    throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
+  };
+
+  render(React.createElement(ChatView, {
+    character,
+    conversationId: source.id,
+    onSidebarChatChange: chat => { sidebarChat = chat; },
+  }));
+  await waitFor(() => {
+    assert.equal(oldListRequested, true);
+    assert.equal(sidebarChat?.activeConversationId, source.id);
+  });
+  act(() => { latestHeader.onDuplicate(); });
+  await waitFor(() => assert.equal(latestModals.duplicateOpen, true));
+  await act(async () => { await latestModals.onConfirmDuplicate('linked'); });
+  assert.equal(sidebarChat.activeConversationId, branch.id);
+
+  await act(async () => { oldListGate.resolve(); });
+  assert.deepEqual(sidebarChat.conversations.map(row => row.id), [branch.id, source.id, sibling.id]);
+  assert.equal(sidebarChat.activeConversationId, branch.id);
 });
 
 test('reset-extraction updates only its target conversation count without wiping another active conversation', async () => {
@@ -898,6 +1301,7 @@ test('auto-created first stream releases creating flag immediately so New Chat s
   render(React.createElement(ChatView, {
     character: charA,
     conversationId: null,
+    onManualConversationNavigation: () => assert.fail('automatic conversation creation must not signal manual navigation'),
     onSidebarChatChange: chat => { sidebarChat = chat; },
   }));
   await waitFor(() => assert.equal(sidebarChat?.characterId, 'char-first-stream'));
@@ -928,7 +1332,7 @@ test('auto-created first stream releases creating flag immediately so New Chat s
   assert.equal(readCachedMessages('conv-first'), null, 'late post-stream refresh must not resurrect deleted conversation in cache');
 });
 
-test('P1 regression: paging older during SWR with 190 server messages refetches continuous range without missing 121-130', async () => {
+test('paging older during revalidation verifies the expanded message range and removes a concurrently deleted row', async () => {
   const { useMessagePaging } = require(path.join(root, 'src/hooks/chat/useMessagePaging.ts'));
   const allMessages = Array.from({ length: 190 }, (_, idx) => (
     makeMessage('conv-gap', `m-${idx + 1}`, idx + 1, idx % 2 === 0 ? 'user' : 'assistant', `msg ${idx + 1}`)
@@ -943,6 +1347,8 @@ test('P1 regression: paging older during SWR with 190 server messages refetches 
   });
 
   const swrGate = deferred();
+  const deletedSeq = 40;
+  let serverMessages = allMessages;
   const requestedParams = [];
   global.fetch = async (url) => {
     const u = new URL(url, 'http://localhost');
@@ -955,28 +1361,28 @@ test('P1 regression: paging older during SWR with 190 server messages refetches 
         messages: allMessages.slice(0, 60),
         hasMore: false,
         oldestSeq: 1,
-        unextractedCount: 0,
-        totalTokens: 380,
       });
     }
     if (fromSeq === '1') {
       return json({
-        messages: allMessages,
+        messages: serverMessages,
         hasMore: false,
         oldestSeq: 1,
         unextractedCount: 0,
-        totalTokens: 380,
+        totalTokens: serverMessages.length * 2,
       });
     }
-    await swrGate.promise;
-    // Latest page 131..190 (disjoint from cached 1..120)
-    return json({
-      messages: allMessages.slice(130, 190),
-      hasMore: true,
-      oldestSeq: 131,
-      unextractedCount: 0,
-      totalTokens: 380,
-    });
+    if (fromSeq === '61') {
+      await swrGate.promise;
+      return json({
+        messages: serverMessages.filter(message => message.seq >= 61),
+        hasMore: true,
+        oldestSeq: 61,
+        unextractedCount: 0,
+        totalTokens: serverMessages.length * 2,
+      });
+    }
+    throw new Error(`Unexpected message page ${url}`);
   };
 
   const { result } = renderHook(() => useMessagePaging({
@@ -986,22 +1392,77 @@ test('P1 regression: paging older during SWR with 190 server messages refetches 
 
   await waitFor(() => assert.equal(result.current.visibleMessages.length, 60));
 
-  // User loads older 1..60 while SWR limit=60 is still in flight
+  // The 61..190 revalidation is in flight while the user loads 1..60.
   await act(async () => { await result.current.loadOlderMessages(); });
   assert.equal(result.current.visibleMessages.length, 120);
   assert.equal(result.current.hasOlderMessages, false);
+  assert.ok(result.current.visibleMessages.some(message => message.seq === deletedSeq));
 
-  // SWR returns 131..190 -> hook must detect gap & refetch from_seq=1 to get full continuous 1..190
+  // The original response only verifies 61..190, so the newly visible history also needs verification.
+  serverMessages = allMessages.filter(message => message.seq !== deletedSeq);
   await act(async () => {
     swrGate.resolve();
   });
-  await waitFor(() => assert.equal(result.current.visibleMessages.length, 190));
-
-  assert.equal(result.current.visibleMessages[0].id, 'm-1');
-  assert.equal(result.current.visibleMessages[120].id, 'm-121', 'messages 121-130 must not be missing');
-  assert.equal(result.current.visibleMessages[189].id, 'm-190');
+  await waitFor(() => assert.deepEqual(
+    result.current.visibleMessages.map(message => message.id),
+    serverMessages.map(message => message.id),
+  ));
   assert.equal(result.current.hasOlderMessages, false);
-  assert.equal(requestedParams.some(p => p.fromSeq === '1'), true);
+  assert.deepEqual(requestedParams, [
+    { beforeSeq: null, fromSeq: '61', limit: null },
+    { beforeSeq: '61', fromSeq: null, limit: '60' },
+    { beforeSeq: null, fromSeq: '1', limit: null },
+  ]);
+});
+
+test('an empty older page keeps the range cursor and refresh removes a deleted oldest row', async () => {
+  const { useMessagePaging } = require(path.join(root, 'src/hooks/chat/useMessagePaging.ts'));
+  const conversationId = 'conv-empty-older-page';
+  const allMessages = [1, 2, 3, 4, 5, 6].map(seq => (
+    makeMessage(conversationId, `m-${seq}`, seq, 'user', `msg ${seq}`)
+  ));
+  const cached = allMessages.slice(2, 5);
+  let serverMessages = allMessages.slice(0, 5);
+  const requests = [];
+  writeCachedMessages(conversationId, { messages: cached, hasMore: true, oldestSeq: 3 });
+
+  global.fetch = async url => {
+    const params = new URL(url, 'http://localhost').searchParams;
+    const beforeSeq = params.get('before_seq');
+    const fromSeq = params.get('from_seq');
+    requests.push({ beforeSeq, fromSeq });
+    if (beforeSeq === '3') {
+      assert.equal(serverMessages.some(message => message.seq < 3), false);
+      return json({ messages: [], hasMore: false, oldestSeq: null });
+    }
+    assert.equal(fromSeq, '3');
+    const messages = serverMessages.filter(message => message.seq >= Number(fromSeq));
+    return json({
+      messages,
+      hasMore: messages.length < serverMessages.length,
+      oldestSeq: messages[0].seq,
+      unextractedCount: serverMessages.length,
+    });
+  };
+
+  const { result } = renderHook(() => useMessagePaging({ activeConvId: conversationId, pageSize: 3 }));
+  await waitFor(() => assert.equal(result.current.serverUnextractedCount, 5));
+  serverMessages = cached;
+  await act(async () => { await result.current.loadOlderMessages(); });
+  assert.deepEqual(result.current.visibleMessages.map(message => message.seq), [3, 4, 5]);
+  assert.equal(result.current.hasOlderMessages, false);
+  assert.equal(readCachedMessages(conversationId).oldestSeq, 3);
+
+  serverMessages = allMessages.slice(3);
+  await act(async () => { await result.current.refreshMessages(); });
+  assert.deepEqual(result.current.visibleMessages.map(message => message.seq), [4, 5, 6]);
+  assert.equal(result.current.hasOlderMessages, false);
+  assert.equal(readCachedMessages(conversationId).oldestSeq, 4);
+  assert.deepEqual(requests, [
+    { beforeSeq: null, fromSeq: '3' },
+    { beforeSeq: '3', fromSeq: null },
+    { beforeSeq: null, fromSeq: '3' },
+  ]);
 });
 
 test('P1 regression: HTTP 409 delete refusal keeps active stream running and resumes cleanly on rollback', async () => {

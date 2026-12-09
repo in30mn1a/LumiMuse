@@ -99,6 +99,18 @@ export function mergeMessagesWithOptimistic(
   return uniqueMessagesById([...serverMessages, ...keepOptimistic]);
 }
 
+export function getCachedMessagesRangeStart(conversationId: string): number | null {
+  const snapshot = chatMessageStore.getSnapshot(conversationId);
+  if (!snapshot) return null;
+  if (typeof snapshot.oldestSeq === 'number') return snapshot.oldestSeq;
+
+  // 旧版本可能在空的历史页返回后清空游标，此时从仍在缓存中的实际消息恢复范围。
+  for (const message of snapshot.messages) {
+    if (typeof message.seq === 'number' && !isOptimisticMessage(message)) return message.seq;
+  }
+  return null;
+}
+
 /**
  * 重新拉取「已加载范围」的分页参数：有已加载的最早 seq 时按 from_seq 取回整段，
  * 否则退回按条数取最新一页。服务端单页最多 200 条，按条数刷新会在往上翻过 200 条后
@@ -109,7 +121,7 @@ export function loadedRangePageOptions(
   pageSize: number,
   loadedLength: number,
 ): { fromSeq: number } | { limit: number } {
-  const oldestSeq = chatMessageStore.getSnapshot(conversationId)?.oldestSeq;
+  const oldestSeq = getCachedMessagesRangeStart(conversationId);
   return typeof oldestSeq === 'number' ? { fromSeq: oldestSeq } : { limit: Math.max(pageSize, loadedLength) };
 }
 
@@ -179,6 +191,7 @@ export function cacheMessagesResponse(
 
   // 若刷新请求发出期间 loadOlderMessages 已经把更早的历史页翻进缓存，
   // 保留早页避免后到的刷新冲掉刚翻出来的历史记录。
+  // 刷新确认已覆盖全部历史时，以服务端为准，避免保留已删的旧页。
   // 注意：before-response 模式要求两段存在真实消息重叠，防止中间出现未加载新消息断层。
   const preserveCutoff = options?.preserveEarlierBeforeSeq;
   const preserveMode = options?.preserveMode ?? 'before-cutoff';
@@ -188,12 +201,13 @@ export function cacheMessagesResponse(
   const hasOverlapWithResponse = responseIds === null
     || Boolean(previous?.messages.some(message => responseIds.has(message.id)));
   if (
-    typeof preserveCutoff === 'number'
+    response.hasMore
+    && typeof preserveCutoff === 'number'
     && previous
     && typeof previous.oldestSeq === 'number'
     && previous.oldestSeq < preserveCutoff
     && hasOverlapWithResponse
-    && (preserveMode !== 'before-response' || (response.hasMore && typeof response.oldestSeq === 'number'))
+    && (preserveMode !== 'before-response' || typeof response.oldestSeq === 'number')
   ) {
     const seqUpperBound = preserveMode === 'before-response'
       ? (response.oldestSeq as number)

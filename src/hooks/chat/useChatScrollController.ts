@@ -486,71 +486,75 @@ export function useChatScrollController({
   }, [activeConvId, markTargetForScroll, scrollSignal]);
 
   useEffect(() => {
-    const target = activeScrollTarget;
-    if (target) {
-      const { id, imageId, requestId } = target;
-      // 目标行由虚拟列表异步挂载（见 useScrollTargetVirtualizer），首帧通常还取不到节点。
-      // 逐帧重试到节点出现、并居中到不再被挪动为止；超出上限就放弃并清空 pending，避免长时间后才突然跳转。
-      const scroller = scrollContainerRef.current;
-      let raf = 0;
-      let attempts = 0;
-      let stableFrames = 0;
-      let centeredTop: number | null = null;
-      let interrupted = false;
-      // 用户自己开始滚动就立刻收手，不能每帧把他拉回来
-      const interrupt = () => { interrupted = true; };
-      const scrollToTargetWhenRendered = () => {
-        if (scrollTargetRequestIdRef.current !== requestId) return;
-        const el = document.getElementById(`msg-${id}`);
-        if (el && !interrupted) {
-          // 图片在气泡下方，长回复居中整条消息时图片可能仍在视口外，所以直接居中图片；
-          // 图片正在编辑提示词等没有卡片的状态下退回整条消息。
-          const anchor = (imageId && document.getElementById(`msg-${id}-img-${imageId}`)) || el;
-          const moved = centeredTop === null || Math.abs(anchor.getBoundingClientRect().top - centeredTop) >= 1;
-          stableFrames = moved ? 0 : stableFrames + 1;
-          // 不能用 smooth：动画途中虚拟列表改写滚动位置会直接打断它
-          anchor.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
-          centeredTop = anchor.getBoundingClientRect().top;
-        } else {
-          centeredTop = null;
-        }
-        if (el && (interrupted || stableFrames >= TARGET_STABLE_FRAMES || attempts >= PENDING_SCROLL_MAX_ATTEMPTS)) {
-          pendingScrollRef.current = null;
-          // 目标已经落位（或被用户手动滚动接管），取消尚未收尾的初始滚底，避免同对话跳转完又被拽回底部
-          scrollToBottomOnLoadRef.current = false;
-          setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
-          clearHighlightTimer();
-          const timer = setTimeout(() => {
-            if (scrollTargetRequestIdRef.current !== requestId) return;
-            setHighlightedId(current => current === id ? null : current);
-            if (highlightTimerRef.current === timer) highlightTimerRef.current = null;
-          }, 2500);
-          highlightTimerRef.current = timer;
-          return;
-        }
-        if (interrupted || attempts >= PENDING_SCROLL_MAX_ATTEMPTS) {
-          pendingScrollRef.current = null;
-          if (interrupted) scrollToBottomOnLoadRef.current = false;
-          setHighlightedId(current => current === id ? null : current);
-          setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
-          return;
-        }
-        attempts += 1;
-        raf = requestAnimationFrame(scrollToTargetWhenRendered);
-      };
-      raf = requestAnimationFrame(scrollToTargetWhenRendered);
-      scroller?.addEventListener('wheel', interrupt, { passive: true });
-      scroller?.addEventListener('pointerdown', interrupt);
-      scroller?.addEventListener('touchstart', interrupt, { passive: true });
-      return () => {
-        cancelAnimationFrame(raf);
-        scroller?.removeEventListener('wheel', interrupt);
-        scroller?.removeEventListener('pointerdown', interrupt);
-        scroller?.removeEventListener('touchstart', interrupt);
-      };
-    }
+    if (!activeScrollTarget) return;
+    const { id, imageId, requestId } = activeScrollTarget;
+    const scroller = scrollContainerRef.current;
+    let raf = 0;
+    let attempts = 0;
+    let stableFrames = 0;
+    let centeredTop: number | null = null;
+    const isCurrentTarget = () => scrollTargetRequestIdRef.current === requestId && pendingScrollRef.current === id;
 
-    if (!scrollToBottomOnLoadRef.current) return;
+    const finishTarget = (keepHighlight: boolean, resumeInitialScroll = false) => {
+      pendingScrollRef.current = null;
+      // 只有目标始终未挂载并超时时，才恢复等待中的初始滚底。
+      if (!resumeInitialScroll) scrollToBottomOnLoadRef.current = false;
+      setActiveScrollTarget(current => current?.requestId === requestId ? null : current);
+      if (!keepHighlight) {
+        setHighlightedId(current => current === id ? null : current);
+        return;
+      }
+      clearHighlightTimer();
+      const timer = setTimeout(() => {
+        if (scrollTargetRequestIdRef.current !== requestId) return;
+        setHighlightedId(current => current === id ? null : current);
+        if (highlightTimerRef.current === timer) highlightTimerRef.current = null;
+      }, 2500);
+      highlightTimerRef.current = timer;
+    };
+
+    const interrupt = () => {
+      if (!isCurrentTarget()) return;
+      cancelAnimationFrame(raf);
+      finishTarget(document.getElementById(`msg-${id}`) !== null);
+    };
+
+    // 逐帧等虚拟列表挂载目标行，再居中至稳定。消息快照变化时延续同一次定位。
+    const scrollToTargetWhenRendered = () => {
+      if (!isCurrentTarget()) return;
+      const el = document.getElementById(`msg-${id}`);
+      if (el) {
+        // 长回复的图片可能在视口外，优先居中图片本身。
+        const anchor = (imageId && document.getElementById(`msg-${id}-img-${imageId}`)) || el;
+        const moved = centeredTop === null || Math.abs(anchor.getBoundingClientRect().top - centeredTop) >= 1;
+        stableFrames = moved ? 0 : stableFrames + 1;
+        anchor.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
+        centeredTop = anchor.getBoundingClientRect().top;
+      } else {
+        centeredTop = null;
+      }
+      if ((el && stableFrames >= TARGET_STABLE_FRAMES) || attempts >= PENDING_SCROLL_MAX_ATTEMPTS) {
+        finishTarget(Boolean(el), !el);
+        return;
+      }
+      attempts += 1;
+      raf = requestAnimationFrame(scrollToTargetWhenRendered);
+    };
+
+    raf = requestAnimationFrame(scrollToTargetWhenRendered);
+    scroller?.addEventListener('wheel', interrupt, { passive: true });
+    scroller?.addEventListener('pointerdown', interrupt);
+    scroller?.addEventListener('touchstart', interrupt, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      scroller?.removeEventListener('wheel', interrupt);
+      scroller?.removeEventListener('pointerdown', interrupt);
+      scroller?.removeEventListener('touchstart', interrupt);
+    };
+  }, [activeScrollTarget, clearHighlightTimer]);
+
+  useEffect(() => {
+    if (activeScrollTarget || !scrollToBottomOnLoadRef.current) return;
     const end = messagesEndRef.current;
     const scroller = scrollContainerRef.current;
     if (!end || !scroller) return;
@@ -581,14 +585,14 @@ export function useChatScrollController({
     const scheduleSettle = () => {
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
-        if (cancelled) return;
+        if (cancelled || pendingScrollRef.current || !scrollToBottomOnLoadRef.current) return;
         end.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
         finish();
       }, 300);
     };
 
     const tryScroll = () => {
-      if (cancelled || !scrollToBottomOnLoadRef.current) return;
+      if (cancelled || pendingScrollRef.current || !scrollToBottomOnLoadRef.current) return;
       end.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
       const sentinel = topSentinelNodeRef.current;
       // 短对话（一屏就能装下且没有更早历史）直接短窗收尾，避免死锁贴底状态整整 3 秒
@@ -640,7 +644,7 @@ export function useChatScrollController({
       scroller.removeEventListener('pointerdown', onUserInteract);
       scroller.removeEventListener('touchstart', onUserInteract);
     };
-  }, [activeScrollTarget, clearHighlightTimer, scrollSignal, visibleMessages]);
+  }, [activeScrollTarget, scrollSignal, visibleMessages]);
 
   useEffect(() => () => {
     scrollTargetRequestIdRef.current += 1;
@@ -655,6 +659,7 @@ export function useChatScrollController({
       || streamingTargetId
       || streamingInsertAfterUserId
       || streamingConvId !== activeConvId
+      || pendingScrollRef.current
       || !isMessageListNearBottom()
     ) {
       return;
@@ -670,6 +675,84 @@ export function useChatScrollController({
     streamingTargetId,
     streamingText,
   ]);
+
+  useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller || !activeConvId || typeof ResizeObserver === 'undefined') return;
+
+    let previousHeight = scroller.clientHeight;
+    let previousContentHeight = scroller.scrollHeight;
+    let resizeFollowFrame: number | null = null;
+    let resizeTargetRequestId = 0;
+
+    const stopResizeFollow = () => {
+      if (resizeFollowFrame !== null) cancelAnimationFrame(resizeFollowFrame);
+      resizeFollowFrame = null;
+    };
+    const canFollow = () => activeConvIdRef.current === activeConvId
+      && !pendingScrollRef.current && !scrollToBottomOnLoadRef.current;
+    const pinResizeBottom = () => {
+      if (!canFollow() || scrollTargetRequestIdRef.current !== resizeTargetRequestId) return;
+      if (scroller.clientHeight !== previousHeight) return;
+      previousContentHeight = scroller.scrollHeight;
+      scroller.scrollTop = previousContentHeight;
+    };
+    const onUserInteract = () => {
+      stopResizeFollow();
+      previousHeight = scroller.clientHeight;
+      previousContentHeight = scroller.scrollHeight;
+    };
+    const onScroll = () => {
+      const { clientHeight, scrollHeight, scrollTop } = scroller;
+      if (clientHeight !== previousHeight) return;
+      if (resizeFollowFrame !== null && scrollHeight === previousContentHeight
+        && scrollTop < scrollHeight - clientHeight - 2) {
+        stopResizeFollow();
+      }
+      previousContentHeight = scrollHeight;
+    };
+
+    const observer = new ResizeObserver(() => {
+      const { clientHeight, scrollHeight, scrollTop } = scroller;
+      // 窗口缩窄时气泡也可能变高，判断原先是否贴底要用上次布局的内容高度。
+      const previousBottom = Math.max(0, previousContentHeight - previousHeight);
+      const heightChanged = clientHeight !== previousHeight;
+      const shouldPin = clientHeight > 0 && clientHeight < previousHeight
+        && scrollTop >= previousBottom - 2 && canFollow();
+      previousHeight = clientHeight;
+      previousContentHeight = scrollHeight;
+
+      if (heightChanged) {
+        stopResizeFollow();
+        if (!shouldPin) return;
+        resizeTargetRequestId = scrollTargetRequestIdRef.current;
+        pinResizeBottom();
+        // 虚拟行会在下一帧重测，容器高度不再变化时也要补偿重排产生的距离。
+        resizeFollowFrame = requestAnimationFrame(() => {
+          resizeFollowFrame = requestAnimationFrame(() => {
+            pinResizeBottom();
+            resizeFollowFrame = null;
+          });
+        });
+      } else if (resizeFollowFrame !== null) {
+        pinResizeBottom();
+      }
+    });
+    observer.observe(scroller);
+    for (const child of scroller.children) observer.observe(child);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('wheel', onUserInteract, { passive: true });
+    scroller.addEventListener('pointerdown', onUserInteract, { passive: true });
+    scroller.addEventListener('touchstart', onUserInteract, { passive: true });
+    return () => {
+      stopResizeFollow();
+      observer.disconnect();
+      scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('wheel', onUserInteract);
+      scroller.removeEventListener('pointerdown', onUserInteract);
+      scroller.removeEventListener('touchstart', onUserInteract);
+    };
+  }, [activeConvId, topSentinelElement]);
 
   useEffect(() => {
     const previousMessages = previousMessagesRef.current;
@@ -695,8 +778,10 @@ export function useChatScrollController({
       && isMessageListNearBottom()
     )) {
       const raf = requestAnimationFrame(() => {
-        scrollToBottom(forceScrollToBottom ? 'instant' as ScrollBehavior : 'smooth');
         forceScrollToBottomRef.current = false;
+        if (!pendingScrollRef.current) {
+          scrollToBottom(forceScrollToBottom ? 'instant' as ScrollBehavior : 'smooth');
+        }
       });
       return () => cancelAnimationFrame(raf);
     }

@@ -114,6 +114,11 @@ export default function Home() {
     }
   }, []);
 
+  const handleManualConversationNavigation = useCallback(() => {
+    ++selectionGenerationRef.current;
+  }, []);
+  const getNavigationGeneration = useCallback(() => selectionGenerationRef.current, []);
+
   // 侧栏里的对话操作在移动端抽屉内触发，执行前先收起抽屉
   const sidebarChatProps: SidebarChat | null = sidebarChat && {
     ...sidebarChat,
@@ -328,6 +333,8 @@ export default function Home() {
           targetRequestId={targetRequestId}
           searchHighlightRanges={searchHighlightRanges}
           onSearchTargetConsumed={handleSearchTargetConsumed}
+          onManualConversationNavigation={handleManualConversationNavigation}
+          getNavigationGeneration={getNavigationGeneration}
           onOpenSidebar={() => setSidebarOpen(true)}
           onOpenSearch={() => openSearch(selectedCharacterId)}
           onJumpToImage={(conversationId, messageId, imageId) => {

@@ -8,11 +8,15 @@ import {
 } from '@/lib/character-context-cache';
 import { chatRuntimeStore, IDLE_CHAR_FLAGS } from '@/lib/chat-runtime-store';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import type { UseConversationLoaderResult } from './useConversationLoader';
 
 type UseNewChatOptions = {
   character: Character | null;
+  getNavigationGeneration?: () => number;
+  onManualConversationNavigation?: () => void;
   selectActiveConvId: (conversationId: string | null) => void;
-  refreshConversationState: (preferredActiveId?: string | null) => Promise<void>;
+  finishConversationListUpdate?: (characterId: string) => void;
+  refreshConversationState: UseConversationLoaderResult['refreshConversationState'];
   showToast: (message: string, type?: 'error' | 'info') => void;
   t: (key: string) => string;
 };
@@ -63,7 +67,10 @@ function initializeEmptyMessages(conversationId: string): void {
 
 export function useNewChat({
   character,
+  getNavigationGeneration,
+  onManualConversationNavigation,
   selectActiveConvId,
+  finishConversationListUpdate,
   refreshConversationState,
   showToast,
   t,
@@ -98,9 +105,12 @@ export function useNewChat({
     if (!character) return;
     const originCharacterId = character.id;
     if (chatRuntimeStore.getCharFlags(originCharacterId).creating) return;
+    onManualConversationNavigation?.();
 
     const scope = scopeRef.current;
     const isCurrent = () => scope === scopeRef.current;
+    const readNavigation = getNavigationGeneration ?? chatRuntimeStore.getActiveContext;
+    const navigationAtStart = readNavigation();
     chatRuntimeStore.setCharFlag(originCharacterId, 'creating', true);
     let seedingConvId: string | null = null;
     try {
@@ -115,8 +125,7 @@ export function useNewChat({
       } else {
         writeCharacterContext(originCharacterId, { conversations: [conversation], memories: [] });
       }
-      if (!isCurrent()) return;
-
+      if (isCurrent()) finishConversationListUpdate?.(originCharacterId);
       // 若角色有开场白，在选中对话前先打开 seedingGreeting 围栏，
       // 阻止 useMessagePaging 立刻发出冗余空 GET 把刚写入的开场白覆写掉。
       if (character.greeting) {
@@ -124,7 +133,12 @@ export function useNewChat({
         chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', true);
       }
       initializeEmptyMessages(conversation.id);
-      selectActiveConvId(conversation.id);
+      let isNewSelectionCurrent: (() => boolean) | undefined;
+      if (isCurrent() && readNavigation() === navigationAtStart) {
+        selectActiveConvId(conversation.id);
+        const selectedNavigation = readNavigation();
+        isNewSelectionCurrent = () => readNavigation() === selectedNavigation;
+      }
 
       if (character.greeting) {
         try {
@@ -159,7 +173,9 @@ export function useNewChat({
         }
       }
 
-      if (isCurrent()) void refreshConversationState(conversation.id);
+      if (isCurrent()) {
+        void refreshConversationState(isNewSelectionCurrent ? conversation.id : undefined, isNewSelectionCurrent);
+      }
     } catch (error) {
       if (!isCurrent()) return;
       showToast(`${t('common.operationFailed')}: ${getErrorMessage(error)}`, 'error');
@@ -173,6 +189,9 @@ export function useNewChat({
     }
   }, [
     character,
+    finishConversationListUpdate,
+    getNavigationGeneration,
+    onManualConversationNavigation,
     refreshConversationState,
     selectActiveConvId,
     showToast,

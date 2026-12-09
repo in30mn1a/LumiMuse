@@ -142,6 +142,17 @@ function getRowVisualTop(scroller, msgId) {
   return innerEl.offsetTop + parseTranslateY(rowEl) - scroller.scrollTop;
 }
 
+function putMessageAtViewportTop(scroller, messageId, clippedHeight) {
+  const visualTop = getRowVisualTop(scroller, messageId);
+  assert.notEqual(visualTop, null, 'the anchor must be rendered before scrolling');
+  act(() => {
+    scroller.scrollTop += visualTop + clippedHeight;
+    scroller.dispatchEvent(new window.Event('scroll'));
+  });
+  flushResizeObservers(scroller);
+  assert.equal(getRowVisualTop(scroller, messageId), -clippedHeight);
+}
+
 function createChatListHarness({ initialMessages, hasOlderMessages = true, pagingConversationId }) {
   activeResizeObservers.length = 0;
   let scrollContainer = null;
@@ -472,6 +483,100 @@ test('late image growth in a partly visible row does not move it while scrolling
     heightByMessageId.set('m-1', previousHeight + 300);
     flushResizeObservers(scroller, el => Boolean(el.querySelector('#msg-m-1')));
     assert.equal(getRowVisualTop(scroller, 'm-1'), previousTop);
+  } finally {
+    cleanup();
+  }
+});
+
+test('deleting the viewport anchor and earlier messages preserves the visible successor position', () => {
+  const messages = makeMessages(1, 60);
+  try {
+    const harness = createChatListHarness({ initialMessages: messages });
+    const { scroller } = harness;
+    putMessageAtViewportTop(scroller, 'm-10', 20);
+    const before = getRowVisualTop(scroller, 'm-11');
+    assert.equal(before, 370);
+
+    harness.update(messages.filter(message => message.seq === 1 || message.seq > 10), true);
+    assert.equal(getRowVisualTop(scroller, 'm-11'), before, 'restore the anchor before the next scroll event');
+    flushResizeObservers(scroller);
+    act(() => scroller.dispatchEvent(new window.Event('scroll')));
+    assert.equal(getRowVisualTop(scroller, 'm-11'), before);
+  } finally {
+    cleanup();
+  }
+});
+
+test('deleting beyond the rendered rows brings the first surviving successor into view', () => {
+  const messages = makeMessages(1, 60);
+  try {
+    const harness = createChatListHarness({ initialMessages: messages });
+    const { scroller } = harness;
+    putMessageAtViewportTop(scroller, 'm-10', 20);
+    assert.equal(getRowVisualTop(scroller, 'm-26'), null);
+
+    harness.update(messages.filter(message => message.seq === 1 || message.seq >= 26), true);
+    const restoredTop = getRowVisualTop(scroller, 'm-26');
+    assert.ok(restoredTop !== null && restoredTop >= 0 && restoredTop < scroller.clientHeight);
+    flushResizeObservers(scroller);
+    act(() => scroller.dispatchEvent(new window.Event('scroll')));
+    assert.equal(getRowVisualTop(scroller, 'm-26'), restoredTop);
+  } finally {
+    cleanup();
+  }
+});
+
+test('deleting through the end of the list keeps the nearest surviving predecessor visible', () => {
+  const messages = makeMessages(1, 60);
+  try {
+    const harness = createChatListHarness({ initialMessages: messages });
+    const { scroller } = harness;
+    putMessageAtViewportTop(scroller, 'm-10', 20);
+
+    harness.update(messages.slice(0, 9), true);
+    flushResizeObservers(scroller);
+    act(() => scroller.dispatchEvent(new window.Event('scroll')));
+    assert.equal(scroller.scrollTop, scroller.scrollHeight - scroller.clientHeight);
+    const predecessorTop = getRowVisualTop(scroller, 'm-9');
+    assert.ok(predecessorTop !== null && predecessorTop >= 0 && predecessorTop < scroller.clientHeight);
+  } finally {
+    cleanup();
+  }
+});
+
+test('deleting all messages leaves the list empty and clears its previous layout', () => {
+  const messages = makeMessages(1, 60);
+  try {
+    const harness = createChatListHarness({ initialMessages: messages });
+    const { scroller } = harness;
+    putMessageAtViewportTop(scroller, 'm-10', 20);
+
+    harness.update([], false);
+    assert.equal(scroller.querySelectorAll('[data-virtual-index]').length, 0);
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new window.Event('scroll'));
+    });
+    harness.update(messages.slice(10), false);
+    flushResizeObservers(scroller);
+    assert.equal(getRowVisualTop(scroller, 'm-11'), 17);
+  } finally {
+    cleanup();
+  }
+});
+
+test('switching to a shorter conversation with shared IDs does not restore a deleted anchor', () => {
+  const messages = makeMessages(1, 60, 'conv-parent');
+  try {
+    const harness = createChatListHarness({ initialMessages: messages });
+    const { scroller } = harness;
+    putMessageAtViewportTop(scroller, 'm-10', 20);
+    const previousOffset = scroller.scrollTop;
+
+    const childMessages = messages.filter(message => message.seq === 1 || message.seq > 10)
+      .map(message => ({ ...message, conversation_id: 'conv-child' }));
+    harness.update(childMessages, true);
+    assert.equal(scroller.scrollTop, previousOffset);
   } finally {
     cleanup();
   }

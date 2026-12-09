@@ -505,6 +505,25 @@ test('conversation reorder discards revalidate started while saving even after t
   assert.equal(runtime.current.loadingThread, false);
 });
 
+test('a successful explicit refresh ends initial loading and fences the older character state request', async t => {
+  const harness = createConversationOrderHarness(t, { withCache: false });
+  const { runtime, rows, cache } = harness;
+  await harness.waitForRead(1);
+  assert.equal(runtime.current.loadingThread, true);
+
+  const branch = { id: 'new-branch', character_id: 'char-order', title: 'New branch' };
+  const refresh = runtime.current.refreshConversationState(branch.id);
+  await harness.waitForRead(2);
+  await harness.resolveRead(1, [branch, ...rows]);
+  await refresh;
+  assert.equal(runtime.current.loadingThread, false);
+  assert.equal(runtime.current.activeConvId, branch.id);
+
+  await harness.resolveRead(0);
+  assert.equal(runtime.current.activeConvId, branch.id);
+  assert.deepEqual(cache.readCharacterContext('char-order').conversations, [branch, ...rows]);
+});
+
 test('conversation refresh waits or refetches after sorting and selects the new copy at the top', async t => {
   for (const startsDuringSave of [false, true]) {
     await t.test(startsDuringSave ? 'during saving' : 'before saving', async subtest => {

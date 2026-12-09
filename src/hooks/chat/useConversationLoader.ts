@@ -328,7 +328,24 @@ export function useConversationLoader({
     selectActiveConvId,
   ]);
 
-  const refreshConversationState = useCallback(async (nextActiveId?: string | null) => {
+  const finishConversationListUpdate = useCallback((
+    updatedCharacterId: string,
+    backgroundSeqAtWrite = loadCharacterStateSeqRef.current,
+  ) => {
+    if (characterIdRef.current !== updatedCharacterId) return;
+    // 列表已有更新，废弃更新前已在途的后台读取。
+    if (loadCharacterStateSeqRef.current === backgroundSeqAtWrite) {
+      loadCharacterStateSeqRef.current += 1;
+    }
+    hydratedCharacterIdRef.current = updatedCharacterId;
+    setLoadingThread(false);
+    setConversationLoadError(null);
+  }, []);
+
+  const refreshConversationState = useCallback(async (
+    nextActiveId?: string | null,
+    isSelectionCurrent?: () => boolean,
+  ) => {
     const requestedCharacterId = characterIdRef.current;
     if (!requestedCharacterId) return;
     const requestSeq = ++refreshConversationStateSeqRef.current;
@@ -340,6 +357,7 @@ export function useConversationLoader({
       if (refreshConversationStateSeqRef.current !== requestSeq || characterIdRef.current !== requestedCharacterId) return;
       if (reorderingCharacterIdRef.current === requestedCharacterId) continue;
       const orderRevision = conversationOrderRevisionRef.current;
+      const backgroundSeqAtStart = loadCharacterStateSeqRef.current;
       try {
         const [conversationList, memoryList] = await Promise.all([
           fetchCharacterConversations(requestedCharacterId),
@@ -347,17 +365,16 @@ export function useConversationLoader({
         ]);
         if (refreshConversationStateSeqRef.current !== requestSeq || characterIdRef.current !== requestedCharacterId) return;
         if (conversationOrderRevisionRef.current !== orderRevision) continue;
-        setConversationLoadError(null);
         writeCharacterContext(requestedCharacterId, {
           conversations: conversationList,
           memories: memoryList,
         });
-        hydratedCharacterIdRef.current = requestedCharacterId;
+        finishConversationListUpdate(requestedCharacterId, backgroundSeqAtStart);
 
-        if (nextActiveId !== undefined) {
+        if (nextActiveId !== undefined && (isSelectionCurrent?.() ?? true)) {
           selectActiveConvId(nextActiveId && conversationList.some((item: Conversation) => item.id === nextActiveId)
             ? nextActiveId
-            : conversationList[0]?.id || null);
+            : conversationList[0]?.id || null, { manual: true });
         }
         return;
       } catch (error) {
@@ -367,7 +384,7 @@ export function useConversationLoader({
         return;
       }
     }
-  }, [selectActiveConvId]);
+  }, [finishConversationListUpdate, selectActiveConvId]);
 
   /**
    * 聊天/重生成成功后的轻量更新：只 bump 指定对话的 updated_at，不改变列表顺序，
@@ -429,6 +446,7 @@ export function useConversationLoader({
     activeConversation,
     loadingThread,
     conversationLoadError,
+    finishConversationListUpdate,
     refreshConversationState,
     touchConversation,
   };

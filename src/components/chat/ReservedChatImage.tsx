@@ -26,6 +26,8 @@ interface Props {
    */
   maxWidth?: string;
   maxHeight?: string;
+  /** 可选最小宽度（如极瘦图需要保底容纳右上角悬浮操作栏） */
+  minWidth?: string;
   onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
 }
 
@@ -50,6 +52,7 @@ function ReservedChatImageInner({
   maxWidthClassName = 'max-w-[20rem]',
   maxWidth,
   maxHeight,
+  minWidth,
   onClick,
 }: Props & { src: string }) {
   const [ratio, setRatio] = useState(() => peekImageAspectRatio(src) ?? DEFAULT_IMAGE_ASPECT_RATIO);
@@ -94,18 +97,15 @@ function ReservedChatImageInner({
     };
   }, [src]);
 
-  // maxHeight 场景（用户附件）：宽度用绝对 calc（maxHeight×ratio，再按 maxWidth 封顶），
-  // 既避免 aspect-ratio 被 max-height 压过后出现 letterbox，也不依赖会在
-  // 收缩包裹祖先（气泡 fit-content）里折叠为 0 的百分比宽度
-  const sizeStyle: React.CSSProperties = maxHeight
-    ? {
-        aspectRatio: String(ratio),
-        maxHeight,
-        width: maxWidth
-          ? `min(calc(${maxHeight} * ${ratio}), ${maxWidth})`
-          : `calc(${maxHeight} * ${ratio})`,
-      }
-    : { aspectRatio: String(ratio) };
+  const sizeStyle: React.CSSProperties = { aspectRatio: String(ratio) };
+  if (maxHeight) {
+    // 把宽度下限计入固有宽度，fit-content 父容器在测量时才能为操作栏留出空间。
+    const scaledWidth = `calc(${maxHeight} * ${ratio})`;
+    const preferredWidth = minWidth ? `max(${minWidth}, ${scaledWidth})` : scaledWidth;
+    sizeStyle.width = maxWidth ? `min(${preferredWidth}, ${maxWidth})` : preferredWidth;
+    sizeStyle.maxHeight = maxHeight;
+    sizeStyle.maxWidth = '100%';
+  }
 
   return (
     <div

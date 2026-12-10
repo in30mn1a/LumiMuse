@@ -319,6 +319,170 @@ test('NovelAI V5 Medium locks unsupported settings in the UI while keeping scale
   view.unmount();
 });
 
+test('NovelAI and NAI-format custom API apply aspect presets and swap dimensions atomically', () => {
+  const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
+  const { ImageGenSettingsSection } = loadSettingsComponents();
+
+  for (const engine of ['nai', 'nai_custom']) {
+    const updates = [];
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      image_gen: {
+        ...DEFAULT_SETTINGS.image_gen,
+        enabled: true,
+        engine,
+        nai_width: 832,
+        nai_height: 1216,
+        nai_steps: 23,
+      },
+    };
+    const props = {
+      settings,
+      update: (key, value) => updates.push({ key, value }),
+      t,
+    };
+    const view = render(React.createElement(ImageGenSettingsSection, props));
+
+    const presetGroup = view.getByRole('group', { name: 'settings.imageGenNAIAspectPresets' });
+    const buttons = presetGroup.querySelectorAll('button');
+    assert.equal(buttons.length, 9);
+
+    const portrait23 = view.getByRole('button', { name: /2:3/ });
+    const landscape169 = view.getByRole('button', { name: /16:9/ });
+    assert.equal(portrait23.getAttribute('aria-pressed'), 'true');
+    assert.equal(landscape169.getAttribute('aria-pressed'), 'false');
+
+    fireEvent.click(landscape169);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].key, 'image_gen');
+    assert.deepEqual(updates[0].value, { ...settings.image_gen, nai_width: 1344, nai_height: 768 });
+    view.rerender(React.createElement(ImageGenSettingsSection, {
+      ...props,
+      settings: { ...settings, image_gen: updates[0].value },
+    }));
+    assert.equal(landscape169.getAttribute('aria-pressed'), 'true');
+
+    const swapBtn = view.getByRole('button', { name: 'settings.imageGenNAISwapSize' });
+    assert.equal(swapBtn.disabled, false);
+    fireEvent.click(swapBtn);
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1].key, 'image_gen');
+    assert.deepEqual(updates[1].value, { ...settings.image_gen, nai_width: 768, nai_height: 1344 });
+
+    assert.ok(view.getByText('settings.imageGenNAISizeStatusWithinLimits'));
+    assertNoOrphanLabels(view.container);
+    view.unmount();
+  }
+});
+
+test('NovelAI size status covers invalid dimensions, step limits, and V5 Medium effective steps', () => {
+  const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
+  const { ImageGenSettingsSection } = loadSettingsComponents();
+
+  const cases = [
+    {
+      patch: { nai_width: 1024, nai_height: 1024, nai_steps: 28 },
+      expectedStatus: 'settings.imageGenNAISizeStatusWithinLimits',
+      swapDisabled: true,
+    },
+    {
+      patch: { nai_width: 1024, nai_height: 1536, nai_steps: 23 },
+      expectedStatus: 'settings.imageGenNAISizeStatusOverPixels',
+      swapDisabled: false,
+    },
+    {
+      patch: { nai_width: 832, nai_height: 1216, nai_steps: 30 },
+      expectedStatus: 'settings.imageGenNAISizeStatusOverSteps',
+      swapDisabled: false,
+    },
+    {
+      patch: { nai_width: 800, nai_height: 1200, nai_steps: 23 },
+      expectedStatus: 'settings.imageGenNAISizeStatusInvalidDimensions',
+      swapDisabled: false,
+    },
+    {
+      patch: { nai_width: 832, nai_height: 1216, nai_steps: 0 },
+      expectedStatus: 'settings.imageGenNAISizeStatusInvalidSteps',
+      swapDisabled: false,
+    },
+    {
+      // V5 Medium 强制 14 步，即使库里留有 nai_steps: 35 也不应误报超 28 步
+      patch: { nai_model: 'nai-diffusion-5-full-medium', nai_width: 832, nai_height: 1216, nai_steps: 35 },
+      expectedStatus: 'settings.imageGenNAISizeStatusWithinLimits',
+      swapDisabled: false,
+    },
+  ];
+
+  for (const item of cases) {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      image_gen: { ...DEFAULT_SETTINGS.image_gen, enabled: true, engine: 'nai', ...item.patch },
+    };
+    const view = render(React.createElement(ImageGenSettingsSection, {
+      settings,
+      update: noop,
+      t,
+    }));
+    assert.ok(view.getByText(item.expectedStatus));
+    assert.equal(view.getByRole('button', { name: 'settings.imageGenNAISwapSize' }).disabled, item.swapDisabled);
+    view.unmount();
+  }
+});
+
+test('NovelAI size status explains billing qualifications in both languages', () => {
+  const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
+  const { t: translate } = require('../src/lib/i18n.ts');
+  const { ImageGenSettingsSection } = loadSettingsComponents();
+  const cases = [
+    {
+      lang: 'zh',
+      presetTitle: '画幅比例预设',
+      officialNote: /V5.*剩余的 Opus 生图额度/,
+      customNote: /自定义接口按服务商规则计费/,
+      guaranteedCharge: /将消耗 Anlas/,
+    },
+    {
+      lang: 'en',
+      presetTitle: 'Aspect Ratio Presets',
+      officialNote: /V5.*remaining Opus image quota/,
+      customNote: /custom APIs, billing follows the provider/,
+      guaranteedCharge: /will cost Anlas/,
+    },
+  ];
+  for (const { lang, presetTitle, officialNote, customNote, guaranteedCharge } of cases) {
+    const imageGen = {
+      ...DEFAULT_SETTINGS.image_gen,
+      enabled: true,
+      engine: 'nai',
+      nai_model: 'nai-diffusion-5-full',
+    };
+    const props = {
+      settings: { ...DEFAULT_SETTINGS, image_gen: imageGen },
+      update: noop,
+      t: key => translate(key, lang),
+    };
+    const view = render(React.createElement(ImageGenSettingsSection, props));
+
+    assert.ok(view.getByRole('group', { name: presetTitle }));
+    assert.match(view.getByRole('status').textContent, officialNote);
+    assert.doesNotMatch(view.getByRole('status').textContent, customNote);
+
+    view.rerender(React.createElement(ImageGenSettingsSection, {
+      ...props,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        image_gen: { ...imageGen, engine: 'nai_custom', nai_width: 1536 },
+      },
+    }));
+    const customStatus = view.getByRole('status').textContent;
+    assert.match(customStatus, /1,048,576/);
+    assert.match(customStatus, customNote);
+    assert.doesNotMatch(customStatus, officialNote);
+    assert.doesNotMatch(customStatus, guaranteedCharge);
+    view.unmount();
+  }
+});
+
 test('memory model labels keep one target id for input and select variants', () => {
   const { DEFAULT_MEMORY_ENGINE_SETTINGS, DEFAULT_SETTINGS } = require('../src/types/index.ts');
   const { MemoryEngineSection } = loadSettingsComponents();

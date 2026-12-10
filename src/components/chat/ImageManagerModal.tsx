@@ -19,9 +19,11 @@ import Modal from '@/components/ui/Modal';
 const PAGE_SIZE = 12;
 const DOWNLOAD_CONCURRENCY = 5;
 
-/** 大图控件的隐藏态：只在手机尺寸（含横屏）生效，桌面和平板屏幕大，控件始终显示 */
+/** 大图控件只在紧凑视口隐藏，Tab 聚焦时仍可见。 */
 const PREVIEW_CONTROLS_HIDDEN_CLASS =
-  '[@media(max-width:767px)_or_(max-height:500px)]:pointer-events-none [@media(max-width:767px)_or_(max-height:500px)]:opacity-0';
+  '[@media(max-width:767px)_or_(max-height:500px)]:opacity-0';
+const PREVIEW_BUTTON_HIDDEN_CLASS =
+  '[@media(max-width:767px)_or_(max-height:500px)]:pointer-events-none';
 
 function isPageZoomed(): boolean {
   return (window.visualViewport?.scale ?? 1) > 1.01;
@@ -327,6 +329,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
     if (deltaX > 0 && canPrev) setPreviewIndex(i => i !== null ? i - 1 : i);
   };
   const previewControlsClass = `transition-opacity duration-200 ${previewControlsShown ? '' : PREVIEW_CONTROLS_HIDDEN_CLASS}`;
+  const previewButtonClass = `pointer-events-auto focus-visible:pointer-events-auto ${previewControlsShown ? '' : PREVIEW_BUTTON_HIDDEN_CLASS}`;
 
   return (
     <>
@@ -488,83 +491,107 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
         </div>
       </Modal>
 
-      {/* 大图预览 Lightbox：单独走一层 Modal，叠在图库之上 */}
+      {/* 大图预览 Lightbox：单独走一层 Modal，叠在图库之上；控件相对全屏视口定位，避免极端比例下碰撞 */}
       {previewImage && (
         <Modal
           open
           onClose={() => setPreviewIndex(null)}
           ariaLabel={t('chat.imagePreviewTitle')}
+          initialFocus="dialog"
           padded={false}
-          dialogClassName="relative flex max-h-[90dvh] max-w-[90vw] items-center justify-center bg-transparent outline-none"
+          overlayClassName="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 backdrop-blur-sm"
+          dialogClassName="relative flex h-full w-full items-center justify-center bg-transparent outline-none"
         >
-          {canPrev && (
-            <button
-              onClick={() => setPreviewIndex(i => i !== null ? i - 1 : i)}
-              className={`absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewControlsClass}`}
-              aria-label={t('chat.imagePreviewPrev')}
-            >
-              <span className="block text-xl leading-none">‹</span>
-            </button>
-          )}
           <div
-            className="contents"
-            onClick={() => setPreviewControlsShown(shown => !shown)}
-            onTouchStart={handlePreviewTouchStart}
-            onTouchEnd={handlePreviewTouchEnd}
-            onTouchCancel={() => { previewTouchRef.current = null; }}
+            className="relative flex h-full w-full items-center justify-center"
+            onClick={e => {
+              if (e.target === e.currentTarget) setPreviewIndex(null);
+            }}
           >
-            <CachedGalleryImage
-              url={previewImage.url}
-              className={`max-h-[90dvh] max-w-[90vw] rounded-2xl shadow-2xl ${previewTouchClass}`}
-              alt={formatTemplate(t('chat.imagePreviewAlt'), {
-                current: previewIndex! + 1,
-                total: images.length,
-              })}
-              placeholderClassName={`flex h-[70dvh] w-[90vw] max-w-5xl items-center justify-center rounded-2xl bg-black/20 text-sm text-white/80 ${previewTouchClass}`}
-              loadingLabel={t('common.loading')}
-              loading="eager"
-            />
-          </div>
-          {canNext && (
-            <button
-              onClick={() => setPreviewIndex(i => i !== null ? i + 1 : i)}
-              className={`absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewControlsClass}`}
-              aria-label={t('chat.imagePreviewNext')}
-            >
-              <span className="block text-xl leading-none">›</span>
-            </button>
-          )}
-          <div className={`absolute right-3 top-3 flex items-center gap-2 ${previewControlsClass}`}>
-            <span className="rounded-full bg-black/40 px-3 py-1 text-xs text-white/85 backdrop-blur-sm">
-              {previewIndex! + 1} / {images.length}
-            </span>
-            <button
-              onClick={() => setPreviewIndex(null)}
-              className="rounded-full bg-black/40 p-2 text-white/90 backdrop-blur-sm hover:bg-black/60"
-              aria-label={t('chat.imagePreviewClose')}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-4 w-4" aria-hidden="true">
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-          {/* 整条横跨图片，自身不接收点击，否则底部这一带点不到图片 */}
-          <div className={`pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-center gap-2 text-xs text-white/85 ${previewControlsClass}`}>
-            <span className="min-w-0 truncate rounded-full bg-black/40 px-3 py-1 backdrop-blur-sm">
-              {previewImage.conversationTitle}
-            </span>
-            {onJumpToImage && (
+            {canPrev && (
               <button
-                onClick={() => {
-                  close();
-                  onJumpToImage(previewImage);
-                }}
-                className={`pointer-events-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-black/40 px-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewControlsClass}`}
+                onClick={() => setPreviewIndex(i => i !== null ? i - 1 : i)}
+                className={`absolute top-1/2 z-20 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60 focus-visible:opacity-100 ${previewControlsClass} ${previewButtonClass}`}
+                style={{ left: 'calc(env(safe-area-inset-left, 0px) + 0.75rem)' }}
+                aria-label={t('chat.imagePreviewPrev')}
               >
-                <ChatIcon className="h-3.5 w-3.5" />
-                <span>{t('chat.imageJumpToMessage')}</span>
+                <span className="block text-xl leading-none">‹</span>
               </button>
             )}
+            <div
+              className="relative flex max-h-[84dvh] max-w-[90vw] items-center justify-center"
+              onClick={() => setPreviewControlsShown(shown => !shown)}
+              onTouchStart={handlePreviewTouchStart}
+              onTouchEnd={handlePreviewTouchEnd}
+              onTouchCancel={() => { previewTouchRef.current = null; }}
+            >
+              <CachedGalleryImage
+                url={previewImage.url}
+                className={`max-h-[84dvh] max-w-[90vw] rounded-2xl object-contain shadow-2xl ${previewTouchClass}`}
+                alt={formatTemplate(t('chat.imagePreviewAlt'), {
+                  current: previewIndex! + 1,
+                  total: images.length,
+                })}
+                placeholderClassName={`flex h-[70dvh] w-[90vw] max-w-5xl items-center justify-center rounded-2xl bg-black/20 text-sm text-white/80 ${previewTouchClass}`}
+                loadingLabel={t('common.loading')}
+                loading="eager"
+              />
+            </div>
+            {canNext && (
+              <button
+                onClick={() => setPreviewIndex(i => i !== null ? i + 1 : i)}
+                className={`absolute top-1/2 z-20 -translate-y-1/2 rounded-full bg-black/40 p-3 text-white/90 backdrop-blur-sm hover:bg-black/60 focus-visible:opacity-100 ${previewControlsClass} ${previewButtonClass}`}
+                style={{ right: 'calc(env(safe-area-inset-right, 0px) + 0.75rem)' }}
+                aria-label={t('chat.imagePreviewNext')}
+              >
+                <span className="block text-xl leading-none">›</span>
+              </button>
+            )}
+            <div
+              className={`pointer-events-none absolute z-20 flex items-center gap-2 focus-within:opacity-100 ${previewControlsClass}`}
+              style={{
+                top: 'max(1rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))',
+                right: 'max(1rem, calc(env(safe-area-inset-right, 0px) + 0.75rem))',
+              }}
+            >
+              <span className="rounded-full bg-black/40 px-3 py-1 text-xs text-white/85 backdrop-blur-sm">
+                {previewIndex! + 1} / {images.length}
+              </span>
+              <button
+                onClick={() => setPreviewIndex(null)}
+                className={`rounded-full bg-black/40 p-2 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewButtonClass}`}
+                aria-label={t('chat.imagePreviewClose')}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-4 w-4" aria-hidden="true">
+                  <path d="M18 6L6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            {/* 底栏只在跳转按钮上接收点击 */}
+            <div
+              className={`pointer-events-none absolute z-20 flex items-center justify-center gap-2 text-xs text-white/85 focus-within:opacity-100 ${previewControlsClass}`}
+              style={{
+                bottom: 'max(1rem, calc(env(safe-area-inset-bottom, 0px) + 0.75rem))',
+                left: 'calc(env(safe-area-inset-left, 0px) + 1rem)',
+                right: 'calc(env(safe-area-inset-right, 0px) + 1rem)',
+              }}
+            >
+              <span className="min-w-0 max-w-full truncate rounded-full bg-black/40 px-3 py-1 backdrop-blur-sm">
+                {previewImage.conversationTitle}
+              </span>
+              {onJumpToImage && (
+                <button
+                  onClick={() => {
+                    close();
+                    onJumpToImage(previewImage);
+                  }}
+                  className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-black/40 px-3 text-white/90 backdrop-blur-sm hover:bg-black/60 ${previewButtonClass}`}
+                >
+                  <ChatIcon className="h-3.5 w-3.5" />
+                  <span>{t('chat.imageJumpToMessage')}</span>
+                </button>
+              )}
+            </div>
           </div>
         </Modal>
       )}

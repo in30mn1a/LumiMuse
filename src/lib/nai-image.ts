@@ -43,6 +43,89 @@ export const NAI_V5_MEDIUM_SAMPLER = 'k_euler_ancestral';
 export const NAI_V5_MEDIUM_NOISE_SCHEDULE = 'karras';
 export const NAI_V5_MEDIUM_CFG_RESCALE = 0;
 
+/** NovelAI 官方的宽高对齐要求和 Opus 单图免 Anlas 的像素、步数上限。 */
+export const NAI_DIMENSION_STEP = 64;
+export const NAI_OPUS_FREE_MAX_PIXELS = 1024 * 1024;
+export const NAI_OPUS_FREE_MAX_STEPS = 28;
+
+export interface NaiAspectPreset {
+  ratio: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * 满足 Opus 像素上限（≤ 1024×1024、64 像素对齐）的常用比例预设。
+ * 数值与 novelai-image-desktop 的 1 MP 档 64px 网格最优解保持一致：
+ * 第一行为官方经典三档（2:3 / 3:2 / 1:1），后两行分别为常用竖图与对应横图。
+ */
+export const NAI_FREE_ASPECT_PRESETS: readonly NaiAspectPreset[] = [
+  { ratio: '2:3', width: 832, height: 1216 },
+  { ratio: '3:2', width: 1216, height: 832 },
+  { ratio: '1:1', width: 1024, height: 1024 },
+  { ratio: '3:4', width: 896, height: 1152 },
+  { ratio: '9:16', width: 768, height: 1344 },
+  { ratio: '9:21', width: 640, height: 1472 },
+  { ratio: '4:3', width: 1152, height: 896 },
+  { ratio: '16:9', width: 1344, height: 768 },
+  { ratio: '21:9', width: 1472, height: 640 },
+] as const;
+
+export function findNaiAspectPreset(width: number, height: number): NaiAspectPreset | null {
+  return NAI_FREE_ASPECT_PRESETS.find(p => p.width === width && p.height === height) ?? null;
+}
+
+export type NaiSizeStatusKind = 'invalid_dimensions' | 'invalid_steps' | 'over_pixels' | 'over_steps' | 'within_limits';
+
+export interface NaiSizeStatus {
+  kind: NaiSizeStatusKind;
+  pixels: number;
+  megapixels: string;
+  validDimensions: boolean;
+  withinFreePixels: boolean;
+  withinFreeSteps: boolean;
+}
+
+/** 按 NovelAI 官方规则检查宽高对齐和 Opus 的像素、步数门槛。 */
+export function assessNaiSizeStatus(width: number, height: number, effectiveSteps: number): NaiSizeStatus {
+  const validDimensions =
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width >= NAI_DIMENSION_STEP &&
+    height >= NAI_DIMENSION_STEP &&
+    width % NAI_DIMENSION_STEP === 0 &&
+    height % NAI_DIMENSION_STEP === 0;
+  const pixels = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+    ? Math.round(width * height)
+    : 0;
+  const megapixels = (pixels / 1_000_000).toFixed(2);
+  const validSteps = Number.isInteger(effectiveSteps) && effectiveSteps > 0;
+  const withinFreePixels = validDimensions && pixels <= NAI_OPUS_FREE_MAX_PIXELS;
+  const withinFreeSteps = validSteps && effectiveSteps <= NAI_OPUS_FREE_MAX_STEPS;
+
+  let kind: NaiSizeStatusKind;
+  if (!validDimensions) {
+    kind = 'invalid_dimensions';
+  } else if (!validSteps) {
+    kind = 'invalid_steps';
+  } else if (!withinFreePixels) {
+    kind = 'over_pixels';
+  } else if (!withinFreeSteps) {
+    kind = 'over_steps';
+  } else {
+    kind = 'within_limits';
+  }
+
+  return {
+    kind,
+    pixels,
+    megapixels,
+    validDimensions,
+    withinFreePixels,
+    withinFreeSteps,
+  };
+}
+
 /**
  * NovelAI Diffusion V5 Full Medium 模式的固定 Heavy Undesired Content 预设。
  * Medium 蒸馏模型固定使用官方 Heavy 负面预设，不支持自定义负面词或切换预设；

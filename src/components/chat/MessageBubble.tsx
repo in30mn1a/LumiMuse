@@ -643,7 +643,7 @@ function MessageBubbleInner({
               const atts = meta.attachments as Array<{ type: string; name: string; data?: string; url?: string }> | undefined;
               if (!atts || atts.length === 0) return null;
               return (
-                <div className="mb-2 flex flex-wrap gap-2">
+                <div className="mb-2 flex flex-wrap items-start gap-2">
                   {atts.map((att, i) => (
                     att.type === 'image' ? (
                       <ReservedChatImage

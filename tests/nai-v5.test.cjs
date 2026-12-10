@@ -502,3 +502,67 @@ test('V5 prompts bind multi-character actions with interaction prefixes, not Cha
   assert.doesNotMatch(inline, /正文里用 Character 1 指代/);
   assert.match(inline, /source#（发起方）\/ target#（承受方，同一个 tag）\/ mutual#（互相）/);
 });
+
+test('NAI_FREE_ASPECT_PRESETS are 64px-aligned and stay within the Opus 1024x1024 free pixel cap', () => {
+  const presets = naiImage.NAI_FREE_ASPECT_PRESETS;
+  assert.ok(Array.isArray(presets) && presets.length === 9);
+
+  const byRatio = new Map(presets.map(p => [p.ratio, `${p.width}x${p.height}`]));
+  assert.equal(byRatio.get('2:3'), '832x1216');
+  assert.equal(byRatio.get('3:2'), '1216x832');
+  assert.equal(byRatio.get('1:1'), '1024x1024');
+  assert.equal(byRatio.get('3:4'), '896x1152');
+  assert.equal(byRatio.get('4:3'), '1152x896');
+  assert.equal(byRatio.get('9:16'), '768x1344');
+  assert.equal(byRatio.get('16:9'), '1344x768');
+  assert.equal(byRatio.get('9:21'), '640x1472');
+  assert.equal(byRatio.get('21:9'), '1472x640');
+
+  for (const preset of presets) {
+    assert.equal(preset.width % 64, 0, `${preset.ratio} width must be a multiple of 64`);
+    assert.equal(preset.height % 64, 0, `${preset.ratio} height must be a multiple of 64`);
+    assert.ok(
+      preset.width * preset.height <= naiImage.NAI_OPUS_FREE_MAX_PIXELS,
+      `${preset.ratio} exceeds Opus free pixel limit`,
+    );
+    assert.deepEqual(naiImage.findNaiAspectPreset(preset.width, preset.height), preset);
+  }
+  assert.equal(naiImage.findNaiAspectPreset(1024, 1536), null);
+});
+
+test('assessNaiSizeStatus distinguishes the Opus limits and invalid dimensions', () => {
+  const atLimits = naiImage.assessNaiSizeStatus(1024, 1024, 28);
+  assert.equal(atLimits.kind, 'within_limits');
+  assert.equal(atLimits.validDimensions, true);
+  assert.equal(atLimits.withinFreePixels, true);
+  assert.equal(atLimits.withinFreeSteps, true);
+  assert.equal(atLimits.pixels, 1048576);
+  assert.equal(atLimits.megapixels, '1.05');
+
+  const overPixels = naiImage.assessNaiSizeStatus(1024, 1088, 23);
+  assert.equal(overPixels.kind, 'over_pixels');
+  assert.equal(overPixels.validDimensions, true);
+  assert.equal(overPixels.withinFreePixels, false);
+
+  const overSteps = naiImage.assessNaiSizeStatus(832, 1216, 29);
+  assert.equal(overSteps.kind, 'over_steps');
+  assert.equal(overSteps.withinFreePixels, true);
+  assert.equal(overSteps.withinFreeSteps, false);
+
+  const nonMultiple = naiImage.assessNaiSizeStatus(800, 1200, 23);
+  assert.equal(nonMultiple.kind, 'invalid_dimensions');
+  assert.equal(nonMultiple.validDimensions, false);
+
+  const zeroDim = naiImage.assessNaiSizeStatus(0, 1024, 23);
+  assert.equal(zeroDim.kind, 'invalid_dimensions');
+  assert.equal(zeroDim.pixels, 0);
+});
+
+test('assessNaiSizeStatus requires positive integer steps for Opus', () => {
+  assert.equal(naiImage.assessNaiSizeStatus(832, 1216, 1).kind, 'within_limits');
+  for (const steps of [0, -1, 23.5, Number.NaN, Infinity]) {
+    const status = naiImage.assessNaiSizeStatus(832, 1216, steps);
+    assert.equal(status.kind, 'invalid_steps');
+    assert.equal(status.withinFreeSteps, false);
+  }
+});

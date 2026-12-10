@@ -12,7 +12,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 1 });
 Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 1 });
 
-const { act, cleanup, render, waitFor, within } = require('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = require('@testing-library/react');
 const userEvent = require('@testing-library/user-event').default;
 
 const root = path.resolve(__dirname, '..');
@@ -61,10 +61,13 @@ function loadMessageBubble() {
     if (request === '@/components/chat/ReservedChatImage') {
       return {
         __esModule: true,
-        default: ({ src, alt = '', className = '', onClick }) => React.createElement('img', {
+        default: ({ src, alt = '', className = '', maxWidth, maxHeight, minWidth, onClick }) => React.createElement('img', {
           src: `blob:${src}`,
           alt,
           className,
+          'data-max-width': maxWidth ?? '',
+          'data-max-height': maxHeight ?? '',
+          'data-min-width': minWidth ?? '',
           onClick,
         }),
       };
@@ -261,4 +264,142 @@ test('selection mode hides the summary card edit and delete buttons', () => {
   const selecting = renderBubble({ message: summary, onDelete() {}, onEdit() {}, selectionMode: true });
   assert.equal(within(selecting.container).queryByTitle('memory.delete'), null);
   assert.equal(within(selecting.container).queryByTitle('memory.edit'), null);
+});
+
+test('root viewport permits pinch zoom for image previews', () => {
+  const layout = fs.readFileSync(path.join(root, 'src/app/layout.tsx'), 'utf8');
+  assert.doesNotMatch(layout, /\bmaximumScale\s*:\s*1(?:\.0+)?\s*[,}]|\buserScalable\s*:\s*false\b/);
+});
+
+test('generated image card bounds tall/wide ratios, keeps fallback retry bar outside floating actions, and lightbox allows pinch zoom & backdrop close', async () => {
+  const user = userEvent.setup({ document });
+  const fallbackMessage = {
+    ...assistantMessage(),
+    metadata: {
+      generatedImages: [{
+        id: 'image-1',
+        url: '/api/files/generated/image-1.png',
+        prompt: 'tall scene',
+        status: 'failed',
+        error: 'upstream timeout with very long error details that must not widen card',
+        versions: [
+          { id: 'version-1', url: '/api/files/generated/image-1.png', prompt: 'tall scene' },
+        ],
+        activeVersion: 0,
+      }],
+    },
+  };
+  const view = renderBubble({ message: fallbackMessage });
+  const card = view.container.querySelector('.generated-image-card');
+  assert.ok(card);
+  assert.ok(card.className.includes('w-fit'), 'card should shrink-wrap tall images instead of leaving blank space');
+
+  const thumb = card.querySelector('img');
+  assert.equal(thumb.getAttribute('data-max-width'), '22rem');
+  assert.equal(thumb.getAttribute('data-max-height'), '28rem');
+  assert.equal(thumb.getAttribute('data-min-width'), '7.5rem');
+
+  const retryButton = view.getByRole('button', { name: 'message.imageRetry' });
+  const retryBar = retryButton.parentElement;
+  assert.ok(retryBar.className.includes('w-0') && retryBar.className.includes('min-w-full'));
+  const editPromptButton = view.getByTitle('message.editPromptTitle');
+  assert.notEqual(
+    retryBar.parentElement,
+    editPromptButton.parentElement.parentElement,
+    'floating actions must anchor to the image wrapper so they do not cover the top retry bar',
+  );
+
+  // 打开灯箱，验证移动端双指缩放与点击空白黑底关闭
+  await user.click(thumb);
+  const dialog = within(document.body).getByRole('dialog', { name: 'message.imagePreviewTitle' });
+  const previewImg = within(dialog).getByRole('img', { name: 'message.imagePreviewAlt' });
+  assert.equal(previewImg.getAttribute('data-max-height'), '82dvh');
+  assert.ok(previewImg.parentElement.className.includes('touch-pinch-zoom'));
+
+  // 点击图片本体不应关闭灯箱
+  await user.click(previewImg);
+  assert.ok(within(document.body).getByRole('dialog', { name: 'message.imagePreviewTitle' }));
+
+  // 点击黑底容器关闭灯箱
+  await user.click(dialog.firstElementChild);
+  assert.equal(within(document.body).queryByRole('dialog', { name: 'message.imagePreviewTitle' }), null);
+});
+
+test('user image attachment row uses items-start so mixed ratios do not stretch shorter thumbnails', () => {
+  const userMessage = {
+    ...assistantMessage(),
+    id: 'user-1',
+    role: 'user',
+    content: 'look at these',
+    metadata: {
+      attachments: [
+        { type: 'image', name: 'wide.png', url: '/api/files/attachments/wide.png' },
+        { type: 'image', name: 'tall.png', url: '/api/files/attachments/tall.png' },
+      ],
+    },
+  };
+  const view = renderBubble({ message: userMessage });
+  const wideImg = view.getByAltText('wide.png');
+  assert.ok(wideImg.parentElement.className.includes('items-start'));
+});
+
+test('generated image preview switches versions on single swipes and leaves multi-touch or zoom gestures to the browser', async t => {
+  const previousViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  const viewport = Object.assign(new window.EventTarget(), { scale: 1 });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  t.after(() => {
+    cleanup();
+    if (previousViewport) Object.defineProperty(window, 'visualViewport', previousViewport);
+    else delete window.visualViewport;
+  });
+  const zoomTo = scale => act(() => {
+    viewport.scale = scale;
+    viewport.dispatchEvent(new window.Event('resize'));
+  });
+
+  const user = userEvent.setup({ document });
+  const view = renderBubble();
+  await user.click(view.getByRole('button', { name: 'message.imageOpenTitle' }));
+  const dialog = within(document.body).getByRole('dialog', { name: 'message.imagePreviewTitle' });
+  const preview = () => within(dialog).getByRole('img', { name: 'message.imagePreviewAlt' });
+  preview().parentElement.getBoundingClientRect = () => ({ left: 100, width: 200 });
+  const source = () => preview().getAttribute('src');
+  const pointer = (type, x, isPrimary = true) => {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 100 });
+    Object.defineProperty(event, 'isPrimary', { value: isPrimary });
+    fireEvent(preview(), event);
+  };
+  const swipe = () => {
+    pointer('pointerdown', 200);
+    pointer('pointerup', 110);
+  };
+
+  assert.match(source(), /image-1\.png$/);
+  pointer('pointerdown', 200);
+  pointer('pointerdown', 300, false);
+  pointer('pointerup', 110);
+  pointer('pointerup', 390, false);
+  fireEvent.click(preview(), { clientX: 240 });
+  assert.match(source(), /image-1\.png$/);
+
+  zoomTo(2);
+  assert.ok(!preview().parentElement.classList.contains('touch-pan-y'));
+  swipe();
+  fireEvent.click(preview(), { clientX: 240 });
+  assert.match(source(), /image-1\.png$/);
+
+  zoomTo(1);
+  assert.ok(preview().parentElement.classList.contains('touch-pan-y'));
+  pointer('pointerdown', 200);
+  pointer('pointercancel', 160);
+  pointer('pointerup', 110);
+  assert.match(source(), /image-1\.png$/);
+  swipe();
+  fireEvent.click(preview(), { clientX: 110 });
+  assert.match(source(), /image-2\.png$/);
+
+  pointer('pointerdown', 110);
+  pointer('pointerup', 110);
+  fireEvent.click(preview(), { clientX: 110 });
+  assert.match(source(), /image-1\.png$/);
 });

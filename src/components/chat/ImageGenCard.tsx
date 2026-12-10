@@ -124,9 +124,9 @@ export function ImageGenCard({
 
   return (
     <>
-      <div id={`msg-${messageId}-img-${img.id}`} className="generated-image-card group/img relative block w-full max-w-[20rem] overflow-hidden rounded-xl border border-border-light shadow-sm">
+      <div id={`msg-${messageId}-img-${img.id}`} className="generated-image-card group/img relative block w-fit max-w-full overflow-hidden rounded-xl border border-border-light shadow-sm">
         {hasFallbackUrl && (
-          <div className="flex items-center gap-2 rounded-t-xl border-b border-red-200/60 bg-red-50/90 px-3 py-1.5 text-xs text-red-600 backdrop-blur-sm">
+          <div className="flex w-0 min-w-full items-center gap-2 rounded-t-xl border-b border-red-200/60 bg-red-50/90 px-3 py-1.5 text-xs text-red-600 backdrop-blur-sm">
             <span className="min-w-0 flex-1 truncate">{img.error || t('message.imageRegenFailed')}</span>
             <button
               onClick={handleRetry}
@@ -138,50 +138,55 @@ export function ImageGenCard({
             </button>
           </div>
         )}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            openLightbox();
-          }}
-          className="block w-full rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          aria-label={t('message.imageOpenTitle') || t('message.imageCloseTitle')}
-        >
-          <ReservedChatImage
-            src={img.url}
-            alt=""
-            maxWidthClassName="max-w-full"
-            className="cursor-pointer rounded-xl"
-          />
-        </button>
-        {/* 操作按钮：PC hover 显示，移动端点击切换 */}
-        <div
-          className={`absolute right-2 top-2 flex gap-1 transition-opacity ${showImgActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover/img:pointer-events-auto group-hover/img:opacity-100 group-focus-within/img:pointer-events-auto group-focus-within/img:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
-          onClick={e => e.stopPropagation()}
-        >
+        <div className="relative">
           <button
-            onClick={() => { setPromptValue(img.prompt); setEditingPrompt(true); setShowImgActions(false); }}
-            className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-black/70 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            title={t('message.editPromptTitle')}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openLightbox();
+            }}
+            className="block max-w-full rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            aria-label={t('message.imageOpenTitle') || t('message.imageCloseTitle')}
           >
-            <PencilIcon className="h-3.5 w-3.5" />
+            <ReservedChatImage
+              src={img.url}
+              alt=""
+              maxWidthClassName="max-w-full"
+              maxWidth="22rem"
+              maxHeight="28rem"
+              minWidth="7.5rem"
+              className={`cursor-pointer ${hasFallbackUrl ? 'rounded-b-xl' : 'rounded-xl'}`}
+            />
           </button>
-          <button
-            onClick={() => { onRegenerate?.(messageId, img.prompt, img.id); setShowImgActions(false); }}
-            disabled={isGenerating}
-            aria-busy={isGenerating}
-            className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-black/70 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50"
-            title={t('message.regenerateTitle')}
+          {/* 操作按钮：PC hover 显示，移动端点击切换；锚定在图片区内，不遮挡上方失败重试条 */}
+          <div
+            className={`absolute right-2 top-2 flex gap-1 transition-opacity ${showImgActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover/img:pointer-events-auto group-hover/img:opacity-100 group-focus-within/img:pointer-events-auto group-focus-within/img:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
+            onClick={e => e.stopPropagation()}
           >
-            <RefreshIcon className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={() => { onDelete?.(messageId, img.id, allImages[myIndex]?.id); setShowImgActions(false); }}
-            className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-red-600/80 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            title={t('message.imageDeleteTitle')}
-          >
-            <TrashIcon className="h-3.5 w-3.5" />
-          </button>
+            <button
+              onClick={() => { setPromptValue(img.prompt); setEditingPrompt(true); setShowImgActions(false); }}
+              className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-black/70 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              title={t('message.editPromptTitle')}
+            >
+              <PencilIcon className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => { onRegenerate?.(messageId, img.prompt, img.id); setShowImgActions(false); }}
+              disabled={isGenerating}
+              aria-busy={isGenerating}
+              className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-black/70 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50"
+              title={t('message.regenerateTitle')}
+            >
+              <RefreshIcon className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => { onDelete?.(messageId, img.id, allImages[myIndex]?.id); setShowImgActions(false); }}
+              className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-red-600/80 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              title={t('message.imageDeleteTitle')}
+            >
+              <TrashIcon className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
       {lightboxIndex !== null && (

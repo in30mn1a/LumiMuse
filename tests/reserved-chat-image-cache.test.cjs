@@ -51,15 +51,15 @@ function deferred() {
   return { promise, resolve };
 }
 
-function loadReservedChatImage(imageBlobCache) {
+function loadReservedChatImage(imageBlobCache, aspectRatio = null) {
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === '@/lib/image-blob-cache') return imageBlobCache;
     if (request === '@/lib/image-aspect-cache') {
       return {
         DEFAULT_IMAGE_ASPECT_RATIO: 1,
-        peekImageAspectRatio: () => null,
+        peekImageAspectRatio: () => aspectRatio,
         rememberImageAspectRatio() {},
-        warmImageAspectRatio: async () => 1,
+        warmImageAspectRatio: async () => aspectRatio ?? 1,
       };
     }
     return originalLoad.call(this, request, parent, isMain);
@@ -182,4 +182,53 @@ test('falls back to the raw URL when a warmed blob image fails to load', async (
     assert.ok(fallbackImage);
     assert.equal(fallbackImage.getAttribute('src'), src);
   });
+});
+
+test('maxHeight mode clamps width to 100% of parent, shrinks tall ratios, caps wide ratios, and honors minWidth', () => {
+  const blobCache = {
+    isInMemoryImageSrc: () => true,
+    peekImageBlobUrl: () => null,
+    warmImageBlob: async () => null,
+  };
+
+  // 9:21 竖图（640x1472）：28rem * (640/1472) ≈ 12.17rem < 22rem，高度封顶且宽度等比收窄
+  const TallImage = loadReservedChatImage(blobCache, 640 / 1472);
+  const tallView = render(React.createElement(TallImage, {
+    src: 'blob:http://localhost/tall-image',
+    alt: 'tall image',
+    maxWidth: '22rem',
+    maxHeight: '28rem',
+    minWidth: '7.5rem',
+  }));
+  const tallBox = tallView.container.firstElementChild;
+  assert.ok(tallBox);
+  assert.equal(tallBox.style.maxHeight, '28rem');
+  assert.equal(tallBox.style.maxWidth, '100%');
+  assert.match(tallBox.style.width, /12\.17\d*rem/);
+  tallView.unmount();
+
+  // 收缩包裹卡片需要从 width 得到固定的下限，避免百分比最小宽度循环依赖父级。
+  const NarrowImage = loadReservedChatImage(blobCache, 256 / 2048);
+  const narrowView = render(React.createElement(NarrowImage, {
+    src: 'blob:http://localhost/narrow-image',
+    maxWidth: '22rem',
+    maxHeight: '28rem',
+    minWidth: '7.5rem',
+  }));
+  assert.match(narrowView.container.firstElementChild.style.width, /7\.5rem/);
+  narrowView.unmount();
+
+  // 21:9 横图（1472x640）：28rem * 2.3 = 64.4rem > 22rem，宽度封顶 22rem
+  const WideImage = loadReservedChatImage(blobCache, 1472 / 640);
+  const wideView = render(React.createElement(WideImage, {
+    src: 'blob:http://localhost/wide-image',
+    alt: 'wide image',
+    maxWidth: '22rem',
+    maxHeight: '28rem',
+  }));
+  const wideBox = wideView.container.firstElementChild;
+  assert.ok(wideBox);
+  assert.equal(wideBox.style.maxWidth, '100%');
+  assert.match(wideBox.style.width, /22rem/);
+  assert.equal(wideBox.style.minWidth, '');
 });

@@ -3,19 +3,33 @@
 import { useState } from 'react';
 import { ArtistString, DEFAULT_IMAGE_GEN_SETTINGS, ImageGenSettings, Settings } from '@/types';
 import {
+  assessNaiSizeStatus,
+  findNaiAspectPreset,
   isNaiEngine,
   isNaiV5MediumModel,
+  isNaiV5Model,
+  NAI_FREE_ASPECT_PRESETS,
   NAI_V5_MEDIUM_CFG_RESCALE,
   NAI_V5_MEDIUM_MODEL_ID,
   NAI_V5_MEDIUM_NOISE_SCHEDULE,
   NAI_V5_MEDIUM_SAMPLER,
   NAI_V5_MEDIUM_STEPS,
+  type NaiSizeStatusKind,
 } from '@/lib/nai-image';
+import { formatTemplate } from '@/lib/i18n';
 import { ImageIcon } from '@/components/ui/icons';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import PromptModal from '@/components/ui/PromptModal';
 import NumberInput from '@/components/ui/NumberInput';
 import { NaiAccountBalance } from '@/components/settings/NaiAccountBalance';
+
+const NAI_SIZE_STATUS_KEYS: Record<NaiSizeStatusKind, string> = {
+  invalid_dimensions: 'settings.imageGenNAISizeStatusInvalidDimensions',
+  invalid_steps: 'settings.imageGenNAISizeStatusInvalidSteps',
+  over_pixels: 'settings.imageGenNAISizeStatusOverPixels',
+  over_steps: 'settings.imageGenNAISizeStatusOverSteps',
+  within_limits: 'settings.imageGenNAISizeStatusWithinLimits',
+};
 
 // ========== 生图设置子组件 ==========
 export function ImageGenSettingsSection({
@@ -29,9 +43,26 @@ export function ImageGenSettingsSection({
 }) {
   const imgGen = settings.image_gen || DEFAULT_IMAGE_GEN_SETTINGS;
   const isNaiV5Medium = isNaiV5MediumModel(imgGen.nai_model);
+  const effectiveNaiSteps = isNaiV5Medium ? NAI_V5_MEDIUM_STEPS : imgGen.nai_steps;
+  const matchedNaiPreset = findNaiAspectPreset(imgGen.nai_width, imgGen.nai_height);
+  const naiSizeStatus = assessNaiSizeStatus(imgGen.nai_width, imgGen.nai_height, effectiveNaiSteps);
+  const naiSizeStatusText = formatTemplate(t(NAI_SIZE_STATUS_KEYS[naiSizeStatus.kind]), {
+    w: imgGen.nai_width,
+    h: imgGen.nai_height,
+    mp: naiSizeStatus.megapixels,
+  });
+  const naiBillingNoteKey = imgGen.engine === 'nai_custom'
+    ? 'settings.imageGenNAISizeStatusCustomBilling'
+    : imgGen.engine === 'nai' && isNaiV5Model(imgGen.nai_model)
+      ? 'settings.imageGenNAISizeStatusV5Quota'
+      : null;
 
   const updateImg = <K extends keyof ImageGenSettings>(key: K, value: ImageGenSettings[K]) => {
     update('image_gen', { ...imgGen, [key]: value });
+  };
+
+  const updateImgFields = (patch: Partial<ImageGenSettings>) => {
+    update('image_gen', { ...imgGen, ...patch });
   };
 
   // 画师串预设管理
@@ -277,7 +308,7 @@ export function ImageGenSettingsSection({
                       id="settings-image-nai-steps"
                       min="1"
                       max="50"
-                      value={isNaiV5Medium ? NAI_V5_MEDIUM_STEPS : imgGen.nai_steps}
+                      value={effectiveNaiSteps}
                       onValueChange={v => updateImg('nai_steps', v)}
                       disabled={isNaiV5Medium}
                       className="input-rich disabled:cursor-not-allowed disabled:opacity-60"
@@ -301,15 +332,84 @@ export function ImageGenSettingsSection({
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="settings-image-nai-width" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIWidth')}</label>
-                    <NumberInput id="settings-image-nai-width" min="256" max="2048" step="64" value={imgGen.nai_width} onValueChange={v => updateImg('nai_width', v)} className="input-rich" />
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-text-secondary">
+                      {t('settings.imageGenNAIAspectPresets')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateImgFields({ nai_width: imgGen.nai_height, nai_height: imgGen.nai_width })}
+                      disabled={imgGen.nai_width === imgGen.nai_height}
+                      className="rounded-lg bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent-dark transition hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {t('settings.imageGenNAISwapSize')}
+                    </button>
                   </div>
-                  <div>
-                    <label htmlFor="settings-image-nai-height" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIHeight')}</label>
-                    <NumberInput id="settings-image-nai-height" min="256" max="2048" step="64" value={imgGen.nai_height} onValueChange={v => updateImg('nai_height', v)} className="input-rich" />
+                  <div
+                    role="group"
+                    aria-label={t('settings.imageGenNAIAspectPresets')}
+                    className="grid grid-cols-3 gap-2"
+                  >
+                    {NAI_FREE_ASPECT_PRESETS.map(preset => {
+                      const active = matchedNaiPreset?.ratio === preset.ratio;
+                      const previewScale = 14 / Math.max(preset.width, preset.height);
+                      const previewW = Math.max(4, Math.round(preset.width * previewScale));
+                      const previewH = Math.max(4, Math.round(preset.height * previewScale));
+                      return (
+                        <button
+                          key={preset.ratio}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateImgFields({ nai_width: preset.width, nai_height: preset.height })}
+                          className={`rounded-xl border px-2.5 py-2 text-center transition-colors ${
+                            active
+                              ? 'border-accent bg-accent/10 text-accent-dark font-medium'
+                              : 'border-border-light bg-surface/50 text-text-secondary hover:border-accent/40 hover:bg-accent/5'
+                          }`}
+                        >
+                          <span className="flex items-center justify-center gap-1.5 text-sm leading-snug">
+                            <span
+                              aria-hidden="true"
+                              className="flex h-4 w-4 shrink-0 items-center justify-center"
+                            >
+                              <span
+                                className={`block rounded-[2px] border ${
+                                  active ? 'border-accent bg-accent/20' : 'border-current opacity-60'
+                                }`}
+                                style={{ width: `${previewW}px`, height: `${previewH}px` }}
+                              />
+                            </span>
+                            <span>{preset.ratio}</span>
+                          </span>
+                          <span className="mt-0.5 block text-[11px] tabular-nums text-text-muted">
+                            {preset.width}×{preset.height}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="settings-image-nai-width" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIWidth')}</label>
+                      <NumberInput id="settings-image-nai-width" min="256" max="2048" step="64" value={imgGen.nai_width} onValueChange={v => updateImg('nai_width', v)} className="input-rich" />
+                    </div>
+                    <div>
+                      <label htmlFor="settings-image-nai-height" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIHeight')}</label>
+                      <NumberInput id="settings-image-nai-height" min="256" max="2048" step="64" value={imgGen.nai_height} onValueChange={v => updateImg('nai_height', v)} className="input-rich" />
+                    </div>
+                  </div>
+                  <p
+                    role="status"
+                    className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                      naiSizeStatus.kind === 'within_limits'
+                        ? 'border-border-light bg-surface/60 text-text-muted'
+                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {naiSizeStatusText}
+                    {naiBillingNoteKey && <span className="block">{t(naiBillingNoteKey)}</span>}
+                  </p>
                 </div>
                 <div>
                   <label htmlFor="settings-image-nai-artist-tags" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAIArtist')}</label>

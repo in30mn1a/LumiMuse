@@ -177,6 +177,11 @@ test('gallery preview is the only active dialog and Escape closes only the previ
   const previewDialog = within(document.body).getByRole('dialog', { name: 'chat.imagePreviewTitle' });
   assert.ok(within(previewDialog).getByRole('img', { name: 'chat.imagePreviewAlt' }));
   assert.equal(galleryDialog.getAttribute('aria-hidden'), 'true');
+  await waitFor(() => assert.ok(document.activeElement === previewDialog, 'the preview starts focused on the dialog'));
+  await user.tab();
+  const closeButton = within(previewDialog).getByRole('button', { name: 'chat.imagePreviewClose' });
+  assert.ok(document.activeElement === closeButton, 'Tab can reach the hidden close button');
+  assert.ok(closeButton.parentElement.classList.contains('focus-within:opacity-100'));
 
   await user.keyboard('{Escape}');
   await waitFor(() => assert.equal(
@@ -380,4 +385,46 @@ test('gallery preview keeps a visible loading viewport while cache warming is pe
   });
   await waitFor(() => assert.ok(within(previewDialog).getByRole('img', { name: 'chat.imagePreviewAlt' })));
   assert.equal(view.container.isConnected, true);
+});
+
+test('gallery preview anchors controls to a full-viewport dialog and closes on backdrop click without closing the gallery', async () => {
+  const user = userEvent.setup({ document });
+  let closeCalls = 0;
+  const ImageManagerModal = loadImageManagerModal({
+    peekImageBlobUrl: () => 'blob:http://localhost/cached-image',
+    warmImageBlob: async () => 'blob:http://localhost/cached-image',
+    forgetImageBlobs: async () => {},
+  }, { useRealModal: true });
+  render(React.createElement(ImageManagerModal, {
+    open: true,
+    character: { id: 'character-1', name: 'Alice' },
+    onClose: () => { closeCalls += 1; },
+    showToast() {},
+  }));
+
+  const galleryDialog = await waitFor(() => (
+    within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' })
+  ));
+  await user.click(within(galleryDialog).getByRole('button', { name: 'chat.imageViewLarge' }));
+
+  const previewDialog = within(document.body).getByRole('dialog', { name: 'chat.imagePreviewTitle' });
+  assert.ok(previewDialog.className.includes('h-full') && previewDialog.className.includes('w-full'));
+  const previewImg = within(previewDialog).getByRole('img', { name: 'chat.imagePreviewAlt' });
+  assert.ok(previewImg.className.includes('object-contain'));
+  const conversationTitle = within(previewDialog).getByText(image.conversationTitle);
+  assert.ok(conversationTitle.parentElement.classList.contains('pointer-events-none'));
+  assert.ok(!conversationTitle.classList.contains('pointer-events-auto'));
+
+  // 点击图片本体仅切换控件显示，不关闭预览
+  await user.click(previewImg);
+  assert.ok(within(document.body).getByRole('dialog', { name: 'chat.imagePreviewTitle' }));
+
+  // 点击预览空白背景关闭预览，保留底层图库
+  await user.click(previewDialog.firstElementChild);
+  await waitFor(() => assert.equal(
+    within(document.body).queryByRole('dialog', { name: 'chat.imagePreviewTitle' }),
+    null,
+  ));
+  assert.equal(closeCalls, 0);
+  assert.ok(within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' }));
 });

@@ -411,15 +411,6 @@
       max-width: 100%;
     }
 
-    .generated-image-card {
-      max-width: 100%;
-    }
-
-    .generated-image-card img {
-      max-width: 100%;
-      height: auto;
-    }
-
     .message-user.message-card-editing {
       width: 100%;
       max-width: 100%;

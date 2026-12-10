@@ -17,7 +17,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#docker-部署)
-[![License: MIT](https://img.shields.io/badge/License-MIT-7253d6)](LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-7253d6)](LICENSE)
 
 **中文** · [English](README.en.md)
 
@@ -377,7 +377,9 @@ LumiMuse/
 
 ## 许可
 
-[MIT](LICENSE) © 2026 [in30mn1a](https://github.com/in30mn1a)
+本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE) 许可：允许个人及非商业用途免费使用、修改和分发，**禁止任何商业用途**。如需商业授权，请联系 [in30mn1a](https://github.com/in30mn1a)。
+
+Required Notice: Copyright 2026 in30mn1a (https://github.com/in30mn1a/LumiMuse)
 
 <div align="center">
 <br/>

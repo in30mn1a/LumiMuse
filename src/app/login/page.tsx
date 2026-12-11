@@ -104,7 +104,7 @@ function LoginForm() {
                 }}
                 placeholder={t('login.passwordPlaceholder')}
                 className="input-rich text-center tracking-widest"
-                style={{ fontSize: '1.1rem', letterSpacing: '0.2em' }}
+                style={{ fontSize: 'max(var(--touch-input-min-font-size, 0px), 1.1rem)', letterSpacing: '0.2em' }}
                 autoComplete="current-password"
                 aria-invalid={!!error}
                 aria-describedby={error ? 'login-error' : undefined}

@@ -766,3 +766,16 @@
     opacity: 1 !important;
   }
 }
+
+/* ── 移动端：防止表单聚焦自动放大与定位光标误双击放大 ──
+   根视口保留双指捏合缩放以支持大图预览；在触屏设备上将文本类表单控件字号保底在 16px，
+   避免 iOS Safari 对 <16px 输入框自动缩放，且位于 @layer 之外以覆盖 text-xs/text-sm。 */
+@media (hover: none), (pointer: coarse) {
+  textarea,
+  select,
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='color']):not([type='image']) {
+    --touch-input-min-font-size: 16px;
+    font-size: max(var(--touch-input-min-font-size), 0.95rem);
+    touch-action: manipulation;
+  }
+}

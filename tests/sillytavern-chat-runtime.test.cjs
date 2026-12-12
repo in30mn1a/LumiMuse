@@ -72,7 +72,6 @@ async function fixture(run, overrides = {}, respond) {
         return { text: 'PRESERVED_MEMORY', selectedMemories: [{ id: 'memory' }], tokenCount: 5, mode: 'full' };
       },
     },
-    '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
   };
   const safeFetch = async (url, init) => {
     assert.equal(url, `${settings.api_base}/chat/completions`);

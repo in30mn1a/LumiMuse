@@ -74,17 +74,8 @@ function createExtractionDb() {
       updated_at TEXT NOT NULL
     );
 
-    CREATE TABLE memory_embedding_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      memory_id TEXT NOT NULL,
-      character_id TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      retry_count INTEGER NOT NULL DEFAULT 0,
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
+    CREATE TABLE characters (id TEXT PRIMARY KEY);
+    INSERT INTO characters (id) VALUES ('char-a');
 
     CREATE TABLE memory_extraction_candidates (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,6 +109,7 @@ function createExtractionDb() {
       updated_at TEXT NOT NULL
     );
   `);
+  require('../src/lib/memory-embedding-schema.ts').migrateMemoryEmbeddingTables(db);
   return db;
 }
 
@@ -134,16 +126,19 @@ function longConversation() {
   return '用户: 请记住我难过时希望先被安静陪伴，再慢慢分析问题。'.repeat(4);
 }
 
-function loadMemoryEngine(db, response, mocks = {}) {
+function loadMemoryEngine(db, response, trigger = () => false) {
   const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
   const chatCompletion = typeof response === 'function' ? response : async () => response;
+  const index = requireFreshWithMocks('../src/lib/memory-index.ts', {
+    '@/lib/memory-index/worker': { triggerMemoryIndexProcessing: trigger },
+  });
+  delete require.cache[require.resolve('../src/lib/memory-index.ts')];
   return requireFreshWithMocks('../src/lib/memory-engine.ts', {
     '@/lib/db': { getDb: () => db },
     '@/lib/background-llm': {
       prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
-    '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
-    ...mocks,
+    '@/lib/memory-index': index,
   });
 }
 
@@ -515,79 +510,66 @@ test('extractMemories writes durable commit marker and skips re-apply when marke
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM memories').get().c, 1);
 });
 
-test('extractMemories 成功入队 embedding task 后触发索引处理', async () => {
-  const db = createExtractionDb();
-  let triggerCount = 0;
-  const { extractMemories } = loadMemoryEngine(db, JSON.stringify({
-    memories: [{
-      category: '偏好习惯',
-      memory_kind: 'user_preference',
-      content: '主人难过时希望先被安静陪伴。',
-      tags: ['陪伴'],
-      importance: 0.8,
-      emotional_weight: 0.6,
-      lifecycle_action: 'insert',
-    }],
-  }), {
-    '@/lib/memory-index-trigger': {
-      triggerMemoryIndexProcessing: () => {
-        triggerCount++;
-        return true;
-      },
-    },
-  });
-
-  const result = await extractMemories('char-a', longConversation(), settings(), {
-    messageIds: ['msg-user-trigger'],
-  });
-  const taskCount = db.prepare("SELECT COUNT(*) as count FROM memory_embedding_tasks WHERE status = 'pending'").get();
-
-  assert.equal(result.insertCount, 1);
-  assert.equal(taskCount.count, 1);
-  assert.equal(triggerCount, 1);
-});
-
-test('extractMemories 入队未创建新任务或入队异常时不触发索引处理', async () => {
-  const originalConsoleError = console.error;
-  console.error = () => {};
-  try {
-    for (const mode of ['false', 'throw']) {
+test('extractMemories 提交记忆后批量调度，新任务才启动索引，入队失败保留原文', async t => {
+  for (const [mode, expectedPending, expectedStarts] of [
+    ['new', 2, 1],
+    ['duplicate', 2, 0],
+    ['error', 0, 0],
+    ['partial', 1, 1],
+  ]) {
+    await t.test(mode, async subtest => {
       const db = createExtractionDb();
-      let triggerCount = 0;
+      subtest.after(() => db.close());
+      if (mode === 'duplicate') {
+        db.exec(`
+          CREATE TRIGGER pending_on_insert AFTER INSERT ON memories BEGIN
+            INSERT INTO memory_embedding_tasks (memory_id, character_id, reason, created_at, updated_at)
+            VALUES (NEW.id, NEW.character_id, 'created', NEW.created_at, NEW.updated_at);
+          END;
+        `);
+      } else if (mode === 'error' || mode === 'partial') {
+        db.exec(`
+          CREATE TRIGGER fail_enqueue BEFORE INSERT ON memory_embedding_tasks
+          WHEN ${mode === 'error' ? '1' : "(SELECT category FROM memories WHERE id = NEW.memory_id) = '偏好习惯'"}
+          BEGIN
+            SELECT RAISE(ABORT, 'enqueue failed');
+          END;
+        `);
+        subtest.mock.method(console, 'error', () => {});
+      }
+      const trigger = subtest.mock.fn(storage => {
+        assert.equal(storage, db);
+        assert.equal(storage.inTransaction, false);
+        return true;
+      });
       const { extractMemories } = loadMemoryEngine(db, JSON.stringify({
         memories: [{
           category: '偏好习惯',
           memory_kind: 'user_preference',
-          content: `主人难过时希望先被安静陪伴 ${mode}。`,
+          content: '主人难过时希望先被安静陪伴。',
           tags: ['陪伴'],
           importance: 0.8,
           emotional_weight: 0.6,
           lifecycle_action: 'insert',
+        }, {
+          category: '话题历史',
+          memory_kind: 'general',
+          content: '主人随口聊过今天午饭吃了面。',
+          tags: ['午饭'],
+          importance: 0.4,
+          emotional_weight: 0.1,
+          lifecycle_action: 'insert',
         }],
-      }), {
-        '@/lib/memory-embeddings': {
-          enqueueMemoryEmbeddingTask: () => {
-            if (mode === 'throw') throw new Error('enqueue failed');
-            return false;
-          },
-        },
-        '@/lib/memory-index-trigger': {
-          triggerMemoryIndexProcessing: () => {
-            triggerCount++;
-            return true;
-          },
-        },
-      });
-
+      }), trigger);
       const result = await extractMemories('char-a', longConversation(), settings(), {
-        messageIds: [`msg-user-${mode}`],
+        messageIds: ['msg-user-trigger'],
       });
-
-      assert.deepEqual(result, { insertCount: 1, mergeCount: 0 }, mode);
-      assert.equal(triggerCount, 0, mode);
-    }
-  } finally {
-    console.error = originalConsoleError;
+      assert.deepEqual(result, { insertCount: 2, mergeCount: 0 });
+      assert.equal(trigger.mock.callCount(), expectedStarts);
+      assert.equal(db.prepare('SELECT COUNT(*) FROM memories').pluck().get(), 2);
+      const pending = db.prepare("SELECT COUNT(*) FROM memory_embedding_tasks WHERE status = 'pending'").pluck().get();
+      assert.equal(pending, expectedPending);
+    });
   }
 });
 

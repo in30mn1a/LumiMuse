@@ -105,6 +105,7 @@ function createArchiveRouteDb() {
 
     INSERT INTO characters (id, name) VALUES ('char-a', '测试角色');
   `);
+  require('../src/lib/memory-embedding-schema.ts').migrateMemoryEmbeddingTables(db);
   return db;
 }
 
@@ -119,23 +120,32 @@ function insertMemory(db, id) {
   `).run(id, `待归档记忆 ${id}`, '2026-06-04T00:00:00.000Z', '2026-06-04T00:00:00.000Z');
 }
 
-test('/api/memory-archive execute queues and starts indexing for the generated summary memory', async () => {
-  const db = createArchiveRouteDb();
-  insertMemory(db, 'mem-a');
-  insertMemory(db, 'mem-b');
-  let triggerCalls = 0;
-
+function archiveRouteWithIndex(db, t) {
+  const trigger = t.mock.fn(storage => {
+    assert.equal(storage, db);
+    assert.equal(storage.inTransaction, false);
+    return true;
+  });
+  const index = requireFreshWithMocks('../src/lib/memory-index.ts', {
+    '@/lib/memory-index/worker': { triggerMemoryIndexProcessing: trigger },
+  });
+  t.after(() => {
+    delete require.cache[require.resolve('../src/lib/memory-index.ts')];
+    db.close();
+  });
   const route = requireFreshWithMocks('../src/app/api/memory-archive/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/memory-index-trigger': {
-      triggerMemoryIndexProcessing: () => {
-        triggerCalls += 1;
-        return true;
-      },
-    },
+    '@/lib/memory-index': index,
   });
+  return { route, trigger };
+}
 
+test('/api/memory-archive execute queues and starts indexing for the generated summary memory', async t => {
+  const db = createArchiveRouteDb();
+  const { route, trigger } = archiveRouteWithIndex(db, t);
+  insertMemory(db, 'mem-a');
+  insertMemory(db, 'mem-b');
   const response = await route.POST(jsonRequest({
     action: 'execute',
     character_id: 'char-a',
@@ -157,7 +167,40 @@ test('/api/memory-archive execute queues and starts indexing for the generated s
     reason: 'created',
     status: 'pending',
   });
-  assert.equal(triggerCalls, 1);
+  assert.equal(trigger.mock.callCount(), 1);
+});
+
+test('/api/memory-archive undo atomically restores the source and replaces stale vectors with pending tasks', async t => {
+  const db = createArchiveRouteDb();
+  const { route, trigger } = archiveRouteWithIndex(db, t);
+  insertMemory(db, 'mem-a');
+  insertMemory(db, 'mem-b');
+  const archived = await route.POST(jsonRequest({
+    action: 'execute', character_id: 'char-a', batch_id: 'batch-a',
+    covered_memory_ids: ['mem-a', 'mem-b'], summary_memory_id: 'summary-a', summary_content: '归档摘要内容',
+  }));
+  assert.equal(archived.status, 200);
+  db.exec(`
+    INSERT INTO memory_embeddings (
+      memory_id, character_id, provider, model, dimension, embedding_blob, embedding_text_hash, created_at, updated_at
+    ) VALUES ('mem-a', 'char-a', 'openai-compatible', 'test', 2, X'000000000000803F', 'stale', 'now', 'now');
+    CREATE TRIGGER fail_refresh BEFORE INSERT ON memory_embedding_tasks BEGIN
+      SELECT RAISE(ABORT, 'refresh failed');
+    END;
+  `);
+  const undo = () => route.POST(jsonRequest({ action: 'undo', character_id: 'char-a', batch_id: 'batch-a' }));
+  assert.equal((await undo()).status, 500);
+  assert.equal(trigger.mock.callCount(), 1);
+  assert.deepEqual(memoryStatuses(db), { 'mem-a': 'archived', 'mem-b': 'archived', 'summary-a': 'active' });
+  assert.equal(db.prepare('SELECT COUNT(*) FROM memory_embeddings').pluck().get(), 1);
+  db.exec('DROP TRIGGER fail_refresh');
+  assert.equal((await undo()).status, 200);
+  assert.equal(trigger.mock.callCount(), 2);
+  assert.deepEqual(memoryStatuses(db), { 'mem-a': 'active', 'mem-b': 'active' });
+  assert.equal(db.prepare('SELECT COUNT(*) FROM memory_embeddings').pluck().get(), 0);
+  assert.deepEqual(db.prepare('SELECT memory_id, reason, status FROM memory_embedding_tasks').all(), [
+    { memory_id: 'mem-a', reason: 'updated', status: 'pending' },
+  ]);
 });
 
 test('/api/memory-archive execute rejects overlong summary_content before writing memories', async () => {
@@ -168,8 +211,8 @@ test('/api/memory-archive execute rejects overlong summary_content before writin
   const route = requireFreshWithMocks('../src/app/api/memory-archive/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/memory-index-trigger': {
-      triggerMemoryIndexProcessing: () => {
+    '@/lib/memory-index': {
+      scheduleMemoryIndex: () => {
         throw new Error('indexing should not start for invalid summary content');
       },
     },
@@ -218,14 +261,12 @@ function archiveRouteWithLlm(db, chatCompletion, { settings = {}, enqueueCalls =
     '@/lib/background-llm': {
       prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
-    '@/lib/memory-embeddings': {
-      enqueueMemoryEmbeddingTask: (memoryId, characterId, reason) => {
-        enqueueCalls.push({ memoryId, characterId, reason });
-        return true;
+    '@/lib/memory-index': {
+      scheduleMemoryIndex: (storage, task) => {
+        assert.equal(storage, db);
+        enqueueCalls.push(task);
+        return { queued: 1, processing_started: true };
       },
-    },
-    '@/lib/memory-index-trigger': {
-      triggerMemoryIndexProcessing: () => true,
     },
   });
 }

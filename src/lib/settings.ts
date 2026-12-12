@@ -141,8 +141,7 @@ export function resolveWebSearchApiKey(settings: Settings): string {
     || '';
 }
 
-export function loadSettings(): Settings {
-  const db = getDb();
+export function loadSettings(db = getDb()): Settings {
   const rows = db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
   const map: Record<string, unknown> = {};
 

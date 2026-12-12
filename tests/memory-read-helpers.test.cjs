@@ -10,7 +10,7 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 registerTsLoader();
 
 const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
-const { stopMemoryIndexProcessing } = require('../src/lib/memory-index-trigger.ts');
+const { stopMemoryIndexProcessing } = require('../src/lib/memory-index/worker.ts');
 const { searchMessages } = require('../src/lib/message-search.ts');
 const { getMemorySystemStatus } = require('../src/lib/memory-status.ts');
 const { recallMemoriesByVector } = require('../src/lib/memory-extraction-reference.ts');
@@ -25,7 +25,7 @@ function createDb(t) {
   db.prepare(`INSERT INTO conversations (id, character_id, title) VALUES ('conv-1', 'char-1', 'First')`).run();
   db.prepare(`INSERT INTO conversations (id, character_id, title) VALUES ('conv-2', 'char-2', 'Second')`).run();
   t.after(() => {
-    stopMemoryIndexProcessing();
+    stopMemoryIndexProcessing(db);
     __setDbForTests(null);
     db.close();
   });

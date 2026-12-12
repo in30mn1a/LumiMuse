@@ -4,8 +4,7 @@ import { prepareBackgroundTask, type BackgroundTask } from '@/lib/background-llm
 import { EXTRACTION_PROMPT, MEMORY_LIFECYCLE_PROMPT } from '@/lib/prompt-templates';
 import { normalizeTags as canonicalizeTags } from '@/lib/memory-tag-spec';
 import { normalizeMemoryCategory, inferMemoryDefaults } from '@/lib/memory-category';
-import { enqueueMemoryEmbeddingTask } from '@/lib/memory-embeddings';
-import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
+import { scheduleMemoryIndex } from '@/lib/memory-index';
 import { structuredLog } from '@/lib/structured-log';
 import { extractBalancedJsonAt } from '@/lib/balanced-json';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
@@ -1063,24 +1062,7 @@ export async function extractMemories(
     }
   }
 
-  let queuedEmbeddingTasks = 0;
-  for (const task of embeddingTasks) {
-    try {
-      if (enqueueMemoryEmbeddingTask(task.memoryId, task.characterId, task.reason, db)) {
-        queuedEmbeddingTasks++;
-      }
-    } catch (err) {
-      structuredLog('error', 'memory.embedding.enqueue_failed', {
-        taskId: task.memoryId,
-        characterId: task.characterId,
-        operation: task.reason,
-        status: 'failed',
-      }, err);
-    }
-  }
-  if (queuedEmbeddingTasks > 0) {
-    triggerMemoryIndexProcessing();
-  }
+  scheduleMemoryIndex(db, embeddingTasks);
 
   return { insertCount, mergeCount };
 }

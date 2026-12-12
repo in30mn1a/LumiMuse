@@ -1007,6 +1007,9 @@ test('get_system_status combines memory system status with 24h app event counts'
   assert.equal(scoped.memory_system.character_id, 'char-b');
   assert.equal(scoped.memory_system.queues.extraction.failed, 0);
   assert.equal(scoped.memory_system.queues.embedding.failed, 1);
+  assert.equal(scoped.memory_system.index.target_model, 'fake-embed', 'read the target from the same database as the index');
+  assert.equal(scoped.memory_system.index.ready, 1);
+  assert.equal(scoped.memory_system.index.failed, 0, 'a ready vector resolves the historical queue failure');
 });
 
 test('list_app_events filters, orders newest first, pages and rejects bad timestamps', async t => {

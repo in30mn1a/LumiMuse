@@ -10,7 +10,7 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 registerTsLoader();
 
 const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
-const { stopMemoryIndexProcessing } = require('../src/lib/memory-index-trigger.ts');
+const { stopMemoryIndexProcessing } = require('../src/lib/memory-index/worker.ts');
 const {
   applyMemoryUpdate,
   createMemoryRow,
@@ -26,7 +26,7 @@ function createDb(t) {
   __setDbForTests(db);
   db.prepare(`INSERT INTO characters (id, name) VALUES ('char-1', 'Fixture')`).run();
   t.after(() => {
-    stopMemoryIndexProcessing();
+    stopMemoryIndexProcessing(db);
     __setDbForTests(null);
     db.close();
   });

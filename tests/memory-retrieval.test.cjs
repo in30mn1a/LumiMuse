@@ -6,6 +6,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
 
+const mockDb = {};
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
 const originalLoad = Module._load;
@@ -57,7 +58,7 @@ function requireFreshWithMocks(modulePath, mocks) {
     const resolved = require.resolve(modulePath);
     delete require.cache[resolved];
     // 路由经 memory-mutations 触发索引：两者都要重新加载，才能拿到本次的 mock
-    for (const relativePath of ['src/lib/memory-index-trigger.ts', 'src/lib/memory-mutations.ts']) {
+    for (const relativePath of ['src/lib/memory-index.ts', 'src/lib/memory-index/worker.ts', 'src/lib/memory-mutations.ts']) {
       delete require.cache[path.join(root, relativePath)];
     }
     return require(modulePath);
@@ -129,7 +130,6 @@ const {
   embeddingToBlob,
   enqueueRebuildMemoryEmbeddings,
   enqueueUnindexedMemoryEmbeddings,
-  ensureMemoryEmbeddingTables,
   getMemoryIndexStatus,
   loadReadyMemoryEmbeddings,
   normalizeEmbedding,
@@ -290,22 +290,11 @@ function createMemoryDb() {
       updated_at TEXT
     );
 
-    CREATE TABLE memory_embedding_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      memory_id TEXT NOT NULL,
-      character_id TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      retry_count INTEGER NOT NULL DEFAULT 0,
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
     INSERT INTO characters (id, name) VALUES
       ('char-a', '艾莉丝'),
       ('char-b', '莉莉');
   `);
+  require('../src/lib/memory-embedding-schema.ts').migrateMemoryEmbeddingTables(db);
   return db;
 }
 
@@ -879,30 +868,24 @@ test('triggerMemoryIndexProcessing 返回 false 时可读取配置阻塞原因',
   ];
 
   for (const item of cases) {
-    const trigger = requireFreshWithMocks('../src/lib/memory-index-trigger.ts', {
+    const trigger = requireFreshWithMocks('../src/lib/memory-index/worker.ts', {
       '@/lib/settings': {
         loadSettings: () => ({ memory_engine: item.memory_engine }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
-        getMemoryIndexStatus: () => ({ total: 0, ready: 0, pending: 0, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => false,
         processMemoryEmbeddingTasks: async () => ({ processed: 0, failed: 0 }),
       },
     });
 
     assert.equal(trigger.triggerMemoryIndexProcessing(), false, item.name);
-    assert.equal(
-      typeof trigger.getMemoryIndexProcessingBlockedReason,
-      'function',
-      `${item.name} should expose a blocked reason helper`,
-    );
-    assert.equal(trigger.getMemoryIndexProcessingBlockedReason(), item.reason, item.name);
+    assert.equal(trigger.resolveIndexSettings(item.memory_engine).blockedReason, item.reason, item.name);
   }
 });
 
 test('index_enabled=true 时即使旧 enhanced toggle 关闭也可启动索引 drain', () => {
   let processCalls = 0;
-  const trigger = requireFreshWithMocks('../src/lib/memory-index-trigger.ts', {
+  const trigger = requireFreshWithMocks('../src/lib/memory-index/worker.ts', {
     '@/lib/settings': {
       loadSettings: () => ({
         limit_inject: false,
@@ -917,8 +900,7 @@ test('index_enabled=true 时即使旧 enhanced toggle 关闭也可启动索引 d
       }),
     },
     '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: () => {},
-      getMemoryIndexStatus: () => ({ total: 0, ready: 0, pending: 0, processing: 0, failed: 0 }),
+      hasPendingMemoryIndexTasks: () => false,
       processMemoryEmbeddingTasks: async () => {
         processCalls += 1;
         return { processed: 0, failed: 0 };
@@ -926,9 +908,9 @@ test('index_enabled=true 时即使旧 enhanced toggle 关闭也可启动索引 d
     },
   });
 
-  assert.equal(trigger.triggerMemoryIndexProcessing(), true);
-  assert.equal(trigger.getMemoryIndexProcessingBlockedReason(), null);
-  trigger.stopMemoryIndexProcessing();
+  assert.equal(trigger.triggerMemoryIndexProcessing(mockDb), true);
+  assert.equal(trigger.resolveMemoryIndexTarget().model, 'embedding-model');
+  trigger.stopMemoryIndexProcessing(mockDb);
   assert.equal(processCalls, 0);
 });
 
@@ -957,7 +939,7 @@ test('/api/memory-index 入队但配置阻塞时返回 processing_blocked_reason
   for (const item of cases) {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -973,7 +955,6 @@ test('/api/memory-index 入队但配置阻塞时返回 processing_blocked_reason
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: (characterId) => {
           assert.equal(characterId, 'char-a');
           return item.action === 'rebuild' ? 2 : 0;
@@ -987,7 +968,7 @@ test('/api/memory-index 入队但配置阻塞时返回 processing_blocked_reason
           assert.equal(options.model, 'embedding-model');
           return item.action === 'index_unindexed' ? 4 : 0;
         },
-        getMemoryIndexStatus: () => ({ total: 4, ready: 0, pending: 4, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => true,
         processMemoryEmbeddingTasks: async () => {
           throw new Error('drain should not start when config is blocked');
         },
@@ -1021,7 +1002,7 @@ test('/api/memory-index 重建入队后触发非阻塞 drain，并连续处理�
   try {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1036,12 +1017,11 @@ test('/api/memory-index 重建入队后触发非阻塞 drain，并连续处理�
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: (characterId) => {
           assert.equal(characterId, 'char-a');
           return 17;
         },
-        getMemoryIndexStatus: () => ({ total: 17, ready: 17 - remaining, pending: remaining, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => remaining > 0,
         processMemoryEmbeddingTasks: async (config, options) => {
           processCalls += 1;
           assert.equal(config.api_base, 'https://embedding.example/v1');
@@ -1102,7 +1082,7 @@ test('/api/memory-index 重复触发不会启动重叠 drain loop', async () => 
   try {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1117,15 +1097,8 @@ test('/api/memory-index 重复触发不会启动重叠 drain loop', async () => 
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: () => 8,
-        getMemoryIndexStatus: () => ({
-          total: 8,
-          ready: processCalls > 0 ? 8 : 0,
-          pending: processCalls > 0 ? 0 : 8,
-          processing: 0,
-          failed: 0,
-        }),
+        hasPendingMemoryIndexTasks: () => processCalls === 0,
         processMemoryEmbeddingTasks: async () => {
           processCalls += 1;
           if (processCalls === 1) {
@@ -1186,8 +1159,8 @@ test('memory index drain 每批前重读索引与外部载荷隐私开关', asyn
   };
 
   try {
-    const trigger = requireFreshWithMocks('../src/lib/memory-index-trigger.ts', {
-      '@/lib/db': { getDb: () => ({}) },
+    const trigger = requireFreshWithMocks('../src/lib/memory-index/worker.ts', {
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           limit_inject: false,
@@ -1206,10 +1179,9 @@ test('memory index drain 每批前重读索引与外部载荷隐私开关', asyn
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
-        getMemoryIndexStatus: () => {
+        hasPendingMemoryIndexTasks: () => {
           resolveDrainDone();
-          return { pending: 0 };
+          return false;
         },
         processMemoryEmbeddingTasks: async () => {
           processCalls += 1;
@@ -1253,7 +1225,7 @@ test('/api/memory-index drain 达到批次上限后仍有 pending 会自动续�
   try {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1268,9 +1240,8 @@ test('/api/memory-index drain 达到批次上限后仍有 pending 会自动续�
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: () => 300,
-        getMemoryIndexStatus: () => ({ total: 300, ready: 300 - remaining, pending: remaining, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => remaining > 0,
         processMemoryEmbeddingTasks: async (_config, options) => {
           processCalls += 1;
           const processed = Math.min(options.limit, remaining);
@@ -1330,7 +1301,7 @@ test('/api/memory-index drain 没有可处理任务但仍有 pending 时延迟�
   try {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1345,9 +1316,8 @@ test('/api/memory-index drain 没有可处理任务但仍有 pending 时延迟�
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: () => 1,
-        getMemoryIndexStatus: () => ({ total: 1, ready: 0, pending: 1, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => true,
         processMemoryEmbeddingTasks: async () => ({ processed: 0, failed: 0 }),
       },
     });
@@ -1382,8 +1352,8 @@ test('stale retry callback cannot clear ownership of a new memory-index drain', 
   };
 
   try {
-    const trigger = requireFreshWithMocks('../src/lib/memory-index-trigger.ts', {
-      '@/lib/db': { getDb: () => ({}) },
+    const trigger = requireFreshWithMocks('../src/lib/memory-index/worker.ts', {
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1399,8 +1369,7 @@ test('stale retry callback cannot clear ownership of a new memory-index drain', 
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
-        getMemoryIndexStatus: () => ({ pending: 0 }),
+        hasPendingMemoryIndexTasks: () => false,
         processMemoryEmbeddingTasks: async () => {
           processCalls += 1;
           return { processed: 0, failed: 0 };
@@ -1408,14 +1377,14 @@ test('stale retry callback cannot clear ownership of a new memory-index drain', 
       },
     });
 
-    assert.equal(trigger.triggerMemoryIndexProcessing(30_000), true);
+    assert.equal(trigger.triggerMemoryIndexProcessing(mockDb, 30_000), true);
     assert.equal(scheduled.length, 1);
-    trigger.stopMemoryIndexProcessing();
-    assert.equal(trigger.triggerMemoryIndexProcessing(0), true);
+    trigger.stopMemoryIndexProcessing(mockDb);
+    assert.equal(trigger.triggerMemoryIndexProcessing(mockDb), true);
     assert.equal(scheduled.length, 2);
 
     scheduled[0].fn();
-    assert.equal(trigger.triggerMemoryIndexProcessing(0), true);
+    assert.equal(trigger.triggerMemoryIndexProcessing(mockDb), true);
     assert.equal(
       scheduled.length,
       2,
@@ -1474,7 +1443,6 @@ test('重建索引会重试已有 failed 任务而不是为同一记忆重复堆
 
 test('重建索引只为 active 记忆入队，并保留归档撤销后可复用的向量', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -1547,7 +1515,6 @@ test('重建索引只为 active 记忆入队，并保留归档撤销后可复用
 
 test('retryFailedMemoryEmbeddings 只重试当前未解决的 failed 任务', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -1660,7 +1627,6 @@ test('retryFailedMemoryEmbeddings 只重试当前未解决的 failed 任务', ()
 
 test('retryFailedMemoryEmbeddings retries current target failures despite old ready embeddings', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -1753,7 +1719,6 @@ test('retryFailedMemoryEmbeddings retries current target failures despite old re
 
 test('enqueueUnindexedMemoryEmbeddings 只为当前模型下缺少 ready 向量的记忆入队', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -1840,7 +1805,7 @@ test('/api/memory-index retry_failed 只重试 failed 任务并启动 drain', as
   try {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1855,7 +1820,6 @@ test('/api/memory-index retry_failed 只重试 failed 任务并启动 drain', as
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: () => {
           rebuildCalls += 1;
           return 0;
@@ -1870,7 +1834,7 @@ test('/api/memory-index retry_failed 只重试 failed 任务并启动 drain', as
           });
           return 3;
         },
-        getMemoryIndexStatus: () => ({ total: 10, ready: 7, pending: 0, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => false,
         processMemoryEmbeddingTasks: async () => {
           processCalls += 1;
           return { processed: 3, failed: 0 };
@@ -1917,7 +1881,7 @@ test('/api/memory-index index_unindexed 使用当前 embedding 模型入队并�
   try {
     const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
       'next/server': jsonResponseMock(),
-      '@/lib/db': { getDb: () => ({}) },
+      '@/lib/db': { getDb: () => mockDb },
       '@/lib/settings': {
         loadSettings: () => ({
           memory_engine: {
@@ -1931,7 +1895,6 @@ test('/api/memory-index index_unindexed 使用当前 embedding 模型入队并�
         }),
       },
       '@/lib/memory-embeddings': {
-        ensureMemoryEmbeddingTables: () => {},
         enqueueRebuildMemoryEmbeddings: () => {
           throw new Error('rebuild should not be called');
         },
@@ -1946,7 +1909,7 @@ test('/api/memory-index index_unindexed 使用当前 embedding 模型入队并�
         retryFailedMemoryEmbeddings: () => 0,
         clearMemoryIndex: () => ({ cleared_embeddings: 0, cleared_tasks: 0 }),
         stopCurrentMemoryIndexTasks: () => ({ stopped: 0 }),
-        getMemoryIndexStatus: () => ({ total: 10, ready: 8, pending: 0, processing: 0, failed: 0 }),
+        hasPendingMemoryIndexTasks: () => false,
         processMemoryEmbeddingTasks: async () => {
           processCalls += 1;
           return { processed: 2, failed: 0 };
@@ -1980,7 +1943,6 @@ test('/api/memory-index index_unindexed 使用当前 embedding 模型入队并�
 
 test('/api/memory-index clear_index 清空指定角色索引和任务', async () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -2074,7 +2036,6 @@ test('/api/memory-index stop_current 停止当前范围队列且不污染失败�
   const scheduled = [];
   let processCalls = 0;
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -2196,6 +2157,9 @@ test('/api/memory-index stop_current 停止当前范围队列且不污染失败�
     scheduled[0].fn();
     await Promise.resolve();
     assert.equal(processCalls, 0);
+    assert.equal(scheduled.length, 2, '其他角色的等待任务必须继续处理');
+    await scheduled[1].fn();
+    assert.equal(processCalls, 1);
   } finally {
     global.setTimeout = originalSetTimeout;
   }
@@ -2270,7 +2234,6 @@ test('归档后的记忆留下的失败任务不计入索引失败数，也不�
 
 test('getMemoryIndexStatus filters ready and unresolved failed by current embedding target', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -2351,7 +2314,6 @@ test('getMemoryIndexStatus filters ready and unresolved failed by current embedd
 
 test('getMemoryIndexStatus 只计活跃记忆；clearOtherTarget 只删非当前模型行', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -2433,7 +2395,6 @@ test('getMemoryIndexStatus 只计活跃记忆；clearOtherTarget 只删非当前
 
 test('blank current embedding model does not match ready embeddings as a wildcard', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -2477,7 +2438,7 @@ test('blank current embedding model does not match ready embeddings as a wildcar
 test('/api/memory-index GET 透传最近的 embedding 失败原因', async () => {
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
-    '@/lib/db': { getDb: () => ({}) },
+    '@/lib/db': { getDb: () => mockDb },
     '@/lib/settings': {
       loadSettings: () => ({
         memory_engine: {
@@ -2490,7 +2451,6 @@ test('/api/memory-index GET 透传最近的 embedding 失败原因', async () =>
       }),
     },
     '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: () => {},
       enqueueRebuildMemoryEmbeddings: () => 0,
       getMemoryIndexStatus: (characterId, _db, target) => {
         assert.equal(characterId, undefined);
@@ -2522,7 +2482,7 @@ test('/api/memory-index GET 透传最近的 embedding 失败原因', async () =>
 test('/api/memory-index GET reports blocked reason when queued tasks cannot drain', async () => {
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
-    '@/lib/db': { getDb: () => ({}) },
+    '@/lib/db': { getDb: () => mockDb },
     '@/lib/settings': {
       loadSettings: () => ({
         memory_engine: {
@@ -2536,7 +2496,6 @@ test('/api/memory-index GET reports blocked reason when queued tasks cannot drai
       }),
     },
     '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: () => {},
       enqueueRebuildMemoryEmbeddings: () => 0,
       getMemoryIndexStatus: () => ({
         total: 3,
@@ -2662,7 +2621,7 @@ test('/api/memories POST 成功后入队 created embedding task', async () => {
   const route = requireFreshWithMocks('../src/app/api/memories/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/memory-index-trigger': {
+    '@/lib/memory-index/worker': {
       triggerMemoryIndexProcessing: () => {
         triggerCalls += 1;
         return true;
@@ -2706,7 +2665,7 @@ test('/api/memories/[id] PUT 仅在索引相关字段变更后入队 updated emb
   const route = requireFreshWithMocks('../src/app/api/memories/[id]/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/memory-index-trigger': {
+    '@/lib/memory-index/worker': {
       triggerMemoryIndexProcessing: () => {
         triggerCalls += 1;
         return true;
@@ -2761,7 +2720,7 @@ test('/api/memories/[id] PUT 拒绝通过 body 迁移记忆归属（character_id
   const route = requireFreshWithMocks('../src/app/api/memories/[id]/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/memory-index-trigger': {
+    '@/lib/memory-index/worker': {
       triggerMemoryIndexProcessing: () => true,
     },
   });
@@ -2945,7 +2904,6 @@ test('processMemoryEmbeddingTasks 的 embedding 文本包含库中存储的标�
 
 test('processMemoryEmbeddingTasks 在 stop_current 删除已 claim 任务后不回写 embedding', async () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -3000,7 +2958,6 @@ test('processMemoryEmbeddingTasks 在 stop_current 删除已 claim 任务后不�
 
 test('processMemoryEmbeddingTasks 在 clear_index 删除已 claim 任务后不回写 embedding', async () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   db.exec(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
@@ -4568,7 +4525,6 @@ test('embedding BLOB 可读写，并按归一化点积排序', () => {
 
 test('向量候选单次 LIMIT 查询与旧 OFFSET 分批结果、顺序和 scanLimit 等价', () => {
   const db = createMemoryDb();
-  ensureMemoryEmbeddingTables(db);
   const insertMemory = db.prepare(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,

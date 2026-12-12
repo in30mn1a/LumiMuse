@@ -152,7 +152,7 @@ test('request and background failure paths use structured correlation logging', 
   const promptRoute = fs.readFileSync(path.join(root, 'src/app/api/image-gen/prompt/route.ts'), 'utf8');
   const memoryQueue = fs.readFileSync(path.join(root, 'src/lib/memory-queue.ts'), 'utf8');
   const memoryProfile = fs.readFileSync(path.join(root, 'src/lib/memory-profile.ts'), 'utf8');
-  const memoryIndexTrigger = fs.readFileSync(path.join(root, 'src/lib/memory-index-trigger.ts'), 'utf8');
+  const memoryIndexTrigger = fs.readFileSync(path.join(root, 'src/lib/memory-index/worker.ts'), 'utf8');
   const db = fs.readFileSync(path.join(root, 'src/lib/db.ts'), 'utf8');
 
   assert.match(proxy, /forwardedHeaders\.set\(REQUEST_ID_HEADER, requestId\)/);

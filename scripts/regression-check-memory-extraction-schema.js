@@ -18,6 +18,7 @@ const assert = (condition, message) => {
 };
 
 const memoryEngine = read('src/lib/memory-engine.ts');
+const memoryIndex = read('src/lib/memory-index.ts');
 const promptTemplates = read('src/lib/prompt-templates.ts');
 
 assert(memoryEngine.includes('function parseMemoryPayload'), '存在 parseMemoryPayload 统一解析入口');
@@ -43,10 +44,10 @@ assert(
   /UPDATE memories[\s\S]*memory_kind = \?[\s\S]*importance = \?[\s\S]*emotional_weight = \?/i.test(memoryEngine),
   'UPDATE memories 写入 memory_kind/importance/emotional_weight',
 );
-assert(memoryEngine.includes('enqueueMemoryEmbeddingTask'), '记忆写入后调用 enqueueMemoryEmbeddingTask');
+assert(memoryEngine.includes('scheduleMemoryIndex(db, embeddingTasks)'), '记忆写入后统一调度索引任务');
 assert(memoryEngine.includes("'created'") && memoryEngine.includes("'updated'"), 'embedding 入队区分 created/updated');
 assert(
-  /try\s*\{[\s\S]*enqueueMemoryEmbeddingTask[\s\S]*\}\s*catch/i.test(memoryEngine),
+  /try\s*\{[^}]*enqueueMemoryEmbeddingTask[^}]*\}\s*catch/i.test(memoryIndex),
   'embedding 入队失败被捕获，不影响记忆保存',
 );
 

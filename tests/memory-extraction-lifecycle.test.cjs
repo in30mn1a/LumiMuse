@@ -72,17 +72,6 @@ function createExtractionDb() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-    CREATE TABLE memory_embedding_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      memory_id TEXT NOT NULL,
-      character_id TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      retry_count INTEGER NOT NULL DEFAULT 0,
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
     CREATE TABLE memory_extraction_candidates (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       task_id INTEGER,
@@ -157,7 +146,7 @@ function loadEngineWithResponses(db, responses) {
     '@/lib/background-llm': {
       prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
-    '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
+    '@/lib/memory-index': { scheduleMemoryIndex: () => ({ queued: 0, processing_started: false }) },
   });
   return { ...engine, calls };
 }

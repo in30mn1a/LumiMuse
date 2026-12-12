@@ -4,12 +4,7 @@ import { registerAppEventSink } from '@/lib/app-events';
 import path from 'path';
 import fs from 'fs';
 import { inferMemoryDefaults } from '@/lib/memory-category';
-import {
-  ensureMemoryEmbeddingForeignKeys,
-  MEMORY_EMBEDDING_DEDUPLICATION_DML,
-  MEMORY_EMBEDDING_INDEX_DDL,
-  MEMORY_EMBEDDING_TABLE_DDL,
-} from '@/lib/memory-embedding-schema';
+import { migrateMemoryEmbeddingTables } from '@/lib/memory-embedding-schema';
 import {
   enableGeneratedImageFolderMigrationTracking,
   installGeneratedImageFolderMigrationTracking,
@@ -246,7 +241,7 @@ const BACKGROUND_QUEUE_BOOT: Array<{
       const { recoverStaleMemoryEmbeddingTasks } = await import('@/lib/memory-embeddings');
       const triggerDrain = async () => {
         try {
-          const { triggerMemoryIndexProcessing } = await import('@/lib/memory-index-trigger');
+          const { triggerMemoryIndexProcessing } = await import('@/lib/memory-index');
           triggerMemoryIndexProcessing();
         } catch (triggerErr) {
           structuredLog('error', 'memory.embedding.boot_trigger_failed', {
@@ -564,8 +559,7 @@ function migrate(db: Database.Database): void {
   }
 
   // 旁路表：为后续 embedding、角色级覆盖配置和无效候选隔离提供数据基础
-  db.exec(MEMORY_EMBEDDING_TABLE_DDL);
-  ensureMemoryEmbeddingForeignKeys(db);
+  migrateMemoryEmbeddingTables(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS character_memory_configs (
       character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
@@ -599,24 +593,6 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_character_memory_configs_character ON character_memory_configs(character_id);
     CREATE INDEX IF NOT EXISTS idx_memory_extraction_candidates_character_status ON memory_extraction_candidates(character_id, status);
-  `);
-
-  db.transaction(() => {
-    db.exec(MEMORY_EMBEDDING_DEDUPLICATION_DML);
-    db.exec(MEMORY_EMBEDDING_INDEX_DDL);
-  })();
-
-  const embeddingTaskCols = db.prepare("PRAGMA table_info(memory_embedding_tasks)").all() as { name: string }[];
-  if (embeddingTaskCols.length > 0 && !embeddingTaskCols.some(c => c.name === 'claim_token')) {
-    db.exec(`ALTER TABLE memory_embedding_tasks ADD COLUMN claim_token TEXT`);
-  }
-  if (embeddingTaskCols.length > 0 && !embeddingTaskCols.some(c => c.name === 'lease_expires_at')) {
-    db.exec(`ALTER TABLE memory_embedding_tasks ADD COLUMN lease_expires_at TEXT`);
-  }
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_memory_embedding_tasks_claim
-      ON memory_embedding_tasks(claim_token)
-      WHERE claim_token IS NOT NULL;
   `);
 
   // 增量迁移：为 messages 表添加 seq 列，用于同毫秒时的稳定排序

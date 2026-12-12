@@ -8,7 +8,6 @@ import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-
 import { parseMemoryMetadata } from '@/lib/metadata';
 import { parseMessageMetadata } from '@/lib/messages';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
-import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
 import {
   asArray, asNumber, asRecord, asRecordArray, asString, type BackupParts,
 } from '@/lib/character-portability/format';
@@ -17,7 +16,7 @@ import {
   createReferenceMaps, remapMemoryMetadataReferences, remapProfileSnapshotCharacterId,
   remapSourceMessageIds, remapWorkSourceIds,
 } from '@/lib/character-portability/references';
-import { queueMissingIndexes } from '@/lib/character-portability/indexing';
+import { withMemoryIndexTransaction } from '@/lib/memory-index';
 import { parseStoredTimestamp } from '@/lib/memory-time-cutoff';
 import {
   WORK_FIELD_LIMITS,
@@ -802,7 +801,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
   }
 
   // 预设先于角色，消息先于记忆与画像，片单和向量使用已分配的记忆编号。
-  const importAll = db.transaction(() => {
+  withMemoryIndexTransaction(db, index => {
     restorePresets();
     restoreCharacters();
     restoreConversations();
@@ -810,13 +809,9 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     restoreWorks();
     restoreProfiles();
     restoreEmbeddings();
-    const queued = queueMissingIndexes(db, active, 'imported');
+    index.queueMissing(active, 'imported');
     restoreSettings();
-    return queued;
   });
-
-  const indexingQueued = importAll();
-  if (indexingQueued > 0) triggerMemoryIndexProcessing();
 
   const draftSource = asRecord(payload.character) ?? asArray<Record<string, unknown>>(payload.characters)[0];
   const mappedDraft = characterDraft ? {

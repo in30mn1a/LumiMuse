@@ -8,9 +8,8 @@ import {
 } from '@/lib/memory-archive';
 import { prepareBackgroundTask } from '@/lib/background-llm';
 import { loadSettings } from '@/lib/settings';
-import { enqueueMemoryEmbeddingTask, enqueueStaleMemoryEmbeddings } from '@/lib/memory-embeddings';
+import { scheduleMemoryIndex, withMemoryIndexTransaction } from '@/lib/memory-index';
 import { loadArchiveSources } from '@/lib/memory-mutations';
-import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
 import { AI_ARCHIVE_PROMPT } from '@/lib/prompt-templates';
 import { findFirstBalancedJson } from '@/lib/balanced-json';
 import { publicErrorMessage } from '@/lib/public-error';
@@ -55,23 +54,6 @@ function readStringIds(body: Record<string, unknown>, key: string): string[] | n
   if (!Array.isArray(value) || value.length === 0) return null;
   const ids = value.filter((item): item is string => typeof item === 'string' && item.length > 0);
   return ids.length === value.length ? ids : null;
-}
-
-function queueArchiveSummaryIndex(summaryMemoryId: string, characterId: string) {
-  try {
-    const indexingQueued = enqueueMemoryEmbeddingTask(summaryMemoryId, characterId, 'created', getDb());
-    return {
-      indexing_queued: indexingQueued,
-      indexing_started: indexingQueued ? triggerMemoryIndexProcessing() : false,
-    };
-  } catch (error) {
-    console.error('Failed to queue archive summary memory indexing', {
-      memoryId: summaryMemoryId,
-      characterId,
-      error,
-    });
-    return { indexing_queued: false, indexing_started: false };
-  }
 }
 
 export async function GET(request: NextRequest) {
@@ -182,12 +164,11 @@ export async function POST(request: NextRequest) {
     }
     try {
       const db = getDb();
-      const { result, needsProcessing } = db.transaction(() => {
-        const result = undoMemorySummaryArchiveBatch(db, { batchId, characterId, now });
-        const needsProcessing = enqueueStaleMemoryEmbeddings(db, characterId, result.restoredMemoryIds);
-        return { result, needsProcessing };
-      })();
-      if (needsProcessing) triggerMemoryIndexProcessing();
+      const result = withMemoryIndexTransaction(db, index => {
+        const restored = undoMemorySummaryArchiveBatch(db, { batchId, characterId, now });
+        index.refreshStale(characterId, restored.restoredMemoryIds);
+        return restored;
+      });
       return NextResponse.json({ ok: true, result });
     } catch (error) {
       return NextResponse.json(
@@ -318,7 +299,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'summary_content is too long' }, { status: 400 });
   }
 
-  const sourceResult = loadArchiveSources(getDb(), characterId, coveredMemoryIds);
+  const db = getDb();
+  const sourceResult = loadArchiveSources(db, characterId, coveredMemoryIds);
   if (!sourceResult.ok) {
     return sourceResult.reason === 'not_found'
       ? NextResponse.json(
@@ -346,7 +328,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, plan });
   }
 
-  const plan = executeMemorySummaryArchive(getDb(), {
+  const plan = executeMemorySummaryArchive(db, {
     batchId,
     characterId,
     summaryMemoryId,
@@ -354,6 +336,8 @@ export async function POST(request: NextRequest) {
     coveredMemoryIds,
     now,
   });
-  const indexing = queueArchiveSummaryIndex(plan.summaryMemory.id, characterId);
-  return NextResponse.json({ ok: true, plan, ...indexing });
+  const indexing = scheduleMemoryIndex(db, { memoryId: plan.summaryMemory.id, characterId, reason: 'created' });
+  return NextResponse.json({
+    ok: true, plan, indexing_queued: indexing.queued > 0, indexing_started: indexing.processing_started,
+  });
 }

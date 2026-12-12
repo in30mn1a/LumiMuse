@@ -7,8 +7,7 @@
  */
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { enqueueMemoryEmbeddingTask } from '@/lib/memory-embeddings';
-import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
+import { scheduleMemoryIndex } from '@/lib/memory-index';
 import { publicErrorMessage } from '@/lib/public-error';
 import type { ProposalDecisionEventItem } from './messages';
 import {
@@ -116,15 +115,7 @@ function decidableError(item: ProposalItemRow | undefined, id: number, verb: str
 
 function queueIndexing(db: Database.Database, characterId: string | null, memoryIds: readonly string[]): void {
   if (!characterId) return;
-  let queued = false;
-  for (const memoryId of memoryIds) {
-    try {
-      if (enqueueMemoryEmbeddingTask(memoryId, characterId, 'created', db)) queued = true;
-    } catch (error) {
-      console.error('Failed to enqueue embedding after agent proposal mutation', { memoryId, characterId, error });
-    }
-  }
-  if (queued) triggerMemoryIndexProcessing();
+  scheduleMemoryIndex(db, memoryIds.map(memoryId => ({ memoryId, characterId, reason: 'created' as const })));
 }
 
 /**

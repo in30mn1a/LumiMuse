@@ -386,7 +386,6 @@ for (const [label, rewritten, networkFailure] of [
     Module._load = function loadWithFakeUpstream(request, parent, isMain) {
       if (request === '@/lib/ssrf-guard' || request === './ssrf-guard') return { safeFetch };
       if (request === '@/lib/memory-queue') return { enqueueExtraction() {} };
-      if (request === '@/lib/memory-index-trigger') return { triggerMemoryIndexProcessing() {} };
       return originalLoad.call(this, request, parent, isMain);
     };
     const loadedPaths = ['../src/lib/api-client.ts', '../src/lib/chat-engine.ts', '../src/lib/spreset/runtime.ts', '../src/app/api/chat/route.ts'];

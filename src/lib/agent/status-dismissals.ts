@@ -59,33 +59,6 @@ export function activeAgentIssueCount(db: Database.Database, kind: AgentIssueKin
   `).get(...(characterId ? [characterId] : [])) as { count: number }).count;
 }
 
-/** 与记忆索引的未解决失败口径一致，仅在 Agent 层排除已忽略的任务。 */
-export function activeAgentIndexFailureCount(
-  db: Database.Database,
-  target: { model?: string | null; dimension?: number | null },
-  characterId?: string,
-): number {
-  const model = target.model?.trim();
-  const dimension = Math.floor(Number(target.dimension || 0));
-  const params: Array<string | number> = characterId ? [characterId] : [];
-  if (model) params.push(model);
-  if (dimension > 0) params.push(dimension);
-  return (db.prepare(`
-    SELECT COUNT(DISTINCT t.memory_id) AS count FROM memory_embedding_tasks t
-    WHERE t.status = 'failed' AND ${activeAgentIssueSql('embedding', 't')}
-      ${characterId ? 'AND t.character_id = ?' : ''}
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embedding_tasks active
-        WHERE active.memory_id = t.memory_id AND active.status IN ('pending', 'processing')
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embeddings e WHERE e.memory_id = t.memory_id AND e.status = 'ready'
-          AND e.provider = 'openai-compatible' ${model ? 'AND e.model = ?' : 'AND 1 = 0'}
-          ${dimension > 0 ? 'AND e.dimension = ?' : ''}
-      )
-  `).get(...params) as { count: number }).count;
-}
-
 /** 只忽略读取时那一版；期间重试、更新或新增的问题不会被旧快照吞掉。 */
 export function dismissAgentIssueSnapshot(db: Database.Database, snapshot: AgentIssueSnapshot[], now: string): void {
   db.transaction(() => {

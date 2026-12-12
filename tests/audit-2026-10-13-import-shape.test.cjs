@@ -56,7 +56,7 @@ function loadImportRoute(getDb) {
   return requireFreshWithMocks('../src/app/api/import/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb },
-    '@/lib/memory-index-trigger': {
+    '@/lib/memory-index/worker': {
       resolveMemoryIndexTarget: () => null,
       triggerMemoryIndexProcessing: () => false,
     },

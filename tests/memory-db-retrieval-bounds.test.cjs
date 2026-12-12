@@ -64,8 +64,10 @@ function requireFreshWithMocks(modulePath, mocks = {}) {
   }
 }
 
-function createCoreDb() {
-  const db = new Database(':memory:');
+const { migrateMemoryEmbeddingTables } = require('../src/lib/memory-embedding-schema.ts');
+
+function createCoreDb(options) {
+  const db = new Database(':memory:', options);
   db.pragma('foreign_keys = ON');
   db.exec(`
     CREATE TABLE characters (
@@ -441,12 +443,10 @@ function seedSemanticVectorRows(db, distractorCount = 500) {
   })();
 }
 
-test('embedding helper 建表带 FK cascade，删除角色会清理 embedding 与 task', () => {
+test('向量索引迁移创建级联外键，删除角色会清理 embedding 与 task', () => {
   const db = createCoreDb();
   insertMemory(db, { id: 'mem-fk', content: '需要向量索引的记忆。' });
-  const { ensureMemoryEmbeddingTables } = requireFreshWithMocks('../src/lib/memory-embeddings.ts');
-
-  ensureMemoryEmbeddingTables(db);
+  migrateMemoryEmbeddingTables(db);
 
   const embeddingFks = db.prepare('PRAGMA foreign_key_list(memory_embeddings)').all();
   const taskFks = db.prepare('PRAGMA foreign_key_list(memory_embedding_tasks)').all();
@@ -471,6 +471,29 @@ test('embedding helper 建表带 FK cascade，删除角色会清理 embedding �
 
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embeddings').get().n, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embedding_tasks').get().n, 0);
+});
+
+test('向量索引入队、处理、状态统计和检索均不在运行时执行 DDL 或 PRAGMA', async () => {
+  const schemaQueries = [];
+  const db = createCoreDb({
+    verbose(sql) {
+      if (/^\s*(?:CREATE|ALTER|DROP|PRAGMA)\b/i.test(sql)) schemaQueries.push(sql);
+    },
+  });
+  const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
+  __migrateForTests(db);
+  insertMemory(db, { id: 'indexed' });
+  const index = requireFreshWithMocks('../src/lib/memory-embeddings.ts');
+  const target = { provider: 'mock', model: 'embed', dimension: 2 };
+  assert.ok(schemaQueries.length > 0);
+  schemaQueries.length = 0;
+
+  assert.equal(index.enqueueMemoryEmbeddingTask('indexed', 'char-a', 'created', db), true);
+  const result = await index.processMemoryEmbeddingTasks(target, { db, embed: async () => [1, 0] });
+  assert.deepEqual(result, { processed: 1, failed: 0 });
+  assert.equal(index.getMemoryIndexStatus('char-a', db, target).ready, 1);
+  assert.equal(index.loadReadyMemoryEmbeddings('char-a', { ...target, db }).length, 1);
+  assert.deepEqual(schemaQueries, []);
 });
 
 test('embedding 去重与唯一索引迁移失败时回滚，成功后可幂等重跑', () => {
@@ -544,6 +567,8 @@ test('embedding 去重与唯一索引迁移失败时回滚，成功后可幂等�
   assert.throws(() => __migrateForTests(failingDb), /injected index failure/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embeddings').get().n, 2);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM memory_embedding_tasks WHERE status IN ('pending', 'processing')").get().n, 2);
+  assert.deepEqual(db.pragma('foreign_key_list(memory_embeddings)'), []);
+  assert.ok(!db.pragma('table_info(memory_embedding_tasks)').some(row => row.name === 'claim_token'));
 
   __migrateForTests(db);
   __migrateForTests(db);
@@ -866,7 +891,7 @@ test('seq/sort_order/started_at 迁移会补完旧版本遗留的半迁移状态
   );
 });
 
-test('迁移旧无 FK embedding 表会重建约束，并通过 cascade 清理旧数据', () => {
+test('迁移旧无 FK embedding 表会保留认领与租约，重建约束后可级联清理', () => {
   const db = createCoreDb();
   insertMemory(db, { id: 'mem-legacy-fk', content: '旧表里已经存在的 embedding。' });
   db.exec(`
@@ -891,6 +916,8 @@ test('迁移旧无 FK embedding 表会重建约束，并通过 cascade 清理旧
       character_id TEXT NOT NULL,
       reason TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
+      claim_token TEXT,
+      lease_expires_at TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
       error_message TEXT,
       created_at TEXT NOT NULL,
@@ -905,8 +932,10 @@ test('迁移旧无 FK embedding 表会重建约束，并通过 cascade 清理旧
     VALUES ('mem-legacy-fk', 'char-a', 'mock', 'embed', 2, ?, 1, 'hash-a', 'ready', '2026-01-01', '2026-01-01')
   `).run(Buffer.from(new Float32Array([1, 0]).buffer));
   db.prepare(`
-    INSERT INTO memory_embedding_tasks (memory_id, character_id, reason, status, created_at, updated_at)
-    VALUES ('mem-legacy-fk', 'char-a', 'rebuild', 'pending', '2026-01-01', '2026-01-01')
+    INSERT INTO memory_embedding_tasks (
+      memory_id, character_id, reason, status, claim_token, lease_expires_at, created_at, updated_at
+    )
+    VALUES ('mem-legacy-fk', 'char-a', 'rebuild', 'processing', 'claim-1', '2099-01-01', '2026-01-01', '2026-01-01')
   `).run();
 
   const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
@@ -920,7 +949,9 @@ test('迁移旧无 FK embedding 表会重建约束，并通过 cascade 清理旧
   assert.ok(taskFks.some(row => row.table === 'memories' && row.from === 'memory_id' && row.on_delete === 'CASCADE'));
   assert.ok(taskFks.some(row => row.table === 'characters' && row.from === 'character_id' && row.on_delete === 'CASCADE'));
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embeddings').get().n, 1);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embedding_tasks').get().n, 1);
+  assert.deepEqual(db.prepare('SELECT status, claim_token, lease_expires_at FROM memory_embedding_tasks').all(), [
+    { status: 'processing', claim_token: 'claim-1', lease_expires_at: '2099-01-01' },
+  ]);
 
   db.prepare("DELETE FROM characters WHERE id = 'char-a'").run();
 
@@ -1064,8 +1095,8 @@ test('legacy fallback 在 limit_inject=false 时读取全部 active 记忆，并
 test('loadReadyMemoryEmbeddings 单次读取 scanLimit 内 ready rows，并优先排序 pinned/high-importance 候选', () => {
   const db = createCoreDb();
   seedManyMemories(db, 2000, 'vector-pinned');
-  const { ensureMemoryEmbeddingTables, loadReadyMemoryEmbeddings } = requireFreshWithMocks('../src/lib/memory-embeddings.ts');
-  ensureMemoryEmbeddingTables(db);
+  const { loadReadyMemoryEmbeddings } = requireFreshWithMocks('../src/lib/memory-embeddings.ts');
+  migrateMemoryEmbeddingTables(db);
   seedManyReadyEmbeddings(db, 2000, 'vector-pinned');
   const tracked = createTrackedDb(db);
 
@@ -1083,8 +1114,7 @@ test('loadReadyMemoryEmbeddings 单次读取 scanLimit 内 ready rows，并优�
 
 test('vector retrieval 单次扫描等价候选集并召回低 importance 的精确语义记忆', async () => {
   const db = createCoreDb();
-  const { ensureMemoryEmbeddingTables } = requireFreshWithMocks('../src/lib/memory-embeddings.ts');
-  ensureMemoryEmbeddingTables(db);
+  migrateMemoryEmbeddingTables(db);
   seedSemanticVectorRows(db);
   const tracked = createTrackedDb(db);
   const { retrieveWorkingMemoryPackage } = requireFreshWithMocks('../src/lib/memory-retrieval.ts', {
@@ -1131,8 +1161,7 @@ test('vector retrieval 单次扫描等价候选集并召回低 importance 的精
 
 test('vector retrieval 可召回默认第 5000 条之后低 importance 但精确相关的向量记忆', async () => {
   const db = createCoreDb();
-  const { ensureMemoryEmbeddingTables } = requireFreshWithMocks('../src/lib/memory-embeddings.ts');
-  ensureMemoryEmbeddingTables(db);
+  migrateMemoryEmbeddingTables(db);
   seedSemanticVectorRows(db, 5000);
   const tracked = createTrackedDb(db);
   const { retrieveWorkingMemoryPackage } = requireFreshWithMocks('../src/lib/memory-retrieval.ts', {

@@ -7,13 +7,6 @@ import { sanitizeUpstreamError } from '@/lib/api-client';
 import { safeFetch } from '@/lib/ssrf-guard';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { Memory } from '@/types';
-import {
-  ensureMemoryEmbeddingForeignKeys,
-  MEMORY_EMBEDDING_INDEX_DDL,
-  MEMORY_EMBEDDING_TABLE_DDL,
-} from '@/lib/memory-embedding-schema';
-
-/** embedding 任务队列：claim/lease/recover 走 DbTaskQueue；复杂 drain 仍在 memory-index-trigger */
 const embeddingTaskQueue = createDbTaskQueue({
   table: 'memory_embedding_tasks',
   timestampMode: 'iso',
@@ -88,8 +81,6 @@ const RECOVERABLE_EMBEDDING_RETRY_DELAY_MS = 30_000;
 // 非聊天调用方未指定 limit 时保留历史默认值；聊天工作包会显式传 Infinity，
 // 让全部 ready active 向量参与相关性排名，避免在 token 预算前静默截断候选。
 const VECTOR_RETRIEVAL_SCAN_LIMIT = 5_000;
-// 只有 active 记忆才会被索引（completeTask 对其余状态直接收尾），归档/取代后的旧失败任务不算待处理的失败。
-const FAILED_TASK_MEMORY_ACTIVE_SQL = "EXISTS (SELECT 1 FROM memories m WHERE m.id = t.memory_id AND m.status = 'active')";
 const HOST_IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 function getEmbeddingErrorMessage(error: unknown): string {
@@ -107,10 +98,13 @@ function isRecoverableEmbeddingError(message: string): boolean {
   return code === 429 || code >= 500;
 }
 
-function buildReadyEmbeddingTargetFilter(
+function buildEmbeddingTargetFilter(
   target: MemoryEmbeddingTarget | undefined,
   columnPrefix = '',
+  other = false,
 ): { sql: string; params: unknown[] } {
+  // 没有有效模型时无法判断哪些向量属于其他目标。
+  if (other && !target?.model?.trim()) return { sql: ' AND 1 = 0', params: [] };
   if (!target) return { sql: '', params: [] };
 
   const prefix = columnPrefix ? `${columnPrefix}.` : '';
@@ -136,43 +130,35 @@ function buildReadyEmbeddingTargetFilter(
     params.push(dimension);
   }
 
-  return {
-    sql: filters.length > 0 ? ` AND ${filters.join(' AND ')}` : '',
-    params,
-  };
+  const match = filters.join(' AND ');
+  if (!match) return { sql: '', params };
+  return { sql: other ? ` AND NOT (${match})` : ` AND ${match}`, params };
 }
 
-/** 匹配「非当前 target」的行：用于统计/清理换模型后的残留索引 */
-function buildOtherTargetEmbeddingFilter(
-  target: MemoryEmbeddingTarget | undefined,
-  columnPrefix = '',
-): { sql: string; params: unknown[] } {
-  if (!target) return { sql: '', params: [] };
-
-  const prefix = columnPrefix ? `${columnPrefix}.` : '';
-  const provider = target.provider?.trim();
-  const model = target.model?.trim();
-  const dimension = Math.floor(Number(target.dimension || 0));
-
-  // 没有有效 model 时无法定义「当前 target」，不把任何行标为 other
-  if (!model) return { sql: ' AND 1 = 0', params: [] };
-
-  const matchParts: string[] = [];
-  const params: unknown[] = [];
-  if (provider) {
-    matchParts.push(`${prefix}provider = ?`);
-    params.push(provider);
-  }
-  matchParts.push(`${prefix}model = ?`);
-  params.push(model);
-  if (dimension > 0) {
-    matchParts.push(`${prefix}dimension = ?`);
-    params.push(dimension);
-  }
-
+/** 面板、最近错误、重试和 Agent 共用未解决失败的定义。额外条件仅由内部调用方构造。 */
+function unresolvedFailures(
+  characterId?: string,
+  target?: MemoryEmbeddingTarget,
+  visibleFailure?: (alias: string) => string,
+) {
+  const ready = buildEmbeddingTargetFilter(target, 'e');
   return {
-    sql: ` AND NOT (${matchParts.join(' AND ')})`,
-    params,
+    sql: `
+      FROM memory_embedding_tasks t
+      JOIN memories m ON m.id = t.memory_id AND m.character_id = t.character_id
+      WHERE t.status = 'failed' AND m.status = 'active'
+        ${characterId ? 'AND t.character_id = ?' : ''}
+        ${visibleFailure ? `AND (${visibleFailure('t')})` : ''}
+        AND NOT EXISTS (
+          SELECT 1 FROM memory_embedding_tasks active
+          WHERE active.memory_id = t.memory_id AND active.status IN ('pending', 'processing')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM memory_embeddings e
+          WHERE e.memory_id = t.memory_id AND e.status = 'ready' ${ready.sql}
+        )
+    `,
+    params: characterId ? [characterId, ...ready.params] : ready.params,
   };
 }
 
@@ -351,7 +337,7 @@ async function requestEmbeddings(input: string | string[], config: EmbeddingAdap
       throw new Error(`embedding API error ${response.status}: ${sanitizeUpstreamError(errorText, config.api_key)}`);
     }
 
-    return response.json();
+    return await response.json();
   } catch (error) {
     if (controller.signal.aborted) {
       if (externalSignal?.aborted) {
@@ -402,25 +388,6 @@ export function fakeEmbeddingForText(text: string, dimension: number = 16): Floa
   return normalizeEmbedding(values);
 }
 
-export function ensureMemoryEmbeddingTables(db: Database.Database = getDb()): void {
-  db.exec(MEMORY_EMBEDDING_TABLE_DDL);
-  ensureMemoryEmbeddingForeignKeys(db);
-  db.exec(MEMORY_EMBEDDING_INDEX_DDL);
-
-  const taskCols = db.prepare('PRAGMA table_info(memory_embedding_tasks)').all() as { name: string }[];
-  if (taskCols.length > 0 && !taskCols.some(c => c.name === 'claim_token')) {
-    db.exec(`ALTER TABLE memory_embedding_tasks ADD COLUMN claim_token TEXT`);
-  }
-  if (taskCols.length > 0 && !taskCols.some(c => c.name === 'lease_expires_at')) {
-    db.exec(`ALTER TABLE memory_embedding_tasks ADD COLUMN lease_expires_at TEXT`);
-  }
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_memory_embedding_tasks_claim
-      ON memory_embedding_tasks(claim_token)
-      WHERE claim_token IS NOT NULL;
-  `);
-}
-
 export function upsertMemoryEmbedding(params: {
   memoryId: string;
   characterId: string;
@@ -433,7 +400,6 @@ export function upsertMemoryEmbedding(params: {
   db?: Database.Database;
 }): void {
   const db = params.db || getDb();
-  ensureMemoryEmbeddingTables(db);
   const normalized = normalizeEmbedding(params.embedding);
   const now = new Date().toISOString();
 
@@ -471,12 +437,13 @@ export function loadReadyMemoryEmbeddings(
   options: { provider?: string; model?: string; dimension?: number; limit?: number; db?: Database.Database } = {},
 ): MemoryEmbeddingRow[] {
   const db = options.db || getDb();
-  ensureMemoryEmbeddingTables(db);
 
   const unlimited = options.limit === Number.POSITIVE_INFINITY;
   const scanLimit = Number.isFinite(options.limit) && Number(options.limit) > 0
     ? Math.floor(Number(options.limit))
     : VECTOR_RETRIEVAL_SCAN_LIMIT;
+  const target = buildEmbeddingTargetFilter(options, 'e');
+  const params: unknown[] = [characterId, ...target.params];
   let sql = `
     SELECT e.*
     FROM memory_embeddings e
@@ -484,21 +451,7 @@ export function loadReadyMemoryEmbeddings(
     WHERE e.character_id = ?
       AND e.status = 'ready'
       AND m.status = 'active'
-  `;
-  const params: unknown[] = [characterId];
-  if (options.provider) {
-    sql += ' AND e.provider = ?';
-    params.push(options.provider);
-  }
-  if (options.model) {
-    sql += ' AND e.model = ?';
-    params.push(options.model);
-  }
-  if (options.dimension && options.dimension > 0) {
-    sql += ' AND e.dimension = ?';
-    params.push(options.dimension);
-  }
-  sql += `
+      ${target.sql}
     ORDER BY
       COALESCE(m.pinned, 0) DESC,
       COALESCE(m.importance, 0) DESC,
@@ -519,7 +472,6 @@ export function enqueueMemoryEmbeddingTask(
   reason: 'created' | 'updated' | 'imported' | 'rebuild' | 'retry_failed' | 'semantic_backfill' = 'created',
   db: Database.Database = getDb(),
 ): boolean {
-  ensureMemoryEmbeddingTables(db);
   const now = new Date().toISOString();
   const result = embeddingTaskQueue.enqueue(db, {
     columns: {
@@ -547,7 +499,6 @@ export function enqueueStaleMemoryEmbeddings(
   memoryIds: readonly string[],
 ): boolean {
   if (memoryIds.length === 0) return false;
-  ensureMemoryEmbeddingTables(db);
   const memories = db.prepare(`
     SELECT m.* FROM memories m
     WHERE m.character_id = ? AND m.status = 'active'
@@ -566,22 +517,44 @@ export function enqueueStaleMemoryEmbeddings(
 }
 
 export function enqueueRebuildMemoryEmbeddings(
-  characterId: string,
+  characterId: string | undefined,
   db: Database.Database = getDb(),
 ): number {
-  ensureMemoryEmbeddingTables(db);
-  const rows = db.prepare(
-    "SELECT id, character_id FROM memories WHERE character_id = ? AND status = 'active'",
-  ).all(characterId) as Array<{
-    id: string;
-    character_id: string;
-  }>;
+  return db.transaction(() => {
+    const rows = db.prepare(`
+      SELECT id, character_id FROM memories WHERE status = 'active'
+        ${characterId ? 'AND character_id = ?' : "AND character_id != ''"}
+    `).all(...(characterId ? [characterId] : [])) as Array<{ id: string; character_id: string }>;
 
+    let queued = 0;
+    for (const row of rows) {
+      if (enqueueMemoryEmbeddingTask(row.id, row.character_id, 'rebuild', db)) queued += 1;
+    }
+    return queued;
+  })();
+}
+
+/** 导入和复制只复用当前队列能生成的向量，未配置时保留 pending。 */
+export function enqueueMissingMemoryEmbeddings(
+  db: Database.Database,
+  active: readonly { memoryId: string; characterId: string }[],
+  reason: 'imported' | 'rebuild',
+  target: MemoryEmbeddingTarget | null,
+): number {
+  const filter = buildEmbeddingTargetFilter(target ?? undefined);
+  const find = target && db.prepare(`
+    SELECT 1 FROM memory_embeddings WHERE memory_id = ? AND status = 'ready' ${filter.sql} LIMIT 1
+  `);
   let queued = 0;
-  for (const row of rows) {
-    if (enqueueMemoryEmbeddingTask(row.id, row.character_id, 'rebuild', db)) queued += 1;
+  for (const { memoryId, characterId } of active) {
+    if (find?.get(memoryId, ...filter.params)) continue;
+    if (enqueueMemoryEmbeddingTask(memoryId, characterId, reason, db)) queued++;
   }
   return queued;
+}
+
+export function hasPendingMemoryIndexTasks(db: Database.Database): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM memory_embedding_tasks WHERE status = 'pending' LIMIT 1").get());
 }
 
 export function enqueueUnindexedMemoryEmbeddings(
@@ -594,16 +567,9 @@ export function enqueueUnindexedMemoryEmbeddings(
   },
 ): number {
   const db = options.db || getDb();
-  ensureMemoryEmbeddingTables(db);
-  const provider = options.provider.trim();
-  const model = options.model.trim();
-  const dimension = Math.floor(Number(options.dimension || 0));
-  if (!provider || !model) return 0;
-
+  if (!options.provider.trim() || !options.model.trim()) return 0;
   const characterFilter = characterId ? 'AND m.character_id = ?' : '';
-  const dimensionFilter = dimension > 0 ? 'AND e.dimension = ?' : '';
-  const params: unknown[] = [provider, model];
-  if (dimension > 0) params.push(dimension);
+  const { sql, params } = buildEmbeddingTargetFilter(options, 'e');
   if (characterId) params.push(characterId);
 
   const rows = db.prepare(`
@@ -615,9 +581,7 @@ export function enqueueUnindexedMemoryEmbeddings(
       FROM memory_embeddings e
       WHERE e.memory_id = m.id
         AND e.status = 'ready'
-        AND e.provider = ?
-        AND e.model = ?
-        ${dimensionFilter}
+        ${sql}
     )
     ${characterFilter}
     ORDER BY
@@ -629,19 +593,19 @@ export function enqueueUnindexedMemoryEmbeddings(
       m.id ASC
   `).all(...params) as Array<{ id: string; character_id: string }>;
 
-  let queued = 0;
-  for (const row of rows) {
-    if (enqueueMemoryEmbeddingTask(row.id, row.character_id, 'semantic_backfill', db)) queued += 1;
-  }
-  return queued;
+  return db.transaction(() => {
+    let queued = 0;
+    for (const row of rows) {
+      if (enqueueMemoryEmbeddingTask(row.id, row.character_id, 'semantic_backfill', db)) queued += 1;
+    }
+    return queued;
+  })();
 }
 
 export function clearMemoryIndex(
   characterId?: string,
   db: Database.Database = getDb(),
 ): { cleared_embeddings: number; cleared_tasks: number } {
-  ensureMemoryEmbeddingTables(db);
-
   return db.transaction(() => {
     const embeddingResult = characterId
       ? db.prepare('DELETE FROM memory_embeddings WHERE character_id = ?').run(characterId)
@@ -666,13 +630,7 @@ export function clearOtherTargetMemoryEmbeddings(
   target: MemoryEmbeddingTarget,
   db: Database.Database = getDb(),
 ): { cleared_embeddings: number } {
-  ensureMemoryEmbeddingTables(db);
-  const model = target.model?.trim();
-  if (!model) {
-    return { cleared_embeddings: 0 };
-  }
-
-  const otherFilter = buildOtherTargetEmbeddingFilter(target);
+  const otherFilter = buildEmbeddingTargetFilter(target, '', true);
   const characterFilter = characterId ? 'AND character_id = ?' : '';
   const params: unknown[] = [...otherFilter.params];
   if (characterId) params.push(characterId);
@@ -691,8 +649,6 @@ export function stopCurrentMemoryIndexTasks(
   characterId?: string,
   db: Database.Database = getDb(),
 ): { stopped_tasks: number } {
-  ensureMemoryEmbeddingTables(db);
-
   const result = characterId
     ? db.prepare("DELETE FROM memory_embedding_tasks WHERE character_id = ? AND status IN ('pending', 'processing')")
       .run(characterId)
@@ -703,7 +659,6 @@ export function stopCurrentMemoryIndexTasks(
 }
 
 export function recoverStaleMemoryEmbeddingTasks(db: Database.Database = getDb()): number {
-  ensureMemoryEmbeddingTables(db);
   // 仅回收 lease_expires_at 已过期/缺失的 processing（崩溃孤儿）；另一实例 in-flight 不抢。
   return embeddingTaskQueue.recoverStale(db);
 }
@@ -713,34 +668,10 @@ export function retryFailedMemoryEmbeddings(
   db: Database.Database = getDb(),
   target?: MemoryEmbeddingTarget,
 ): number {
-  ensureMemoryEmbeddingTables(db);
   const now = new Date().toISOString();
-  const characterFilter = characterId ? 'AND t.character_id = ?' : '';
-  const readyTarget = buildReadyEmbeddingTargetFilter(target, 'e');
-  const params: unknown[] = characterId ? [characterId] : [];
-  params.push(...readyTarget.params);
-
+  const failures = unresolvedFailures(characterId, target);
   const rows = db.prepare(`
-    SELECT t.id
-    FROM memory_embedding_tasks t
-    WHERE t.status = 'failed' ${characterFilter}
-      AND EXISTS (
-        SELECT 1 FROM memories m
-        WHERE m.id = t.memory_id
-          AND m.character_id = t.character_id
-          AND m.status = 'active'
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embedding_tasks active
-        WHERE active.memory_id = t.memory_id
-          AND active.status IN ('pending', 'processing')
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embeddings e
-        WHERE e.memory_id = t.memory_id
-          AND e.status = 'ready'
-          ${readyTarget.sql}
-      )
+    SELECT t.id ${failures.sql}
       AND t.id = (
         SELECT latest.id
         FROM memory_embedding_tasks latest
@@ -750,7 +681,7 @@ export function retryFailedMemoryEmbeddings(
         LIMIT 1
       )
     ORDER BY t.updated_at ASC, t.id ASC
-  `).all(...params) as Array<{ id: number }>;
+  `).all(...failures.params) as Array<{ id: number }>;
   if (rows.length === 0) return 0;
 
   return db.transaction(() => {
@@ -771,23 +702,19 @@ export function getMemoryIndexStatus(
   characterId?: string,
   db: Database.Database = getDb(),
   target?: MemoryEmbeddingTarget,
+  visibleFailure?: (alias: string) => string,
 ): MemoryIndexStatus {
-  ensureMemoryEmbeddingTables(db);
   const memoryWhere = characterId
     ? "WHERE character_id = ? AND status = 'active'"
     : "WHERE status = 'active'";
   const memoryParams = characterId ? [characterId] : [];
   const taskCharacterFilter = characterId ? 'AND t.character_id = ?' : '';
   const taskParams = characterId ? [characterId] : [];
-  const readyTarget = buildReadyEmbeddingTargetFilter(target, 'e');
-  const failedReadyTarget = buildReadyEmbeddingTargetFilter(target, 'e');
-  const otherTarget = buildOtherTargetEmbeddingFilter(target);
+  const readyTarget = buildEmbeddingTargetFilter(target, 'e');
+  const failures = unresolvedFailures(characterId, target, visibleFailure);
+  const otherTarget = buildEmbeddingTargetFilter(target, '', true);
   const readyParams: unknown[] = [...readyTarget.params];
   if (characterId) readyParams.push(characterId);
-  const failedParams: unknown[] = characterId ? [characterId] : [];
-  failedParams.push(...failedReadyTarget.params);
-  const latestFailedParams: unknown[] = characterId ? [characterId] : [];
-  latestFailedParams.push(...failedReadyTarget.params);
   const embeddingRowsParams = characterId ? [characterId] : [];
   const otherTargetParams: unknown[] = [...otherTarget.params];
   if (characterId) otherTargetParams.push(characterId);
@@ -821,43 +748,14 @@ export function getMemoryIndexStatus(
     GROUP BY t.status
   `).all(...taskParams) as Array<{ status: string; n: number }>;
   const unresolvedFailed = db.prepare(`
-    SELECT COUNT(DISTINCT t.memory_id) as n
-    FROM memory_embedding_tasks t
-    WHERE t.status = 'failed' ${taskCharacterFilter}
-      AND ${FAILED_TASK_MEMORY_ACTIVE_SQL}
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embedding_tasks active
-        WHERE active.memory_id = t.memory_id
-          AND active.status IN ('pending', 'processing')
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embeddings e
-        WHERE e.memory_id = t.memory_id
-          AND e.status = 'ready'
-          ${failedReadyTarget.sql}
-      )
-  `).get(...failedParams) as { n: number };
+    SELECT COUNT(DISTINCT t.memory_id) as n ${failures.sql}
+  `).get(...failures.params) as { n: number };
   const latestFailed = db.prepare(`
-    SELECT t.error_message
-    FROM memory_embedding_tasks t
-    WHERE t.status = 'failed' ${taskCharacterFilter}
-      AND t.error_message IS NOT NULL
-      AND t.error_message != ''
-      AND ${FAILED_TASK_MEMORY_ACTIVE_SQL}
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embedding_tasks active
-        WHERE active.memory_id = t.memory_id
-          AND active.status IN ('pending', 'processing')
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_embeddings e
-        WHERE e.memory_id = t.memory_id
-          AND e.status = 'ready'
-          ${failedReadyTarget.sql}
-      )
+    SELECT t.error_message ${failures.sql}
+      AND t.error_message IS NOT NULL AND t.error_message != ''
     ORDER BY t.updated_at DESC, t.id DESC
     LIMIT 1
-  `).get(...latestFailedParams) as { error_message: string } | undefined;
+  `).get(...failures.params) as { error_message: string } | undefined;
 
   const byStatus = new Map(activeTasks.map(row => [row.status, row.n]));
   const targetModel = target?.model?.trim() || null;
@@ -886,12 +784,12 @@ export async function processMemoryEmbeddingTasks(
     limit?: number;
     leaseSeconds?: number;
     db?: Database.Database;
+    isTargetCurrent?: () => boolean;
     embed?: (text: string, config: EmbeddingAdapterConfig) => Promise<ArrayLike<number>>;
     embedBatch?: (texts: string[], config: EmbeddingAdapterConfig) => Promise<ArrayLike<number>[]>;
   } = {},
 ): Promise<{ processed: number; failed: number }> {
   const db = options.db || getDb();
-  ensureMemoryEmbeddingTables(db);
   const limit = Math.max(1, Math.min(options.limit || 8, 64));
   const leaseSeconds = Math.max(
     1,
@@ -917,13 +815,20 @@ export async function processMemoryEmbeddingTasks(
 
   // 原始行的 tags 是 JSON 字符串，必须归一化后再构建 embedding 文本，否则标签永远进不了向量。
   const loadTaskMemory = (task: MemoryEmbeddingTask): Memory | undefined => {
-    const row = db.prepare('SELECT * FROM memories WHERE id = ? AND character_id = ?')
+    const row = db.prepare("SELECT * FROM memories WHERE id = ? AND character_id = ? AND status = 'active'")
       .get(task.memory_id, task.character_id) as Memory | undefined;
     return row ? normalizeMemoryRow(row) : undefined;
   };
 
   const finishMissingMemoryTask = (task: MemoryEmbeddingTask) => {
     if (embeddingTaskQueue.complete(db, task)) processed += 1;
+  };
+
+  // 切换模型时，补齐操作会对正在运行的任务去重。旧请求成功或失败都要让新目标接手。
+  const requeueIfTargetChanged = (batch: MemoryEmbeddingTask[]) => {
+    if (!options.isTargetCurrent || options.isTargetCurrent()) return false;
+    for (const task of batch) embeddingTaskQueue.requeue(db, task, { columns: { retry_count: 0 } });
+    return true;
   };
 
   const failTask = (task: MemoryEmbeddingTask, error: unknown) => {
@@ -945,7 +850,7 @@ export async function processMemoryEmbeddingTasks(
     const completed = db.transaction(() => {
       if (!embeddingTaskQueue.confirmClaim(db, task)) return false;
       const latestMemory = loadTaskMemory(task);
-      if (!latestMemory || latestMemory.status !== 'active') return embeddingTaskQueue.complete(db, task);
+      if (!latestMemory) return embeddingTaskQueue.complete(db, task);
       if (buildMemoryEmbeddingText(latestMemory) !== text) {
         embeddingTaskQueue.requeue(db, task, { errorMessage: 'memory changed during embedding generation' });
         return false;
@@ -980,6 +885,7 @@ export async function processMemoryEmbeddingTasks(
     if (batchItems.length > 0) {
       try {
         const embeddings = await embedBatch(batchItems.map(item => item.text), config);
+        if (requeueIfTargetChanged(tasks)) return { processed, failed };
         if (embeddings.length !== batchItems.length) {
           throw new Error(`embedding response count mismatch: expected ${batchItems.length}, got ${embeddings.length}`);
         }
@@ -988,6 +894,7 @@ export async function processMemoryEmbeddingTasks(
           completeTask(item.task, item.text, embeddings[index]);
         }
       } catch (error) {
+        if (requeueIfTargetChanged(tasks)) return { processed, failed };
         for (const item of batchItems) {
           failTask(item.task, error);
         }
@@ -1007,9 +914,9 @@ export async function processMemoryEmbeddingTasks(
 
       const text = buildMemoryEmbeddingText(memory);
       const embedding = await embed(text, config);
-      completeTask(task, text, embedding);
+      if (!requeueIfTargetChanged([task])) completeTask(task, text, embedding);
     } catch (error) {
-      failTask(task, error);
+      if (!requeueIfTargetChanged([task])) failTask(task, error);
     }
   }
 

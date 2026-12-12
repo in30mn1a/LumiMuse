@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3';
-import { ensureMemoryEmbeddingTables, getMemoryIndexStatus } from '@/lib/memory-embeddings';
-import { loadSettings } from '@/lib/settings';
+import { readMemoryIndexStatus } from '@/lib/memory-index';
 
 type CountMap = Record<string, number>;
 
@@ -37,22 +36,11 @@ function statusCounts(
   return result;
 }
 
-function getCurrentEmbeddingTarget() {
-  const engine = loadSettings().memory_engine;
-  return {
-    provider: 'openai-compatible',
-    model: engine.embedding_model,
-    dimension: engine.embedding_dimension,
-  };
-}
-
 /**
  * 与索引面板对齐：ready/total 按当前 embedding target + 活跃记忆计数；
  * library_rows / other_target_ready 暴露库内多模型残留，避免「总数超过记忆」的误解。
  */
-function memoryIndexOverview(db: Database.Database, characterId?: string) {
-  ensureMemoryEmbeddingTables(db);
-  const status = getMemoryIndexStatus(characterId, db, getCurrentEmbeddingTarget());
+function memoryIndexOverview(status: ReturnType<typeof readMemoryIndexStatus>) {
   return {
     ready: status.ready,
     total: status.total,
@@ -99,13 +87,17 @@ function memoryProfileOverview(db: Database.Database, characterId?: string) {
   };
 }
 
-export function getMemorySystemStatus(db: Database.Database, characterId?: string) {
+export function getMemorySystemStatus(
+  db: Database.Database,
+  characterId?: string,
+  visibleIndexFailure?: (alias: string) => string,
+) {
   const queueStatuses = ['pending', 'processing', 'failed'];
   const embeddingTasks = statusCounts(db, 'memory_embedding_tasks', queueStatuses, characterId);
 
   return {
     character_id: characterId || null,
-    index: memoryIndexOverview(db, characterId),
+    index: memoryIndexOverview(readMemoryIndexStatus(db, characterId, visibleIndexFailure)),
     tasks: embeddingTasks,
     queues: {
       extraction: statusCounts(db, 'memory_tasks', queueStatuses, characterId),

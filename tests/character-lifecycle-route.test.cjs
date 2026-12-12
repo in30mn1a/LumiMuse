@@ -376,13 +376,12 @@ function failFinalCharacterRead(storage) {
 
 function loadDuplicateRoute(db, model = 'embed-model') {
   const indexTriggerCalls = [];
-  for (const name of ['duplicate', 'indexing']) {
-    delete require.cache[path.join(root, 'src/lib/character-portability', name + '.ts')];
-  }
+  delete require.cache[path.join(root, 'src/lib/character-portability/duplicate.ts')];
+  delete require.cache[path.join(root, 'src/lib/memory-index.ts')];
   const route = requireFreshWithMocks('../src/app/api/characters/[id]/duplicate/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/memory-index-trigger': {
+    '@/lib/memory-index/worker': {
       resolveMemoryIndexTarget: () => ({ provider: 'openai-compatible', model, dimension: 4 }),
       triggerMemoryIndexProcessing() {
         indexTriggerCalls.push('triggered');

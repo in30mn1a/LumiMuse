@@ -226,7 +226,7 @@ function loadImportRoute(db) {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
     '@/lib/route-auth': { requireAuth: async () => null },
-    '@/lib/memory-index-trigger': {
+    '@/lib/memory-index/worker': {
       triggerMemoryIndexProcessing: () => { indexTriggerCalls.push(Date.now()); return true; },
       resolveMemoryIndexTarget: () => indexTarget,
     },

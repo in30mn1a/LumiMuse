@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 
-export const MEMORY_EMBEDDING_TABLE_DDL = `
+const MEMORY_EMBEDDING_TABLE_DDL = `
   CREATE TABLE IF NOT EXISTS memory_embeddings (
     memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
@@ -31,7 +31,7 @@ export const MEMORY_EMBEDDING_TABLE_DDL = `
   );
 `;
 
-export const MEMORY_EMBEDDING_DEDUPLICATION_DML = `
+const MEMORY_EMBEDDING_DEDUPLICATION_DML = `
   DELETE FROM memory_embeddings
   WHERE rowid NOT IN (
     SELECT rowid FROM (
@@ -63,7 +63,7 @@ export const MEMORY_EMBEDDING_DEDUPLICATION_DML = `
     );
 `;
 
-export const MEMORY_EMBEDDING_INDEX_DDL = `
+const MEMORY_EMBEDDING_INDEX_DDL = `
   CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_embeddings_unique_model
     ON memory_embeddings(memory_id, provider, model, dimension);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_embedding_tasks_active_memory
@@ -78,14 +78,10 @@ export const MEMORY_EMBEDDING_INDEX_DDL = `
   CREATE INDEX IF NOT EXISTS idx_memory_embedding_tasks_memory ON memory_embedding_tasks(memory_id);
   CREATE INDEX IF NOT EXISTS idx_memory_embedding_tasks_memory_status ON memory_embedding_tasks(memory_id, status);
   CREATE INDEX IF NOT EXISTS idx_memory_embedding_tasks_character ON memory_embedding_tasks(character_id);
+  CREATE INDEX IF NOT EXISTS idx_memory_embedding_tasks_claim
+    ON memory_embedding_tasks(claim_token)
+    WHERE claim_token IS NOT NULL;
 `;
-
-function tableExists(db: Database.Database, tableName: string): boolean {
-  const row = db.prepare(
-    "SELECT 1 AS exists_flag FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
-  ).get(tableName) as { exists_flag?: number } | undefined;
-  return Boolean(row?.exists_flag);
-}
 
 function hasExpectedForeignKeys(db: Database.Database, tableName: string): boolean {
   const rows = db.prepare(`PRAGMA foreign_key_list(${tableName})`).all() as {
@@ -132,15 +128,13 @@ function rebuildMemoryEmbeddingTasksWithForeignKeys(db: Database.Database): void
     ALTER TABLE memory_embedding_tasks RENAME TO __memory_embedding_tasks_without_fk;
   `);
   db.exec(MEMORY_EMBEDDING_TABLE_DDL);
-  const columns = tableColumns(db, '__memory_embedding_tasks_without_fk');
-  const claimTokenSelect = columns.has('claim_token') ? 'old.claim_token' : 'NULL';
   db.exec(`
     INSERT INTO memory_embedding_tasks (
-      id, memory_id, character_id, reason, status, claim_token,
+      id, memory_id, character_id, reason, status, claim_token, lease_expires_at,
       retry_count, error_message, created_at, updated_at
     )
     SELECT
-      old.id, old.memory_id, old.character_id, old.reason, old.status, ${claimTokenSelect},
+      old.id, old.memory_id, old.character_id, old.reason, old.status, old.claim_token, old.lease_expires_at,
       old.retry_count, old.error_message, old.created_at, old.updated_at
     FROM __memory_embedding_tasks_without_fk old
     WHERE EXISTS (SELECT 1 FROM memories m WHERE m.id = old.memory_id)
@@ -150,15 +144,24 @@ function rebuildMemoryEmbeddingTasksWithForeignKeys(db: Database.Database): void
   `);
 }
 
-export function ensureMemoryEmbeddingForeignKeys(db: Database.Database): void {
-  if (!tableExists(db, 'memories') || !tableExists(db, 'characters')) return;
-
+/** 仅在数据库迁移时执行。先补齐旧表列，重建外键时才能完整保留任务的认领和租约。 */
+export function migrateMemoryEmbeddingTables(db: Database.Database): void {
   db.transaction(() => {
-    if (tableExists(db, 'memory_embeddings') && !hasExpectedForeignKeys(db, 'memory_embeddings')) {
+    db.exec(MEMORY_EMBEDDING_TABLE_DDL);
+    const columns = tableColumns(db, 'memory_embedding_tasks');
+    if (!columns.has('claim_token')) {
+      db.exec('ALTER TABLE memory_embedding_tasks ADD COLUMN claim_token TEXT');
+    }
+    if (!columns.has('lease_expires_at')) {
+      db.exec('ALTER TABLE memory_embedding_tasks ADD COLUMN lease_expires_at TEXT');
+    }
+    if (!hasExpectedForeignKeys(db, 'memory_embeddings')) {
       rebuildMemoryEmbeddingsWithForeignKeys(db);
     }
-    if (tableExists(db, 'memory_embedding_tasks') && !hasExpectedForeignKeys(db, 'memory_embedding_tasks')) {
+    if (!hasExpectedForeignKeys(db, 'memory_embedding_tasks')) {
       rebuildMemoryEmbeddingTasksWithForeignKeys(db);
     }
+    db.exec(MEMORY_EMBEDDING_DEDUPLICATION_DML);
+    db.exec(MEMORY_EMBEDDING_INDEX_DDL);
   })();
 }

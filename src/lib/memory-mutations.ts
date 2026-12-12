@@ -1,7 +1,6 @@
 import type Database from 'better-sqlite3';
 import { inferMemoryDefaults, normalizeMemoryCategory } from '@/lib/memory-category';
-import { enqueueMemoryEmbeddingTask } from '@/lib/memory-embeddings';
-import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
+import { scheduleMemoryIndex } from '@/lib/memory-index';
 import type { MemoryArchiveSourceMemory } from '@/lib/memory-archive';
 import type { MemoryCreate, MemoryUpdate } from '@/lib/schemas';
 import type { Memory, MemoryCategory, MemoryKind, MemoryStatus } from '@/types';
@@ -88,26 +87,6 @@ function toSourceMemory(row: MemorySourceRow): MemoryArchiveSourceMemory {
   };
 }
 
-function enqueueEmbeddingAfterWrite(
-  db: Database.Database,
-  memoryId: string,
-  characterId: string,
-  reason: 'created' | 'updated',
-): void {
-  try {
-    if (enqueueMemoryEmbeddingTask(memoryId, characterId, reason, db)) {
-      triggerMemoryIndexProcessing();
-    }
-  } catch (error) {
-    const action = reason === 'created' ? 'create' : 'update';
-    console.error(`Failed to enqueue memory embedding task after memory ${action}`, {
-      memoryId,
-      characterId,
-      error,
-    });
-  }
-}
-
 export function applyMemoryUpdate(
   db: Database.Database,
   id: string,
@@ -156,7 +135,7 @@ export function applyMemoryUpdate(
   db.prepare(`UPDATE memories SET ${fields.join(', ')} WHERE id = ?`).run(...values);
 
   if (shouldEnqueueEmbeddingUpdate) {
-    enqueueEmbeddingAfterWrite(db, id, existing.character_id, 'updated');
+    scheduleMemoryIndex(db, { memoryId: id, characterId: existing.character_id, reason: 'updated' });
   }
   return 'updated';
 }
@@ -192,7 +171,7 @@ export function createMemoryRow(db: Database.Database, input: MemoryCreate, now:
     now,
   );
 
-  enqueueEmbeddingAfterWrite(db, id, input.character_id, 'created');
+  scheduleMemoryIndex(db, { memoryId: id, characterId: input.character_id, reason: 'created' });
 
   return db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as Memory;
 }

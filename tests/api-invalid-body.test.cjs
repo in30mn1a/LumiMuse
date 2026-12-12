@@ -608,21 +608,7 @@ test('/api/memory-index POST returns 400 for invalid JSON without rebuilding', a
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
-    '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: failIfCalled('ensureMemoryEmbeddingTables'),
-      enqueueRebuildMemoryEmbeddings: failIfCalled('enqueueRebuildMemoryEmbeddings'),
-      enqueueUnindexedMemoryEmbeddings: failIfCalled('enqueueUnindexedMemoryEmbeddings'),
-      retryFailedMemoryEmbeddings: failIfCalled('retryFailedMemoryEmbeddings'),
-      clearMemoryIndex: failIfCalled('clearMemoryIndex'),
-      stopCurrentMemoryIndexTasks: failIfCalled('stopCurrentMemoryIndexTasks'),
-      getMemoryIndexStatus: failIfCalled('getMemoryIndexStatus'),
-    },
-    '@/lib/memory-index-trigger': {
-      getMemoryIndexProcessingBlockedReason: () => undefined,
-      stopMemoryIndexProcessing: failIfCalled('stopMemoryIndexProcessing'),
-      triggerMemoryIndexProcessing: failIfCalled('triggerMemoryIndexProcessing'),
-    },
+    '@/lib/memory-index': { runMemoryIndexCommand: failIfCalled('runMemoryIndexCommand') },
   });
 
   const response = await route.POST(invalidJsonRequest('http://test.local/api/memory-index?character_id=char-1'));
@@ -634,21 +620,7 @@ test('/api/memory-index POST returns 400 when the request has no body', async ()
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
-    '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: failIfCalled('ensureMemoryEmbeddingTables'),
-      enqueueRebuildMemoryEmbeddings: failIfCalled('enqueueRebuildMemoryEmbeddings'),
-      enqueueUnindexedMemoryEmbeddings: failIfCalled('enqueueUnindexedMemoryEmbeddings'),
-      retryFailedMemoryEmbeddings: failIfCalled('retryFailedMemoryEmbeddings'),
-      clearMemoryIndex: failIfCalled('clearMemoryIndex'),
-      stopCurrentMemoryIndexTasks: failIfCalled('stopCurrentMemoryIndexTasks'),
-      getMemoryIndexStatus: failIfCalled('getMemoryIndexStatus'),
-    },
-    '@/lib/memory-index-trigger': {
-      getMemoryIndexProcessingBlockedReason: () => undefined,
-      stopMemoryIndexProcessing: failIfCalled('stopMemoryIndexProcessing'),
-      triggerMemoryIndexProcessing: failIfCalled('triggerMemoryIndexProcessing'),
-    },
+    '@/lib/memory-index': { runMemoryIndexCommand: failIfCalled('runMemoryIndexCommand') },
   });
 
   const response = await route.POST(noBodyRequest(
@@ -662,21 +634,7 @@ test('/api/memory-index POST returns 400 for a non-object body', async () => {
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
-    '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: failIfCalled('ensureMemoryEmbeddingTables'),
-      enqueueRebuildMemoryEmbeddings: failIfCalled('enqueueRebuildMemoryEmbeddings'),
-      enqueueUnindexedMemoryEmbeddings: failIfCalled('enqueueUnindexedMemoryEmbeddings'),
-      retryFailedMemoryEmbeddings: failIfCalled('retryFailedMemoryEmbeddings'),
-      clearMemoryIndex: failIfCalled('clearMemoryIndex'),
-      stopCurrentMemoryIndexTasks: failIfCalled('stopCurrentMemoryIndexTasks'),
-      getMemoryIndexStatus: failIfCalled('getMemoryIndexStatus'),
-    },
-    '@/lib/memory-index-trigger': {
-      getMemoryIndexProcessingBlockedReason: () => undefined,
-      stopMemoryIndexProcessing: failIfCalled('stopMemoryIndexProcessing'),
-      triggerMemoryIndexProcessing: failIfCalled('triggerMemoryIndexProcessing'),
-    },
+    '@/lib/memory-index': { runMemoryIndexCommand: failIfCalled('runMemoryIndexCommand') },
   });
 
   const response = await route.POST(jsonRequest([], 'http://test.local/api/memory-index?character_id=char-1'));
@@ -688,21 +646,7 @@ test('/api/memory-index POST requires an explicit action for an empty object', a
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
-    '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: failIfCalled('ensureMemoryEmbeddingTables'),
-      enqueueRebuildMemoryEmbeddings: failIfCalled('enqueueRebuildMemoryEmbeddings'),
-      enqueueUnindexedMemoryEmbeddings: failIfCalled('enqueueUnindexedMemoryEmbeddings'),
-      retryFailedMemoryEmbeddings: failIfCalled('retryFailedMemoryEmbeddings'),
-      clearMemoryIndex: failIfCalled('clearMemoryIndex'),
-      stopCurrentMemoryIndexTasks: failIfCalled('stopCurrentMemoryIndexTasks'),
-      getMemoryIndexStatus: failIfCalled('getMemoryIndexStatus'),
-    },
-    '@/lib/memory-index-trigger': {
-      getMemoryIndexProcessingBlockedReason: () => undefined,
-      stopMemoryIndexProcessing: failIfCalled('stopMemoryIndexProcessing'),
-      triggerMemoryIndexProcessing: failIfCalled('triggerMemoryIndexProcessing'),
-    },
+    '@/lib/memory-index': { runMemoryIndexCommand: failIfCalled('runMemoryIndexCommand') },
   });
 
   const response = await route.POST(jsonRequest(
@@ -717,21 +661,7 @@ test('/api/memory-index POST rejects actions outside the enum without rebuilding
   const route = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
-    '@/lib/memory-embeddings': {
-      ensureMemoryEmbeddingTables: failIfCalled('ensureMemoryEmbeddingTables'),
-      enqueueRebuildMemoryEmbeddings: failIfCalled('enqueueRebuildMemoryEmbeddings'),
-      enqueueUnindexedMemoryEmbeddings: failIfCalled('enqueueUnindexedMemoryEmbeddings'),
-      retryFailedMemoryEmbeddings: failIfCalled('retryFailedMemoryEmbeddings'),
-      clearMemoryIndex: failIfCalled('clearMemoryIndex'),
-      stopCurrentMemoryIndexTasks: failIfCalled('stopCurrentMemoryIndexTasks'),
-      getMemoryIndexStatus: failIfCalled('getMemoryIndexStatus'),
-    },
-    '@/lib/memory-index-trigger': {
-      getMemoryIndexProcessingBlockedReason: () => undefined,
-      stopMemoryIndexProcessing: failIfCalled('stopMemoryIndexProcessing'),
-      triggerMemoryIndexProcessing: failIfCalled('triggerMemoryIndexProcessing'),
-    },
+    '@/lib/memory-index': { runMemoryIndexCommand: failIfCalled('runMemoryIndexCommand') },
   });
 
   const response = await route.POST(jsonRequest(

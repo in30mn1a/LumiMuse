@@ -119,6 +119,23 @@ test('dismissal validates the complete request before writing and tolerates remo
   assert.equal((await readStatus()).recent_errors, 0);
 });
 
+test('index failures follow active memories while the queue keeps historical failed tasks', async t => {
+  const db = setup(t);
+  const setStatus = db.prepare("UPDATE memories SET status = ? WHERE id = 'fictional-memory'");
+  for (const status of ['archived', 'superseded', 'summarized', 'conflict', 'active']) {
+    setStatus.run(status);
+    const expected = status === 'active' ? 1 : 0;
+    for (const args of [{ character_id: 'fictional' }, { include_inactive: true }]) {
+      const { memory_system: system } = await call(db, 'get_system_status', args);
+      assert.equal(system.index.failed, expected, status);
+      assert.equal(system.queues.embedding.failed, 1, status);
+    }
+  }
+  await dismiss((await readStatus()).dismissal_snapshot);
+  assert.equal((await call(db, 'get_system_status')).memory_system.index.failed, 0);
+  assert.equal((await call(db, 'get_system_status', { include_inactive: true })).memory_system.index.failed, 1);
+});
+
 test('active index failure counts still respect the current embedding target and in-flight work', async t => {
   const db = setup(t);
   db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('memory_engine', JSON.stringify({

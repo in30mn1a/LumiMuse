@@ -42,7 +42,6 @@ async function fixture(run) {
       if (content instanceof Response) return content;
       return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`);
     } },
-    '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
   };
   Module._load = function(request, parent, isMain) {
     return Object.hasOwn(mocks, request) ? mocks[request] : originalLoad.call(this, request, parent, isMain);
@@ -55,6 +54,7 @@ async function fixture(run) {
   const summary = fresh('../src/app/api/summarize/route.ts');
   const profile = fresh('../src/lib/memory-profile.ts');
   const embeddings = fresh('../src/lib/memory-embeddings.ts');
+  const { scheduleMemoryIndex } = fresh('../src/lib/memory-index.ts');
   const chat = fresh('../src/lib/chat-engine.ts');
   const add = (id, role, content, seq, metadata = {}, conversationId = 'conv') => db.prepare(
     'INSERT INTO messages(id,conversation_id,role,content,seq,metadata) VALUES(?,?,?,?,?,?)',
@@ -68,7 +68,7 @@ async function fixture(run) {
     return JSON.stringify(chatInput);
   };
   try {
-    await run({ db, settings, summary, profile, embeddings, add, request, runChat, fresh, mocks,
+    await run({ db, settings, summary, profile, embeddings, scheduleMemoryIndex, add, request, runChat, fresh, mocks,
       setSummary: fn => { fetchSummary = fn; }, setChat: fn => { completeChat = fn; },
       summaryText: () => JSON.stringify(summaryInput) });
   } finally {
@@ -295,7 +295,8 @@ test('embedding text changed during single and batch generation is queued again 
   for (const batch of [false, true]) {
     await fixture(async h => {
       h.db.prepare("INSERT INTO memories(id,character_id,category,content) VALUES('mem','char','topic','OLD_TEXT')").run();
-      h.embeddings.enqueueMemoryEmbeddingTask('mem', 'char', 'created', h.db);
+      const task = { memoryId: 'mem', characterId: 'char' };
+      assert.equal(h.scheduleMemoryIndex(h.db, { ...task, reason: 'created' }).queued, 1);
       const started = deferred(); const finish = deferred();
       const embed = async () => { started.resolve(); await finish.promise; return [1, 0]; };
       const config = { model: 'test-embedding', dimension: 2 };
@@ -303,7 +304,7 @@ test('embedding text changed during single and batch generation is queued again 
         ...(batch ? { embedBatch: async () => [await embed()] } : { embed }) });
       await started.promise;
       h.db.prepare("UPDATE memories SET content='NEW_TEXT' WHERE id='mem'").run();
-      assert.equal(h.embeddings.enqueueMemoryEmbeddingTask('mem', 'char', 'updated', h.db), false);
+      assert.equal(h.scheduleMemoryIndex(h.db, { ...task, reason: 'updated' }).queued, 0);
       finish.resolve(); await pending;
       assert.equal(h.db.prepare("SELECT status FROM memory_embedding_tasks WHERE memory_id='mem'").get().status, 'pending');
       assert.equal(h.db.prepare("SELECT count(*) AS n FROM memory_embeddings WHERE memory_id='mem'").get().n, 0);

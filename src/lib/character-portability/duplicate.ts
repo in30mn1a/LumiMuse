@@ -5,7 +5,7 @@ import { nextTopLevelSortOrder } from '@/lib/character-group-store';
 import { MAX_NAME } from '@/lib/schemas';
 import { parseMemoryMetadata } from '@/lib/metadata';
 import { loadMessagesByConversation, type MessageRow } from '@/lib/character-portability/messages';
-import { queueMissingIndexes } from '@/lib/character-portability/indexing';
+import { withMemoryIndexTransaction } from '@/lib/memory-index';
 import {
   createReferenceMaps,
   remapMemoryMetadataReferences,
@@ -20,7 +20,6 @@ import {
   rollbackCharacterFiles,
   duplicateCharacterFilesInMetadata,
 } from '@/lib/character-file-utils';
-import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { parseMessageMetadata } from '@/lib/messages';
 import {
@@ -276,7 +275,6 @@ export async function duplicateCharacter(db: Database, id: string) {
   const suffix = '（副本）';
   const newName = original.name.slice(0, MAX_NAME - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix;
   const fileCopyOptions = { generatedCharacterId: newCharacterId };
-  let indexingQueued: number;
 
   try {
     // 链式对话共享时间轴，保留父子边界和原序号。独立对话仍连续重编号。
@@ -381,7 +379,7 @@ export async function duplicateCharacter(db: Database, id: string) {
       .filter(memory => memory.status === 'active')
       .map(memory => ({ memoryId: memory.id, characterId: newCharacterId }));
 
-    const copyAll = db.transaction(() => {
+    withMemoryIndexTransaction(db, index => {
       prepareWrite(db, 'characters').run({
         id: newCharacterId,
         name: newName,
@@ -499,17 +497,14 @@ export async function duplicateCharacter(db: Database, id: string) {
         });
       }
 
-      return queueMissingIndexes(db, active, 'rebuild');
+      index.queueMissing(active, 'rebuild');
     });
-
-    indexingQueued = copyAll();
   } catch (err) {
     await rollbackCharacterFiles(copiedUrls, fileCopyOptions);
     throw err;
   }
 
-  // 提交后的队列或响应读取失败不应清理副本已引用的文件。
-  if (indexingQueued > 0) triggerMemoryIndexProcessing();
+  // 提交后的响应读取失败不应清理副本已引用的文件。
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(newCharacterId) as Record<string, unknown>;
   const copiedBindings = db.prepare(
     `SELECT model, preset_id

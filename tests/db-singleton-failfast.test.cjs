@@ -126,12 +126,7 @@ test('getDb does not keep a half-migrated connection after migrate failure', () 
     path: require('node:path'),
     '@/lib/structured-log': { structuredLog: () => {} },
     '@/lib/memory-category': { inferMemoryDefaults: () => ({ memory_kind: 'general', importance: 0.5, emotional_weight: 0 }) },
-    '@/lib/memory-embedding-schema': {
-      ensureMemoryEmbeddingForeignKeys: () => {},
-      MEMORY_EMBEDDING_DEDUPLICATION_DML: '',
-      MEMORY_EMBEDDING_INDEX_DDL: '',
-      MEMORY_EMBEDDING_TABLE_DDL: '',
-    },
+    '@/lib/memory-embedding-schema': { migrateMemoryEmbeddingTables: () => {} },
   });
 
   assert.throws(() => dbModule.getDb(), /injected migrate failure/);

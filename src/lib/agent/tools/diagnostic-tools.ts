@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { getMemorySystemStatus } from '@/lib/memory-status';
-import { activeAgentIndexFailureCount, activeAgentIssueCount, activeAgentIssueSql } from '@/lib/agent/status-dismissals';
+import { activeAgentIssueCount, activeAgentIssueSql } from '@/lib/agent/status-dismissals';
 import { defineReadTool } from './types';
 import { pageFromOverfetch, pagingShape, parseJsonColumn, runReadTool } from './shared';
 
@@ -18,15 +18,16 @@ export const getSystemStatusTool = defineReadTool({
     ...inactiveShape,
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
-    const memorySystem = getMemorySystemStatus(ctx.db, args.character_id);
+    const memorySystem = getMemorySystemStatus(
+      ctx.db,
+      args.character_id,
+      args.include_inactive ? undefined : alias => activeAgentIssueSql('embedding', alias),
+    );
     if (!args.include_inactive) {
       for (const kind of ['extraction', 'profile', 'embedding'] as const) {
         memorySystem.queues[kind].failed = activeAgentIssueCount(ctx.db, kind, args.character_id);
       }
       memorySystem.candidates.repairable = activeAgentIssueCount(ctx.db, 'repairable', args.character_id);
-      memorySystem.index.failed = activeAgentIndexFailureCount(ctx.db, {
-        model: memorySystem.index.target_model, dimension: memorySystem.index.target_dimension,
-      }, args.character_id);
     }
     const since = new Date(Date.now() - DAY_MS).toISOString();
     const activeClause = args.include_inactive ? '' : `AND ${activeAgentIssueSql('errors')}`;

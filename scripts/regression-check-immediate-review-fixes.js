@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('node:child_process');
 
 const root = process.cwd();
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
@@ -17,11 +18,12 @@ assert(providersRoute.includes('isUuid'), 'providers 路由校验 provider id �
 assert(providersRoute.includes('const id = randomUUID();'), 'providers POST 不再信任客户端传入 id');
 assert((providersRoute.match(/const unauthorized = await requireAuth\(request\);/g) || []).length >= 3, 'providers 写操作都会先做路由内鉴权');
 
-const importRoute = read('src/app/api/import/route.ts');
-assert(importRoute.includes('const importAll = db.transaction'), '导入角色、记忆、对话和消息使用一个整体事务');
-assert(!importRoute.includes('const importConversations = db.transaction'), '导入接口不再只给对话和消息单独包事务');
-assert(importRoute.indexOf('for (const char of charactersToImport)') > importRoute.indexOf('const importAll = db.transaction'), '角色导入在整体事务内部执行');
-assert(importRoute.indexOf('for (const mem of memoriesToImport)') > importRoute.indexOf('const importAll = db.transaction'), '记忆导入在整体事务内部执行');
+const rollbackCase = 'rolls back every related table';
+const report = execFileSync(process.execPath, [
+  '--test', '--test-reporter=tap', '--test-name-pattern', rollbackCase, 'tests/import-export-roundtrip.test.cjs',
+], { encoding: 'utf8' });
+assert(report.split('\n').some(line => line.startsWith('ok ') && line.includes(rollbackCase) && !line.includes('# SKIP')),
+  '导入记忆中途失败时，角色、对话、消息和已插入的记忆一起回滚');
 
 const messageRoute = read('src/app/api/messages/[id]/route.ts');
 assert(messageRoute.includes('mergeMessageMetadata'), '消息更新会合并 metadata 而不是直接覆盖');

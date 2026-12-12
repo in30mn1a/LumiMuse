@@ -32,12 +32,7 @@ export function CharacterExportDialog({
     onClose();
   };
 
-  const nothingSelected =
-    !includeCharacter &&
-    !includeMemories &&
-    !includeConversations &&
-    !includeProfiles &&
-    !includeEmbeddings;
+  const nothingSelected = !includeCharacter && !includeMemories && !includeConversations && !includeProfiles;
 
   return (
     <Modal open onClose={onClose} title={t('export.characterTitle')} maxWidth="max-w-sm">
@@ -48,7 +43,14 @@ export function CharacterExportDialog({
           {t('export.includeCharacters')}
         </label>
         <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeMemories} onChange={e => setIncludeMemories(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={includeMemories}
+            onChange={e => {
+              setIncludeMemories(e.target.checked);
+              if (!e.target.checked) setIncludeEmbeddings(false);
+            }}
+          />
           {t('export.includeMemories')}
         </label>
         <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">

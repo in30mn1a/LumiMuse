@@ -131,6 +131,33 @@ test('message content URL collection ignores local-looking paths inside external
   ]);
 });
 
+test('adjacent Markdown images and backtick-delimited assets stay protected after external links', () => {
+  const content = [
+    '[链接](www.example.org)![](/api/files/avatars/live.png)[链接](www.example.org)[附件](/attachments/file.txt)',
+    '[网页](https://example.org/page?img=/generated/remote.png)![图](/generated/real.png)',
+    '`www.example.org/avatars/remote.png``/attachments/live.txt`',
+    'https://example.org/a(b)/avatars/remote.png`/avatars/code.png`',
+  ].join('\n');
+  const live = [
+    '/api/files/avatars/live.png', '/attachments/file.txt', '/generated/real.png',
+    '/attachments/live.txt', '/avatars/code.png',
+  ];
+  assert.deepEqual([...collectLocalAssetUrlsFromContent(content)], live);
+
+  const db = new Database(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    require('../src/lib/db.ts').__migrateForTests(db);
+    db.prepare("INSERT INTO characters (id, name) VALUES ('character', '角色')").run();
+    db.prepare("INSERT INTO conversations (id, character_id) VALUES ('conv', 'character')").run();
+    db.prepare("INSERT INTO messages (id, conversation_id, role, content, seq) VALUES ('msg', 'conv', 'user', ?, 1)").run(content);
+    const externalOnly = ['/avatars/remote.png', '/generated/remote.png'];
+    assert.deepEqual(filterUnreferencedLocalAssetUrls(db, [...live, ...externalOnly]), externalOnly);
+  } finally {
+    db.close();
+  }
+});
+
 test('unreferenced asset filtering scans each real table at most once for many candidates', () => {
   const executedSql = [];
   const db = new Database(':memory:', {

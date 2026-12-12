@@ -68,210 +68,7 @@ function jsonResponseMock() {
 function createCharacterDb() {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
-  db.exec(`
-    CREATE TABLE characters (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      avatar_url TEXT,
-      basic_info TEXT NOT NULL DEFAULT '',
-      personality TEXT NOT NULL DEFAULT '',
-      scenario TEXT NOT NULL DEFAULT '',
-      greeting TEXT NOT NULL DEFAULT '',
-      example_dialogue TEXT NOT NULL DEFAULT '',
-      system_prompt TEXT NOT NULL DEFAULT '',
-      other_info TEXT NOT NULL DEFAULT '',
-      image_tags TEXT NOT NULL DEFAULT '',
-      user_image_tags TEXT NOT NULL DEFAULT '',
-      image_prompt_other_requirements TEXT NOT NULL DEFAULT '',
-      active_preset_id TEXT,
-      memory_chat_injection_mode TEXT NOT NULL DEFAULT 'full'
-        CHECK (memory_chat_injection_mode IN ('full', 'local', 'hybrid', 'vector')),
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      background_model TEXT NOT NULL DEFAULT '',
-      image_prompt_model TEXT NOT NULL DEFAULT '',
-      background_provider_id TEXT NOT NULL DEFAULT '',
-      background_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      image_prompt_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE conversations (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      title TEXT NOT NULL DEFAULT '',
-      ignore_memory INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      parent_id TEXT,
-      parent_seq_end INTEGER,
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE messages (
-      id TEXT PRIMARY KEY,
-      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      token_count INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      seq INTEGER NOT NULL DEFAULT 0,
-      metadata TEXT NOT NULL DEFAULT '{}'
-    );
-
-    CREATE TABLE memories (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      category TEXT NOT NULL,
-      content TEXT NOT NULL,
-      confidence REAL NOT NULL DEFAULT 0.8,
-      tags TEXT NOT NULL DEFAULT '[]',
-      source_msg_ids TEXT NOT NULL DEFAULT '[]',
-      memory_kind TEXT NOT NULL DEFAULT 'general',
-      importance REAL NOT NULL DEFAULT 0.5,
-      emotional_weight REAL NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'active',
-      pinned INTEGER NOT NULL DEFAULT 0,
-      last_used_at TEXT,
-      usage_count INTEGER NOT NULL DEFAULT 0,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE memory_embeddings (
-      memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      provider TEXT NOT NULL,
-      model TEXT NOT NULL,
-      dimension INTEGER NOT NULL,
-      embedding_blob BLOB NOT NULL,
-      normalized INTEGER NOT NULL DEFAULT 1,
-      embedding_text_hash TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'ready',
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE(memory_id, provider, model, dimension)
-    );
-
-    CREATE TABLE character_memory_profiles (
-      character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
-      profile_name TEXT NOT NULL DEFAULT '',
-      relationship_state TEXT NOT NULL DEFAULT '',
-      recent_story_state TEXT NOT NULL DEFAULT '',
-      emotional_baseline TEXT NOT NULL DEFAULT '',
-      open_threads TEXT NOT NULL DEFAULT '[]',
-      user_profile_summary TEXT NOT NULL DEFAULT '',
-      pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL,
-      source_time TEXT,
-      source_msg_ids TEXT,
-      rollback_revision INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE character_memory_profile_versions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      version_number INTEGER NOT NULL,
-      snapshot_json TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      task_id INTEGER,
-      created_at TEXT NOT NULL,
-      source_time TEXT,
-      source_msg_ids TEXT,
-      superseded INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE character_model_preset_bindings (
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      model TEXT NOT NULL,
-      preset_id TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (character_id, model)
-    );
-
-    CREATE TABLE character_memory_configs (
-      character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
-      enabled INTEGER,
-      memory_package_token_budget INTEGER,
-      profile_token_budget INTEGER,
-      pinned_token_budget INTEGER,
-      open_threads_token_budget INTEGER,
-      retrieval_token_budget INTEGER,
-      memory_max_inject_override INTEGER,
-      vector_enabled_override INTEGER,
-      reranker_enabled_override INTEGER,
-      vector_top_k_override INTEGER,
-      reranker_top_k_override INTEGER,
-      embedding_model_override TEXT,
-      reranker_model_override TEXT,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE memory_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      character_id TEXT NOT NULL,
-      conversation_id TEXT NOT NULL,
-      message_ids TEXT NOT NULL DEFAULT '[]',
-      status TEXT NOT NULL
-    );
-
-    CREATE TABLE memory_embedding_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      reason TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      claim_token TEXT,
-      lease_expires_at TEXT,
-      retry_count INTEGER NOT NULL DEFAULT 0,
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE character_memory_profile_update_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      character_id TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      patch_json TEXT NOT NULL,
-      status TEXT NOT NULL
-    );
-
-    CREATE TABLE memory_extraction_candidates (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      task_id INTEGER,
-      character_id TEXT NOT NULL,
-      conversation_id TEXT,
-      raw_candidate_json TEXT,
-      raw_response TEXT,
-      status TEXT NOT NULL,
-      error_reason TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE character_works (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-      work_type TEXT NOT NULL,
-      title TEXT NOT NULL,
-      aliases TEXT NOT NULL DEFAULT '[]',
-      status TEXT NOT NULL,
-      rating TEXT NOT NULL DEFAULT '',
-      progress TEXT NOT NULL DEFAULT '',
-      note TEXT NOT NULL DEFAULT '',
-      source_memory_ids TEXT NOT NULL DEFAULT '[]',
-      source_msg_ids TEXT NOT NULL DEFAULT '[]',
-      first_seen_at TEXT NOT NULL,
-      dismissed_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
+  require('../src/lib/db.ts').__migrateForTests(db);
 
   const sourceCreatedAt = '2026-08-01T00:00:00.000Z';
   const sourceUpdatedAt = '2026-08-02T00:00:00.000Z';
@@ -339,7 +136,7 @@ function createCharacterDb() {
     2,
     JSON.stringify({
       generatedImages: [{ id: 'image-1', url: '/api/files/generated/source-image.png', prompt: 'rainy night' }],
-      summarizedIds: ['msg-user'],
+      summarizedIds: ['msg-user', 'missing-msg'],
       lineage: {
         messageId: 'msg-assistant',
         memoryId: 'mem-source',
@@ -361,7 +158,7 @@ function createCharacterDb() {
     '主人喜欢雨夜听轻音乐。',
     0.91,
     JSON.stringify(['雨夜', '音乐']),
-    JSON.stringify(['msg-user', 'msg-assistant']),
+    JSON.stringify(['msg-user', 'msg-assistant', 'missing-msg']),
     'preference',
     0.87,
     0.33,
@@ -371,6 +168,7 @@ function createCharacterDb() {
     7,
     JSON.stringify({
       archiveBatchId: 'archive-batch',
+      mergeBatchId: 'merge-batch',
       summarizedBy: 'mem-result',
       coveredMemoryIds: ['mem-source', 'mem-result'],
       supersededBy: { memoryId: 'mem-result', sourceMsgIds: ['msg-user'] },
@@ -394,7 +192,7 @@ function createCharacterDb() {
     0,
     null,
     2,
-    JSON.stringify({ mergeRole: 'result', mergedFromIds: ['mem-source'] }),
+    JSON.stringify({ mergeBatchId: 'merge-batch', mergeRole: 'result', mergedFromIds: ['mem-source'] }),
     sourceCreatedAt,
     sourceUpdatedAt,
   );
@@ -510,91 +308,45 @@ function createCharacterDb() {
   return db;
 }
 
-function createAssetMocks({ failMetadataAt = 0 } = {}) {
-  const copyCalls = [];
-  const physicalCopies = [];
-  const metadataCalls = [];
-  const cleanupCalls = [];
-  const indexTriggerCalls = [];
-  let metadataCallCount = 0;
+// 每例都在工作区内的临时 public 目录运行，检查真正复制和清理的文件。
+const originals = { avatars: 'source.png', generated: 'source-image.png', attachments: 'source-note.txt' };
 
-  const {
-    collectLocalAssetUrlsFromContent,
-  } = require('../src/lib/character-file-utils.ts');
-
-  function duplicateMetadataValue(value, copiedUrls, generatedCharacterId) {
-    if (Array.isArray(value)) {
-      return value.map(item => duplicateMetadataValue(item, copiedUrls, generatedCharacterId));
-    }
-    if (!value || typeof value !== 'object') return value;
-
-    const result = {};
-    for (const [key, item] of Object.entries(value)) {
-      if (
-        (key === 'url' || key === 'data')
-        && typeof item === 'string'
-        && item.startsWith('/api/files/generated/')
-      ) {
-        const alreadyCopied = copiedUrls.get(item);
-        if (alreadyCopied) {
-          result[key] = alreadyCopied;
-          continue;
-        }
-        const newUrl = generatedCharacterId
-          ? `/api/files/generated/${generatedCharacterId}/copied-image.png`
-          : '/api/files/generated/copied-image.png';
-        physicalCopies.push(item);
-        copiedUrls.set(item, newUrl);
-        result[key] = newUrl;
-      } else {
-        result[key] = duplicateMetadataValue(item, copiedUrls, generatedCharacterId);
-      }
-    }
-    return result;
+test.beforeEach(t => {
+  const testRoot = path.join(root, '.tmp-tests');
+  fs.mkdirSync(testRoot, { recursive: true });
+  const workspace = fs.mkdtempSync(path.join(testRoot, 'duplicate-'));
+  const previous = process.cwd();
+  t.after(() => {
+    process.chdir(previous);
+    fs.rmSync(workspace, { recursive: true, force: true });
+  });
+  process.chdir(workspace);
+  for (const [dir, file] of Object.entries(originals)) {
+    fs.mkdirSync(path.join('public', dir), { recursive: true });
+    fs.writeFileSync(path.join('public', dir, file), file);
   }
+});
 
-  return {
-    copyCalls,
-    physicalCopies,
-    metadataCalls,
-    cleanupCalls,
-    indexTriggerCalls,
-    collectLocalAssetUrlsFromContent,
-    async copyLocalAssetUrl(url, copiedUrls, options = {}) {
-      copyCalls.push({ url, options });
-      if (typeof url !== 'string') return url;
-      const alreadyCopied = copiedUrls.get(url);
-      if (alreadyCopied) return alreadyCopied;
-      const copied = url.startsWith('/api/files/generated/') || url.startsWith('/generated/')
-        ? `/api/files/generated/${options.generatedCharacterId}/copied-image.png`
-        : url.startsWith('/api/files/attachments/') || url.startsWith('/attachments/')
-          ? '/api/files/attachments/copied-attachment.txt'
-          : '/api/files/avatars/copied-avatar.png';
-      physicalCopies.push(url);
-      copiedUrls.set(url, copied);
-      return copied;
-    },
-    async duplicateCharacterFilesInMetadata(metadata, copiedUrls, options = {}) {
-      metadataCallCount += 1;
-      metadataCalls.push({ metadata, options });
-      const parsed = typeof metadata === 'string' ? JSON.parse(metadata) : metadata;
-      const duplicated = duplicateMetadataValue(parsed, copiedUrls, options.generatedCharacterId);
-      if (failMetadataAt === metadataCallCount) {
-        throw new Error(`injected metadata copy failure ${metadataCallCount}`);
-      }
-      return JSON.stringify(duplicated);
-    },
-    async deleteLocalAssetUrls(urls) {
-      cleanupCalls.push([...urls]);
-    },
-    remapJsonStringIds(value, idMap) {
-      const parsed = JSON.parse(value);
-      return JSON.stringify(parsed.map(item => typeof item === 'string' ? (idMap.get(item) || item) : item));
-    },
-  };
+function assertNoCopies() {
+  for (const [dir, file] of Object.entries(originals)) {
+    assert.deepEqual(fs.readdirSync(path.join('public', dir)), [file]);
+  }
 }
 
-function withDbFaults(storage, { failEmbeddingInsert = false, failFinalCharacterRead = false } = {}) {
+function copiedFiles(characterId) {
+  const result = {};
+  for (const [dir, original] of Object.entries(originals)) {
+    const subdir = dir === 'generated' ? dir + '/' + characterId : dir;
+    const files = fs.readdirSync(path.join('public', subdir)).filter(name => name !== original);
+    assert.equal(files.length, 1, subdir);
+    const filename = subdir + '/' + files[0];
+    assert.equal(fs.readFileSync(path.join('public', filename), 'utf8'), original);
+    result[dir] = '/api/files/' + filename;
+  }
+  return result;
+}
+
+function failFinalCharacterRead(storage) {
   let characterReadCount = 0;
   return {
     exec(sql) {
@@ -604,20 +356,12 @@ function withDbFaults(storage, { failEmbeddingInsert = false, failFinalCharacter
       const normalized = sql.replace(/\s+/g, ' ').trim();
       const statement = storage.prepare(sql);
 
-      if (failFinalCharacterRead && normalized === 'SELECT * FROM characters WHERE id = ?') {
+      if (normalized === 'SELECT * FROM characters WHERE id = ?') {
         return {
           get(...args) {
             characterReadCount += 1;
             if (characterReadCount === 2) throw new Error('injected final response read failure');
             return statement.get(...args);
-          },
-        };
-      }
-
-      if (failEmbeddingInsert && normalized.startsWith('INSERT INTO memory_embeddings')) {
-        return {
-          run() {
-            throw new Error('injected embedding insert failure');
           },
         };
       }
@@ -630,26 +374,24 @@ function withDbFaults(storage, { failEmbeddingInsert = false, failFinalCharacter
   };
 }
 
-function loadDuplicateRoute(db, assetMocks) {
-  let uuidCounter = 0;
-  return requireFreshWithMocks('../src/app/api/characters/[id]/duplicate/route.ts', {
+function loadDuplicateRoute(db, model = 'embed-model') {
+  const indexTriggerCalls = [];
+  for (const name of ['duplicate', 'indexing']) {
+    delete require.cache[path.join(root, 'src/lib/character-portability', name + '.ts')];
+  }
+  const route = requireFreshWithMocks('../src/app/api/characters/[id]/duplicate/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/character-file-utils': assetMocks,
     '@/lib/memory-index-trigger': {
+      resolveMemoryIndexTarget: () => ({ provider: 'openai-compatible', model, dimension: 4 }),
       triggerMemoryIndexProcessing() {
-        assetMocks.indexTriggerCalls.push('triggered');
+        indexTriggerCalls.push('triggered');
         return true;
       },
     },
-    crypto: {
-      ...require('node:crypto'),
-      randomUUID() {
-        uuidCounter += 1;
-        return `id-${String(uuidCounter).padStart(9, '0')}-0000-4000-8000-000000000000`;
-      },
-    },
   });
+  const { duplicateCharacter } = require('../src/lib/character-portability/duplicate.ts');
+  return { ...route, indexTriggerCalls, duplicateCharacter };
 }
 
 function countForCharacter(db, table, characterId) {
@@ -658,8 +400,7 @@ function countForCharacter(db, table, characterId) {
 
 test('/api/characters/[id]/duplicate copies committed memory authority and remaps nested ids', async () => {
   const db = createCharacterDb();
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const route = loadDuplicateRoute(db);
 
   try {
     const { created_at: sourceTime } = db.prepare("SELECT created_at FROM messages WHERE id = 'msg-assistant'").get();
@@ -679,7 +420,7 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     const payload = await response.json();
 
     assert.equal(response.status, 201);
-    assert.equal(payload.id, 'id-000000001');
+    assert.notEqual(payload.id, 'char-source');
     assert.equal(payload.name, '艾莉丝（副本）');
     assert.equal(payload.active_preset_id, 'preset-source');
     assert.equal(payload.memory_chat_injection_mode, 'vector');
@@ -690,8 +431,8 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(payload.user_image_tags, '1boy, black hair');
     assert.equal(payload.image_prompt_other_requirements, '使用柔和逆光。\n背景保留雨夜氛围。');
 
-    assert.ok(assets.copyCalls.every(call => call.options.generatedCharacterId === payload.id));
-    assert.ok(assets.metadataCalls.every(call => call.options.generatedCharacterId === payload.id));
+    const files = copiedFiles(payload.id);
+    assert.equal(payload.avatar_url, files.avatars);
 
     const copiedConversation = db.prepare(
       'SELECT * FROM conversations WHERE character_id = ?'
@@ -705,9 +446,9 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(copiedMessages[0].content, '主人喜欢雨夜。');
     assert.equal(copiedMessages[1].content, [
       '艾莉丝会一直记得。',
-      `本地生成图 ![](/api/files/generated/${payload.id}/copied-image.png?view=1)`,
-      '本地附件 /api/files/attachments/copied-attachment.txt#download',
-      '本地头像 /api/files/avatars/copied-avatar.png',
+      `本地生成图 ![](${files.generated}?view=1)`,
+      `本地附件 ${files.attachments}#download`,
+      `本地头像 ${files.avatars}`,
       '外链 https://cdn.example.com/generated/source-image.png',
       '外链查询 https://cdn.example.com/proxy?src=/api/files/generated/source-image.png',
     ].join('\n'));
@@ -725,7 +466,7 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.notEqual(copiedAssistant.token_count, 9);
     assert.equal(
       assistantMetadata.generatedImages[0].url,
-      `/api/files/generated/${payload.id}/copied-image.png`,
+      files.generated,
     );
     assert.deepEqual(assistantMetadata.summarizedIds, [copiedUser.id]);
     assert.equal(assistantMetadata.lineage.messageId, copiedAssistant.id);
@@ -759,6 +500,9 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(sourceMetadata.lookup[copiedResult.id][copiedUser.id], copiedSource.id);
     const resultMetadata = JSON.parse(copiedResult.metadata);
     assert.deepEqual(resultMetadata.mergedFromIds, [copiedSource.id]);
+    assert.ok(sourceMetadata.archiveBatchId && sourceMetadata.archiveBatchId !== 'archive-batch');
+    assert.ok(sourceMetadata.mergeBatchId && sourceMetadata.mergeBatchId !== 'merge-batch');
+    assert.equal(sourceMetadata.mergeBatchId, resultMetadata.mergeBatchId);
     assert.equal(assistantMetadata.lineage.memoryId, copiedSource.id);
     assert.deepEqual(assistantMetadata.lineage.refs, [copiedUser.id, copiedResult.id]);
 
@@ -774,11 +518,6 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(copiedEmbedding.embedding_text_hash, 'hash-ready');
     assert.equal(copiedEmbedding.status, 'ready');
     assert.deepEqual([...copiedEmbedding.embedding_blob], [1, 2, 3, 4]);
-    assert.deepEqual(assets.physicalCopies, [
-      '/api/files/avatars/source.png',
-      '/api/files/generated/source-image.png',
-      '/api/files/attachments/source-note.txt',
-    ]);
 
     const copiedProfile = db.prepare(
       'SELECT * FROM character_memory_profiles WHERE character_id = ?'
@@ -856,8 +595,7 @@ test('/api/characters/[id]/duplicate copies the works catalog with evidence rema
     '2026-08-01T00:00:02.000Z', '2026-08-04T00:00:00.000Z', '2026-08-01T00:00:04.000Z', '2026-08-04T00:00:00.000Z',
   );
   const originalRows = db.prepare('SELECT * FROM character_works ORDER BY id').all();
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
@@ -914,8 +652,7 @@ test('/api/characters/[id]/duplicate creates fresh index work for active memorie
   const db = createCharacterDb();
   // 同时保留一个已有 ready embedding 的 active memory，确保只给真正缺索引者排新任务。
   db.prepare("UPDATE memories SET status = 'active' WHERE id = 'mem-source'").run();
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
@@ -932,6 +669,7 @@ test('/api/characters/[id]/duplicate creates fresh index work for active memorie
       FROM memory_embedding_tasks
       WHERE character_id = ?
     `).get(payload.id);
+    assert.equal(countForCharacter(db, 'memory_embedding_tasks', payload.id), 1);
     assert.deepEqual(copiedEmbeddingTask, {
       memory_id: copiedResult.id,
       reason: 'rebuild',
@@ -941,65 +679,195 @@ test('/api/characters/[id]/duplicate creates fresh index work for active memorie
       retry_count: 0,
       error_message: null,
     });
-    assert.deepEqual(assets.indexTriggerCalls, ['triggered']);
+    assert.deepEqual(route.indexTriggerCalls, ['triggered']);
   } finally {
     db.close();
   }
 });
 
+test('duplicateCharacter places a bounded copy name above groups and reads more than 999 conversations', async t => {
+  const db = createCharacterDb();
+  t.after(() => db.close());
+  const { duplicateCharacter } = loadDuplicateRoute(db);
+  const { MAX_NAME } = require('../src/lib/schemas.ts');
+  const prefix = '名'.repeat(MAX_NAME - '（副本）'.length - 1);
+  db.prepare("INSERT INTO character_groups (id, name, sort_order) VALUES ('g1', '组', -21)").run();
+  db.prepare("UPDATE characters SET group_id = 'g1', sort_order = -77, name = ? WHERE id = 'char-source'")
+    .run(prefix + '🌙末尾');
+  db.exec(`
+    WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < 1000)
+    INSERT INTO conversations (id, character_id, title, created_at, updated_at)
+      SELECT 'extra-' || i, 'char-source', '对话' || i, '2026-08-03', '2026-08-03' FROM seq;
+    INSERT INTO messages (id, conversation_id, role, content, created_at, seq)
+      SELECT 'msg-' || id, id, 'user', title, '2026-08-03', 5 FROM conversations WHERE id LIKE 'extra-%';
+  `);
+  const copied = await duplicateCharacter(db, 'char-source');
+  assert.equal(copied.name, prefix + '（副本）');
+  assert.equal(copied.group_id, null);
+  assert.equal(copied.sort_order, -22);
+  assert.equal(countForCharacter(db, 'conversations', copied.id), 1001);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) FROM messages m INNER JOIN conversations c ON c.id = m.conversation_id
+    WHERE c.character_id = ? AND c.title = m.content AND m.seq = 1
+  `).pluck().get(copied.id), 1000);
+  assert.deepEqual(db.pragma('foreign_key_check'), []);
+});
+
+test('duplicateCharacter rebuilds active memory indexes when only an outdated model is ready', async t => {
+  const db = createCharacterDb();
+  t.after(() => db.close());
+  const { duplicateCharacter, indexTriggerCalls } = loadDuplicateRoute(db, 'current-model');
+  db.prepare("UPDATE memories SET status = 'active' WHERE id = 'mem-source'").run();
+  const copied = await duplicateCharacter(db, 'char-source');
+  assert.equal(countForCharacter(db, 'memory_embedding_tasks', copied.id), 2);
+  assert.deepEqual(indexTriggerCalls, ['triggered']);
+});
+
+test('duplicateCharacter copies version assets once across aliases and leaves external links untouched', async t => {
+  const db = createCharacterDb();
+  t.after(() => db.close());
+  const { duplicateCharacter } = loadDuplicateRoute(db);
+  const external = 'https://example.test/view?src=/avatars/source.png www.example.org/avatars/source.png';
+  const content = '/avatars/source.png /api/files/avatars/source.png?x=1 ' + external;
+  fs.writeFileSync('public/generated/history.png', 'history');
+  db.prepare("UPDATE messages SET content = ?, metadata = ? WHERE id = 'msg-user'").run(content, JSON.stringify({
+    versions: [
+      {
+        content: content + ' /generated/history.png',
+        attachments: [{ url: '/attachments/source-note.txt#past' }],
+        summarizedIds: ['msg-user', 'missing-msg'],
+      },
+      { content: 'msg-user' },
+    ],
+    extension: { ids: ['msg-user'] },
+  }));
+  const copied = await duplicateCharacter(db, 'char-source');
+  const message = db.prepare(`
+    SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    WHERE c.character_id = ? AND m.role = 'user'
+  `).get(copied.id);
+  const metadata = JSON.parse(message.metadata);
+  const expected = copied.avatar_url + ' ' + copied.avatar_url + '?x=1 ' + external;
+  assert.equal(message.content, expected);
+  assert.equal(fs.readdirSync('public/avatars').length, 2);
+  assert.equal(fs.readdirSync('public/attachments').length, 2);
+  assert.match(metadata.versions[0].attachments[0].url, /^\/api\/files\/attachments\/[a-f0-9-]+\.txt#past$/);
+  const history = metadata.versions[0].content.slice(expected.length + 1);
+  assert.equal(metadata.versions[0].content, expected + ' ' + history);
+  assert.ok(history.startsWith('/api/files/generated/' + copied.id + '/'));
+  assert.equal(fs.readFileSync(history.replace('/api/files/', 'public/'), 'utf8'), 'history');
+  assert.deepEqual(metadata.versions[0].summarizedIds, [message.id]);
+  assert.deepEqual(metadata.extension.ids, [message.id]);
+  assert.equal(metadata.versions[1].content, 'msg-user');
+});
+
+test('deleting a copy collects version-only files but preserves the original and shared references', async t => {
+  const db = createCharacterDb();
+  t.after(() => db.close());
+  const { duplicateCharacter } = loadDuplicateRoute(db);
+  const {
+    collectCharacterLocalAssetUrls, collectConversationLocalAssetUrls,
+    filterUnreferencedLocalAssetUrls, deleteLocalAssetUrls, resolveLocalAssetUrl,
+  } = require('../src/lib/character-file-utils.ts');
+  const version = { content: '/generated/history.png', attachments: [{ url: '/attachments/history.txt' }] };
+  fs.writeFileSync('public/generated/history.png', 'history');
+  fs.writeFileSync('public/attachments/history.txt', 'attachment');
+  db.prepare("UPDATE messages SET metadata = ? WHERE id = 'msg-user'").run(JSON.stringify({ versions: [version] }));
+  const copied = await duplicateCharacter(db, 'char-source');
+  const message = db.prepare(`
+    SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    WHERE c.character_id = ? AND m.role = 'user'
+  `).get(copied.id);
+  const history = JSON.parse(message.metadata).versions[0];
+  const image = history.content;
+  const attachment = history.attachments[0].url;
+  const characterFiles = collectCharacterLocalAssetUrls(db, copied.id);
+  const conversationFiles = collectConversationLocalAssetUrls(db, message.conversation_id);
+  for (const urls of [characterFiles, conversationFiles]) {
+    assert.ok(urls.has(image));
+    assert.ok(urls.has(attachment));
+    assert.ok(!urls.has(version.content));
+  }
+  // 另一条消息引用副本附件的短路径，删除副本时不可误删共享文件。
+  db.prepare("UPDATE messages SET content = ? WHERE id = 'msg-user'").run(attachment.replace('/api/files/', '/'));
+  db.prepare('DELETE FROM characters WHERE id = ?').run(copied.id);
+  await deleteLocalAssetUrls(filterUnreferencedLocalAssetUrls(db, characterFiles));
+  assert.equal(fs.existsSync(resolveLocalAssetUrl(image).filePath), false);
+  for (const url of [version.content, version.attachments[0].url, attachment]) {
+    assert.ok(fs.existsSync(resolveLocalAssetUrl(url).filePath));
+  }
+});
+
+test('duplicateCharacter keeps missing file references without leaving an empty generated folder', async t => {
+  const db = createCharacterDb();
+  t.after(() => db.close());
+  const { duplicateCharacter } = loadDuplicateRoute(db);
+  fs.renameSync('public/generated/source-image.png', 'public/generated/other.png');
+  db.prepare("UPDATE characters SET avatar_url = '/avatars/absent.png' WHERE id = 'char-source'").run();
+  const copied = await duplicateCharacter(db, 'char-source');
+  assert.equal(copied.avatar_url, '/avatars/absent.png');
+  const message = db.prepare(`
+    SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    WHERE c.character_id = ? AND m.role = 'assistant'
+  `).get(copied.id);
+  assert.ok(message.content.includes('![](/api/files/generated/source-image.png?view=1)'));
+  assert.equal(JSON.parse(message.metadata).generatedImages[0].url, '/api/files/generated/source-image.png');
+  assert.deepEqual(fs.readdirSync('public/generated'), ['other.png']);
+});
+
 test('/api/characters/[id]/duplicate compensates files when pre-transaction asset copying fails', async () => {
   const db = createCharacterDb();
-  const assets = createAssetMocks({ failMetadataAt: 2 });
-  const route = loadDuplicateRoute(db, assets);
+  // 读取目录当作附件必须失败，此时头像和生成图已复制。
+  fs.mkdirSync('public/attachments/source-directory.txt');
+  db.prepare("UPDATE messages SET content = content || ' /attachments/source-directory.txt' WHERE id = 'msg-assistant'").run();
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
     const payload = await response.json();
 
     assert.equal(response.status, 500);
-    assert.match(payload.error, /injected metadata copy failure/);
+    assert.equal(payload.error, '复制角色失败');
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM characters WHERE id <> 'char-source'").get().count, 0);
-    assert.equal(assets.cleanupCalls.length, 1);
-    assert.deepEqual(new Set(assets.cleanupCalls[0]), new Set([
-      '/api/files/avatars/copied-avatar.png',
-      '/api/files/generated/id-000000001/copied-image.png',
-    ]));
-    assert.deepEqual(assets.indexTriggerCalls, []);
+    fs.rmdirSync('public/attachments/source-directory.txt');
+    assertNoCopies();
+    assert.deepEqual(route.indexTriggerCalls, []);
   } finally {
     db.close();
   }
 });
 
 test('/api/characters/[id]/duplicate rolls back all rows and compensates files when a late insert fails', async () => {
-  const storage = createCharacterDb();
-  const db = withDbFaults(storage, { failEmbeddingInsert: true });
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const db = createCharacterDb();
+  db.exec(`
+    CREATE TRIGGER fail_embedding BEFORE INSERT ON memory_embeddings
+    BEGIN
+      SELECT RAISE(ABORT, 'injected embedding insert failure');
+    END;
+  `);
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
     const payload = await response.json();
 
     assert.equal(response.status, 500);
-    assert.match(payload.error, /injected embedding insert failure/);
-    assert.equal(storage.prepare("SELECT COUNT(*) AS count FROM characters WHERE id <> 'char-source'").get().count, 0);
-    assert.equal(storage.prepare("SELECT COUNT(*) AS count FROM conversations WHERE character_id <> 'char-source'").get().count, 0);
-    assert.equal(storage.prepare("SELECT COUNT(*) AS count FROM memories WHERE character_id <> 'char-source'").get().count, 0);
-    assert.equal(storage.prepare("SELECT COUNT(*) AS count FROM character_memory_profiles WHERE character_id <> 'char-source'").get().count, 0);
-    assert.equal(assets.cleanupCalls.length, 1);
-    assert.ok(assets.cleanupCalls[0].includes('/api/files/avatars/copied-avatar.png'));
-    assert.ok(assets.cleanupCalls[0].includes('/api/files/generated/id-000000001/copied-image.png'));
-    assert.deepEqual(assets.indexTriggerCalls, []);
+    assert.equal(payload.error, '复制角色失败');
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM characters WHERE id <> 'char-source'").get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM conversations WHERE character_id <> 'char-source'").get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM memories WHERE character_id <> 'char-source'").get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM character_memory_profiles WHERE character_id <> 'char-source'").get().count, 0);
+    assertNoCopies();
+    assert.deepEqual(route.indexTriggerCalls, []);
   } finally {
-    storage.close();
+    db.close();
   }
 });
 
 test('/api/characters/[id]/duplicate does not delete committed files when the final response read fails', async () => {
   const storage = createCharacterDb();
-  const db = withDbFaults(storage, { failFinalCharacterRead: true });
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const db = failFinalCharacterRead(storage);
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
@@ -1008,8 +876,8 @@ test('/api/characters/[id]/duplicate does not delete committed files when the fi
     assert.equal(response.status, 500);
     assert.match(payload.error, /injected final response read failure/);
     assert.equal(storage.prepare("SELECT COUNT(*) AS count FROM characters WHERE id <> 'char-source'").get().count, 1);
-    assert.equal(assets.cleanupCalls.length, 0);
-    assert.deepEqual(assets.indexTriggerCalls, ['triggered']);
+    copiedFiles(storage.prepare("SELECT id FROM characters WHERE id <> 'char-source'").get().id);
+    assert.deepEqual(route.indexTriggerCalls, ['triggered']);
   } finally {
     storage.close();
   }
@@ -1032,8 +900,7 @@ test('/api/characters/[id]/duplicate preserves a linked snapshot when its parent
     VALUES ('msg-root-later', 'conv-source', 'assistant', '父对话后来追加', 6, '2026-08-03T00:00:01.000Z', 3, '{}')
   `).run();
 
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
@@ -1109,8 +976,7 @@ test('/api/characters/[id]/duplicate preserves inserted child messages inside in
     '子对话继续',
   ]);
 
-  const assets = createAssetMocks();
-  const route = loadDuplicateRoute(db, assets);
+  const route = loadDuplicateRoute(db);
 
   try {
     const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
@@ -1149,6 +1015,7 @@ test('/api/characters/[id]/duplicate fails fast instead of silently dropping bro
     {
       name: 'missing parent',
       setup(db) {
+        db.pragma('foreign_keys = OFF');
         db.prepare(`
           INSERT INTO conversations (
             id, character_id, title, ignore_memory, created_at, updated_at, parent_id, parent_seq_end
@@ -1158,6 +1025,7 @@ test('/api/characters/[id]/duplicate fails fast instead of silently dropping bro
             'conv-missing', 2
           )
         `).run();
+        db.pragma('foreign_keys = ON');
       },
       error: /parent not found/,
     },
@@ -1184,8 +1052,7 @@ test('/api/characters/[id]/duplicate fails fast instead of silently dropping bro
   ]) {
     const db = createCharacterDb();
     scenario.setup(db);
-    const assets = createAssetMocks();
-    const route = loadDuplicateRoute(db, assets);
+    const route = loadDuplicateRoute(db);
 
     try {
       const response = await route.POST({}, { params: Promise.resolve({ id: 'char-source' }) });
@@ -1202,7 +1069,7 @@ test('/api/characters/[id]/duplicate fails fast instead of silently dropping bro
         0,
         scenario.name,
       );
-      assert.deepEqual(assets.physicalCopies, [], scenario.name);
+      assertNoCopies();
     } finally {
       db.close();
     }

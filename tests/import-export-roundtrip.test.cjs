@@ -98,157 +98,14 @@ function rawImportRequest(raw, query = '') {
 }
 
 function createImportDb() {
-  const db = new Database(':memory:');
-  db.exec(`
-    CREATE TABLE characters (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      active_preset_id TEXT,
-      avatar_url TEXT,
-      basic_info TEXT NOT NULL DEFAULT '',
-      personality TEXT NOT NULL DEFAULT '',
-      scenario TEXT NOT NULL DEFAULT '',
-      greeting TEXT NOT NULL DEFAULT '',
-      example_dialogue TEXT NOT NULL DEFAULT '',
-      system_prompt TEXT NOT NULL DEFAULT '',
-      other_info TEXT NOT NULL DEFAULT '',
-      image_tags TEXT NOT NULL DEFAULT '',
-      user_image_tags TEXT NOT NULL DEFAULT '',
-      image_prompt_other_requirements TEXT NOT NULL DEFAULT '',
-      memory_chat_injection_mode TEXT NOT NULL DEFAULT 'full'
-        CHECK (memory_chat_injection_mode IN ('full', 'local', 'hybrid', 'vector')),
-      background_model TEXT NOT NULL DEFAULT '',
-      image_prompt_model TEXT NOT NULL DEFAULT '',
-      background_provider_id TEXT NOT NULL DEFAULT '',
-      background_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      image_prompt_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE conversations (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      ignore_memory INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      parent_id TEXT,
-      parent_seq_end INTEGER,
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE messages (
-      id TEXT PRIMARY KEY,
-      conversation_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      token_count INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      seq INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE memories (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL,
-      category TEXT NOT NULL,
-      content TEXT NOT NULL,
-      confidence REAL NOT NULL DEFAULT 0.8,
-      tags TEXT NOT NULL DEFAULT '[]',
-      source_msg_ids TEXT NOT NULL DEFAULT '[]',
-      memory_kind TEXT NOT NULL DEFAULT 'general',
-      importance REAL NOT NULL DEFAULT 0.5,
-      emotional_weight REAL NOT NULL DEFAULT 0.0,
-      status TEXT NOT NULL DEFAULT 'active',
-      pinned INTEGER NOT NULL DEFAULT 0,
-      last_used_at TEXT,
-      usage_count INTEGER NOT NULL DEFAULT 0,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE character_memory_profiles (
-      character_id TEXT PRIMARY KEY,
-      profile_name TEXT NOT NULL DEFAULT '',
-      relationship_state TEXT NOT NULL DEFAULT '',
-      recent_story_state TEXT NOT NULL DEFAULT '',
-      emotional_baseline TEXT NOT NULL DEFAULT '',
-      open_threads TEXT NOT NULL DEFAULT '[]',
-      user_profile_summary TEXT NOT NULL DEFAULT '',
-      pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL,
-      source_time TEXT,
-      source_msg_ids TEXT,
-      rollback_revision INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE character_memory_profile_versions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      character_id TEXT NOT NULL,
-      version_number INTEGER NOT NULL,
-      snapshot_json TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      task_id INTEGER,
-      created_at TEXT NOT NULL,
-      source_time TEXT,
-      source_msg_ids TEXT,
-      superseded INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE memory_embeddings (
-      memory_id TEXT NOT NULL,
-      character_id TEXT NOT NULL,
-      provider TEXT NOT NULL,
-      model TEXT NOT NULL,
-      dimension INTEGER NOT NULL,
-      embedding_blob BLOB NOT NULL,
-      normalized INTEGER NOT NULL DEFAULT 1,
-      embedding_text_hash TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'ready',
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE UNIQUE INDEX idx_memory_embeddings_unique_model
-      ON memory_embeddings(memory_id, provider, model, dimension);
-
-    CREATE TABLE character_model_preset_bindings (
-      character_id TEXT NOT NULL,
-      model TEXT NOT NULL,
-      preset_id TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY (character_id, model)
-    );
-
-    CREATE TABLE character_memory_configs (
-      character_id TEXT PRIMARY KEY,
-      enabled INTEGER,
-      memory_package_token_budget INTEGER,
-      profile_token_budget INTEGER,
-      pinned_token_budget INTEGER,
-      open_threads_token_budget INTEGER,
-      retrieval_token_budget INTEGER,
-      memory_max_inject_override INTEGER,
-      vector_enabled_override INTEGER,
-      reranker_enabled_override INTEGER,
-      vector_top_k_override INTEGER,
-      reranker_top_k_override INTEGER,
-      embedding_model_override TEXT,
-      reranker_model_override TEXT,
-      updated_at TEXT NOT NULL
-    );
-  `);
+  const db = createPresetRoundtripDb();
   db.prepare('INSERT INTO characters (id, name) VALUES (?, ?)').run('target-char', '目标角色');
   return db;
 }
 
 function createPresetRoundtripDb() {
   const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
   const dbModule = require('../src/lib/db.ts');
   dbModule.__migrateForTests(db);
   return db;
@@ -364,19 +221,16 @@ const indexTriggerCalls = [];
 const DEFAULT_INDEX_TARGET = { provider: 'openai-compatible', model: 'fake-model', dimension: 2 };
 let indexTarget = DEFAULT_INDEX_TARGET;
 
-function loadImportRoute(db, useRealCardNormalizer = false) {
-  const mocks = {
+function loadImportRoute(db) {
+  return requireFreshWithMocks('../src/app/api/import/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
+    '@/lib/route-auth': { requireAuth: async () => null },
     '@/lib/memory-index-trigger': {
       triggerMemoryIndexProcessing: () => { indexTriggerCalls.push(Date.now()); return true; },
       resolveMemoryIndexTarget: () => indexTarget,
     },
-  };
-  if (!useRealCardNormalizer) {
-    mocks['@/lib/character-card-import'] = { normalizeCharacterCard: () => null };
-  }
-  return requireFreshWithMocks('../src/app/api/import/route.ts', mocks);
+  });
 }
 
 function loadExportRoute(db) {
@@ -403,7 +257,7 @@ function assertImportTablesEmpty(db) {
 
 test('/api/import accepts a real SillyTavern v2 character card fixture', async () => {
   const db = createImportDb();
-  const route = loadImportRoute(db, true);
+  const route = loadImportRoute(db);
   const card = {
     spec: 'chara_card_v2',
     spec_version: '2.0',
@@ -471,7 +325,7 @@ test('/api/import preserves valid character memory modes and defaults missing or
 
 test('/api/import exposes the normalized character memory mode in target overlay drafts', async () => {
   const db = createImportDb();
-  const route = loadImportRoute(db, true);
+  const route = loadImportRoute(db);
   const response = await route.POST(importRequest(
     {
       character: {
@@ -929,39 +783,13 @@ test('/api/import enforces the secondary size limit by UTF-8 bytes, not UTF-16 s
   assert.deepEqual(body, { error: '导入文件过大' });
 });
 
-test('/api/export downgrades malformed memory JSON arrays instead of blocking export', async () => {
-  const db = {
-    prepare(sql) {
-      if (sql.includes('SELECT 1 AS exists_flag FROM sqlite_master')) {
-        return { get: () => undefined }; // 所有表都不存在
-      }
-      if (sql.includes('SELECT * FROM characters ORDER BY updated_at DESC')) {
-        return { all: () => [] };
-      }
-      if (sql.includes('FROM character_groups')) {
-        return { all: () => [] };
-      }
-      if (sql.includes('SELECT * FROM memories ORDER BY character_id, updated_at DESC')) {
-        return {
-          all: () => [
-            {
-              id: 'bad-memory',
-              character_id: 'char-1',
-              category: '话题历史',
-              content: '旧历史记忆',
-              tags: '{',
-              source_msg_ids: 'not json',
-              updated_at: '2026-06-08T00:00:00.000Z',
-            },
-          ],
-        };
-      }
-      if (sql.includes('SELECT * FROM conversations ORDER BY character_id, updated_at DESC')) {
-        return { all: () => [] };
-      }
-      throw new Error(`unexpected sql: ${sql}`);
-    },
-  };
+test('/api/export downgrades malformed memory JSON arrays instead of blocking export', async t => {
+  const db = createImportDb();
+  t.after(() => db.close());
+  db.prepare(`
+    INSERT INTO memories (id, character_id, category, content, tags, source_msg_ids, updated_at)
+    VALUES ('bad-memory', 'target-char', '话题历史', '旧历史记忆', '{', 'not json', '2026-06-08T00:00:00.000Z')
+  `).run();
   const route = loadExportRoute(db);
   const request = {
     nextUrl: new URL('http://test.local/api/export?type=all'),
@@ -1082,7 +910,7 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.equal(profile.source_msg_ids, null);
   assert.equal(profile.rollback_revision, 0);
 
-  // 验证画像版本历史：character_id 重映射，version_number 保留，snapshot_json 透传
+  // 版本号保留，快照归属改为目标角色，源库的任务编号不能带进目标库。
   const versions = db.prepare(
     'SELECT * FROM character_memory_profile_versions WHERE character_id = ? ORDER BY version_number ASC',
   ).all('target-char');
@@ -1091,8 +919,11 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
   assert.equal(versions[0].reason, 'initial');
   assert.equal(versions[1].version_number, 2);
   assert.equal(versions[1].reason, 'profile_update');
-  assert.equal(versions[1].task_id, 42);
-  assert.deepEqual(parseJson(versions[1].snapshot_json), { ...profileSnapshot, relationship_state: '深厚信任' });
+  assert.deepEqual(versions.map(row => row.task_id), [null, null]);
+  assert.deepEqual(parseJson(versions[0].snapshot_json), { ...profileSnapshot, character_id: 'target-char' });
+  assert.deepEqual(parseJson(versions[1].snapshot_json), {
+    ...profileSnapshot, character_id: 'target-char', relationship_state: '深厚信任',
+  });
   // 画像信息时刻与回滚标记跟着迁移；旧备份没有这两个字段时留空 / 0，读取端退回写入时刻
   assert.equal(versions[0].source_time, null);
   assert.equal(versions[0].superseded, 0);
@@ -1102,6 +933,7 @@ test('/api/import round-trips memory profile, profile versions, and embeddings w
 
   // 验证 embedding：memory_id 重映射到新记忆 id，character_id 重映射到 target-char
   const newMemory = db.prepare('SELECT * FROM memories WHERE content = ?').get('一起养了猫');
+  assert.equal(newMemory.updated_at, payload.memories[0].updated_at);
   const embedding = db.prepare('SELECT * FROM memory_embeddings WHERE memory_id = ?').get(newMemory.id);
   assert.equal(embedding.character_id, 'target-char');
   assert.equal(embedding.provider, 'openai-compatible');
@@ -2061,6 +1893,8 @@ test('/api/export response imports unchanged into a second database with stable 
   ).get(importedCharacter.id, '我们约定不会忘记彼此');
   assert.ok(importedMemory);
   assert.notEqual(importedMemory.id, sourceMemoryId);
+  assert.equal(importedMemory.created_at, '2026-07-03T00:03:00.000Z');
+  assert.equal(importedMemory.updated_at, '2026-07-04T00:00:00.000Z');
   assert.equal(importedMemory.memory_kind, 'relationship_event');
   assert.equal(importedMemory.importance, 0.92);
   assert.equal(importedMemory.emotional_weight, 0.81);
@@ -2087,8 +1921,8 @@ test('/api/export response imports unchanged into a second database with stable 
     'SELECT * FROM character_memory_profile_versions WHERE character_id = ? AND version_number = ?',
   ).get(importedCharacter.id, 4);
   assert.equal(importedVersion.reason, 'profile_update');
-  assert.equal(importedVersion.task_id, 27);
-  assert.deepEqual(parseJson(importedVersion.snapshot_json), profileSnapshot);
+  assert.equal(importedVersion.task_id, null);
+  assert.deepEqual(parseJson(importedVersion.snapshot_json), { ...profileSnapshot, character_id: importedCharacter.id });
   assert.equal(importedVersion.source_time, profileSourceTime);
   assert.deepEqual(parseJson(importedVersion.source_msg_ids), [importedMessages[1].id, importedMessages[0].id]);
 
@@ -2132,8 +1966,10 @@ test('/api/export response imports unchanged into a second database with stable 
   `).get().count, 0);
 });
 
-test('/api/import rolls back every related table when a deterministic mid-import write fails', async () => {
+test('/api/import rolls back every related table when a deterministic mid-import write fails', async t => {
   const db = createImportDb();
+  t.after(() => db.close());
+  indexTriggerCalls.length = 0;
   db.exec(`
     CREATE TRIGGER fail_second_memory_import
     BEFORE INSERT ON memories
@@ -2240,13 +2076,9 @@ test('/api/import rolls back every related table when a deterministic mid-import
     /forced import failure/,
   );
 
-  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM characters WHERE id <> 'target-char'").get().count, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM conversations').get().count, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM messages').get().count, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM memories').get().count, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM character_memory_profiles').get().count, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM character_memory_profile_versions').get().count, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM memory_embeddings').get().count, 0);
+  assertImportTablesEmpty(db);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM memory_embedding_tasks').get().count, 0);
+  assert.equal(indexTriggerCalls.length, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM characters WHERE id = 'target-char'").get().count, 1);
 });
 
@@ -2730,7 +2562,7 @@ test('/api/export single character includes only models used by that character a
       image_prompt: { 'char-img': 'char-img-prompt' },
     });
 
-    // 2. 全量导出：带全量全局提示词；include_characters=0 时为空
+    // 2. 全量导出带全量全局提示词。两条路径取消勾选角色资料后都排除提示词。
     const allRes = await loadExportRoute(source).GET({
       nextUrl: new URL('http://test.local/api/export?type=all'),
     });
@@ -2740,13 +2572,15 @@ test('/api/export single character includes only models used by that character a
       image_prompt: { 'char-img': 'char-img-prompt', 'other-img': 'unrelated-img-secret' },
     });
 
-    const noCharRes = await loadExportRoute(source).GET({
-      nextUrl: new URL('http://test.local/api/export?type=all&include_characters=0'),
-    });
-    assert.deepEqual(JSON.parse(await noCharRes.text()).task_model_prompts, {
-      background: {},
-      image_prompt: {},
-    });
+    for (const scope of ['type=all', 'type=character&id=c-export']) {
+      const noCharRes = await loadExportRoute(source).GET({
+        nextUrl: new URL(`http://test.local/api/export?${scope}&include_characters=0`),
+      });
+      assert.equal(noCharRes.status, 200);
+      const noChar = await noCharRes.json();
+      assert.equal(Object.hasOwn(noChar, 'character'), false);
+      assert.deepEqual(noChar.task_model_prompts, { background: {}, image_prompt: {} });
+    }
 
     // 3. 导入时：include_character=0 不得改动全局提示词
     setTaskModelPrompt(target, 'background', 'char-bg', 'target-existing-bg');

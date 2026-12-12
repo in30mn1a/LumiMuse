@@ -1,7 +1,8 @@
-import { copyFile, mkdir, unlink } from 'fs/promises';
+import { constants, copyFile, mkdir, rmdir, stat, unlink } from 'fs/promises';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import type { Database } from 'better-sqlite3';
+import { parseMessageMetadata } from '@/lib/messages';
 import { parseStoredAttachments } from '@/lib/attachment-payload';
 
 const LOCAL_ASSET_DIRS = ['avatars', 'generated', 'attachments'] as const;
@@ -11,20 +12,12 @@ const GENERATED_CHARACTER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 interface CopyLocalAssetOptions {
   generatedCharacterId?: string;
+  createdGeneratedDirectory?: string;
 }
 
 type MessageRow = {
   metadata: string | Record<string, unknown>;
 };
-
-function parseMetadata(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'string') return (value as Record<string, unknown>) || {};
-  try {
-    return JSON.parse(value) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
 
 function getPublicRoot(): string {
   return path.resolve(process.cwd(), 'public');
@@ -87,10 +80,15 @@ export async function copyLocalAssetUrl(
   options: CopyLocalAssetOptions = {},
 ): Promise<unknown> {
   if (typeof url !== 'string') return url;
-  if (copiedUrls.has(url)) return copiedUrls.get(url) as string;
 
   const asset = resolveLocalAssetUrl(url);
   if (!asset) return url;
+
+  // 短路径、/api/files 路径及带查询参数的引用指向同一份磁盘文件。
+  const identity = `${asset.dir}/${asset.filename}`;
+  const suffix = url.match(/[?#].*$/)?.[0] ?? '';
+  const copied = copiedUrls.get(identity);
+  if (copied) return copied + suffix;
 
   const ext = path.extname(asset.filename);
   const newFilename = `${randomUUID().slice(0, 12)}${ext}`;
@@ -109,12 +107,46 @@ export async function copyLocalAssetUrl(
   const allowedPrefix = targetDir.endsWith(path.sep) ? targetDir : `${targetDir}${path.sep}`;
   if (targetPath !== targetDir && !targetPath.startsWith(allowedPrefix)) return url;
 
-  await mkdir(path.dirname(targetPath), { recursive: true });
-  await copyFile(asset.filePath, targetPath);
+  const directory = path.dirname(targetPath);
+  const created = await mkdir(directory, { recursive: true });
+  if (created && asset.dir === 'generated' && options.generatedCharacterId) {
+    options.createdGeneratedDirectory = directory;
+  }
+  try {
+    await copyFile(asset.filePath, targetPath, constants.COPYFILE_EXCL);
+  } catch (error) {
+    // JSON 备份不带本地文件，只有源文件确实缺失时保留原引用。
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      // 用户媒体由部署环境提供，不应让构建器把工作区当作静态依赖。
+      const missing = await stat(/* turbopackIgnore: true */ asset.filePath)
+        .then(() => false, (err: NodeJS.ErrnoException) => err.code === 'ENOENT');
+      if (missing) {
+        if (created && directory === options.createdGeneratedDirectory) {
+          await removeEmptyDirectory(directory);
+          delete options.createdGeneratedDirectory;
+        }
+        return url;
+      }
+    }
+    throw error;
+  }
 
   const newUrl = toAssetUrl(asset.dir, targetRelativePath);
-  copiedUrls.set(url, newUrl);
-  return newUrl;
+  copiedUrls.set(identity, newUrl);
+  return newUrl + suffix;
+}
+
+async function removeEmptyDirectory(directory: string) {
+  try {
+    await rmdir(directory);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('清理副本空目录失败', err);
+  }
+}
+
+export async function rollbackCharacterFiles(copiedUrls: Map<string, string>, options: CopyLocalAssetOptions) {
+  await deleteLocalAssetUrls(copiedUrls.values());
+  if (options.createdGeneratedDirectory) await removeEmptyDirectory(options.createdGeneratedDirectory);
 }
 
 async function duplicateValueFiles(
@@ -132,7 +164,7 @@ async function duplicateValueFiles(
 
   if (!value || typeof value !== 'object') return value;
 
-  const result: Record<string, unknown> = {};
+  const result: Record<string, unknown> = Object.create(null);
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     result[key] = key === 'url' || key === 'data'
       ? await copyLocalAssetUrl(item, copiedUrls, options)
@@ -146,8 +178,15 @@ export async function duplicateCharacterFilesInMetadata(
   copiedUrls: Map<string, string>,
   options: CopyLocalAssetOptions = {},
 ): Promise<string> {
-  const parsed = parseMetadata(metadata);
-  return JSON.stringify(await duplicateValueFiles(parsed, copiedUrls, options));
+  const parsed = await duplicateValueFiles(parseMessageMetadata(metadata), copiedUrls, options) as Record<string, unknown>;
+  if (Array.isArray(parsed?.versions)) {
+    for (const version of parsed.versions) {
+      if (typeof version?.content === 'string') {
+        version.content = await duplicateCharacterFilesInContent(version.content, copiedUrls, options);
+      }
+    }
+  }
+  return JSON.stringify(parsed);
 }
 
 function collectValueUrls(value: unknown, urls: Set<string>): void {
@@ -169,28 +208,66 @@ function collectValueUrls(value: unknown, urls: Set<string>): void {
 
 export function collectLocalAssetUrlsFromMetadata(metadata: unknown): Set<string> {
   const urls = new Set<string>();
-  const parsed = parseMetadata(metadata);
+  const parsed = parseMessageMetadata(metadata);
   collectValueUrls(parsed.generatedImages, urls);
   collectValueUrls(parsed.attachments, urls);
+  // 历史版本可能独占图片，旧数据还允许版本自身带附件。
+  if (Array.isArray(parsed.versions)) {
+    for (const version of parsed.versions) {
+      if (!version || typeof version !== 'object') continue;
+      collectValueUrls(version, urls);
+      if (typeof version.content === 'string') {
+        for (const url of collectLocalAssetUrlsFromContent(version.content)) urls.add(url);
+      }
+    }
+  }
   return urls;
 }
 
 /**
- * 从消息内容中提取本地资源 URL（处理嵌入在文本中的图片等）
+ * 外链遇到反引号或紧邻的 Markdown 图片（![）和链接（)[）时停止。
+ * 单独的右括号可能属于 URL 路径，不能把其后部分误认为本地地址。
  */
-const CONTENT_URL_TOKEN_REGEX = /(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s<>"']+|\/(?:api\/files\/)?(?:avatars|attachments)\/[a-z0-9._-]+|\/(?:api\/files\/)?generated\/(?:[a-z0-9_-]+\/)?[a-z0-9._-]+/gi;
+const CONTENT_URL_TOKEN_REGEX = /(?:(?:[a-z][a-z0-9+.-]*:)?\/\/|www\.)(?:(?![!)]\[)[^\s<>"'`])+|\/(?:api\/files\/)?(?:avatars|attachments)\/[a-z0-9._-]+|\/(?:api\/files\/)?generated\/(?:[a-z0-9_-]+\/)?[a-z0-9._-]+/gi;
+
+function* localAssetMatches(content: string) {
+  for (const match of content.matchAll(CONTENT_URL_TOKEN_REGEX)) {
+    const token = match[0];
+    // 先吞掉完整的绝对/协议相对 URL，避免从其 path、query 或 hash 中截出伪本地路径。
+    if (token.startsWith('/') && !token.startsWith('//') && resolveLocalAssetUrl(token)) yield match;
+  }
+}
 
 export function collectLocalAssetUrlsFromContent(content: string | null): Set<string> {
   const urls = new Set<string>();
-  if (!content) return urls;
-  let match: RegExpExecArray | null;
-  while ((match = CONTENT_URL_TOKEN_REGEX.exec(content)) !== null) {
-    const token = match[0];
-    // 先吞掉完整的绝对/协议相对 URL，避免从其 path、query 或 hash 中截出伪本地路径。
-    if (!token.startsWith('/') || token.startsWith('//')) continue;
-    if (resolveLocalAssetUrl(token)) urls.add(token);
+  if (content) {
+    for (const match of localAssetMatches(content)) urls.add(match[0]);
   }
   return urls;
+}
+
+/** 只替换原文中的完整匹配，避免短路径再次命中新生成的 /api/files 地址。 */
+export async function duplicateCharacterFilesInContent(
+  content: string,
+  copiedUrls: Map<string, string>,
+  options: CopyLocalAssetOptions,
+): Promise<string> {
+  let result = '';
+  let cursor = 0;
+  for (const match of localAssetMatches(content)) {
+    const copied = await copyLocalAssetUrl(match[0], copiedUrls, options);
+    result += content.slice(cursor, match.index) + copied;
+    cursor = match.index + match[0].length;
+  }
+  return result + content.slice(cursor);
+}
+
+// 删除角色或整段对话时，副本历史版本独有的文件也要进入后续的无引用检查。
+function collectStoredMessageAssets(rows: (MessageRow & { content: string | null })[], urls: Set<string>) {
+  for (const row of rows) {
+    for (const url of collectLocalAssetUrlsFromMetadata(row.metadata)) urls.add(url);
+    for (const url of collectLocalAssetUrlsFromContent(row.content)) urls.add(url);
+  }
 }
 
 export function collectCharacterLocalAssetUrls(db: Database, characterId: string): Set<string> {
@@ -205,15 +282,7 @@ export function collectCharacterLocalAssetUrls(db: Database, characterId: string
     WHERE conversations.character_id = ?
   `).all(characterId) as (MessageRow & { content: string | null })[];
 
-  for (const row of rows) {
-    for (const url of collectLocalAssetUrlsFromMetadata(row.metadata)) {
-      urls.add(url);
-    }
-    for (const url of collectLocalAssetUrlsFromContent(row.content)) {
-      urls.add(url);
-    }
-  }
-
+  collectStoredMessageAssets(rows, urls);
   return urls;
 }
 
@@ -221,15 +290,7 @@ export function collectConversationLocalAssetUrls(db: Database, conversationId: 
   const urls = new Set<string>();
   const rows = db.prepare('SELECT metadata, content FROM messages WHERE conversation_id = ?').all(conversationId) as (MessageRow & { content: string | null })[];
 
-  for (const row of rows) {
-    for (const url of collectLocalAssetUrlsFromMetadata(row.metadata)) {
-      urls.add(url);
-    }
-    for (const url of collectLocalAssetUrlsFromContent(row.content)) {
-      urls.add(url);
-    }
-  }
-
+  collectStoredMessageAssets(rows, urls);
   return urls;
 }
 
@@ -327,14 +388,4 @@ export async function deleteLocalAssetUrls(urls: Iterable<string>): Promise<stri
     }
   }
   return [...deletedUrls];
-}
-
-export function remapJsonStringIds(value: string, idMap: Map<string, string>): string {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (!Array.isArray(parsed)) return value;
-    return JSON.stringify(parsed.map(item => typeof item === 'string' ? (idMap.get(item) || item) : item));
-  } catch {
-    return value;
-  }
 }

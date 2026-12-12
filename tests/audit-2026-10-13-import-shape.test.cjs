@@ -10,7 +10,7 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader();
 const originalLoad = Module._load;
-const { EXPORT_VERSION } = require('../src/lib/export-version.ts');
+const { EXPORT_VERSION } = require('../src/lib/character-portability/format.ts');
 
 function requireFreshWithMocks(modulePath, mocks) {
   Module._load = function loadWithMocks(request, parent, isMain) {
@@ -46,150 +46,8 @@ function jsonResponseMock() {
 
 function createImportDb() {
   const db = new Database(':memory:');
-  db.exec(`
-    CREATE TABLE characters (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      active_preset_id TEXT,
-      avatar_url TEXT,
-      basic_info TEXT NOT NULL DEFAULT '',
-      personality TEXT NOT NULL DEFAULT '',
-      scenario TEXT NOT NULL DEFAULT '',
-      greeting TEXT NOT NULL DEFAULT '',
-      example_dialogue TEXT NOT NULL DEFAULT '',
-      system_prompt TEXT NOT NULL DEFAULT '',
-      other_info TEXT NOT NULL DEFAULT '',
-      image_tags TEXT NOT NULL DEFAULT '',
-      user_image_tags TEXT NOT NULL DEFAULT '',
-      image_prompt_other_requirements TEXT NOT NULL DEFAULT '',
-      memory_chat_injection_mode TEXT NOT NULL DEFAULT 'full'
-        CHECK (memory_chat_injection_mode IN ('full', 'local', 'hybrid', 'vector')),
-      background_model TEXT NOT NULL DEFAULT '',
-      image_prompt_model TEXT NOT NULL DEFAULT '',
-      background_provider_id TEXT NOT NULL DEFAULT '',
-      background_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      image_prompt_reasoning_by_model TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE conversations (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      ignore_memory INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      parent_id TEXT,
-      parent_seq_end INTEGER,
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE messages (
-      id TEXT PRIMARY KEY,
-      conversation_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      token_count INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      seq INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE memories (
-      id TEXT PRIMARY KEY,
-      character_id TEXT NOT NULL,
-      category TEXT NOT NULL,
-      content TEXT NOT NULL,
-      confidence REAL NOT NULL DEFAULT 0.8,
-      tags TEXT NOT NULL DEFAULT '[]',
-      source_msg_ids TEXT NOT NULL DEFAULT '[]',
-      memory_kind TEXT NOT NULL DEFAULT 'general',
-      importance REAL NOT NULL DEFAULT 0.5,
-      emotional_weight REAL NOT NULL DEFAULT 0.0,
-      status TEXT NOT NULL DEFAULT 'active',
-      pinned INTEGER NOT NULL DEFAULT 0,
-      last_used_at TEXT,
-      usage_count INTEGER NOT NULL DEFAULT 0,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE character_memory_profiles (
-      character_id TEXT PRIMARY KEY,
-      profile_name TEXT NOT NULL DEFAULT '',
-      relationship_state TEXT NOT NULL DEFAULT '',
-      recent_story_state TEXT NOT NULL DEFAULT '',
-      emotional_baseline TEXT NOT NULL DEFAULT '',
-      open_threads TEXT NOT NULL DEFAULT '[]',
-      user_profile_summary TEXT NOT NULL DEFAULT '',
-      pinned_summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL,
-      source_time TEXT,
-      source_msg_ids TEXT,
-      rollback_revision INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE character_memory_profile_versions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      character_id TEXT NOT NULL,
-      version_number INTEGER NOT NULL,
-      snapshot_json TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      task_id INTEGER,
-      created_at TEXT NOT NULL,
-      source_time TEXT,
-      source_msg_ids TEXT,
-      superseded INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE memory_embeddings (
-      memory_id TEXT NOT NULL,
-      character_id TEXT NOT NULL,
-      provider TEXT NOT NULL,
-      model TEXT NOT NULL,
-      dimension INTEGER NOT NULL,
-      embedding_blob BLOB NOT NULL,
-      normalized INTEGER NOT NULL DEFAULT 1,
-      embedding_text_hash TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'ready',
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE UNIQUE INDEX idx_memory_embeddings_unique_model
-      ON memory_embeddings(memory_id, provider, model, dimension);
-
-    CREATE TABLE character_model_preset_bindings (
-      character_id TEXT NOT NULL,
-      model TEXT NOT NULL,
-      preset_id TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY (character_id, model)
-    );
-
-    CREATE TABLE character_memory_configs (
-      character_id TEXT PRIMARY KEY,
-      enabled INTEGER,
-      memory_package_token_budget INTEGER,
-      profile_token_budget INTEGER,
-      pinned_token_budget INTEGER,
-      open_threads_token_budget INTEGER,
-      retrieval_token_budget INTEGER,
-      memory_max_inject_override INTEGER,
-      vector_enabled_override INTEGER,
-      reranker_enabled_override INTEGER,
-      vector_top_k_override INTEGER,
-      reranker_top_k_override INTEGER,
-      embedding_model_override TEXT,
-      reranker_model_override TEXT,
-      updated_at TEXT NOT NULL
-    );
-  `);
+  db.pragma('foreign_keys = ON');
+  require('../src/lib/db.ts').__migrateForTests(db);
   db.prepare('INSERT INTO characters (id, name) VALUES (?, ?)').run('target-char', '目标角色');
   return db;
 }
@@ -198,6 +56,10 @@ function loadImportRoute(getDb) {
   return requireFreshWithMocks('../src/app/api/import/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb },
+    '@/lib/memory-index-trigger': {
+      resolveMemoryIndexTarget: () => null,
+      triggerMemoryIndexProcessing: () => false,
+    },
     '@/lib/route-auth': { requireAuth: async () => null },
   });
 }
@@ -232,6 +94,10 @@ function countRows(db) {
     embeddings: count('memory_embeddings'),
     configs: count('character_memory_configs'),
     bindings: count('character_model_preset_bindings'),
+    presets: count('prompt_presets'),
+    presetEntries: count('prompt_preset_entries'),
+    works: count('character_works'),
+    indexTasks: count('memory_embedding_tasks'),
   };
 }
 
@@ -246,6 +112,10 @@ const PRISTINE_ROWS = {
   embeddings: 0,
   configs: 0,
   bindings: 0,
+  presets: 0,
+  presetEntries: 0,
+  works: 0,
+  indexTasks: 0,
 };
 
 test('F06: /api/import rejects valid JSON whose top level is not a plain object with 400', async () => {

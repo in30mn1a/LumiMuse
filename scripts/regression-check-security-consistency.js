@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('node:child_process');
 
 const root = process.cwd();
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
@@ -19,11 +20,12 @@ assert(providersRoute.includes('isUuid'), 'providers route validates caller supp
 const activateProviderRoute = read('src/app/api/providers/activate/route.ts');
 assert(activateProviderRoute.includes('const unauthorized = await requireAuth(request);'), 'provider activation route requires auth before writing settings');
 
-const importRoute = read('src/app/api/import/route.ts');
-assert(importRoute.includes('const importAll = db.transaction'), 'import route wraps all imports in one transaction');
-assert(importRoute.indexOf('const importAll = db.transaction') < importRoute.indexOf('for (const char of charactersToImport)'), 'import transaction begins before characters import');
-assert(importRoute.indexOf('importAll(') > importRoute.indexOf('for (const conv of convs)'), 'import route executes one full import transaction');
-assert(!importRoute.includes('const importConversations = db.transaction'), 'import route no longer transactions conversations only');
+const rollbackCase = 'preset recovery rolls back';
+const report = execFileSync(process.execPath, [
+  '--test', '--test-reporter=tap', '--test-name-pattern', rollbackCase, 'tests/audit-security-regression.test.cjs',
+], { encoding: 'utf8' });
+assert(report.split('\n').some(line => line.startsWith('ok ') && line.includes(rollbackCase) && !line.includes('# SKIP')),
+  'import rolls back presets and entries when the character write fails');
 
 const messageRoute = read('src/app/api/messages/[id]/route.ts');
 assert(messageRoute.includes('function mergeMessageMetadata'), 'messages PUT uses metadata merge helper');

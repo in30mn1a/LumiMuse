@@ -1,5 +1,4 @@
 import type { getDb } from '@/lib/db';
-import { parseMessageMetadata } from '@/lib/messages';
 import {
   collectLocalAssetUrlsFromContent,
   collectLocalAssetUrlsFromMetadata,
@@ -24,23 +23,6 @@ export function collectMessageLocalAssetUrls(message: MessageRecord): Set<string
   );
   for (const url of contentUrls) {
     urls.add(url);
-  }
-
-  // 历史版本内嵌的 URL 也要算进来，否则多版本场景下会漏判
-  const meta = parseMessageMetadata(message.metadata);
-  const versions = meta.versions as Array<Record<string, unknown>> | undefined;
-  if (Array.isArray(versions)) {
-    for (const version of versions) {
-      if (!version || typeof version !== 'object') continue;
-      const versionContent = typeof version.content === 'string' ? version.content : null;
-      for (const url of collectLocalAssetUrlsFromContent(versionContent)) {
-        urls.add(url);
-      }
-      // 兼容历史/扩展数据：版本内自带 attachments
-      for (const url of collectLocalAssetUrlsFromMetadata({ attachments: version.attachments })) {
-        urls.add(url);
-      }
-    }
   }
 
   return urls;

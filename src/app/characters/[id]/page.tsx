@@ -75,7 +75,7 @@ function ImportDialog({
   const [includeProfiles, setIncludeProfiles] = useState(true);
   // embedding 默认关闭，与 ExportDialog 对称
   const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
-  const nothingSelected = !includeCharacter && !includeMemories && !includeConversations && !includeProfiles && !includeEmbeddings;
+  const nothingSelected = !includeCharacter && !includeMemories && !includeConversations && !includeProfiles;
 
   return (
     <Modal open onClose={() => { if (!busy) onCancel(); }} title={t('import.characterTitle')} maxWidth="max-w-sm">
@@ -90,7 +90,14 @@ function ImportDialog({
           {t('export.includeCharacters')}
         </label>
         <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeMemories} onChange={e => setIncludeMemories(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={includeMemories}
+            onChange={e => {
+              setIncludeMemories(e.target.checked);
+              if (!e.target.checked) setIncludeEmbeddings(false);
+            }}
+          />
           {t('export.includeMemories')}
         </label>
         <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">

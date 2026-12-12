@@ -531,7 +531,8 @@ export async function runGeneratedImageFolderMigration(
 ): Promise<GeneratedImageFolderMigrationResult> {
   const result = emptyResult();
   const db = await resolveDb(options);
-  const generatedRoot = path.resolve(options.generatedRoot ?? path.join(process.cwd(), 'public', 'generated'));
+  // 迁移只访问运行时挂载的图片目录，避免构建器将可选路径扩展到整个工作区。
+  const generatedRoot = path.resolve(/* turbopackIgnore: true */ options.generatedRoot ?? 'public/generated');
   const pageSize = pageSizeFrom(options);
 
   ensureMigrationState(db);

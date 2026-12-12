@@ -70,6 +70,10 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   // Docker 部署时使用 standalone 模式，生成最小化的独立运行包
   output: "standalone",
+  // 数据库和用户媒体由运行时创建或挂载，不随服务端代码打包。
+  outputFileTracingExcludes: {
+    "/*": ["./data/**/*", "./public/generated/**/*", "./public/avatars/**/*", "./public/attachments/**/*"],
+  },
   // 本地使用时隐藏 Next.js 开发工具悬浮按钮
   devIndicators: false,
   experimental: {

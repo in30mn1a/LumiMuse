@@ -254,7 +254,8 @@ async function persistImageBuffer(buffer: Buffer | Uint8Array, characterId?: str
   }
   const dir = await ensureOutputDir(characterId);
   const filename = `${crypto.randomUUID()}.${extForFormat(fmt)}`;
-  const filepath = path.join(dir, filename);
+  // 图片在请求中生成，构建时无需追踪动态输出路径。
+  const filepath = path.join(/* turbopackIgnore: true */ dir, filename);
   await writeFile(filepath, buffer);
   return characterId
     ? `/api/files/generated/${characterId}/${filename}`

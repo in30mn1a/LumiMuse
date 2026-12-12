@@ -19,8 +19,9 @@ import { recoverAndWakeAtLeaseExpiry } from '@/lib/background-task-recovery';
 import { normalizeMemoryEngineSettings } from '@/lib/memory-runtime-policy';
 import type { MemoryChatInjectionMode } from '@/types';
 
-const DB_DIR = path.join(process.cwd(), 'data');
-const DB_PATH = path.join(DB_DIR, 'lumimuse.db');
+// 数据目录和数据库文件各自会触发构建追踪，两者都由运行时创建或挂载。
+const DB_DIR = path.join(/* turbopackIgnore: true */ process.cwd(), 'data');
+const DB_PATH = path.join(/* turbopackIgnore: true */ DB_DIR, 'lumimuse.db');
 const GENERATED_IMAGE_FOLDER_MIGRATION_KEY = 'migration_generated_images_by_character_v1';
 export const CURRENT_SCHEMA_VERSION = 3;
 

@@ -14,7 +14,7 @@ const calls = [];
 const ssrfGuardMock = {
   ...originalLoad.call(Module, SSRF_GUARD_PATH, module, false),
   async safeFetch(url, init = {}) {
-    const call = { url: String(url), headers: init.headers, body: JSON.parse(init.body) };
+    const call = { url: String(url), headers: init.headers, body: JSON.parse(init.body), signal: init.signal };
     calls.push(call);
     return handler(call);
   },
@@ -29,12 +29,24 @@ Module._load = function loadWithMock(request, parent, isMain) {
 };
 test.after(() => { Module._load = originalLoad; });
 
-const { runWebSearchLoop } = require('../src/lib/search/web-search-loop.ts');
-const { createWebSearchBackend } = require('../src/lib/search/web-search-backend.ts');
+const { runWebSearchForChat } = require('../src/lib/search/web-search-loop.ts');
+const { __migrateForTests, __setDbForTests, __resetDbForTests } = require('../src/lib/db.ts');
+const { REASONING_SAFE_MAX_TOKENS } = require('../src/lib/api-client.ts');
+const { setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
+const Database = require('better-sqlite3');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 
+const db = new Database(':memory:');
+__migrateForTests(db);
+__setDbForTests(db);
+test.after(__resetDbForTests);
+db.prepare("INSERT INTO characters(id, name, background_model) VALUES ('c', '角色', 'bg-model')").run();
+
 const SEARCH_KEY = 'sk-search-secret';
-const LLM = { ...DEFAULT_SETTINGS, api_base: 'http://llm.test/v1', api_key: 'llm-key', model: 'bg-model' };
+const LLM = {
+  ...DEFAULT_SETTINGS, api_base: 'http://llm.test/v1', api_key: 'llm-key',
+  model: 'main-model', reasoning_effort: 'high', max_tokens: 128,
+};
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), {
   status, headers: { 'Content-Type': 'application/json' },
@@ -72,14 +84,14 @@ function install({ llm, search, fetch }) {
   };
 }
 
-const run = (overrides = {}) => runWebSearchLoop({
-  llm: LLM,
-  backend: createWebSearchBackend('deepseek', SEARCH_KEY),
-  conversationText: '用户: 我叫阿遥，那部新电影好看吗？',
-  nowText: '2026-11-15 Sun 06:50',
-  summaryTargetChars: 1500,
-  maxRounds: 6,
-  ...overrides,
+const run = ({ maxRounds = 6 } = {}) => runWebSearchForChat({
+  settings: {
+    ...LLM,
+    web_search: { provider: 'deepseek', api_keys: { deepseek: SEARCH_KEY }, summary_target_chars: 1500, max_rounds: maxRounds },
+  },
+  characterId: 'c',
+  characterName: '角色',
+  messages: [{ role: 'user', content: '我叫阿遥，那部新电影好看吗？' }],
 });
 
 const llmCalls = () => calls.filter(call => call.url.startsWith('http://llm.test'));
@@ -146,7 +158,9 @@ test('pages through long content with start_index', async () => {
   assert.equal(searchApiCalls().filter(call => call.url.endsWith('/fetch')).length, 1);
 });
 
-test('stops calling tools at the round limit and writes the summary from what it found', async () => {
+test('tool rounds and final synthesis share the character model, system prompt and deadline', async t => {
+  setTaskModelPrompt(db, 'background', 'bg-model', '检索任务提示词');
+  t.after(() => setTaskModelPrompt(db, 'background', 'bg-model', ''));
   install({
     llm: [call => (call.body.tools
       ? llmToolCall(['search_web', { query: `q${call.body.messages.length}` }])
@@ -158,12 +172,20 @@ test('stops calling tools at the round limit and writes the summary from what it
   const data = await run({ maxRounds: 2 });
 
   assert.equal(llmCalls().length, 3);
+  assert.ok(calls[0].signal);
+  for (const call of calls) assert.equal(call.signal, calls[0].signal);
+  for (const { body } of llmCalls()) {
+    assert.equal(body.model, 'bg-model');
+    assert.equal(body.max_tokens, REASONING_SAFE_MAX_TOKENS);
+    assert.equal(body.reasoning_effort, undefined);
+    assert.deepEqual(body.messages.filter(m => m.role === 'system'), [{ role: 'system', content: '检索任务提示词' }]);
+  }
   // 收尾请求不带工具、也没有工具历史，查到的内容平铺在一条消息里
   const synthesis = llmCalls()[2].body;
   assert.equal(synthesis.tools, undefined);
   assert.equal(synthesis.tool_choice, undefined);
-  assert.deepEqual(synthesis.messages.map(message => message.role), ['user']);
-  assert.match(synthesis.messages[0].content, /<search_results>\n\[1\] T \| Site \| 2026-11-01\n搜索摘要正文/);
+  assert.deepEqual(synthesis.messages.map(message => message.role), ['system', 'user']);
+  assert.match(synthesis.messages[1].content, /<search_results>\n\[1\] T \| Site \| 2026-11-01\n搜索摘要正文/);
   assert.equal(data.summary, '基于已有资料的摘要');
   assert.equal(data.queries.length, 2);
   // 模型没列来源、也没读正文：回退为靠前的搜索结果

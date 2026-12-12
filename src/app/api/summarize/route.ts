@@ -2,17 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { Message, Character } from '@/types';
-import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import {
-  normalizeCharacterTaskModels,
-  resolveCharacterTaskSystemPrompt,
-  withGlobalTaskModelPrompts,
-} from '@/lib/character-task-models';
-import { buildBackgroundChatExtraBody, loadSettings, resolveBackgroundConfig } from '@/lib/settings';
-import { upstreamStreamError, REASONING_SAFE_MAX_TOKENS, sanitizeUpstreamError } from '@/lib/api-client';
+import { prepareBackgroundTask } from '@/lib/background-llm';
+import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
+import { loadSettings } from '@/lib/settings';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
-import { safeFetch } from '@/lib/ssrf-guard';
-import { parseSseStream } from '@/lib/sse-parser';
 import { serializeTypedMessages } from '@/lib/messages';
 import { formatZodFieldErrors, summarizeBodySchema } from '@/lib/schemas';
 import { publicErrorMessage } from '@/lib/public-error';
@@ -23,10 +16,6 @@ import {
   nextChainSeq,
   resolveConversationChain,
 } from '@/lib/conversation-chain';
-import {
-  BackgroundLlmTimeoutError,
-  runWithBackgroundLlmDeadline,
-} from '@/lib/background-llm-deadline';
 
 export async function POST(request: NextRequest) {
   let rawBody: unknown;
@@ -132,67 +121,11 @@ ${charDetailsText}${previousSummary ? `上一份总结：\n${previousSummary.con
 ${convText}`;
 
   try {
-    // 使用流式调用收集完整内容（兼容性更好）
-    // 客户端断开连接时同步取消上游请求，避免 reader 泄漏
-    const taskTarget = {
-      character: withGlobalTaskModelPrompts(db, normalizeCharacterTaskModels(character)),
-      kind: 'background' as const,
-    };
-    const bgConfig = resolveBackgroundConfig(settings, taskTarget);
-    if (!bgConfig.api_base || !bgConfig.model) {
+    const task = prepareBackgroundTask({ db, settings, characterRow: character, task: 'summary' });
+    if (!task) {
       return NextResponse.json({ error: '请先配置 LLM API' }, { status: 400 });
     }
-    const backgroundExtraBody = buildBackgroundChatExtraBody(bgConfig.model, taskTarget);
-    const summaryMessages = applyBackgroundSystemPrompt(
-      [{ role: 'user', content: summaryPrompt }],
-      resolveCharacterTaskSystemPrompt(taskTarget, bgConfig.model),
-    );
-    const summaryContent = await runWithBackgroundLlmDeadline(
-      settings.memory_background_timeout_ms,
-      async signal => {
-        const response = await safeFetch(`${bgConfig.api_base}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${bgConfig.api_key}`,
-          },
-          body: JSON.stringify({
-            model: bgConfig.model,
-            messages: summaryMessages,
-            max_tokens: Math.max(settings.max_tokens || 0, REASONING_SAFE_MAX_TOKENS),
-            temperature: settings.temperature,
-            stream: true,
-            ...(backgroundExtraBody ?? {}),
-          }),
-          signal,
-        });
-
-        if (!response.ok) {
-          const text = await response.text();
-          throw new Error(`LLM API error ${response.status}: ${sanitizeUpstreamError(text, bgConfig.api_key)}`);
-        }
-
-        if (!response.body) {
-          throw new Error('LLM 未返回响应体');
-        }
-
-        // 读取流式响应，累积完整内容
-        const reader = response.body.getReader();
-        let content = '';
-        try {
-          await parseSseStream(reader, ({ text, raw }) => {
-            const error = upstreamStreamError(raw, bgConfig.api_key);
-            if (error) throw error;
-            if (text) content += text;
-          }, { signal });
-        } finally {
-          // 无论正常结束还是异常都释放 reader
-          try { await reader.cancel(); } catch { /* ignore */ }
-        }
-        return content;
-      },
-      request.signal,
-    );
+    const summaryContent = await task.complete([{ role: 'user', content: summaryPrompt }], request.signal);
 
     if (!summaryContent.trim()) {
       throw new Error('总结内容为空，模型未返回有效内容');

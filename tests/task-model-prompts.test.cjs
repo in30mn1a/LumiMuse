@@ -243,7 +243,7 @@ test('/api/import restores prompts from a legacy top-level character card with e
 
 test('backups and the task resolver preserve prompts beyond the manual entry quota', async () => {
   const { __migrateForTests } = require('../src/lib/db.ts');
-  const { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } = require('../src/lib/character-task-models.ts');
+  const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
   const source = new Database(':memory:');
   const target = new Database(':memory:');
   try {
@@ -276,8 +276,16 @@ test('backups and the task resolver preserve prompts beyond the manual entry quo
     assert.equal(imported.status, 200);
     assert.deepEqual(loadTaskModelPrompts(target, 'background'), { ...prompts, 'model-0': 'local prompt' });
     const { id } = target.prepare('SELECT id FROM characters WHERE name = ?').get('Backup fixture');
-    const task = { character: loadCharacterTaskModels(target, id), kind: 'background' };
-    assert.equal(resolveCharacterTaskSystemPrompt(task, 'current-model'), 'source prompt');
+    const task = prepareBackgroundTask({
+      task: 'extract', db: target, characterId: id,
+      settings: { api_base: 'https://models.test', memory_background_timeout_ms: 0 },
+    }, {
+      chatCompletion: async (_, messages) => {
+        assert.deepEqual(messages[0], { role: 'system', content: 'source prompt' });
+        return 'ok';
+      },
+    });
+    await task.complete([{ role: 'user', content: 'extract' }]);
   } finally {
     source.close();
     target.close();

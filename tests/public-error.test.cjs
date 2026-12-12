@@ -165,13 +165,7 @@ test('/api/summarize 500 body contains no SqliteError / db path when db throws',
     '@/lib/db': { getDb: () => db, ensureMemoryProfileTables: () => {} },
     '@/lib/settings': {
       loadSettings() {
-        return {};
-      },
-      resolveBackgroundConfig() {
         return { api_base: 'https://llm.example/v1', api_key: 'k', model: 'm' };
-      },
-      buildBackgroundChatExtraBody() {
-        return {};
       },
     },
     '@/lib/memory-profile': {

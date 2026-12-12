@@ -91,52 +91,13 @@ function isMissingTaskModelSchema(error: unknown): boolean {
   return error instanceof Error && /no such (table|column)/i.test(error.message);
 }
 
-export type BackgroundTaskKind = 'background' | 'image_prompt';
-
-export interface BackgroundTaskTarget {
-  character?: CharacterTaskModelFields | null;
-  kind?: BackgroundTaskKind;
-}
-
-/**
- * 角色指定了模型时返回该模型，并标明思考强度和系统提示词该读哪张表。
- * 生图模型留空时跟随本角色的后台任务模型，两处都留空才回到主聊天模型。
- */
-export function resolveCharacterTaskSelection(target?: BackgroundTaskTarget): {
-  model: string;
-  effortSource: 'image' | 'background' | 'global';
-} {
-  const character = target?.character;
-  if (!character) return { model: '', effortSource: 'global' };
-
-  const backgroundModel = character.background_model?.trim() ?? '';
-  if (target?.kind === 'image_prompt') {
-    const imageModel = character.image_prompt_model?.trim() ?? '';
-    if (imageModel) return { model: imageModel, effortSource: 'image' };
-    if (backgroundModel) return { model: backgroundModel, effortSource: 'background' };
-    return { model: '', effortSource: 'global' };
+/** 仅显式选择生图模型才使用独立配置。留空时，模型、思考强度和提示词一起跟随后台任务。 */
+export function resolveCharacterTaskSelection(character: CharacterStoredTaskModelFields, kind: TaskPromptKind) {
+  const imageModel = character.image_prompt_model.trim();
+  if (kind === 'image_prompt' && imageModel) {
+    return { model: imageModel, source: 'image_prompt' as const };
   }
-
-  if (backgroundModel) return { model: backgroundModel, effortSource: 'background' };
-  return { model: '', effortSource: 'global' };
-}
-
-/**
- * 按实际发出的模型名取系统提示词（没有条目就是空）。
- * 生产链路通过 loadCharacterTaskModels / withGlobalTaskModelPrompts 注入全局按模型映射；
- * 函数本身对显式传入的 target.character 保持纯函数契约。
- */
-export function resolveCharacterTaskSystemPrompt(
-  target: BackgroundTaskTarget | undefined,
-  resolvedModel: string,
-): string {
-  const modelKey = resolvedModel?.trim() ?? '';
-  if (!modelKey) return '';
-  const selection = resolveCharacterTaskSelection(target);
-  const map = selection.effortSource === 'image'
-    ? target?.character?.image_prompt_system_prompt_by_model
-    : target?.character?.background_system_prompt_by_model;
-  return sanitizeBackgroundSystemPromptByModel(map)[modelKey] ?? '';
+  return { model: character.background_model.trim(), source: 'background' as const };
 }
 
 /** 将全局按模型任务系统提示词叠加到已归一化的角色任务字段上，覆盖角色行旧副本。 */
@@ -181,16 +142,16 @@ export function loadTaskModelPromptsForCharacter(
   const mainModel = readMainChatModel(db);
 
   const background: Record<string, string> = {};
-  const bgSelection = resolveCharacterTaskSelection({ character: normalized, kind: 'background' });
+  const bgSelection = resolveCharacterTaskSelection(normalized, 'background');
   const effectiveBgModel = bgSelection.model || mainModel;
   if (effectiveBgModel && Object.hasOwn(all.background, effectiveBgModel) && all.background[effectiveBgModel].trim()) {
     background[effectiveBgModel] = all.background[effectiveBgModel];
   }
 
   const image_prompt: Record<string, string> = {};
-  const imgSelection = resolveCharacterTaskSelection({ character: normalized, kind: 'image_prompt' });
+  const imgSelection = resolveCharacterTaskSelection(normalized, 'image_prompt');
   if (
-    imgSelection.effortSource === 'image'
+    imgSelection.source === 'image_prompt'
     && imgSelection.model
     && Object.hasOwn(all.image_prompt, imgSelection.model)
     && all.image_prompt[imgSelection.model].trim()

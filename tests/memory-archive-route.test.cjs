@@ -200,6 +200,8 @@ test('/api/memory-archive execute rejects overlong summary_content before writin
   ]);
 });
 
+const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+
 function archiveRouteWithLlm(db, chatCompletion, { settings = {}, enqueueCalls = [] } = {}) {
   return requireFreshWithMocks('../src/app/api/memory-archive/route.ts', {
     'next/server': jsonResponseMock(),
@@ -212,24 +214,9 @@ function archiveRouteWithLlm(db, chatCompletion, { settings = {}, enqueueCalls =
         max_tokens: 1024,
         ...settings,
       }),
-      resolveBackgroundConfig: () => ({
-        api_base: 'https://llm.example/v1',
-        api_key: 'llm-secret',
-        model: 'chat-model',
-      }),
-      buildBackgroundChatExtraBody: () => undefined,
-      mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-        ...base,
-        ...patch,
-        api_base: bg.api_base,
-        api_key: bg.api_key,
-        model: bg.model,
-        reasoning_effort: 'default',
-      }),
     },
-    '@/lib/api-client': {
-      REASONING_SAFE_MAX_TOKENS: 4096,
-      chatCompletion,
+    '@/lib/background-llm': {
+      prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
     '@/lib/memory-embeddings': {
       enqueueMemoryEmbeddingTask: (memoryId, characterId, reason) => {
@@ -248,6 +235,17 @@ function memoryStatuses(db) {
     db.prepare('SELECT id, status FROM memories ORDER BY id').all().map(row => [row.id, row.status]),
   );
 }
+
+test('/api/memory-archive ai_archive rejects missing configuration without calling the model', async t => {
+  const db = createArchiveRouteDb();
+  t.after(() => db.close());
+  insertMemory(db, 'mem-ai-a');
+  const route = archiveRouteWithLlm(db, assert.fail, { settings: { api_base: '  ' } });
+  const response = await route.POST(jsonRequest({ action: 'ai_archive', character_id: 'char-a' }));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { ok: false, error: 'LLM provider is not configured' });
+  assert.deepEqual(memoryStatuses(db), { 'mem-ai-a': 'active' });
+});
 
 test('/api/memory-archive ai_archive cancels the LLM call when the request is aborted', async () => {
   const db = createArchiveRouteDb();
@@ -302,7 +300,10 @@ test('/api/memory-archive ai_archive only proposes groups, and every proposed gr
   const enqueueCalls = [];
   let prompt = '';
 
-  const route = archiveRouteWithLlm(db, async (_settings, messages) => {
+  const route = archiveRouteWithLlm(db, async (settings, messages) => {
+    assert.equal(settings.json_mode, true);
+    assert.equal(settings.streaming, false);
+    assert.equal(settings.max_tokens, 32768);
     prompt = messages.map(message => message.content).join('\n');
     return JSON.stringify({
       groups: [

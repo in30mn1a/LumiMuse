@@ -561,13 +561,8 @@ test('/api/image-gen/prompt POST returns 400 for invalid JSON', async () => {
   const route = requireFreshWithMocks('../src/app/api/image-gen/prompt/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': {
-      loadSettings: failIfCalled('loadSettings'),
-      resolveBackgroundConfig: failIfCalled('resolveBackgroundConfig'),
-      buildBackgroundChatExtraBody: failIfCalled('buildBackgroundChatExtraBody'),
-      mergeSettingsForBackgroundLlm: failIfCalled('mergeSettingsForBackgroundLlm'),
-    },
-    '@/lib/api-client': { chatCompletion: failIfCalled('chatCompletion') },
+    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
+    '@/lib/background-llm': { prepareBackgroundTask: failIfCalled('prepareBackgroundTask') },
   });
 
   const response = await route.POST(invalidJsonRequest());
@@ -579,13 +574,8 @@ test('/api/image-gen/prompt POST schema rejects missing conversation_id before l
   const route = requireFreshWithMocks('../src/app/api/image-gen/prompt/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/settings': {
-      loadSettings: failIfCalled('loadSettings'),
-      resolveBackgroundConfig: failIfCalled('resolveBackgroundConfig'),
-      buildBackgroundChatExtraBody: failIfCalled('buildBackgroundChatExtraBody'),
-      mergeSettingsForBackgroundLlm: failIfCalled('mergeSettingsForBackgroundLlm'),
-    },
-    '@/lib/api-client': { chatCompletion: failIfCalled('chatCompletion') },
+    '@/lib/settings': { loadSettings: failIfCalled('loadSettings') },
+    '@/lib/background-llm': { prepareBackgroundTask: failIfCalled('prepareBackgroundTask') },
   });
 
   const response = await route.POST(jsonRequest({ user_hint: 'portrait' }));
@@ -594,6 +584,24 @@ test('/api/image-gen/prompt POST schema rejects missing conversation_id before l
   assert.equal(response.status, 400);
   assert.equal(payload.error, 'Invalid request body');
   assert.ok(payload.fieldErrors.conversation_id.length > 0);
+});
+
+test('/api/image-gen/prompt rejects a missing model before reading message history', async t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE conversations (id TEXT PRIMARY KEY, character_id TEXT);
+    CREATE TABLE characters (id TEXT PRIMARY KEY);
+    INSERT INTO conversations VALUES ('conv-1', 'char-1');
+    INSERT INTO characters VALUES ('char-1');
+  `);
+  const route = requireFreshWithMocks('../src/app/api/image-gen/prompt/route.ts', {
+    'next/server': jsonResponseMock(),
+    '@/lib/db': { getDb: () => db },
+    '@/lib/settings': { loadSettings: () => ({ api_base: 'https://llm.example/v1', model: '' }) },
+  });
+  const response = await route.POST(jsonRequest({ conversation_id: 'conv-1' }));
+  await assertJsonError(response, 400, '请先配置 LLM API');
 });
 
 test('/api/memory-index POST returns 400 for invalid JSON without rebuilding', async () => {

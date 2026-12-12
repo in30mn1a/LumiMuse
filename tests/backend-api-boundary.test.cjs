@@ -806,9 +806,9 @@ test('/api/summarize uses one ISO timestamp for the summary message and conversa
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
     '@/lib/settings': {
-      loadSettings: () => ({ max_tokens: 1024, temperature: 0.7 }),
-      resolveBackgroundConfig: () => ({ api_base: 'https://llm.example/v1', api_key: 'secret', model: 'model-a' }),
-      buildBackgroundChatExtraBody: () => undefined,
+      loadSettings: () => ({
+        api_base: 'https://llm.example/v1', api_key: 'secret', model: 'model-a', max_tokens: 1024, temperature: 0.7,
+      }),
     },
     '@/lib/api-client': {
       REASONING_SAFE_MAX_TOKENS: 1024,

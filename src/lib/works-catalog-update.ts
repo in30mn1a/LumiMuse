@@ -15,13 +15,10 @@
  * 不写提取候选表，不影响提取和聊天。
  */
 import type Database from 'better-sqlite3';
-import { chatCompletion, REASONING_SAFE_MAX_TOKENS } from '@/lib/api-client';
+import { prepareBackgroundTask } from '@/lib/background-llm';
 import { getDb } from '@/lib/db';
 import { createDbTaskQueue } from '@/lib/db-task-queue';
-import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
-import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
-import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
+import { loadSettings } from '@/lib/settings';
 import { structuredLog } from '@/lib/structured-log';
 import { extractBalancedJsonAt } from '@/lib/balanced-json';
 import { WORKS_CATALOG_UPDATE_PROMPT } from '@/lib/prompt-templates';
@@ -345,7 +342,7 @@ export function buildWorksCatalogUpdatePrompt(
   return { prompt, refMap };
 }
 
-// ── 调模型（照搬画像的后台配置解析）──
+// ── 片单更新模型调用 ──
 
 export interface WorksCatalogLlmRequest {
   db: Database.Database;
@@ -357,29 +354,9 @@ export interface WorksCatalogLlmRequest {
 export type WorksCatalogLlmCall = (request: WorksCatalogLlmRequest) => Promise<string>;
 
 const callWorksCatalogLlm: WorksCatalogLlmCall = async ({ db, characterId, prompt }) => {
-  const loaded = loadSettings();
-  const taskTarget = {
-    character: loadCharacterTaskModels(db, characterId),
-    kind: 'background' as const,
-  };
-  const bgConfig = resolveBackgroundConfig(loaded, taskTarget);
-  const settings = mergeSettingsForBackgroundLlm(loaded, bgConfig, {
-    json_mode: true,
-    streaming: false,
-    max_tokens: Math.max(loaded.max_tokens || 0, REASONING_SAFE_MAX_TOKENS),
-  });
-  if (!settings.api_base.trim() || !settings.model.trim()) {
-    throw new Error('LLM provider is not configured for works catalog update');
-  }
-  const backgroundExtraBody = buildBackgroundChatExtraBody(settings.model, taskTarget);
-  const messages = applyBackgroundSystemPrompt(
-    [{ role: 'user', content: prompt }],
-    resolveCharacterTaskSystemPrompt(taskTarget, settings.model),
-  );
-  return runWithBackgroundLlmDeadline(
-    loaded.memory_background_timeout_ms,
-    signal => chatCompletion(settings, messages, signal, backgroundExtraBody),
-  );
+  const llm = prepareBackgroundTask({ db, settings: loadSettings(), characterId, task: 'works' });
+  if (!llm) throw new Error('LLM provider is not configured for works catalog update');
+  return llm.complete([{ role: 'user', content: prompt }]);
 };
 
 // ── 队列 ──

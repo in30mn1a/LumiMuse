@@ -41,6 +41,7 @@ function requireFreshWithMocks(modulePath, mocks) {
   };
 
   try {
+    delete require.cache[require.resolve('../src/lib/background-llm.ts')];
     const resolved = require.resolve(modulePath);
     delete require.cache[resolved];
     return require(modulePath);
@@ -161,21 +162,11 @@ test('/api/summarize POST redacts sensitive upstream error details', async () =>
       loadSettings() {
         return {
           api_base: 'https://llm.example/v1',
-          api_key: 'local-secret',
-          model: 'main-model',
+          api_key: 'sk-request-key-should-not-appear',
+          model: 'summary-model',
           max_tokens: 1024,
           temperature: 0.7,
         };
-      },
-      resolveBackgroundConfig() {
-        return {
-          api_base: 'https://llm.example/v1',
-          api_key: 'sk-request-key-should-not-appear',
-          model: 'summary-model',
-        };
-      },
-      buildBackgroundChatExtraBody() {
-        return {};
       },
     },
     '@/lib/ssrf-guard': {
@@ -217,20 +208,13 @@ test('/api/summarize applies one combined deadline signal to fetch and SSE and r
     '@/lib/settings': {
       loadSettings() {
         return {
+          api_base: 'https://llm.example/v1',
+          api_key: 'summary-secret',
+          model: 'summary-model',
           max_tokens: 1024,
           temperature: 0.7,
           memory_background_timeout_ms: 10,
         };
-      },
-      resolveBackgroundConfig() {
-        return {
-          api_base: 'https://llm.example/v1',
-          api_key: 'summary-secret',
-          model: 'summary-model',
-        };
-      },
-      buildBackgroundChatExtraBody() {
-        return {};
       },
     },
     '@/lib/ssrf-guard': {

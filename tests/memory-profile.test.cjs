@@ -66,6 +66,25 @@ function deleteModuleCache(modulePath) {
   }
 }
 
+function loadProfileRoute(chatCompletion) {
+  const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+  return requireFreshWithMocks('../src/app/api/memory-profile/route.ts', {
+    'next/server': jsonResponseMock(),
+    '@/lib/background-llm': {
+      prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
+    },
+    '@/lib/settings': {
+      recordClientTimezone: () => {},
+      loadSettings: () => ({
+        api_base: 'https://llm.example/v1',
+        api_key: 'secret',
+        model: 'profile-model',
+        max_tokens: 1024,
+      }),
+    },
+  });
+}
+
 function jsonResponseMock() {
   return {
     NextResponse: {
@@ -449,47 +468,17 @@ test('memory profile API 从记忆初始化会同步处理画像并返回更新�
       `).run();
 
       let capturedPrompt = '';
-      const route = requireFreshWithMocks('../src/app/api/memory-profile/route.ts', {
-        'next/server': jsonResponseMock(),
-        '@/lib/api-client': {
-          REASONING_SAFE_MAX_TOKENS: 4096,
-          chatCompletion: async (_settings, messages) => {
-            capturedPrompt = messages[0].content;
-            return JSON.stringify({
-              patch: {
-                relationship_state: '长期陪伴关系稳定',
-                recent_story_state: '主人正在修正记忆画像初始化流程',
-                open_threads: ['记忆画像自动入库'],
-              },
-            });
+      const route = loadProfileRoute(async (settings, messages) => {
+        assert.equal(settings.json_mode, true);
+        assert.equal(settings.streaming, false);
+        capturedPrompt = messages[0].content;
+        return JSON.stringify({
+          patch: {
+            relationship_state: '长期陪伴关系稳定',
+            recent_story_state: '主人正在修正记忆画像初始化流程',
+            open_threads: ['记忆画像自动入库'],
           },
-        },
-        '@/lib/settings': {
-          recordClientTimezone: () => {},
-          loadSettings: () => ({
-            api_base: 'https://llm.example/v1',
-            api_key: 'secret',
-            model: 'profile-model',
-            max_tokens: 1024,
-            memory_background_provider_id: '',
-            memory_background_model: '',
-            disable_deepseek_thinking_for_background: false,
-          }),
-          resolveBackgroundConfig: settings => ({
-            api_base: settings.api_base,
-            api_key: settings.api_key,
-            model: settings.model,
-          }),
-          buildBackgroundChatExtraBody: () => ({}),
-          mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-            ...base,
-            ...patch,
-            api_base: bg.api_base,
-            api_key: bg.api_key,
-            model: bg.model,
-            reasoning_effort: 'default',
-          }),
-        },
+        });
       });
 
       const payload = await route
@@ -658,39 +647,7 @@ test('memory profile API 从记忆初始化未产生画像变更时返回 no_cha
         )
       `).run();
 
-      const route = requireFreshWithMocks('../src/app/api/memory-profile/route.ts', {
-        'next/server': jsonResponseMock(),
-        '@/lib/api-client': {
-          REASONING_SAFE_MAX_TOKENS: 4096,
-          chatCompletion: async () => JSON.stringify({ patch: {} }),
-        },
-        '@/lib/settings': {
-          recordClientTimezone: () => {},
-          loadSettings: () => ({
-            api_base: 'https://llm.example/v1',
-            api_key: 'secret',
-            model: 'profile-model',
-            max_tokens: 1024,
-            memory_background_provider_id: '',
-            memory_background_model: '',
-            disable_deepseek_thinking_for_background: false,
-          }),
-          resolveBackgroundConfig: settings => ({
-            api_base: settings.api_base,
-            api_key: settings.api_key,
-            model: settings.model,
-          }),
-          buildBackgroundChatExtraBody: () => ({}),
-          mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-            ...base,
-            ...patch,
-            api_base: bg.api_base,
-            api_key: bg.api_key,
-            model: bg.model,
-            reasoning_effort: 'default',
-          }),
-        },
-      });
+      const route = loadProfileRoute(async () => JSON.stringify({ patch: {} }));
 
       const response = await route.POST(jsonRequest(
         { action: 'init_from_memories', character_id: 'char-a' },
@@ -738,40 +695,8 @@ test('memory profile API 从记忆初始化失败时返回错误而不是成功'
         )
       `).run();
 
-      const route = requireFreshWithMocks('../src/app/api/memory-profile/route.ts', {
-        'next/server': jsonResponseMock(),
-        '@/lib/api-client': {
-          REASONING_SAFE_MAX_TOKENS: 4096,
-          chatCompletion: async () => {
-            throw new Error('profile model failed');
-          },
-        },
-        '@/lib/settings': {
-          recordClientTimezone: () => {},
-          loadSettings: () => ({
-            api_base: 'https://llm.example/v1',
-            api_key: 'secret',
-            model: 'profile-model',
-            max_tokens: 1024,
-            memory_background_provider_id: '',
-            memory_background_model: '',
-            disable_deepseek_thinking_for_background: false,
-          }),
-          resolveBackgroundConfig: settings => ({
-            api_base: settings.api_base,
-            api_key: settings.api_key,
-            model: settings.model,
-          }),
-          buildBackgroundChatExtraBody: () => ({}),
-          mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-            ...base,
-            ...patch,
-            api_base: bg.api_base,
-            api_key: bg.api_key,
-            model: bg.model,
-            reasoning_effort: 'default',
-          }),
-        },
+      const route = loadProfileRoute(async () => {
+        throw new Error('profile model failed');
       });
 
       const response = await route.POST(jsonRequest(

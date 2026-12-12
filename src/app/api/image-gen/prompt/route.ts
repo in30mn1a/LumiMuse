@@ -1,16 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { Message } from '@/types';
-import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import {
-  normalizeCharacterTaskModels,
-  resolveCharacterTaskSystemPrompt,
-  withGlobalTaskModelPrompts,
-} from '@/lib/character-task-models';
-import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
-import { chatCompletion } from '@/lib/api-client';
+import { prepareBackgroundTask } from '@/lib/background-llm';
+import { loadSettings } from '@/lib/settings';
 import { formatZodFieldErrors, imagePromptBodySchema } from '@/lib/schemas';
-import { BackgroundLlmTimeoutError, runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
+import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
 import { structuredLog } from '@/lib/structured-log';
 import { publicErrorMessage } from '@/lib/public-error';
 import {
@@ -147,8 +141,8 @@ export async function POST(request: NextRequest) {
     }
 
     const db = getDb();
-    const loadedSettings = loadSettings();
-    const promptStyle = resolveImagePromptStyle(loadedSettings.image_gen);
+    const settings = loadSettings();
+    const promptStyle = resolveImagePromptStyle(settings.image_gen);
 
     // 获取对话信息
     const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversation_id) as { character_id: string } | undefined;
@@ -167,18 +161,8 @@ export async function POST(request: NextRequest) {
       user_image_tags?: string;
       image_prompt_other_requirements?: string;
     } | undefined;
-    const taskTarget = {
-      character: withGlobalTaskModelPrompts(db, normalizeCharacterTaskModels(character)),
-      kind: 'image_prompt' as const,
-    };
-    const backgroundConfig = resolveBackgroundConfig(loadedSettings, taskTarget);
-    const settings = mergeSettingsForBackgroundLlm(loadedSettings, backgroundConfig, {
-      json_mode: false,
-      max_tokens: 16384,
-    });
-    const backgroundExtraBody = buildBackgroundChatExtraBody(settings.model, taskTarget);
-
-    if (!settings.api_base || !settings.model) {
+    const task = prepareBackgroundTask({ db, settings, characterRow: character, task: 'image_prompt' });
+    if (!task) {
       return NextResponse.json({ error: '请先配置 LLM API' }, { status: 400 });
     }
 
@@ -254,17 +238,10 @@ export async function POST(request: NextRequest) {
     // LLM 返回后仍会按 originalImageTags 恢复到最终 NAI/SD prompt。
     const contextForLlm = stripKnownSensitiveImageTags(context, originalImageTags);
 
-    const promptMessages = applyBackgroundSystemPrompt([
+    const result = await task.complete([
       { role: 'system', content: promptGenerationSystemForStyle(promptStyle) },
       { role: 'user', content: contextForLlm },
-    ], resolveCharacterTaskSystemPrompt(taskTarget, settings.model));
-
-    const result = await runWithBackgroundLlmDeadline(
-      loadedSettings.memory_background_timeout_ms,
-      signal => chatCompletion(settings, promptMessages, signal, backgroundExtraBody),
-      // 客户端断开（切会话/取消出图）时同步取消上游请求
-      request.signal,
-    );
+    ], request.signal);
 
     const parsedOutput = parseGeneratedImagePrompt(result, promptStyle, {
       characterImageTags: character?.image_tags,

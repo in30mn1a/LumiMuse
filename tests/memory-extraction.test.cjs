@@ -123,6 +123,8 @@ function createExtractionDb() {
 
 function settings() {
   return {
+    api_base: 'https://llm.example/v1',
+    model: 'extract-model',
     limit_inject: true,
     memory_max_inject: 30,
   };
@@ -133,11 +135,12 @@ function longConversation() {
 }
 
 function loadMemoryEngine(db, response, mocks = {}) {
+  const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+  const chatCompletion = typeof response === 'function' ? response : async () => response;
   return requireFreshWithMocks('../src/lib/memory-engine.ts', {
     '@/lib/db': { getDb: () => db },
-    '@/lib/api-client': {
-      chatCompletion: async () => response,
-      REASONING_SAFE_MAX_TOKENS: 16384,
+    '@/lib/background-llm': {
+      prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
     '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
     ...mocks,
@@ -480,16 +483,9 @@ test('extractMemories writes durable commit marker and skips re-apply when marke
       lifecycle_action: 'insert',
     }],
   });
-  const { extractMemories } = requireFreshWithMocks('../src/lib/memory-engine.ts', {
-    '@/lib/db': { getDb: () => db },
-    '@/lib/api-client': {
-      chatCompletion: async () => {
-        llmCalls += 1;
-        return response;
-      },
-      REASONING_SAFE_MAX_TOKENS: 16384,
-    },
-    '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
+  const { extractMemories } = loadMemoryEngine(db, async () => {
+    llmCalls += 1;
+    return response;
   });
 
   const first = await extractMemories('char-a', longConversation(), settings(), {
@@ -917,18 +913,26 @@ test('memory-queue 保留任务范围并只编号实际提供的完整消息', a
   assert.deepEqual(captured.options.reference.overview, { profileText: '', priorityText: '' });
 });
 
+test('提取配置缺失时不发请求，空对话仍然直接跳过', async t => {
+  const db = createExtractionDb();
+  t.after(() => db.close());
+  const { extractMemories } = loadMemoryEngine(db, () => assert.fail('不应发出模型请求'));
+  for (const patch of [{ model: ' ' }, { api_base: '' }]) {
+    const invalid = { ...settings(), ...patch };
+    await assert.rejects(
+      extractMemories('char-a', longConversation(), invalid),
+      /LLM provider is not configured for memory extraction/,
+    );
+    assert.deepEqual(await extractMemories('char-a', ' ', invalid), { insertCount: 0, mergeCount: 0 });
+  }
+});
+
 test('extractMemories 为推理模型把 max_tokens 抬到安全下限', async () => {
   const db = createExtractionDb();
   let capturedMaxTokens = null;
-  const { extractMemories } = requireFreshWithMocks('../src/lib/memory-engine.ts', {
-    '@/lib/db': { getDb: () => db },
-    '@/lib/api-client': {
-      chatCompletion: async (passedSettings) => {
-        capturedMaxTokens = passedSettings.max_tokens;
-        return JSON.stringify({ memories: [] });
-      },
-      REASONING_SAFE_MAX_TOKENS: 16384,
-    },
+  const { extractMemories } = loadMemoryEngine(db, async (passedSettings) => {
+    capturedMaxTokens = passedSettings.max_tokens;
+    return JSON.stringify({ memories: [] });
   });
 
   // 用户聊天 max_tokens 偏小（4096），提取请求应被抬到 >= 16384，避免推理模型思考耗尽 token
@@ -1055,28 +1059,21 @@ test('extractMemories upsert 遇用户并发编辑时不覆盖用户版本，改
   let llmStarted;
   const started = new Promise(resolve => { llmStarted = resolve; });
 
-  const { extractMemories } = requireFreshWithMocks('../src/lib/memory-engine.ts', {
-    '@/lib/db': { getDb: () => db },
-    '@/lib/api-client': {
-      chatCompletion: async () => {
-        llmStarted();
-        await llmGate;
-        // 与已有记忆高度相似且更长 → mergeMemories 走 upsert 合并到 mem-concurrent
-        return JSON.stringify({
-          memories: [{
-            category: '关系动态',
-            memory_kind: 'character_promise',
-            content: '角色承诺以后主人难过时，会先安静陪伴主人，再询问是否需要分析。',
-            tags: ['陪伴'],
-            importance: 0.9,
-            emotional_weight: 0.85,
-            lifecycle_action: 'upsert',
-          }],
-        });
-      },
-      REASONING_SAFE_MAX_TOKENS: 16384,
-    },
-    '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
+  const { extractMemories } = loadMemoryEngine(db, async () => {
+    llmStarted();
+    await llmGate;
+    // 与已有记忆高度相似且更长 → mergeMemories 走 upsert 合并到 mem-concurrent
+    return JSON.stringify({
+      memories: [{
+        category: '关系动态',
+        memory_kind: 'character_promise',
+        content: '角色承诺以后主人难过时，会先安静陪伴主人，再询问是否需要分析。',
+        tags: ['陪伴'],
+        importance: 0.9,
+        emotional_weight: 0.85,
+        lifecycle_action: 'upsert',
+      }],
+    });
   });
 
   const pending = extractMemories('char-a', longConversation(), settings(), {
@@ -1125,26 +1122,19 @@ test('extractMemories upsert 乐观锁落空时只插入本轮条目，不复活
       const db = createExtractionDb();
       insertExisting(db, { id: 'mem-long', content: oldContent, source_msg_ids: ['msg-old'], tags: ['陪伴'] });
 
-      const { extractMemories } = requireFreshWithMocks('../src/lib/memory-engine.ts', {
-        '@/lib/db': { getDb: () => db },
-        '@/lib/api-client': {
-          chatCompletion: async () => {
-            applyConcurrentChange(db);
-            return JSON.stringify({
-              memories: [{
-                category: '关系动态',
-                memory_kind: 'character_promise',
-                content: freshContent,
-                tags: ['陪伴'],
-                importance: 0.9,
-                emotional_weight: 0.85,
-                lifecycle_action: 'upsert',
-              }],
-            });
-          },
-          REASONING_SAFE_MAX_TOKENS: 16384,
-        },
-        '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
+      const { extractMemories } = loadMemoryEngine(db, async () => {
+        applyConcurrentChange(db);
+        return JSON.stringify({
+          memories: [{
+            category: '关系动态',
+            memory_kind: 'character_promise',
+            content: freshContent,
+            tags: ['陪伴'],
+            importance: 0.9,
+            emotional_weight: 0.85,
+            lifecycle_action: 'upsert',
+          }],
+        });
       });
 
       const result = await extractMemories('char-a', longConversation(), settings(), {

@@ -1,16 +1,11 @@
 import { getDb } from '@/lib/db';
 import {
-  resolveCharacterTaskSelection,
-  resolveCharacterTaskSystemPrompt,
-  type BackgroundTaskTarget,
-} from '@/lib/character-task-models';
-import {
   CHARACTER_TASK_PROMPTS_GLOBAL_KEY,
   RETIRED_BACKGROUND_SETTING_KEYS,
 } from '@/lib/character-task-settings-migration';
 import { TASK_MODEL_PROMPT_SETTING_KEYS } from '@/lib/task-model-prompts';
 import { normalizeMemoryEngineSettings } from '@/lib/memory-runtime-policy';
-import { resolveReasoningEffortForModel, sanitizeReasoningEffortByModel } from '@/lib/reasoning-effort';
+import { sanitizeReasoningEffortByModel } from '@/lib/reasoning-effort';
 import { sanitizeBehaviorPills } from '@/lib/behavior-pill';
 import { sanitizePinnedModels } from '@/lib/pinned-models';
 import {
@@ -197,42 +192,6 @@ export function loadSettings(): Settings {
   return merged;
 }
 
-export type { BackgroundTaskKind, BackgroundTaskTarget } from '@/lib/character-task-models';
-export { resolveCharacterTaskSelection, resolveCharacterTaskSystemPrompt };
-
-/**
- * 解析后台任务的接口和模型。
- * 角色选了供应商就用该供应商的地址和密钥；供应商缺失时回退主接口。
- * 模型优先用角色指定的任务模型，否则用主聊天模型。
- * 记忆检索注入不走这里。
- */
-export function resolveBackgroundConfig(
-  settings: Settings,
-  target?: BackgroundTaskTarget,
-): { api_base: string; api_key: string; model: string } {
-  const characterModel = resolveCharacterTaskSelection(target).model;
-  const model = characterModel || settings.model;
-  const providerId = target?.character?.background_provider_id?.trim() ?? '';
-  if (providerId) {
-    const db = getDb();
-    const row = db.prepare('SELECT api_base, api_key FROM api_providers WHERE id = ?').get(providerId) as
-      | { api_base: string; api_key: string }
-      | undefined;
-    if (row?.api_base) {
-      return {
-        api_base: row.api_base,
-        api_key: row.api_key,
-        model,
-      };
-    }
-  }
-  return {
-    api_base: settings.api_base,
-    api_key: settings.api_key,
-    model,
-  };
-}
-
 export interface AgentConfig {
   /** 实际生效的接口 ID；走主接口时是当前激活的供应商 ID（可能为空）。 */
   provider_id: string;
@@ -273,49 +232,6 @@ export function resolveAgentConfig(settings: Settings): AgentConfig {
     context_window,
   };
 }
-
-function taskReasoningMap(
-  target: BackgroundTaskTarget | undefined,
-  source: 'image' | 'background' | 'global',
-) {
-  if (source === 'image') return target?.character?.image_prompt_reasoning_by_model;
-  return target?.character?.background_reasoning_by_model;
-}
-
-export function buildBackgroundChatExtraBody(
-  model: string,
-  target?: BackgroundTaskTarget,
-): Record<string, unknown> | undefined {
-  const selection = resolveCharacterTaskSelection(target);
-  const effort = resolveReasoningEffortForModel(
-    model,
-    sanitizeReasoningEffortByModel(taskReasoningMap(target, selection.effortSource)),
-    'default',
-  );
-  if (effort === 'default') return undefined;
-  return { reasoning_effort: effort };
-}
-
-/** 后台 chatCompletion 用：覆盖供应商字段，且绝不继承主聊天的 reasoning_effort。 */
-export function mergeSettingsForBackgroundLlm(
-  base: Settings,
-  bg: { api_base: string; api_key: string; model: string },
-  patch: Partial<Settings> = {},
-): Settings {
-  return {
-    ...base,
-    ...patch,
-    api_base: bg.api_base,
-    api_key: bg.api_key,
-    model: bg.model,
-    reasoning_effort: 'default',
-  };
-}
-
-export {
-  applyBackgroundSystemPrompt,
-  sanitizeBackgroundSystemPromptByModel,
-} from './background-system-prompt';
 
 // ─── 认证 token 撤销机制（M2） ─────────────────────────────────
 //

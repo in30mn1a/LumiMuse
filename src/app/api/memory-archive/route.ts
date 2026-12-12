@@ -6,17 +6,15 @@ import {
   planMemorySummaryArchive,
   undoMemorySummaryArchiveBatch,
 } from '@/lib/memory-archive';
-import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
-import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
-import { chatCompletion, REASONING_SAFE_MAX_TOKENS } from '@/lib/api-client';
+import { prepareBackgroundTask } from '@/lib/background-llm';
+import { loadSettings } from '@/lib/settings';
 import { enqueueMemoryEmbeddingTask, enqueueStaleMemoryEmbeddings } from '@/lib/memory-embeddings';
 import { loadArchiveSources } from '@/lib/memory-mutations';
 import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
 import { AI_ARCHIVE_PROMPT } from '@/lib/prompt-templates';
 import { findFirstBalancedJson } from '@/lib/balanced-json';
 import { publicErrorMessage } from '@/lib/public-error';
-import { BackgroundLlmTimeoutError, runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
+import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
 
 const MAX_SUMMARY_CONTENT_LENGTH = 8 * 1024;
 /** covered_memory_ids 里有记忆已被删除 / 归档 / 合并：方案已过期，重试不会成功。 */
@@ -229,31 +227,14 @@ export async function POST(request: NextRequest) {
       .replace('{memories}', () => memoriesText);
 
     // 调用 LLM
-    const settings = loadSettings();
-    const taskTarget = { character: loadCharacterTaskModels(db, characterId), kind: 'background' as const };
-    const bgConfig = resolveBackgroundConfig(settings, taskTarget);
-    const llmSettings = mergeSettingsForBackgroundLlm(settings, bgConfig, {
-      json_mode: true,
-      streaming: false,
-      max_tokens: Math.max(settings.max_tokens || 0, REASONING_SAFE_MAX_TOKENS * 2),
-    });
-
-    if (!llmSettings.api_base.trim() || !llmSettings.model.trim()) {
+    const task = prepareBackgroundTask({ db, settings: loadSettings(), characterId, task: 'archive' });
+    if (!task) {
       return NextResponse.json({ ok: false, error: 'LLM provider is not configured' }, { status: 400 });
     }
-    const backgroundExtraBody = buildBackgroundChatExtraBody(llmSettings.model, taskTarget);
 
     let response: string;
     try {
-      const messages = applyBackgroundSystemPrompt(
-        [{ role: 'user', content: prompt }],
-        resolveCharacterTaskSystemPrompt(taskTarget, llmSettings.model),
-      );
-      response = await runWithBackgroundLlmDeadline(
-        settings.memory_background_timeout_ms,
-        signal => chatCompletion(llmSettings, messages, signal, backgroundExtraBody),
-        request.signal,
-      );
+      response = await task.complete([{ role: 'user', content: prompt }], request.signal);
     } catch (err) {
       if (err instanceof BackgroundLlmTimeoutError) {
         return NextResponse.json(

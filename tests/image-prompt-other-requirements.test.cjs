@@ -7,6 +7,7 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 registerTsLoader();
 
 const { IMAGE_PROMPT_POV_POLICY } = require('../src/lib/image-prompt-instructions.ts');
+const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
 
 async function capturePromptRequest(style, requirements) {
   const db = new Database(':memory:');
@@ -42,22 +43,18 @@ async function capturePromptRequest(style, requirements) {
       nai_model: 'nai-diffusion-5-full',
     },
   };
+  async function chatCompletion(_settings, messages) {
+    captured = structuredClone(messages);
+    return style === 'nai-v5'
+      ? 'Prompt:\n1girl, rainy window\n\nCharacter 1:\ngirl, silver hair, blue eyes'
+      : 'POSITIVE: 1girl, silver hair, blue eyes, rainy window';
+  }
   const mocks = {
     'next/server': { NextResponse: { json: (body, init) => Response.json(body, init) } },
     '@/lib/db': { getDb: () => db },
-    '@/lib/settings': {
-      loadSettings: () => settings,
-      resolveBackgroundConfig: value => value,
-      mergeSettingsForBackgroundLlm: (base, config, patch) => ({ ...base, ...config, ...patch }),
-      buildBackgroundChatExtraBody: () => undefined,
-    },
-    '@/lib/api-client': {
-      chatCompletion: async (_settings, messages) => {
-        captured = structuredClone(messages);
-        return style === 'nai-v5'
-          ? 'Prompt:\n1girl, rainy window\n\nCharacter 1:\ngirl, silver hair, blue eyes'
-          : 'POSITIVE: 1girl, silver hair, blue eyes, rainy window';
-      },
+    '@/lib/settings': { loadSettings: () => settings },
+    '@/lib/background-llm': {
+      prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
   };
   const originalLoad = Module._load;

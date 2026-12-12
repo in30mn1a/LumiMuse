@@ -134,22 +134,28 @@ function longConversation() {
 }
 
 function settings() {
-  return { limit_inject: true, memory_max_inject: 30 };
+  return {
+    api_base: 'https://llm.example/v1',
+    model: 'extract-model',
+    limit_inject: true,
+    memory_max_inject: 30,
+  };
 }
 
 /** 依次返回预设响应；第 1 次是阶段一提取，第 2 次是阶段二生命周期判定 */
 function loadEngineWithResponses(db, responses) {
+  const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
   const calls = [];
+  const chatCompletion = async (config, messages, signal) => {
+    calls.push(messages.at(-1).content);
+    const next = responses[calls.length - 1];
+    if (typeof next === 'function') return next(config, signal);
+    return next ?? '';
+  };
   const engine = requireFreshWithMocks('../src/lib/memory-engine.ts', {
     '@/lib/db': { getDb: () => db },
-    '@/lib/api-client': {
-      chatCompletion: async (_settings, messages) => {
-        calls.push(messages[0].content);
-        const next = responses[calls.length - 1];
-        if (typeof next === 'function') return next();
-        return next ?? '';
-      },
-      REASONING_SAFE_MAX_TOKENS: 16384,
+    '@/lib/background-llm': {
+      prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
     },
     '@/lib/memory-index-trigger': { triggerMemoryIndexProcessing: () => false },
   });
@@ -233,6 +239,30 @@ test('两阶段提取在替代和忽略时保留第一阶段的逐条来源', as
       }
     });
   }
+});
+
+test('两阶段使用同一模型配置快照，各自分配超时信号', async t => {
+  const db = createExtractionDb();
+  t.after(() => db.close());
+  const loaded = settings();
+  const requests = [];
+  const { extractMemories } = loadEngineWithResponses(db, [
+    (config, signal) => {
+      requests.push({ model: config.model, signal });
+      loaded.model = 'changed-between-stages';
+      return EXTRACTED;
+    },
+    (config, signal) => {
+      requests.push({ model: config.model, signal });
+      return JSON.stringify({ decisions: [{ index: 0, lifecycle_action: 'insert' }] });
+    },
+  ]);
+
+  await extractMemories('char-a', longConversation(), loaded, { reference: fakeReference() });
+
+  assert.deepEqual(requests.map(request => request.model), ['extract-model', 'extract-model']);
+  assert.ok(requests.every(request => request.signal instanceof AbortSignal));
+  assert.notEqual(requests[0].signal, requests[1].signal);
 });
 
 test('stage two decision overrides the stage one lifecycle action', async () => {

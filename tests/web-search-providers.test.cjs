@@ -30,7 +30,7 @@ Module._load = function loadWithMock(request, parent, isMain) {
 test.after(() => { Module._load = originalLoad; });
 
 const { createWebSearchBackend } = require('../src/lib/search/web-search-backend.ts');
-const { runWebSearchLoop } = require('../src/lib/search/web-search-loop.ts');
+const { runWebSearchForChat } = require('../src/lib/search/web-search-loop.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 
 const KEY = 'secret-search-key';
@@ -143,7 +143,14 @@ test('every provider strips its key from upstream errors', async () => {
   }
 });
 
-test('the loop behaves the same whichever provider serves the results', async () => {
+test('the loop behaves the same whichever provider serves the results', async t => {
+  const Database = require('better-sqlite3');
+  const { __migrateForTests, __setDbForTests, __resetDbForTests } = require('../src/lib/db.ts');
+  const db = new Database(':memory:');
+  __migrateForTests(db);
+  __setDbForTests(db);
+  t.after(__resetDbForTests);
+  db.prepare("INSERT INTO characters(id, name) VALUES ('c', '角色')").run();
   const LLM = { ...DEFAULT_SETTINGS, api_base: 'http://llm.test/v1', api_key: 'llm-key', model: 'bg-model' };
   const llmReply = message => json({ choices: [{ finish_reason: 'stop', message }] });
   const toolCall = (name, args) => llmReply({
@@ -182,13 +189,14 @@ test('the loop behaves the same whichever provider serves the results', async ()
       return /search$/.test(call.url) ? searchReplies[provider]() : pageReplies[provider]();
     });
 
-    const data = await runWebSearchLoop({
-      llm: LLM,
-      backend: createWebSearchBackend(provider, KEY),
-      conversationText: '用户: 那部新电影好看吗？',
-      nowText: '2026-11-15 Sun 06:50',
-      summaryTargetChars: 1500,
-      maxRounds: 6,
+    const data = await runWebSearchForChat({
+      settings: {
+        ...LLM,
+        web_search: { provider, api_keys: { [provider]: KEY }, summary_target_chars: 1500, max_rounds: 6 },
+      },
+      characterId: 'c',
+      characterName: '角色',
+      messages: [{ role: 'user', content: '那部新电影好看吗？' }],
     });
     const llmCalls = calls.filter(call => call.url.startsWith('http://llm.test/'));
     const toolMessages = llmCalls.at(-1).body.messages.filter(message => message.role === 'tool').map(message => message.content);

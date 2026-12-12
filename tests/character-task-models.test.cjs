@@ -12,7 +12,6 @@ const {
   serializeReasoningMap,
   loadCharacterTaskModels,
   withGlobalTaskModelPrompts,
-  resolveCharacterTaskSystemPrompt,
   loadTaskModelPromptsForCharacter,
 } = require(path.resolve(__dirname, '../src/lib/character-task-models.ts'));
 const { setTaskModelPrompt } = require(path.resolve(__dirname, '../src/lib/task-model-prompts.ts'));
@@ -122,9 +121,9 @@ test('loadCharacterTaskModels and withGlobalTaskModelPrompts load per-model syst
 
     assert.equal(loadedA.background_provider_id, 'prov-a');
     assert.deepEqual(loadedA.background_reasoning_by_model, { 'shared-bg': 'high' });
-    assert.equal(resolveCharacterTaskSystemPrompt({ character: loadedA, kind: 'background' }, 'shared-bg'), 'global-bg-prompt');
-    assert.equal(resolveCharacterTaskSystemPrompt({ character: loadedB, kind: 'background' }, 'shared-bg'), 'global-bg-prompt');
-    assert.equal(resolveCharacterTaskSystemPrompt({ character: loadedA, kind: 'image_prompt' }, 'shared-img'), 'global-img-prompt');
+    assert.equal(loadedA.background_system_prompt_by_model['shared-bg'], 'global-bg-prompt');
+    assert.equal(loadedB.background_system_prompt_by_model['shared-bg'], 'global-bg-prompt');
+    assert.equal(loadedA.image_prompt_system_prompt_by_model['shared-img'], 'global-img-prompt');
 
     const overlaid = withGlobalTaskModelPrompts(db, normalizeCharacterTaskModels({
       background_model: 'shared-bg',

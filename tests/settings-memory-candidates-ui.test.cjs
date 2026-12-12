@@ -689,20 +689,10 @@ test('settings memory tab no longer exposes retired candidates and diagnostics p
   }
 });
 
-test('settings memory tab no longer exposes DeepSeek background thinking, and tasks still forward extra body', () => {
+test('settings memory tab no longer exposes DeepSeek background thinking', () => {
   const memoryEngineSection = readProjectFile('src/components/settings/memory/MemoryEngineSection.tsx');
   const settingsTypes = readProjectFile('src/types/index.ts');
 
   assert.equal(memoryEngineSection.includes('disable_deepseek_thinking_for_background'), false);
   assert.equal(settingsTypes.includes('disable_deepseek_thinking_for_background'), false);
-
-  for (const relativePath of [
-    'src/app/api/image-gen/prompt/route.ts',
-    'src/lib/memory-profile.ts',
-    'src/app/api/memory-archive/route.ts',
-  ]) {
-    const source = readProjectFile(relativePath);
-    assert.ok(source.includes('buildBackgroundChatExtraBody'), `${relativePath} does not import background extra body helper`);
-    assert.ok(source.includes('backgroundExtraBody'), `${relativePath} does not pass background extra body to chatCompletion`);
-  }
 });

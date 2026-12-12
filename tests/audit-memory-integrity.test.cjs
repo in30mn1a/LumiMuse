@@ -51,6 +51,7 @@ async function fixture(run) {
     delete require.cache[require.resolve(relative)];
     return require(relative);
   }
+  fresh('../src/lib/background-llm.ts');
   const summary = fresh('../src/app/api/summarize/route.ts');
   const profile = fresh('../src/lib/memory-profile.ts');
   const embeddings = fresh('../src/lib/memory-embeddings.ts');
@@ -134,6 +135,33 @@ test('summary SSE error after partial text leaves original facts active without 
     const nextChat = await h.runChat();
     assert.match(nextChat, /ORIGINAL_FACT/);
     assert.match(nextChat, /ORIGINAL_ANSWER/);
+  });
+});
+
+test('with the timeout disabled, summary cancellation before or during streaming never saves partial text', async () => {
+  await fixture(async h => {
+    h.settings.memory_background_timeout_ms = 0;
+    h.add('u', 'user', 'ORIGINAL_FACT', 1);
+    h.add('a', 'assistant', 'ORIGINAL_ANSWER', 2);
+    const controller = new AbortController();
+    let sent = false;
+    h.setSummary(async () => new Response(new ReadableStream({
+      pull(stream) {
+        if (sent) {
+          controller.abort();
+          return;
+        }
+        sent = true;
+        stream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"PARTIAL_SUMMARY"}}]}\n\n'));
+      },
+    }, { highWaterMark: 0 })));
+    const cancelled = await h.summary.POST({ ...h.request(), signal: AbortSignal.abort() });
+    assert.equal(cancelled.status, 499);
+    assert.equal(h.summaryText(), undefined);
+    const response = await h.summary.POST({ ...h.request(), signal: controller.signal });
+    assert.ok(sent);
+    assert.equal(response.status, 499);
+    assert.equal(h.db.prepare("SELECT count(*) AS n FROM messages WHERE conversation_id='conv'").get().n, 2);
   });
 });
 

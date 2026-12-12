@@ -78,6 +78,12 @@ function jsonRequest(body) {
   };
 }
 
+const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+
+function withCompletion(chatCompletion) {
+  return { prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }) };
+}
+
 async function runSensitiveTagStripRouteTest(model) {
   let capturedPrompt = '';
   const route = requireFreshWithMocks('../src/app/api/image-gen/prompt/route.ts', {
@@ -128,27 +134,14 @@ async function runSensitiveTagStripRouteTest(model) {
         api_key: 'secret',
         model,
       }),
-      resolveBackgroundConfig: (s) => ({
-        api_base: s.api_base,
-        api_key: s.api_key,
-        model: s.model,
-      }),
-      buildBackgroundChatExtraBody: () => undefined,
-      mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-        ...base,
-        ...patch,
-        api_base: bg.api_base,
-        api_key: bg.api_key,
-        model: bg.model,
-        reasoning_effort: 'default',
-      }),
     },
-    '@/lib/api-client': {
-      chatCompletion: async (_settings, messages) => {
-        capturedPrompt = messages[1].content;
-        return 'POSITIVE: best quality, 1girl, blue eyes, red hair';
-      },
-    },
+    '@/lib/background-llm': withCompletion(async (settings, messages) => {
+      assert.equal(settings.model, model);
+      assert.equal(settings.max_tokens, 16384);
+      assert.equal(settings.json_mode, false);
+      capturedPrompt = messages[1].content;
+      return 'POSITIVE: best quality, 1girl, blue eyes, red hair';
+    }),
   });
 
   const response = await route.POST(jsonRequest({
@@ -236,27 +229,11 @@ test('image prompt route isolates sensitive tags in image_tags and user_image_ta
         api_key: 'secret',
         model: 'gpt-4o',
       }),
-      resolveBackgroundConfig: (s) => ({
-        api_base: s.api_base,
-        api_key: s.api_key,
-        model: s.model,
-      }),
-      buildBackgroundChatExtraBody: () => undefined,
-      mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-        ...base,
-        ...patch,
-        api_base: bg.api_base,
-        api_key: bg.api_key,
-        model: bg.model,
-        reasoning_effort: 'default',
-      }),
     },
-    '@/lib/api-client': {
-      chatCompletion: async (_settings, messages) => {
-        capturedPrompt = messages[1].content;
-        return 'POSITIVE: best quality, 1girl, blue eyes, red hair, 1boy, black hair';
-      },
-    },
+    '@/lib/background-llm': withCompletion(async (_settings, messages) => {
+      capturedPrompt = messages[1].content;
+      return 'POSITIVE: best quality, 1girl, blue eyes, red hair, 1boy, black hair';
+    }),
   });
 
   const response = await route.POST(jsonRequest({ conversation_id: 'conv-2' }));
@@ -290,6 +267,8 @@ test('NAI V5 prompt generation uses the V5 system prompt and structured Characte
             return {
               get: () => ({
                 name: 'Mira',
+                background_model: 'background-model',
+                image_prompt_model: 'image-model',
                 personality: 'quiet',
                 scenario: 'rainy cafe',
                 image_tags: 'blue eyes, 1.3::loli::, red hair',
@@ -315,28 +294,13 @@ test('NAI V5 prompt generation uses the V5 system prompt and structured Characte
           nai_model: 'nai-diffusion-5-full',
         },
       }),
-      resolveBackgroundConfig: (s) => ({
-        api_base: s.api_base,
-        api_key: s.api_key,
-        model: s.model,
-      }),
-      buildBackgroundChatExtraBody: () => undefined,
-      mergeSettingsForBackgroundLlm: (base, bg, patch = {}) => ({
-        ...base,
-        ...patch,
-        api_base: bg.api_base,
-        api_key: bg.api_key,
-        model: bg.model,
-        reasoning_effort: 'default',
-      }),
     },
-    '@/lib/api-client': {
-      chatCompletion: async (_settings, messages) => {
-        capturedSystem = messages[0].content;
-        capturedUser = messages[1].content;
-        return `Prompt:\n1girl, from side, rainy window\n\nCharacter 1:\ngirl, blue eyes, red hair`;
-      },
-    },
+    '@/lib/background-llm': withCompletion(async (settings, messages) => {
+      assert.equal(settings.model, 'image-model');
+      capturedSystem = messages[0].content;
+      capturedUser = messages[1].content;
+      return `Prompt:\n1girl, from side, rainy window\n\nCharacter 1:\ngirl, blue eyes, red hair`;
+    }),
   });
 
   const response = await route.POST(jsonRequest({ conversation_id: 'conv-v5' }));

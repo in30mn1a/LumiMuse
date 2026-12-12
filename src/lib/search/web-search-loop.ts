@@ -1,19 +1,8 @@
-import {
-  buildChatRequestBody,
-  completeRequest,
-  REASONING_SAFE_MAX_TOKENS,
-  type ChatToolCall,
-} from '@/lib/api-client';
-import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
-import { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
+import type { ChatToolCall } from '@/lib/api-client';
+import { runBackgroundSearch, type BackgroundSearchSession } from '@/lib/background-llm';
 import { formatChatTimestamp, type ChatTimeContext } from '@/lib/chat-time';
 import { getDb } from '@/lib/db';
-import {
-  buildBackgroundChatExtraBody,
-  mergeSettingsForBackgroundLlm,
-  resolveBackgroundConfig,
-  resolveWebSearchApiKey,
-} from '@/lib/settings';
+import { resolveWebSearchApiKey } from '@/lib/settings';
 import type { Message, Settings, WebSearchData, WebSearchSource } from '@/types';
 import {
   createWebSearchBackend,
@@ -113,18 +102,13 @@ function buildSynthesisInstruction(
 }
 
 
-export interface WebSearchLoopInput {
-  /** 已解析好的后台 LLM 配置（接口/密钥/模型）。 */
-  llm: Settings;
-  extraBody?: Record<string, unknown>;
-  systemPrompt?: string;
+interface WebSearchLoopInput extends BackgroundSearchSession {
   /** 所选搜索来源；循环只经它搜索和读正文。 */
   backend: WebSearchBackend;
   conversationText: string;
   nowText: string;
   summaryTargetChars: number;
   maxRounds: number;
-  signal?: AbortSignal;
 }
 
 function parseArgs(call: ChatToolCall): Record<string, unknown> {
@@ -138,8 +122,8 @@ function parseArgs(call: ChatToolCall): Record<string, unknown> {
 
 const SOURCES_LINE_RE = /^[ \t]*SOURCES[ \t]*[:：](.*)$/gim;
 
-export async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSearchData> {
-  const { llm, backend, signal } = input;
+async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSearchData> {
+  const { request, backend, signal } = input;
   const results: WebSearchResult[] = [];
   const idByUrl = new Map<string, number>();
   const pages = new Map<number, WebPage>();
@@ -205,27 +189,14 @@ export async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSe
     }
   };
 
-  const messages: Array<Record<string, unknown>> = [];
-  if (input.systemPrompt?.trim()) messages.push({ role: 'system', content: input.systemPrompt.trim() });
-  messages.push({
+  const messages: Array<Record<string, unknown>> = [{
     role: 'user',
     content: buildInstruction(input.conversationText, input.nowText, input.summaryTargetChars),
-  });
-
-  const baseBody = () => ({
-    ...buildChatRequestBody(llm, false),
-    max_tokens: Math.max(llm.max_tokens || 0, REASONING_SAFE_MAX_TOKENS),
-  });
-  const request = () => completeRequest(llm, {
-    ...baseBody(),
-    messages,
-    tools: TOOLS,
-    ...input.extraBody,
-  }, { signal });
+  }];
 
   let finalText = '';
   for (let round = 0; round < input.maxRounds; round += 1) {
-    const response = await request();
+    const response = await request(messages, TOOLS);
     if (response.toolCalls.length === 0) {
       finalText = response.text;
       break;
@@ -257,22 +228,15 @@ export async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSe
   // 轮数用尽、或模型把工具调用写进了正文：另发一次不带工具的请求，只让它根据已有资料写摘要。
   // 不在原对话上加 tool_choice=none——带着工具历史，部分模型仍会把调用写成文本。
   if (!finalText.trim() || LEAKED_TOOL_CALL_RE.test(finalText)) {
-    const synthesis = await completeRequest(llm, {
-      ...baseBody(),
-      messages: [
-        ...(input.systemPrompt?.trim() ? [{ role: 'system', content: input.systemPrompt.trim() }] : []),
-        {
-          role: 'user',
-          content: buildSynthesisInstruction(
-            input.conversationText,
-            input.nowText,
-            input.summaryTargetChars,
-            materials.join('\n\n---\n\n'),
-          ),
-        },
-      ],
-      ...input.extraBody,
-    }, { signal });
+    const synthesis = await request([{
+      role: 'user',
+      content: buildSynthesisInstruction(
+        input.conversationText,
+        input.nowText,
+        input.summaryTargetChars,
+        materials.join('\n\n---\n\n'),
+      ),
+    }]);
     finalText = synthesis.text;
     if (LEAKED_TOOL_CALL_RE.test(finalText)) throw new Error('后台模型没有返回资料摘要');
   }
@@ -317,33 +281,23 @@ export async function runWebSearchForChat(input: {
   const searchApiKey = resolveWebSearchApiKey(settings);
   if (!searchApiKey) throw new Error('未配置联网搜索密钥');
 
-  const taskTarget = {
-    character: loadCharacterTaskModels(getDb(), input.characterId),
-    kind: 'background' as const,
-  };
-  const llm = mergeSettingsForBackgroundLlm(settings, resolveBackgroundConfig(settings, taskTarget));
-  if (!llm.api_base.trim() || !llm.model.trim()) throw new Error('后台模型未配置');
+  return runBackgroundSearch({
+    db: getDb(), settings, characterId: input.characterId, signal: input.signal,
+  }, session => {
+    const conversationText = input.messages
+      .filter(message => message.role !== 'system' && message.content.trim())
+      .slice(-RECENT_MESSAGE_COUNT)
+      .map(message => `${message.role === 'user' ? '用户' : input.characterName || '角色'}: ${message.content.trim()}`)
+      .join('\n\n');
+    if (!conversationText) throw new Error('没有可用于检索的对话内容');
 
-  const conversationText = input.messages
-    .filter(message => message.role !== 'system' && message.content.trim())
-    .slice(-RECENT_MESSAGE_COUNT)
-    .map(message => `${message.role === 'user' ? '用户' : input.characterName || '角色'}: ${message.content.trim()}`)
-    .join('\n\n');
-  if (!conversationText) throw new Error('没有可用于检索的对话内容');
-
-  return runWithBackgroundLlmDeadline(
-    settings.memory_background_timeout_ms,
-    signal => runWebSearchLoop({
-      llm,
-      extraBody: buildBackgroundChatExtraBody(llm.model, taskTarget),
-      systemPrompt: resolveCharacterTaskSystemPrompt(taskTarget, llm.model),
+    return runWebSearchLoop({
+      ...session,
       backend: createWebSearchBackend(settings.web_search.provider, searchApiKey),
       conversationText,
       nowText: formatChatTimestamp(new Date().toISOString(), input.timeContext),
       summaryTargetChars: settings.web_search.summary_target_chars,
       maxRounds: settings.web_search.max_rounds,
-      signal,
-    }),
-    input.signal,
-  );
+    });
+  });
 }

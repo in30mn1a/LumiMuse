@@ -1,6 +1,6 @@
 import { getDb } from '@/lib/db';
 import { Memory, MemoryCategory, MemoryKind, Settings, MEMORY_CATEGORIES, MEMORY_KINDS } from '@/types';
-import { chatCompletion, REASONING_SAFE_MAX_TOKENS } from '@/lib/api-client';
+import { prepareBackgroundTask, type BackgroundTask } from '@/lib/background-llm';
 import { EXTRACTION_PROMPT, MEMORY_LIFECYCLE_PROMPT } from '@/lib/prompt-templates';
 import { normalizeTags as canonicalizeTags } from '@/lib/memory-tag-spec';
 import { normalizeMemoryCategory, inferMemoryDefaults } from '@/lib/memory-category';
@@ -8,13 +8,9 @@ import { enqueueMemoryEmbeddingTask } from '@/lib/memory-embeddings';
 import { triggerMemoryIndexProcessing } from '@/lib/memory-index-trigger';
 import { structuredLog } from '@/lib/structured-log';
 import { extractBalancedJsonAt } from '@/lib/balanced-json';
-import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
-import { buildBackgroundChatExtraBody, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { getMemorySourceAttribution, parseMemoryMetadata } from '@/lib/metadata';
 import type { MemorySourceAttribution } from '@/lib/metadata';
-import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
 import { contentSimilarity, supersedeTextSimilarity } from '@/lib/text-similarity';
 // 仅类型导入：编译期擦除，不会与 memory-extraction-reference → memory-retrieval → memory-engine
 // 形成运行时循环依赖。实现由调用方（memory-queue）注入。
@@ -673,10 +669,7 @@ async function applyLifecycleDecisions(
   context: {
     characterId: string;
     taskId?: number;
-    llmSettings: Settings;
-    extraBody: Record<string, unknown> | undefined;
-    timeoutMs: number | undefined;
-    systemPrompt: string;
+    llm: BackgroundTask;
   },
 ): Promise<void> {
   try {
@@ -708,14 +701,7 @@ async function applyLifecycleDecisions(
       .replace('{existing_memories}', () => recall.text)
       .replace('{candidates}', () => candidateList);
 
-    const messages = applyBackgroundSystemPrompt(
-      [{ role: 'user', content: prompt }],
-      context.systemPrompt,
-    );
-    const response = await runWithBackgroundLlmDeadline(
-      context.timeoutMs,
-      signal => chatCompletion(context.llmSettings, messages, signal, context.extraBody),
-    );
+    const response = await context.llm.complete([{ role: 'user', content: prompt }]);
 
     const decisions = parseLifecycleDecisions(response, rawData.length);
     let resolvedTargets = 0;
@@ -796,21 +782,10 @@ export async function extractMemories(
     .replace('{priority_memories}', () => prioritySection)
     .replace('{conversation_text}', () => conversationText);
 
-  const taskTarget = { character: loadCharacterTaskModels(db, characterId), kind: 'background' as const };
-  const bgConfig = resolveBackgroundConfig(settings, taskTarget);
-  const extractionSettings = mergeSettingsForBackgroundLlm(settings, bgConfig, {
-    max_tokens: Math.max(settings.max_tokens || 0, REASONING_SAFE_MAX_TOKENS),
-  });
-  const backgroundExtraBody = buildBackgroundChatExtraBody(extractionSettings.model, taskTarget);
-  const taskSystemPrompt = resolveCharacterTaskSystemPrompt(taskTarget, extractionSettings.model);
-  const extractionMessages = applyBackgroundSystemPrompt(
-    [{ role: 'user', content: prompt }],
-    taskSystemPrompt,
-  );
-  const response = await runWithBackgroundLlmDeadline(
-    settings.memory_background_timeout_ms,
-    signal => chatCompletion(extractionSettings, extractionMessages, signal, backgroundExtraBody),
-  );
+  // 两阶段共享同一次提取的模型配置，各自独立计时。
+  const llm = prepareBackgroundTask({ db, settings, characterId, task: 'extract' });
+  if (!llm) throw new Error('LLM provider is not configured for memory extraction');
+  const response = await llm.complete([{ role: 'user', content: prompt }]);
   const rawData = parseExtractionResponse(response);
   if (rawData.length === 0) {
     if (response.trim()) {
@@ -834,10 +809,7 @@ export async function extractMemories(
     await applyLifecycleDecisions(rawData, options.reference, {
       characterId,
       taskId: options.taskId,
-      llmSettings: extractionSettings,
-      extraBody: backgroundExtraBody,
-      timeoutMs: settings.memory_background_timeout_ms,
-      systemPrompt: taskSystemPrompt,
+      llm,
     });
   }
 
@@ -940,7 +912,7 @@ export async function extractMemories(
   // 用事务包裹整个写入循环，保证多条 UPDATE/INSERT 原子提交，
   // 避免中途崩溃导致记忆部分写入、状态不一致。
   // 同时在同一事务内写入 task 级 result_committed marker，使崩溃恢复可跳过重复应用。
-  // 注意：chatCompletion 等异步调用已在事务外完成，事务函数内只放同步的写入与计数累加。
+  // 注意：模型请求等异步调用已在事务外完成，事务函数内只放同步的写入与计数累加。
   db.transaction(() => {
     // 事务内二次检查 marker，堵住「读 marker 后、写记忆前」的并发/恢复竞态。
     if (options.taskId !== undefined && hasMemoryTaskResultCommittedColumn(db)) {

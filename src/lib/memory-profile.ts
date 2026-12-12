@@ -1,11 +1,8 @@
 import type Database from 'better-sqlite3';
-import { chatCompletion, REASONING_SAFE_MAX_TOKENS } from '@/lib/api-client';
+import { prepareBackgroundTask } from '@/lib/background-llm';
 import { ensureMemoryProfileTables, getDb } from '@/lib/db';
 import { createDbTaskQueue } from '@/lib/db-task-queue';
-import { applyBackgroundSystemPrompt } from '@/lib/background-system-prompt';
-import { loadCharacterTaskModels, resolveCharacterTaskSystemPrompt } from '@/lib/character-task-models';
-import { buildBackgroundChatExtraBody, loadSettings, mergeSettingsForBackgroundLlm, resolveBackgroundConfig } from '@/lib/settings';
-import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
+import { loadSettings } from '@/lib/settings';
 import { structuredLog } from '@/lib/structured-log';
 import { extractBalancedJsonAt } from '@/lib/balanced-json';
 import { parseStoredTimestamp, type MemorySourceMessage, type MemoryTimeCutoff } from '@/lib/memory-time-cutoff';
@@ -443,17 +440,13 @@ async function generateMemoryProfilePatchWithLlm(
   const rawSourceText = task.source_text.trim();
   if (!rawSourceText) return task.patch;
 
-  const loaded = loadSettings();
-  const taskTarget = {
-    character: loadCharacterTaskModels(getDb(), task.character_id),
-    kind: 'background' as const,
-  };
-  const bgConfig = resolveBackgroundConfig(loaded, taskTarget);
+  const db = getDb();
+  const llm = prepareBackgroundTask({ db, settings: loadSettings(), characterId: task.character_id, task: 'profile' });
+  if (!llm) throw new Error('LLM provider is not configured for memory profile patch generation');
 
   // 读取角色信息，让画像 patch LLM 知道角色是谁
   let characterInfo = '';
   try {
-    const db = getDb();
     const charRow = db.prepare(
       'SELECT name, basic_info, personality, scenario, other_info FROM characters WHERE id = ?'
     ).get(task.character_id) as
@@ -469,25 +462,8 @@ async function generateMemoryProfilePatchWithLlm(
     }
   } catch { /* 角色信息读取失败不阻塞画像更新 */ }
 
-  const settings = mergeSettingsForBackgroundLlm(loaded, bgConfig, {
-    json_mode: true,
-    streaming: false,
-    max_tokens: Math.max(loaded.max_tokens || 0, REASONING_SAFE_MAX_TOKENS),
-  });
-  if (!settings.api_base.trim() || !settings.model.trim()) {
-    throw new Error('LLM provider is not configured for memory profile patch generation');
-  }
-
   const prompt = buildMemoryProfilePatchPrompt(task, currentProfile, rawSourceText, characterInfo);
-  const backgroundExtraBody = buildBackgroundChatExtraBody(settings.model, taskTarget);
-  const messages = applyBackgroundSystemPrompt(
-    [{ role: 'user', content: prompt }],
-    resolveCharacterTaskSystemPrompt(taskTarget, settings.model),
-  );
-  const response = await runWithBackgroundLlmDeadline(
-    loaded.memory_background_timeout_ms,
-    signal => chatCompletion(settings, messages, signal, backgroundExtraBody),
-  );
+  const response = await llm.complete([{ role: 'user', content: prompt }]);
   return parseMemoryProfilePatchResponse(response);
 }
 

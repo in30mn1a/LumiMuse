@@ -44,6 +44,11 @@ function requireFreshWithMocks(modulePath, mocks, alsoFresh = []) {
   }
 }
 
+function backgroundLlm(chatCompletion) {
+  const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+  return { prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }) };
+}
+
 function setup(t) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
@@ -603,17 +608,14 @@ test('background drain backs off between attempts and keeps later tasks behind t
   // 任务一前两次 429、第三次成功；任务二一次成功
   const calls = [];
   const worksUpdate = requireFreshWithMocks('../src/lib/works-catalog-update.ts', {
-    '@/lib/api-client': {
-      REASONING_SAFE_MAX_TOKENS: 16384,
-      chatCompletion: async (_settings, messages) => {
-        const task = messages.at(-1).content.includes('任务一') ? 1 : 2;
-        calls.push({ task, at: performance.now() });
-        if (task === 1 && calls.filter(c => c.task === 1).length < 3) throw new Error('upstream 429');
-        return JSON.stringify({ works: task === 1
-          ? [{ ref: 'W1', type: 'movie', title: '她', status: 'watched' }]
-          : [{ ref: null, type: 'series', title: '黑镜', status: 'want' }] });
-      },
-    },
+    '@/lib/background-llm': backgroundLlm(async (_settings, messages) => {
+      const task = messages.at(-1).content.includes('任务一') ? 1 : 2;
+      calls.push({ task, at: performance.now() });
+      if (task === 1 && calls.filter(c => c.task === 1).length < 3) throw new Error('upstream 429');
+      return JSON.stringify({ works: task === 1
+        ? [{ ref: 'W1', type: 'movie', title: '她', status: 'watched' }]
+        : [{ ref: null, type: 'series', title: '黑镜', status: 'want' }] });
+    }),
   });
   const DELAYS = [40, 80];
   worksUpdate.__setWorksCatalogRetryDelaysForTests(DELAYS);
@@ -671,13 +673,10 @@ function loadQueue({ extraction, chatCompletion }) {
       enqueueMemoryProfilePatchExtraction: () => { calls.profile += 1; },
       triggerMemoryProfileQueue: () => {},
     },
-    '@/lib/api-client': {
-      REASONING_SAFE_MAX_TOKENS: 16384,
-      chatCompletion: async (settings, messages) => {
-        calls.llm.push({ settings, messages });
-        return chatCompletion(settings, messages);
-      },
-    },
+    '@/lib/background-llm': backgroundLlm(async (settings, messages) => {
+      calls.llm.push({ settings, messages });
+      return chatCompletion(settings, messages);
+    }),
   }, ['../src/lib/works-catalog-update.ts']);
   // 上面由 memory-queue 重新载入的片单模块实例：去掉退避，重试用例不用等几十秒
   require('../src/lib/works-catalog-update.ts').__setWorksCatalogRetryDelaysForTests([]);

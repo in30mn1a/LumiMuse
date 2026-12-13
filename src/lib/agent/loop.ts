@@ -10,7 +10,7 @@ import {
 } from '@/lib/api-client';
 import { parseStoredAttachments } from '@/lib/attachment-payload';
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
-import { resolveAttachmentImageForModel } from '@/lib/chat-engine';
+import { resolveAttachmentImageForModel } from '@/lib/model-attachment';
 import { buildMessageTokenCountContent } from '@/lib/message-token-provenance';
 import { publicErrorMessage } from '@/lib/public-error';
 import { loadSettings, resolveAgentConfig, type AgentConfig } from '@/lib/settings';

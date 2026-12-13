@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 require('./helpers/register-ts-loader.cjs').registerTsLoader();
 
-const { buildHistoryMessages } = require('../src/lib/chat-engine.ts');
+const { buildHistoryMessages } = require('../src/lib/prompt-messages.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 
 const settings = { ...DEFAULT_SETTINGS, show_timestamps: false };

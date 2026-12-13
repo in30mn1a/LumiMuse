@@ -295,7 +295,8 @@ test('/api/chat ignores late runChat callbacks after request abort', async () =>
 
   assert.doesNotThrow(() => capturedCallbacks.onChunk('late chunk'));
   assert.doesNotThrow(() => capturedCallbacks.onUsage({ prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }));
-  await assert.doesNotReject(() => capturedCallbacks.onDone('late completion', 2));
+  await capturedCallbacks.onDone('late completion', 2);
+  capturedCallbacks.onMemory();
   assert.doesNotThrow(() => capturedCallbacks.onError(new Error('late error')));
 
   runChatGate.resolve();
@@ -349,7 +350,7 @@ test('chat input payload strips uploaded image data URLs while preserving text a
 });
 
 test('assemblePrompt counts text attachment content when trimming history budget', async () => {
-  const { assemblePrompt } = require('../src/lib/chat-engine.ts');
+  const { assemblePrompt } = require('../src/lib/chat-prompt.ts');
   const { estimateTokens } = require('../src/lib/token-counter.ts');
 
   const character = baseCharacter();
@@ -385,7 +386,7 @@ test('assemblePrompt counts text attachment content when trimming history budget
 });
 
 test('assemblePrompt applies the legacy memory package budget before injecting memories', async () => {
-  const { assemblePrompt } = require('../src/lib/chat-engine.ts');
+  const { assemblePrompt } = require('../src/lib/chat-prompt.ts');
   const character = baseCharacter();
   const prompt = await assemblePrompt(
     character,
@@ -406,7 +407,7 @@ test('assemblePrompt applies the legacy memory package budget before injecting m
 });
 
 test('assemblePrompt preserves the current user message even when memory consumes the prompt budget', async () => {
-  const { assemblePrompt } = require('../src/lib/chat-engine.ts');
+  const { assemblePrompt } = require('../src/lib/chat-prompt.ts');
   const prompt = await assemblePrompt(
     baseCharacter(),
     [message({ id: 'current-user', content: 'current message must stay' })],
@@ -423,7 +424,7 @@ test('assemblePrompt preserves the current user message even when memory consume
 });
 
 test('assemblePrompt trims older history when the newest message already uses the remaining budget', async () => {
-  const { assemblePrompt } = require('../src/lib/chat-engine.ts');
+  const { assemblePrompt } = require('../src/lib/chat-prompt.ts');
   const prompt = await assemblePrompt(
     baseCharacter(),
     [
@@ -489,7 +490,7 @@ test('prompt token provenance is reusable only while content, attachments, and a
 });
 
 test('assemblePrompt does not trust an unversioned external token_count for budget trimming', async () => {
-  const { assemblePrompt } = require('../src/lib/chat-engine.ts');
+  const { assemblePrompt } = require('../src/lib/chat-prompt.ts');
   const { estimateTokens } = require('../src/lib/token-counter.ts');
   const prompt = await assemblePrompt(
     baseCharacter(),

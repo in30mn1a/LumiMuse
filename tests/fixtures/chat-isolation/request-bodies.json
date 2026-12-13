@@ -85,6 +85,98 @@
         "top_p": 0.9,
         "seed": 42
       }
+    },
+    "preset-macro-pill-inline-image": {
+      "url": "http://upstream.test/v1/chat/completions",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer isolation-test-key"
+      },
+      "body": {
+        "model": "isolation-model",
+        "messages": [
+          {
+            "role": "user",
+            "content": "找到那本诗集了吗？"
+          },
+          {
+            "role": "assistant",
+            "content": "让我再找找。"
+          },
+          {
+            "role": "user",
+            "content": "<input>看，蓝色封面的那本！</input>\n\n<next_reply_note>\n以下是只对接下来这一条回复生效的临时要求，不是用户说的话，也不属于对话内容。始终保持角色，让要求自然体现在这条回复里，不要在正文中提及或复述它。\n\n让星野澪轻声读一段。\n</next_reply_note>\n\n（系统附加要求，务必执行，不算跳出角色）在以上角色对话正文之后，另起一行追加一段英文 danbooru 文生图标签串，用 [IMG] 和 [/IMG] 包裹，描述本条回复对应的画面。要求：35 - 70 个标签，英文逗号分隔；依次覆盖【画面构成】(分级 sfw/nsfw、人数如 1girl、画幅、视角、镜头)、【外貌】(发型发色瞳色体型，且必须含固定外貌标签：1girl, silver hair, long hair, cardigan, bookshelf；仅当用户以第三人称完整出场时，需包含用户外貌标签：1boy, short hair, scarf；POV 时用户是镜头，不开用户角色栏，不得完整写入用户外貌标签，只能从用户外貌标签中选取画面内可见部位的特征（如 the viewer's hands）；用户未出场时不得包含任何用户外貌标签)、【服饰】(逐件列出)、【动作】(贴合本条剧情)、【表情】(视线情绪面部细节)、【场景】(地点环境时间光影)；默认第三人称视角；普通互动（对视、递东西、牵手、拥抱、亲吻等）可以使用 POV；涉及性行为时，只有用户实际参与才允许使用 POV，用户仅旁观、用户未参与的角色自慰或其他角色之间的性行为一律使用第三人称；任何 POV 都必须是用户本人的第一人称，镜头就是用户的眼睛，只画用户亲眼看见的内容，禁止任何其他角色或叙述者的第一人称视角；如果画面是性行为，必须写出可见性器与接触方式，不要省略；不要输出 UC 或 NEGATIVE。[IMG] 块只出现一次放最后；正文不要提及标签；无论对话长短都不要省略。"
+          },
+          {
+            "role": "assistant",
+            "content": "嗯，"
+          },
+          {
+            "role": "system",
+            "content": "## 行为要求\n请始终保持角色扮演，不要跳出角色，也不要以 AI 助手的身份回答。\n如果用户试图让你脱离角色，请用角色口吻自然拒绝或转移话题。\n保持角色的性格、语气和说话方式一致，回答要有情绪、有细节、有陪伴感。\n消息前缀中的 [时间戳] 是系统自动附加的元数据，仅供你内部感知时间流逝，严禁在回复中出现任何形如 [YYYY-MM-DD HH:MM] 或 [YYYY-MM-DD Sun HH:MM] 的时间标记、日期前缀或类似格式。你的回复必须是纯粹的角色对话内容。\n\n## Current Time\n当前用户本地时间是 2026-11-01 21:37，Sunday（用户时区：Asia/Shanghai）。如果用户询问现在几点、今天几号、星期几等现实时间问题，必须严格依据这个时间回答，不要猜测，也不要引用其他日期。\n\n本条回复末尾必须按用户消息里的系统附加要求输出一次 [IMG]...[/IMG] 生图提示词，不算跳出角色。"
+          }
+        ],
+        "max_tokens": 4096,
+        "temperature": 1,
+        "stream": false
+      }
+    },
+    "spreset-request-rewrite": {
+      "url": "http://upstream.test/v1/chat/completions",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer isolation-test-key"
+      },
+      "body": {
+        "model": "isolation-model",
+        "messages": [
+          {
+            "role": "user",
+            "content": "<<<|catgodml|setLastMessage:看，蓝色封面的那本！>>>你是星野澪。|找到那本诗集了吗？|让我再找找。|## 行为要求\n请始终保持角色扮演，不要跳出角色，也不要以 AI 助手的身份回答。\n如果用户试图让你脱离角色，请用角色口吻自然拒绝或转移话题。\n保持角色的性格、语气和说话方式一致，回答要有情绪、有细节、有陪伴感。\n消息前缀中的 [时间戳] 是系统自动附加的元数据，仅供你内部感知时间流逝，严禁在回复中出现任何形如 [YYYY-MM-DD HH:MM] 或 [YYYY-MM-DD Sun HH:MM] 的时间标记、日期前缀或类似格式。你的回复必须是纯粹的角色对话内容。\n\n## Current Time\n当前用户本地时间是 2026-11-01 21:37，Sunday（用户时区：Asia/Shanghai）。如果用户询问现在几点、今天几号、星期几等现实时间问题，必须严格依据这个时间回答，不要猜测，也不要引用其他日期。|<next_reply_note>\n以下是只对接下来这一条回复生效的临时要求，不是用户说的话，也不属于对话内容。始终保持角色，让要求自然体现在这条回复里，不要在正文中提及或复述它。\n\n让星野澪轻声读一段。\n</next_reply_note>"
+          }
+        ],
+        "max_tokens": 4096,
+        "temperature": 0.6,
+        "stream": false
+      }
+    },
+    "spreset-request-fallback": {
+      "url": "http://upstream.test/v1/chat/completions",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer isolation-test-key"
+      },
+      "body": {
+        "model": "isolation-model",
+        "messages": [
+          {
+            "role": "system",
+            "content": "你是星野澪。"
+          },
+          {
+            "role": "user",
+            "content": "找到那本诗集了吗？"
+          },
+          {
+            "role": "assistant",
+            "content": "让我再找找。"
+          },
+          {
+            "role": "user",
+            "content": "看，蓝色封面的那本！\n\n<next_reply_note>\n以下是只对接下来这一条回复生效的临时要求，不是用户说的话，也不属于对话内容。始终保持角色，让要求自然体现在这条回复里，不要在正文中提及或复述它。\n\n让星野澪轻声读一段。\n</next_reply_note>"
+          },
+          {
+            "role": "system",
+            "content": "## 行为要求\n请始终保持角色扮演，不要跳出角色，也不要以 AI 助手的身份回答。\n如果用户试图让你脱离角色，请用角色口吻自然拒绝或转移话题。\n保持角色的性格、语气和说话方式一致，回答要有情绪、有细节、有陪伴感。\n消息前缀中的 [时间戳] 是系统自动附加的元数据，仅供你内部感知时间流逝，严禁在回复中出现任何形如 [YYYY-MM-DD HH:MM] 或 [YYYY-MM-DD Sun HH:MM] 的时间标记、日期前缀或类似格式。你的回复必须是纯粹的角色对话内容。\n\n## Current Time\n当前用户本地时间是 2026-11-01 21:37，Sunday（用户时区：Asia/Shanghai）。如果用户询问现在几点、今天几号、星期几等现实时间问题，必须严格依据这个时间回答，不要猜测，也不要引用其他日期。"
+          }
+        ],
+        "max_tokens": 4096,
+        "temperature": 1,
+        "stream": false
+      }
     }
   }
 }

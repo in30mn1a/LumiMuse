@@ -348,7 +348,7 @@ test('运行时：回复工具的参数即正文，直接结束且不再请求�
 
   await runtimeLib.runPresetChat({
     runtime,
-    messages: [{ role: 'user', content: '原始输入' }],
+    request: runtime.buildRequest([{ role: 'user', content: '原始输入' }], settings).request,
     settings,
     callbacks: { onChunk: t => chunks.push(t), onDone: t => { done = t; }, onError: e => { throw e; } },
     complete: async () => {
@@ -371,7 +371,7 @@ test('运行时：合成工具先执行回灌，下一轮才拿到正文', async
 
   await runtimeLib.runPresetChat({
     runtime,
-    messages: [{ role: 'user', content: '原始输入' }],
+    request: runtime.buildRequest([{ role: 'user', content: '原始输入' }], settings).request,
     settings,
     callbacks: { onChunk: () => {}, onDone: t => { done = t; }, onError: e => { throw e; } },
     complete: async (settingsArg, body) => {
@@ -400,7 +400,7 @@ test('运行时：模型只吐空内容时报错而不是写入空回复', async
 
   await runtimeLib.runPresetChat({
     runtime,
-    messages: [{ role: 'user', content: 'x' }],
+    request: runtime.buildRequest([{ role: 'user', content: 'x' }], settings).request,
     settings,
     callbacks: { onChunk: () => {}, onDone: () => {}, onError: e => { error = e; } },
     complete: async () => ({ text: '', toolCalls: [] }),
@@ -438,7 +438,7 @@ for (const mode of ['consume_disabled', 'formatter_absent']) {
     let secondRequest;
     await runtimeLib.runPresetChat({
       runtime,
-      messages: [{ role: 'user', content: 'find' }],
+      request: runtime.buildRequest([{ role: 'user', content: 'find' }], DEFAULT_SETTINGS).request,
       settings: DEFAULT_SETTINGS,
       callbacks: { onChunk: () => {}, onDone: t => { done = t; }, onError: e => { throw e; } },
       complete: async (settings, body, options) => {
@@ -469,7 +469,7 @@ test('运行时：输出过滤为空时不回退原文落库', async () => {
   let done = null;
   let error;
   await runtimeLib.runPresetChat({
-    runtime, messages: [], settings: DEFAULT_SETTINGS,
+    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
     callbacks: { onChunk: t => chunks.push(t), onDone: t => { done = t; }, onError: e => { error = e; } },
     complete: async (settings, body, options) => {
       options.onText('SECRET');
@@ -492,7 +492,7 @@ test('运行时：连接异常只保存已过滤的可见正文', async () => {
   let partial = null;
   let error;
   await runtimeLib.runPresetChat({
-    runtime, messages: [], settings: DEFAULT_SETTINGS,
+    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       onChunk: t => chunks.push(t), onDone: () => { assert.fail('异常不应触发成功保存'); },
       onPartial: t => { partial = t; }, onError: e => { error = e; },
@@ -510,7 +510,7 @@ test('运行时：连接异常只保存已过滤的可见正文', async () => {
 async function runWith(runtime, complete, callbacks = {}) {
   const seen = { chunks: [], done: [], partial: [], errors: [] };
   await runtimeLib.runPresetChat({
-    runtime, messages: [{ role: 'user', content: 'x' }], settings: DEFAULT_SETTINGS,
+    runtime, request: runtime.buildRequest([{ role: 'user', content: 'x' }], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       onChunk: t => seen.chunks.push(t),
       onDone: t => { seen.done.push(t); },
@@ -665,23 +665,17 @@ test('运行时：保存失败只报告一次，不会再触发第二次保存',
   assert.deepEqual(errors, []);
 });
 
-test('运行时：请求脚本失败时使用重新组装的消息，且不再压缩', async () => {
-  const warn = console.warn;
-  console.warn = () => {};
-  try {
-    const runtime = runtimeLib.createPresetRuntime({
-      extensions: { SPreset: {
-        ChatSquash: { enabled: true },
-        FinalRequestProcessing: { enabled: true, script: '() => { throw new Error("boom"); }' },
-      } },
-    }, [], { fallbackMessages: async () => [{ role: 'system', content: 'CLEAN' }, { role: 'user', content: 'REAL_USER' }] });
-    const request = await runtime.buildRequest([{ role: 'system', content: '<<<|catgodml|raw>>>' }], DEFAULT_SETTINGS);
-    assert.deepEqual(request.messages, [{ role: 'system', content: 'CLEAN' }, { role: 'user', content: 'REAL_USER' }]);
-    assert.equal(request.stream, DEFAULT_SETTINGS.streaming !== false);
-    runtime.dispose();
-  } finally {
-    console.warn = warn;
-  }
+test('运行时：请求脚本失败时向组装层返回失败原因与原始参数', () => {
+  const runtime = runtimeLib.createPresetRuntime({
+    extensions: { SPreset: {
+      ChatSquash: { enabled: true },
+      FinalRequestProcessing: { enabled: true, script: '() => { throw new Error("boom"); }' },
+    } },
+  }, []);
+  const result = runtime.buildRequest([{ role: 'system', content: '<<<|catgodml|raw>>>' }], DEFAULT_SETTINGS);
+  assert.match(result.error, /boom/);
+  assert.equal(result.request.stream, DEFAULT_SETTINGS.streaming !== false);
+  runtime.dispose();
 });
 
 const IMAGE_URL = 'data:image/png;base64,QUJD';
@@ -696,7 +690,7 @@ function countImage(request) {
 
 test('运行时：ChatSquash 压扁后图片补回 user 消息', async () => {
   const runtime = makeRuntime({ ...NO_REQUEST_REWRITE, ChatSquash: { enabled: true } });
-  const request = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.equal(countImage(request), 1);
   const carrier = request.messages.find(message => Array.isArray(message.content));
   assert.equal(carrier.role, 'user');
@@ -706,7 +700,7 @@ test('运行时：ChatSquash 压扁后图片补回 user 消息', async () => {
 
 test('运行时：请求脚本换掉 messages 时图片补到最后一条 user', async () => {
   const runtime = makeRuntime();
-  const request = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.deepEqual(request.messages, [{
     role: 'user',
     content: [{ type: 'text', text: 'go' }, { type: 'image_url', image_url: { url: IMAGE_URL } }],
@@ -721,7 +715,7 @@ test('运行时：脚本结果没有 user 时为图片新增一条 user', async 
       script: '({ request }) => ({ ...request, messages: [{ role: "system", content: "ONLY" }] })',
     },
   });
-  const request = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.equal(request.messages[0].content, 'ONLY');
   assert.equal(request.messages.at(-1).role, 'user');
   assert.equal(countImage(request), 1);
@@ -730,7 +724,7 @@ test('运行时：脚本结果没有 user 时为图片新增一条 user', async 
 
 test('运行时：图片仍在请求里时不重复追加', async () => {
   const runtime = makeRuntime(NO_REQUEST_REWRITE);
-  const request = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.deepEqual(request.messages, IMAGE_MESSAGES);
   runtime.dispose();
 });
@@ -777,7 +771,7 @@ test('运行时：取消后不消费截断工具参数，只保存已过滤正�
   runtime.executeTool = async () => { executed += 1; return 'unexpected'; };
   const chunks = [];
   await runtimeLib.runPresetChat({
-    runtime, messages: [], settings: DEFAULT_SETTINGS,
+    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       signal: controller.signal, onChunk: t => chunks.push(t), onDone: t => { done = t; },
       onError: e => { throw e; },
@@ -803,7 +797,7 @@ test('运行时：工具动作期间取消，不执行剩余工具也不发下�
   let rounds = 0;
   runtime.executeTool = async () => { executed += 1; controller.abort(); return 'result'; };
   await runtimeLib.runPresetChat({
-    runtime, messages: [], settings: DEFAULT_SETTINGS,
+    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       signal: controller.signal, onChunk: () => {}, onDone: () => { assert.fail('不应保存空回复'); },
       onError: e => { throw e; },
@@ -820,36 +814,46 @@ test('运行时：工具动作期间取消，不执行剩余工具也不发下�
   assert.equal(rounds, 1);
 });
 
-test('运行时：请求构建失败仍报告错误并释放脚本资源', async () => {
+function pluginInput() {
+  const report = importLib.importSillyTavernPreset(buildSpresetPresetJson());
+  return {
+    character: { name: 'Alice', active_preset_id: report.preset_id },
+    messages: [],
+    settings: DEFAULT_SETTINGS,
+    memories: '',
+    memoryIsStable: true,
+    worksCatalogText: '',
+    generationType: 'normal',
+  };
+}
+
+test('组装：请求构建失败仍报告错误并释放脚本资源', async t => {
+  const { assembleChatPrompt } = require('../src/lib/chat-prompt.ts');
   const runtime = makeRuntime();
-  let disposed = 0;
-  const dispose = runtime.dispose;
-  runtime.dispose = () => { disposed += 1; dispose(); };
-  runtime.buildRequest = async () => { throw new Error('build failed'); };
-  let error;
-  await runtimeLib.runPresetChat({
-    runtime, messages: [], settings: DEFAULT_SETTINGS,
-    callbacks: { onChunk: () => {}, onDone: () => {}, onError: e => { error = e; } },
-    complete: async () => { assert.fail('构建失败不应请求模型'); },
-  });
-  assert.match(error.message, /build failed/);
-  assert.equal(disposed, 1);
+  const dispose = t.mock.method(runtime, 'dispose');
+  t.mock.method(runtimeLib, 'createPresetRuntime', () => runtime);
+  runtime.buildRequest = () => { throw new Error('build failed'); };
+  await assert.rejects(assembleChatPrompt(pluginInput()), /build failed/);
+  assert.equal(dispose.mock.callCount(), 1);
 });
 
-test('运行时：预先取消不构建请求且释放脚本资源', async () => {
+test('组装：预先取消不构建请求，也不分配脚本资源', async t => {
+  const { assembleChatPrompt } = require('../src/lib/chat-prompt.ts');
+  const create = t.mock.method(runtimeLib, 'createPresetRuntime');
+  const prompt = await assembleChatPrompt({ ...pluginInput(), signal: AbortSignal.abort() });
+  assert.equal(prompt, null);
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('运行时：组装后取消不请求模型且释放脚本资源', async t => {
   const runtime = makeRuntime();
-  const controller = new AbortController();
-  controller.abort();
-  let disposed = 0;
-  const dispose = runtime.dispose;
-  runtime.dispose = () => { disposed += 1; dispose(); };
-  runtime.buildRequest = async () => { assert.fail('预先取消不应构建请求'); };
+  const dispose = t.mock.method(runtime, 'dispose');
   await runtimeLib.runPresetChat({
-    runtime, messages: [], settings: DEFAULT_SETTINGS,
-    callbacks: { signal: controller.signal, onChunk: () => {}, onDone: () => {}, onError: e => { throw e; } },
+    runtime, request: {}, settings: DEFAULT_SETTINGS,
+    callbacks: { signal: AbortSignal.abort(), onChunk() {}, onDone() {}, onError: e => { throw e; } },
     complete: async () => { assert.fail('预先取消不应请求模型'); },
   });
-  assert.equal(disposed, 1);
+  assert.equal(dispose.mock.callCount(), 1);
 });
 
 test('没有插件配置的预设不创建运行时', () => {
@@ -953,7 +957,7 @@ test('运行时：开启 strip_tags 且脚本检测容器标签时，送入 Fina
     [],
   );
   assert.ok(runtime);
-  const request = await runtime.buildRequest([
+  const { request } = runtime.buildRequest([
     { role: 'system', content: 'SYS' },
     { role: 'assistant', content: '纯文本历史回复' },
     { role: 'user', content: '下一句' },
@@ -979,7 +983,7 @@ test('运行时：开启 strip_tags 且脚本检测容器标签时，送入 Fina
     },
     [],
   );
-  const plainRequest = await plainRuntime.buildRequest([
+  const { request: plainRequest } = plainRuntime.buildRequest([
     { role: 'assistant', content: '原样保持' },
   ], DEFAULT_SETTINGS);
   assert.equal(plainRequest.messages[0].content, '原样保持');

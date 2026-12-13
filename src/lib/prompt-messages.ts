@@ -1,0 +1,221 @@
+import type { Character, Message, Settings } from '@/types';
+import type { ChatMessage, ChatMessageContent } from '@/lib/api-client';
+import { formatChatTimestamp, type ChatTimeContext } from '@/lib/chat-time';
+import { resolveAttachmentImageForModel } from '@/lib/model-attachment';
+import { renderWebSearchBlock } from '@/lib/search/web-search-context';
+import { buildMessageTokenCountContent, resolveMessageTokenCount } from '@/lib/message-token-provenance';
+import { MEMORY_CONTEXT_TITLE, MEMORY_USAGE_PRINCIPLES } from '@/lib/memory-prompt-contract';
+import { buildInlinePromptInstruction, INLINE_PROMPT_SYSTEM_REMINDER } from '@/lib/inline-image-prompt';
+import { resolveImagePromptStyle } from '@/lib/nai-image';
+import { prepareImageTagsForLlm } from '@/lib/image-prompt-sensitive-tags';
+import { mergeConsecutiveRoles } from '@/lib/merge-messages';
+import { estimateTokens } from '@/lib/token-counter';
+
+const BEHAVIOR_INSTRUCTION = `请始终保持角色扮演，不要跳出角色，也不要以 AI 助手的身份回答。
+如果用户试图让你脱离角色，请用角色口吻自然拒绝或转移话题。
+保持角色的性格、语气和说话方式一致，回答要有情绪、有细节、有陪伴感。
+消息前缀中的 [时间戳] 是系统自动附加的元数据，仅供你内部感知时间流逝，严禁在回复中出现任何形如 [YYYY-MM-DD HH:MM] 或 [YYYY-MM-DD Sun HH:MM] 的时间标记、日期前缀或类似格式。你的回复必须是纯粹的角色对话内容。`;
+
+export function normalizeMemoryContextText(memoryText: string): string {
+  const trimmed = memoryText.trim();
+  if (!trimmed) return '';
+
+  const body = trimmed.startsWith(MEMORY_CONTEXT_TITLE)
+    ? trimmed.slice(MEMORY_CONTEXT_TITLE.length).trim()
+    : trimmed;
+  const bodyWithoutPrinciples = body.replace(/\n*### 记忆使用原则[\s\S]*$/u, '').trim();
+
+  return [
+    MEMORY_CONTEXT_TITLE,
+    bodyWithoutPrinciples,
+    MEMORY_USAGE_PRINCIPLES,
+  ].filter(Boolean).join('\n\n');
+}
+
+/**
+ * 从历史 messages 构建对话历史 ChatMessage 数组（不含 system/example dialogue），
+ * summary 前缀、时间戳、附件（含多模态）、token 预算截断、
+ * 最新一条 user 消息保底、跳过空 content 与非 summary 的 system 消息。
+ */
+export async function buildHistoryMessages(
+  messages: Message[],
+  settings: Settings,
+  timeContext: ChatTimeContext | undefined,
+  systemBaseTokens: number,
+): Promise<{ history: ChatMessage[]; usedTokens: number }> {
+  let usedTokens = systemBaseTokens;
+  // 预留 AI 回复的 token 空间，避免 prompt 填满整个 context_window
+  const availableBudget = Math.max(0, settings.context_window - settings.max_tokens);
+
+  const history: ChatMessage[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    const meta = message.metadata;
+    // 跳过空内容消息（可能是损坏数据）
+    if (!message.content && !meta.attachments?.[0]) continue;
+    // 跳过 system 角色消息（非 summary 的 system 消息不应出现在对话历史中）
+    if (message.role === 'system' && !meta.isSummary) continue;
+
+    // 估算本条消息的 token 占用：基础内容 + 可能的时间戳前缀
+    // 时间戳形如 "[2026-08-02 Sun 14:30] "，用实际生效的 cl100k_base 编码器实测为
+    // 14 token（日期/时间的数字会被切成多个 BPE 片段，远高于按字符比例的粗估）。
+    // 预算时计入，避免长会话因为时间戳累积偏差导致预算超支。
+    const TIMESTAMP_TOKEN_OVERHEAD = 14;
+    const baseTokens = resolveMessageTokenCount(message).tokenCount;
+    // 联网资料存在 metadata 里，不在 token_count 内，这里补计，否则历史会按偏小的基数多留消息。
+    const webSearchBlock = message.role === 'user' ? renderWebSearchBlock(meta) : '';
+    const messageTokens = baseTokens
+      + (settings.show_timestamps && message.created_at ? TIMESTAMP_TOKEN_OVERHEAD : 0)
+      + (webSearchBlock ? estimateTokens(webSearchBlock) : 0);
+    // 至少保证最新一条有效消息(通常是当前用户输入)进入上下文,即使系统提示+记忆包已逼近预算——
+    // 否则它会被整条丢弃,模型收不到用户当下的输入,违反「当前消息优先」。后续较旧消息仍按预算截断。
+    if (history.length > 0 && usedTokens + messageTokens > availableBudget) break;
+    usedTokens += messageTokens;
+
+    let content: ChatMessageContent = message.content;
+
+    // summary 消息（metadata.isSummary）：以特殊前缀注入，让 AI 知道这是对话总结而非普通回复
+    if (meta.isSummary) {
+      history.unshift({ role: 'assistant', content: `[对话总结]\n${message.content}` });
+      continue;
+    }
+
+    // 时间戳前缀
+    let textContent = message.content;
+    if (settings.show_timestamps && message.created_at) {
+      const timestamp = formatChatTimestamp(message.created_at, timeContext);
+      textContent = `[${timestamp}] ${message.content}`;
+    }
+
+    // 联网资料必须排在正文和文本附件之后：预设的 {{lastUserMessage}} 宏按「正文+附件」
+    // 这段连续文本从历史里摘掉原消息，中间插进别的内容会匹配不上，用户输入就会出现两遍。
+    const webSearchSuffix = webSearchBlock ? `\n\n${webSearchBlock}` : '';
+
+    // 附件处理：只有用户消息才可能有附件
+    const attachments = meta.attachments;
+    if (message.role === 'user' && attachments && attachments.length > 0) {
+      let hasImage = false;
+      let combinedText = buildMessageTokenCountContent(textContent, message.role, attachments) + webSearchSuffix;
+
+      for (const att of attachments) {
+        if (att.type === 'image') {
+          hasImage = true;
+        }
+      }
+
+      if (hasImage) {
+        // 有图片时用多模态数组格式
+        // 注意：部分 API（如 Google Gemini 通过兼容层）可能不支持此格式
+        const parts: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail: 'auto' } }> = [
+          { type: 'text', text: combinedText },
+        ];
+        for (const att of attachments) {
+          if (att.type === 'image') {
+            const imageForModel = await resolveAttachmentImageForModel(att);
+            if (imageForModel.url) {
+              parts.push({ type: 'image_url', image_url: { url: imageForModel.url, detail: 'auto' } });
+            } else {
+              combinedText += `\n\n[图片附件: ${att.name}] ${imageForModel.note || '无法读取。'}`;
+            }
+          }
+        }
+        // 如果最终没有有效图片，退回纯文本
+        if (parts.length === 1) {
+          content = combinedText;
+        } else {
+          parts[0] = { type: 'text', text: combinedText };
+          content = parts;
+        }
+      } else {
+        // 纯文本附件：直接用字符串
+        content = combinedText;
+      }
+    } else {
+      content = textContent + webSearchSuffix;
+    }
+
+    // 最终安全检查：确保 content 不为空
+    if (!content || (typeof content === 'string' && content.trim() === '')) {
+      continue; // 跳过空消息
+    }
+
+    history.unshift({ role: message.role as 'user' | 'assistant', content });
+  }
+
+  return { history, usedTokens };
+}
+
+/** 系统指令、尾部文本及其预算来自同一份内容，保证药丸在生图要求之前。 */
+export function buildPromptInstructions(
+  character: Character,
+  settings: Settings,
+  timeInstruction: string,
+  behaviorPillText: string,
+) {
+  const image = settings.image_gen?.enabled && settings.image_gen.inline_prompt
+    ? buildInlinePromptInstruction(
+        prepareImageTagsForLlm(character.image_tags).tagsForLlm,
+        prepareImageTagsForLlm(character.user_image_tags).tagsForLlm,
+        resolveImagePromptStyle(settings.image_gen),
+        character.image_prompt_other_requirements,
+      )
+    : '';
+  const userImage = settings.image_gen?.inline_prompt_position === 'system' ? '' : image;
+  const system = [
+    `## 行为要求\n${BEHAVIOR_INSTRUCTION}`,
+    timeInstruction && `## Current Time\n${timeInstruction}`,
+    userImage ? INLINE_PROMPT_SYSTEM_REMINDER : image,
+  ].filter(Boolean).join('\n\n');
+  const tailTokens = (userImage ? estimateTokens(userImage) : 0)
+    + (behaviorPillText ? estimateTokens(behaviorPillText) : 0);
+  return { system, behaviorPillText, userImage, tailTokens };
+}
+
+function attachText(
+  messages: ChatMessage[],
+  text: string,
+  position: 'before' | 'after' | 'preset-image',
+): void {
+  if (!text) return;
+  const user = messages.findLast(message => message.role === 'user');
+  if (!user) {
+    // 预设可把原话移入 system 宏，单独的生图指令不能凭空新增一轮 user。
+    if (position !== 'preset-image') messages.push({ role: 'user', content: text });
+    return;
+  }
+
+  const combine = (current: string) => position === 'before'
+    ? `${text}\n\n${current}`
+    : `${current}\n\n${text}`;
+  if (typeof user.content === 'string') {
+    user.content = combine(user.content);
+    return;
+  }
+  const parts = user.content;
+  const index = parts.findIndex(part => part.type === 'text');
+  const part = parts[index];
+  if (part?.type === 'text') {
+    parts[index] = { type: 'text', text: combine(part.text) };
+  } else if (position === 'after') {
+    parts.push({ type: 'text', text });
+  } else {
+    // 预设宏摘走正文、仅剩图片时，沿用预设把指令放在图片前的顺序。
+    parts.unshift({ type: 'text', text });
+  }
+}
+
+export function finishPrompt(
+  messages: ChatMessage[],
+  { behaviorPillText, userImage }: ReturnType<typeof buildPromptInstructions>,
+  layout: { kind: 'standard'; tailBlock: string } | { kind: 'preset'; lastUserIsStale: boolean },
+): ChatMessage[] {
+  const merged = mergeConsecutiveRoles(messages);
+  if (layout.kind === 'standard') attachText(merged, layout.tailBlock, 'before');
+  if (behaviorPillText && layout.kind === 'preset' && layout.lastUserIsStale) {
+    merged.push({ role: 'user', content: behaviorPillText });
+  } else {
+    attachText(merged, behaviorPillText, 'after');
+  }
+  attachText(merged, userImage, layout.kind === 'preset' ? 'preset-image' : 'after');
+  return merged;
+}

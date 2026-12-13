@@ -1,14 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const Module = require('node:module');
 const Database = require('better-sqlite3');
 require('./helpers/register-ts-loader.cjs').registerTsLoader();
 const dbModule = require('../src/lib/db.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const settingsModule = require('../src/lib/settings.ts');
-const realApiClient = require('../src/lib/api-client.ts');
+const ssrf = require('../src/lib/ssrf-guard.ts');
 const { normalizeMemoryRow } = require('../src/lib/memory-normalization.ts');
-const originalLoad = Module._load;
+const summary = require('../src/app/api/summarize/route.ts');
+const profile = require('../src/lib/memory-profile.ts');
+const embeddings = require('../src/lib/memory-embeddings.ts');
+const { scheduleMemoryIndex } = require('../src/lib/memory-index.ts');
+const chat = require('../src/lib/chat-engine.ts');
 
 function deferred() {
   let resolve;
@@ -29,33 +32,23 @@ async function fixture(run) {
   let completeChat = async () => 'ANSWER';
   let summaryInput;
   let chatInput;
-  const mocks = {
-    '@/lib/db': dbModule,
-    '@/lib/settings': { ...settingsModule, loadSettings: () => settings },
-    '@/lib/api-client': { ...realApiClient, chatCompletion: async (_settings, messages) => {
+  const llm = {
+    async chatCompletion(_settings, messages) {
       chatInput = messages;
       return completeChat(messages);
-    } },
-    '@/lib/ssrf-guard': { safeFetch: async (_url, init) => {
-      summaryInput = JSON.parse(init.body).messages;
-      const content = await fetchSummary(summaryInput);
-      if (content instanceof Response) return content;
-      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`);
-    } },
+    },
   };
-  Module._load = function(request, parent, isMain) {
-    return Object.hasOwn(mocks, request) ? mocks[request] : originalLoad.call(this, request, parent, isMain);
-  };
-  function fresh(relative) {
-    delete require.cache[require.resolve(relative)];
-    return require(relative);
-  }
-  fresh('../src/lib/background-llm.ts');
-  const summary = fresh('../src/app/api/summarize/route.ts');
-  const profile = fresh('../src/lib/memory-profile.ts');
-  const embeddings = fresh('../src/lib/memory-embeddings.ts');
-  const { scheduleMemoryIndex } = fresh('../src/lib/memory-index.ts');
-  const chat = fresh('../src/lib/chat-engine.ts');
+  test.mock.method(settingsModule, 'loadSettings', () => settings);
+  test.mock.method(ssrf, 'safeFetch', async (_url, init) => {
+    const { stream, messages } = JSON.parse(init.body);
+    if (!stream) {
+      return Response.json({ choices: [{ message: { content: await completeChat(messages) } }] });
+    }
+    summaryInput = messages;
+    const content = await fetchSummary(summaryInput);
+    if (content instanceof Response) return content;
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`);
+  });
   const add = (id, role, content, seq, metadata = {}, conversationId = 'conv') => db.prepare(
     'INSERT INTO messages(id,conversation_id,role,content,seq,metadata) VALUES(?,?,?,?,?,?)',
   ).run(id, conversationId, role, content, seq, JSON.stringify(metadata));
@@ -64,15 +57,15 @@ async function fixture(run) {
   const runChat = async (conversationId = 'conv', options, content = 'CURRENT') => {
     await chat.runChat(conversationId, content, settings, {
       onChunk() {}, onDone() {}, onError(error) { throw error; },
-    }, options);
+    }, options, llm);
     return JSON.stringify(chatInput);
   };
   try {
-    await run({ db, settings, summary, profile, embeddings, scheduleMemoryIndex, add, request, runChat, fresh, mocks,
+    await run({ db, settings, summary, profile, embeddings, scheduleMemoryIndex, add, request, runChat,
       setSummary: fn => { fetchSummary = fn; }, setChat: fn => { completeChat = fn; },
       summaryText: () => JSON.stringify(summaryInput) });
   } finally {
-    Module._load = originalLoad;
+    test.mock.restoreAll();
     dbModule.__resetDbForTests();
   }
 }
@@ -240,13 +233,13 @@ test('physical and character copies remap summary coverage while linked copies p
       h.add('covered-late', 'assistant', 'COVERED_LATE_ANSWER', 6);
       let copiedConversationId;
       if (mode === 'character') {
-        const route = h.fresh('../src/app/api/characters/[id]/duplicate/route.ts');
+        const route = require('../src/app/api/characters/[id]/duplicate/route.ts');
         const response = await route.POST({}, { params: Promise.resolve({ id: 'char' }) });
         assert.equal(response.status, 201);
         const copy = await response.json();
         copiedConversationId = h.db.prepare('SELECT id FROM conversations WHERE character_id=?').get(copy.id).id;
       } else {
-        const route = h.fresh('../src/app/api/conversations/[id]/duplicate/route.ts');
+        const route = require('../src/app/api/conversations/[id]/duplicate/route.ts');
         const response = await route.POST(new Request('http://test/api/duplicate', { method: 'POST',
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) }),
         { params: Promise.resolve({ id: 'conv' }) });
@@ -319,6 +312,13 @@ test('embedding text changed during single and batch generation is queued again 
   }
 });
 
+function extractionQueue() {
+  // 只跑提取队列，避免后续任务在测试数据库关闭后继续工作。
+  test.mock.method(profile, 'triggerMemoryProfileQueue', () => {});
+  test.mock.method(require('../src/lib/works-catalog-update.ts'), 'triggerWorksCatalogQueue', () => {});
+  return require('../src/lib/memory-queue.ts');
+}
+
 test('short fact reaches real extraction queue and persists memory without noop marker', async () => {
   await fixture(async h => {
     h.add('short', 'user', 'My name is Jo.', 1);
@@ -330,11 +330,7 @@ test('short fact reaches real extraction queue and persists memory without noop 
       return JSON.stringify({ memories: [{ category: '用户信息', content: 'The user name is Jo.',
         memory_kind: 'general', lifecycle_action: 'insert', importance: 0.8 }] });
     });
-    h.mocks['@/lib/memory-profile'] = { enqueueMemoryProfilePatchExtraction() {}, triggerMemoryProfileQueue() {},
-      readMemoryProfile: () => null, renderMemoryProfile: () => '' };
-    h.fresh('../src/lib/memory-engine.ts');
-    h.fresh('../src/lib/memory-extraction-reference.ts');
-    const queue = h.fresh('../src/lib/memory-queue.ts');
+    const queue = extractionQueue();
     const taskId = Number(h.db.prepare("INSERT INTO memory_tasks(character_id,conversation_id,message_ids) VALUES('char','conv',?)")
       .run(JSON.stringify(['short'])).lastInsertRowid);
     await queue.__processQueueForTest();
@@ -357,11 +353,7 @@ test('message edited during the extraction LLM window is not marked extracted', 
       return JSON.stringify({ memories: [{ category: '用户信息', content: 'The user name is Jo and lives in Oslo.',
         memory_kind: 'general', lifecycle_action: 'insert', importance: 0.8 }] });
     });
-    h.mocks['@/lib/memory-profile'] = { enqueueMemoryProfilePatchExtraction() {}, triggerMemoryProfileQueue() {},
-      readMemoryProfile: () => null, renderMemoryProfile: () => '' };
-    h.fresh('../src/lib/memory-engine.ts');
-    h.fresh('../src/lib/memory-extraction-reference.ts');
-    const queue = h.fresh('../src/lib/memory-queue.ts');
+    const queue = extractionQueue();
     const taskId = Number(h.db.prepare("INSERT INTO memory_tasks(character_id,conversation_id,message_ids) VALUES('char','conv',?)")
       .run(JSON.stringify(['edited', 'stable'])).lastInsertRowid);
     await queue.__processQueueForTest();

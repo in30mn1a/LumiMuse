@@ -2,14 +2,11 @@ import { NextRequest } from 'next/server';
 import { runChat } from '@/lib/chat-engine';
 import { getDb } from '@/lib/db';
 import { loadSettings, recordClientTimezone } from '@/lib/settings';
-import { enqueueExtraction } from '@/lib/memory-queue';
 import { ChatTimeContext } from '@/lib/chat-time';
 import { chatBodySchema, formatZodFieldErrors, validateChatAttachmentTotals } from '@/lib/schemas';
 import { publicErrorMessage } from '@/lib/public-error';
 import { structuredLog } from '@/lib/structured-log';
 import { getLlmRequestModel } from '@/lib/upstream-error';
-import { loadPendingMemoryExtractionBatch, MEMORY_PROCESSED_SQL } from '@/lib/memory-extraction-scope';
-import { descendingMessageOrderSqlForChain } from '@/lib/conversation-chain';
 
 const EXTRACTING_SIGNAL = JSON.stringify({ status: 'extracting' });
 const STREAM_CLOSE_DELAY_MS = 100;
@@ -138,75 +135,8 @@ export async function POST(request: NextRequest) {
           onSearch: (event) => send('search', JSON.stringify(event.status === 'failed'
             ? { status: 'failed', message: publicErrorMessage(event.error, UNKNOWN_ERROR_LABEL) }
             : event)),
-          onDone: async (fullText, tokenCount) => {
-            send('done', JSON.stringify({ token_count: tokenCount }));
-
-            const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversation_id) as { character_id: string; ignore_memory: number } | undefined;
-            if (!conversation) return;
-
-            // 该对话设置了"忽略记忆提取"，跳过所有触发逻辑
-            if (conversation.ignore_memory) return;
-
-            // 记忆触发判定 + 入队属于"事后"工作，包含较多 DB 查询和遍历，
-            // 同步执行会阻塞 SSE 流的关闭。用 queueMicrotask 异步化，让 done 事件
-            // 尽快下发、流尽快关闭；消息保存仍由 runChat 内部同步完成，不会丢消息。
-            queueMicrotask(() => {
-              try {
-                const {
-                  chain,
-                  scope,
-                  unprocessedUsers: unextracted,
-                  extractionMessages,
-                } = loadPendingMemoryExtractionBatch(db, conversation_id);
-                if (unextracted.length === 0) return;
-
-                // 记忆提取触发判断
-                let shouldExtract = false;
-
-                // 1. 间隔消息数触发
-                if (settings.memory_trigger_interval_enabled && unextracted.length >= settings.memory_interval) {
-                  shouldExtract = true;
-                }
-
-                // 2. 关键词触发
-                if (!shouldExtract && settings.memory_trigger_keyword_enabled && settings.memory_trigger_keywords) {
-                  const keywords = settings.memory_trigger_keywords.split(',').map(k => k.trim()).filter(Boolean);
-                  const lastUserMsg = unextracted[unextracted.length - 1]?.content || '';
-                  if (keywords.some(kw => lastUserMsg.includes(kw))) {
-                    shouldExtract = true;
-                  }
-                }
-
-                // 3. 固定时间间隔触发：检查距离上次提取是否超过设定小时数
-                if (!shouldExtract && settings.memory_trigger_time_enabled && unextracted.length > 0) {
-                  const hours = settings.memory_trigger_time_hours || 24;
-                  const lastExtractedMsg = db.prepare(`
-                    SELECT created_at
-                    FROM messages
-                    WHERE ${scope.sql}
-                      AND role = 'user'
-                      AND (${MEMORY_PROCESSED_SQL})
-                    ORDER BY ${descendingMessageOrderSqlForChain(chain)}
-                    LIMIT 1
-                  `).get(...scope.params) as { created_at: string } | undefined;
-                  const lastExtractedTime = lastExtractedMsg ? new Date(lastExtractedMsg.created_at).getTime() : 0;
-                  const now = Date.now();
-                  if (now - lastExtractedTime >= hours * 60 * 60 * 1000) {
-                    shouldExtract = true;
-                  }
-                }
-
-                if (shouldExtract) {
-                  enqueueExtraction(conversation.character_id, conversation_id, extractionMessages);
-                  // send 内部已对 closed 做兜底，即便流已关闭也是 no-op
-                  send('memory', EXTRACTING_SIGNAL);
-                }
-              } catch (err) {
-                // 异步任务必须自己捕获异常，避免 unhandled rejection 导致进程崩溃
-                console.error('Memory trigger evaluation failed:', err);
-              }
-            });
-          },
+          onDone: (_fullText, tokenCount) => send('done', JSON.stringify({ token_count: tokenCount })),
+          onMemory: () => send('memory', EXTRACTING_SIGNAL),
           onError: (error) => {
             // 上游 LLM 错误在 api-client 抛出前已过 sanitizeUpstreamError 脱敏，
             // 用户需要看到（如 401 invalid key）才能修配置，普通 Error 透传；

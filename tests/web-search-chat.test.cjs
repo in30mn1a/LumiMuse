@@ -493,7 +493,7 @@ test('a provider without a key falls back to its own environment variable only',
 
 test('search results count toward the history budget', async t => {
   setup(t);
-  const { buildHistoryMessages } = require('../src/lib/chat-engine.ts');
+  const { buildHistoryMessages } = require('../src/lib/prompt-messages.ts');
   const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
   const message = metadata => ({
     id: 'm', conversation_id: 'conv', role: 'user', content: '你好', token_count: 0,

@@ -86,7 +86,7 @@ export interface Conversation {
   updated_at: string;
 }
 
-/** 消息附件（与 chat-engine.AttachmentItem 对齐，二者结构兼容） */
+/** 消息附件 */
 export interface MessageAttachment {
   type: 'image' | 'text';
   name: string;

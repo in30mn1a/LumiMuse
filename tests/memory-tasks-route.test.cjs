@@ -206,24 +206,9 @@ function loadRoute(db, options = {}) {
   });
 }
 
-function loadChatRoute(db, capturedEnqueues, settingsOverrides = {}) {
-  return requireFreshWithMocks('../src/app/api/chat/route.ts', {
-    '@/lib/db': { getDb: () => db },
-    '@/lib/settings': {
-      loadSettings: () => ({
-        memory_trigger_interval_enabled: true,
-        memory_interval: 1,
-        memory_trigger_keyword_enabled: false,
-        memory_trigger_time_enabled: false,
-        ...settingsOverrides,
-      }),
-      recordClientTimezone: () => {},
-    },
-    '@/lib/chat-engine': {
-      runChat: async (conversationId, content, settings, callbacks) => {
-        await callbacks.onDone('', 0);
-      },
-    },
+async function captureChatExtraction(db, conversationId, settings = {}) {
+  const capturedEnqueues = [];
+  const { scheduleChatMemoryExtraction } = requireFreshWithMocks('../src/lib/memory-chat-trigger.ts', {
     '@/lib/memory-queue': {
       enqueueExtraction: (characterId, conversationId, messages) => {
         capturedEnqueues.push({
@@ -234,6 +219,16 @@ function loadChatRoute(db, capturedEnqueues, settingsOverrides = {}) {
       },
     },
   });
+  let signals = 0;
+  scheduleChatMemoryExtraction(db, conversationId, {
+    memory_trigger_interval_enabled: true,
+    memory_interval: 1,
+    ...settings,
+  }, () => { signals++; });
+  assert.equal(capturedEnqueues.length, 0, 'extraction must be deferred');
+  await Promise.resolve();
+  assert.equal(signals, capturedEnqueues.length);
+  return capturedEnqueues;
 }
 
 function legacyChatExtractionBatch(db, conversationId, settings, now = Date.now()) {
@@ -1098,7 +1093,7 @@ test('memory-queue keeps parse failures retryable instead of marking noop metada
   assert.deepEqual(JSON.parse(message.metadata), {});
 });
 
-test('chat route skips noop processed old messages when rebuilding extraction batch', async () => {
+test('chat memory trigger skips noop processed old messages when rebuilding extraction batch', async () => {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE conversations (
@@ -1129,20 +1124,7 @@ test('chat route skips noop processed old messages when rebuilding extraction ba
       ('msg-assistant-new', 'conv-chat-noop', 'assistant', '新回复。', '{}', '2026-06-05T00:02:01.000Z', 4)
   `).run();
 
-  const capturedEnqueues = [];
-  const route = loadChatRoute(db, capturedEnqueues);
-  const abort = new AbortController();
-  const response = await route.POST({
-    signal: abort.signal,
-    async json() {
-      return {
-        conversation_id: 'conv-chat-noop',
-        content: '触发记忆提取',
-      };
-    },
-  });
-
-  await response.text();
+  const capturedEnqueues = await captureChatExtraction(db, 'conv-chat-noop');
 
   assert.deepEqual(capturedEnqueues, [{
     characterId: 'char-a',
@@ -1151,7 +1133,7 @@ test('chat route skips noop processed old messages when rebuilding extraction ba
   }]);
 });
 
-test('chat route evaluates and enqueues the whole linked view when the current conversation allows extraction', async () => {
+test('chat memory trigger evaluates and enqueues the whole linked view when the current conversation allows extraction', async () => {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE conversations (
@@ -1187,15 +1169,7 @@ test('chat route evaluates and enqueues the whole linked view when the current c
       ('child-answer-auto', 'conv-child-auto', 'assistant', '子对话回复', '{}', '2026-08-23T00:00:03.000Z', 4)
   `).run();
 
-  const capturedEnqueues = [];
-  const route = loadChatRoute(db, capturedEnqueues);
-  const response = await route.POST({
-    signal: new AbortController().signal,
-    async json() {
-      return { conversation_id: 'conv-child-auto', content: '触发记忆提取' };
-    },
-  });
-  await response.text();
+  const capturedEnqueues = await captureChatExtraction(db, 'conv-child-auto');
 
   assert.deepEqual(capturedEnqueues, [{
     characterId: 'char-a',
@@ -1238,30 +1212,24 @@ test('chat time trigger chooses the latest processed linked message by seq inste
       ('child-pending-answer', 'conv-child-time', 'assistant', '待提取回复', '{}', '2000-01-01T00:00:03.000Z', 6);
   `);
 
-  const capturedEnqueues = [];
-  const route = loadChatRoute(db, capturedEnqueues, {
+  const timeSettings = {
     memory_trigger_interval_enabled: false,
-    memory_interval: 99,
-    memory_trigger_keyword_enabled: false,
     memory_trigger_time_enabled: true,
     memory_trigger_time_hours: 1,
-  });
-  const response = await route.POST({
-    signal: new AbortController().signal,
-    async json() {
-      return { conversation_id: 'conv-child-time', content: '触发按时间提取' };
-    },
-  });
-  await response.text();
-
-  assert.deepEqual(capturedEnqueues, [{
+  };
+  assert.deepEqual(await captureChatExtraction(db, 'conv-child-time', timeSettings), [{
     characterId: 'char-a',
     conversationId: 'conv-child-time',
     messageIds: ['child-pending-time', 'child-pending-answer'],
   }]);
+
+  db.prepare("UPDATE messages SET created_at = ? WHERE id = 'child-processed-old'").run(new Date().toISOString());
+  assert.deepEqual(await captureChatExtraction(db, 'conv-child-time', timeSettings), []);
+  db.prepare("UPDATE messages SET metadata = ? WHERE id = 'child-pending-time'").run('{"memory_extracted":true}');
+  assert.deepEqual(await captureChatExtraction(db, 'conv-child-time', timeSettings), [], 'no pending users');
 });
 
-test('chat route suffix query preserves the legacy memory trigger and extraction batch semantics', async () => {
+test('chat memory trigger suffix query preserves the legacy memory trigger and extraction batch semantics', async () => {
   const scenarios = [
     {
       name: 'interval',
@@ -1293,12 +1261,12 @@ test('chat route suffix query preserves the legacy memory trigger and extraction
       },
     },
     {
-      name: 'disabled',
+      name: 'keyword-only-in-earlier-message',
       settings: {
         memory_trigger_interval_enabled: false,
         memory_interval: 99,
         memory_trigger_keyword_enabled: true,
-        memory_trigger_keywords: '不存在的关键词',
+        memory_trigger_keywords: '第一条待处理消息',
         memory_trigger_time_enabled: false,
       },
     },
@@ -1361,15 +1329,7 @@ test('chat route suffix query preserves the legacy memory trigger and extraction
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    const capturedEnqueues = [];
-    const route = loadChatRoute(tracedDb, capturedEnqueues, scenario.settings);
-    const response = await route.POST({
-      signal: new AbortController().signal,
-      async json() {
-        return { conversation_id: conversationId, content: '触发判定' };
-      },
-    });
-    await response.text();
+    const capturedEnqueues = await captureChatExtraction(tracedDb, conversationId, scenario.settings);
 
     assert.deepEqual(
       capturedEnqueues.map(entry => entry.messageIds),

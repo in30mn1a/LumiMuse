@@ -8,7 +8,7 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader();
 
-const { assemblePrompt, renderExampleDialogue } = require('../src/lib/chat-engine.ts');
+const { assemblePrompt, renderExampleDialogue } = require('../src/lib/chat-prompt.ts');
 
 const EXAMPLES = [
   '{{user}}: 都结婚一年了，你还这么看我？',

@@ -21,7 +21,6 @@ import {
   buildChatRequestBody,
   ChatMessage,
   ChatToolCall,
-  completeRequest,
   CompletionRequestOptions,
   CompletionRequestResult,
   StreamCallbacks,
@@ -34,7 +33,7 @@ import {
   OutputPreprocessor,
   ToolCallFormatter,
 } from '@/lib/spreset/output';
-import { applyChatSquash, runFinalRequestProcessor } from '@/lib/spreset/request';
+import { applyChatSquash, runFinalRequestProcessor, type FinalRequestResult } from '@/lib/spreset/request';
 import { createSandboxScope } from '@/lib/spreset/sandbox';
 import { LoadedTool, ModelToolCall, loadTools } from '@/lib/spreset/tools';
 import type { PresetEntry, PromptPreset, Settings } from '@/types';
@@ -48,7 +47,7 @@ export interface PresetRuntime {
   config: SpresetConfig;
   /** 仅明确启用工具消费与格式化时，绑定工具才作为回复通道。 */
   replyToolNames: Set<string>;
-  buildRequest(messages: ChatMessage[], settings: Settings): Promise<Record<string, unknown>>;
+  buildRequest(messages: ChatMessage[], settings: Settings): FinalRequestResult;
   executeTool(call: ChatToolCall): Promise<string>;
   formatReply(calls: ChatToolCall[]): string;
   /** 输出过滤器；没有配置时返回 null。 */
@@ -108,8 +107,6 @@ export function createPresetRuntime(
   entries: readonly PresetEntry[],
   options: {
     userName?: string;
-    /** 请求脚本失败时重新组装：未改写的消息还带着只有脚本读得懂的控制指令。 */
-    fallbackMessages?: () => Promise<ChatMessage[]>;
   } = {},
 ): PresetRuntime | null {
   const config = parseSpresetConfig(preset.extensions);
@@ -136,7 +133,7 @@ export function createPresetRuntime(
       outputFilter,
       dispose: () => scope.dispose(),
 
-      async buildRequest(messages: ChatMessage[], settings: Settings): Promise<Record<string, unknown>> {
+      buildRequest(messages, settings) {
         const prepared = requestContainerTag
           ? restoreStrippedAssistantTag(messages, requestContainerTag)
           : messages;
@@ -150,17 +147,11 @@ export function createPresetRuntime(
           body.tools = tools.map(tool => tool.definition);
         }
 
-        let request = body;
-        if (config.finalRequest) {
-          const result = runFinalRequestProcessor(config.finalRequest.script, body, { scope });
-          if (result.error) {
-            console.warn('[spreset] FinalRequestProcessing 失败，使用未改写请求:', result.error);
-            if (options.fallbackMessages) request = { ...body, messages: await options.fallbackMessages() };
-          } else {
-            request = result.request;
-          }
-        }
-        return restoreDroppedImages(request, messages);
+        const result = config.finalRequest
+          ? runFinalRequestProcessor(config.finalRequest.script, body, { scope })
+          : { request: body };
+        if (result.error) return result;
+        return { request: restoreDroppedImages(result.request, messages) };
       },
 
       async executeTool(call: ChatToolCall): Promise<string> {
@@ -201,7 +192,7 @@ export function createPresetRuntime(
 }
 
 /** ChatSquash 只压文本，请求脚本也可能换掉整个 messages；用户发的图片不能因此丢失。 */
-function restoreDroppedImages(
+export function restoreDroppedImages(
   request: Record<string, unknown>,
   original: ChatMessage[],
 ): Record<string, unknown> {
@@ -300,11 +291,11 @@ class OutputPump {
 
 export interface RunPresetChatParams {
   runtime: PresetRuntime;
-  messages: ChatMessage[];
+  request: Record<string, unknown>;
   settings: Settings;
   callbacks: StreamCallbacks;
   /** 注入点：测试可换成假的模型；生产走 api-client。 */
-  complete?: (
+  complete: (
     settings: Settings,
     body: Record<string, unknown>,
     options: CompletionRequestOptions,
@@ -319,8 +310,7 @@ export interface RunPresetChatParams {
  * 由 chat-engine 继续做日志、剥离与落库，行为边界保持一致。
  */
 export async function runPresetChat(params: RunPresetChatParams): Promise<void> {
-  const { runtime, messages, settings, callbacks } = params;
-  const complete = params.complete ?? completeRequest;
+  const { runtime, settings, callbacks, complete } = params;
   const maxRounds = Math.max(0, params.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS);
   const pump = new OutputPump(runtime.outputFilter);
 
@@ -337,7 +327,7 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
     let finalText: string;
     try {
       if (callbacks.signal?.aborted) return;
-      let request = await runtime.buildRequest(messages, settings);
+      let request = params.request;
       while (rounds <= maxRounds && !callbacks.signal?.aborted) {
         rounds += 1;
         const result = await complete(settings, request, {

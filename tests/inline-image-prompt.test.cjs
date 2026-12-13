@@ -117,7 +117,8 @@ test('chat-engine wires sensitive tag strip/rejoin for inline prompts on all mod
     path.resolve(__dirname, '../src/lib/chat-engine.ts'),
     'utf8',
   );
-  assert.match(chatEngine, /prepareImageTagsForLlm\(character\.image_tags\)/);
+  const prompt = fs.readFileSync(path.resolve(__dirname, '../src/lib/prompt-messages.ts'), 'utf8');
+  assert.match(prompt, /prepareImageTagsForLlm\(character\.image_tags\)/);
   // 角色与用户的敏感 tag 必须分开传，V5 结构化提示词才不会把用户外貌塞进 Character 1
   assert.match(
     chatEngine,

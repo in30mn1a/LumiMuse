@@ -141,6 +141,29 @@ test('预设组装在两种风格和位置传递生图其他要求，空值不�
   }
 });
 
+test('宏摘走用户正文后，生图指令不新增 user，保留图片时放在图片之前', async () => {
+  const preset = lib.createPreset({ name: 'image-only' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Current', role: 'system', content: '{{lastUserMessage}}' });
+  const entries = lib.loadEnabledEntries(preset.id);
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    show_timestamps: false,
+    image_gen: { ...DEFAULT_SETTINGS.image_gen, enabled: true, inline_prompt: true, inline_prompt_position: 'last_user' },
+  };
+  const current = makeMessage(1, 'user', 'CURRENT');
+  const assemble = () => assembler.assemblePresetPrompt(makeCharacter(), [current], settings, '', undefined, preset, entries);
+  const textOnly = await assemble();
+  assert.equal(textOnly.some(message => message.role === 'user'), false);
+  assert.equal(textOnly[0].content, 'CURRENT');
+
+  const data = 'data:image/png;base64,QUJD';
+  current.metadata.attachments = [{ type: 'image', name: 'photo.png', data }];
+  const user = (await assemble()).find(message => message.role === 'user');
+  assert.deepEqual(user.content.map(part => part.type), ['text', 'image_url']);
+  assert.match(user.content[0].text, /\[IMG\]/);
+  assert.equal(user.content[1].image_url.url, data);
+});
+
 test('标准内容宏映射角色字段及最近消息，用户宏样式正文保持原文', async () => {
   const preset = lib.createPreset({ name: 'standard-macros' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Content', role: 'system', content: '{{description}}|{{personality}}|{{scenario}}|{{mesExamples}}|{{mesExamplesRaw}}|{{lastCharMessage}}', sort_order: 10 });
@@ -1085,7 +1108,7 @@ function catalogMessages(result) {
 }
 
 test('作品片单在 memoryPackage 标记处紧跟记忆包，合成同一条消息', async () => {
-  const { normalizeMemoryContextText } = require(path.join(root, 'src', 'lib', 'chat-engine.ts'));
+  const { normalizeMemoryContextText } = require(path.join(root, 'src', 'lib', 'prompt-messages.ts'));
   const preset = lib.createPreset({ name: 'catalog-marker' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Pre', role: 'system', content: 'PRE_UNIQUE', sort_order: 10 });
   lib.upsertEntry({ preset_id: preset.id, name: 'Mem', role: 'system', sort_order: 20, is_marker: true, marker_key: 'memoryPackage' });
@@ -1106,7 +1129,7 @@ test('作品片单在 memoryPackage 标记处紧跟记忆包，合成同一条�
 });
 
 test('没有 memoryPackage 标记时片单跟记忆包一起作为历史前的 system 消息', async () => {
-  const { normalizeMemoryContextText } = require(path.join(root, 'src', 'lib', 'chat-engine.ts'));
+  const { normalizeMemoryContextText } = require(path.join(root, 'src', 'lib', 'prompt-messages.ts'));
   const preset = lib.createPreset({ name: 'catalog-no-marker' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Only', role: 'user', content: '普通预设内容', sort_order: 10 });
   lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 20, is_marker: true, marker_key: 'chatHistory' });

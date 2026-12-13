@@ -7,7 +7,7 @@ import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
 import { useComposerAttachments } from '@/hooks/useComposerAttachments';
 import { prepareAttachmentPayload } from '@/lib/attachment-payload';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { AgentModelControls } from '@/hooks/agent/useAgentModel';
 import type { AgentContextStatus } from '@/lib/agent/context';
 import AgentContextMeter from './AgentContextMeter';

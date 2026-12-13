@@ -114,7 +114,7 @@ async function assertRuntimeRequest(preset, entries) {
   const runtime = createPresetRuntime(preset, entries);
   assert.ok(runtime);
   try {
-    const request = await runtime.buildRequest([{ role: 'user', content: 'Test input.' }], DEFAULT_SETTINGS);
+    const { request } = runtime.buildRequest([{ role: 'user', content: 'Test input.' }], DEFAULT_SETTINGS);
     assert.deepEqual(request.tools.map(tool => tool.function.name), ['reply']);
   } finally {
     runtime.dispose();

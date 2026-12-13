@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { Character, Message } from '@/types';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { DuplicateMode } from '@/components/chat/DuplicateConvModal';
 import type { ToastType } from '@/components/ui/Toast';
 import { formatTemplate } from '@/lib/i18n';

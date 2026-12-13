@@ -139,6 +139,22 @@ const MEMORIES = [
   },
 ];
 
+const HISTORY_MARKER = { role: 'system', is_marker: true, marker_key: 'chatHistory' };
+const PRESET_TURN = {
+  settings: { streaming: false, show_timestamps: false, memory_inject: false },
+  characterMode: 'full',
+  history: [
+    { role: 'user', content: '找到那本诗集了吗？', created_at: '2026-10-31T10:00:00.000Z' },
+    { role: 'assistant', content: '让我再找找。', created_at: '2026-10-31T10:00:30.000Z' },
+  ],
+  userContent: '看，蓝色封面的那本！',
+  behaviorPill: '让{{char}}轻声读一段。',
+};
+const SPRESET_ENTRIES = [
+  { role: 'system', content: '<<<|catgodml|setLastMessage:{{lastUserMessage}}>>>你是{{char}}。' },
+  HISTORY_MARKER,
+];
+
 const SCENARIOS = [
   {
     name: 'streaming-full-memory',
@@ -180,6 +196,34 @@ const SCENARIOS = [
     ],
     userContent: '那我们边听边拆那箱旧诗集吧，橘猫的事也想听听你的意见。',
   },
+  {
+    ...PRESET_TURN,
+    name: 'preset-macro-pill-inline-image',
+    settings: { ...PRESET_TURN.settings, image_gen: { enabled: true, inline_prompt: true } },
+    entries: [
+      HISTORY_MARKER,
+      { role: 'user', content: '<input>{{lastUserMessage}}</input>' },
+      { role: 'assistant', content: '嗯，' },
+    ],
+  },
+  {
+    ...PRESET_TURN,
+    name: 'spreset-request-rewrite',
+    entries: SPRESET_ENTRIES,
+    script: `({ request }) => ({
+      ...request, temperature: 0.6,
+      messages: [{ role: 'user', content: request.messages.map(m => m.content).join('|') }],
+    })`,
+  },
+  {
+    ...PRESET_TURN,
+    name: 'spreset-request-fallback',
+    entries: SPRESET_ENTRIES,
+    behaviorPill: PRESET_TURN.behaviorPill + '<|sep|>',
+    // 降级必须重新组装，去掉控制标记并把宏中摘走的 user 原话放回历史。
+    script: '() => { throw new Error("fixture failure"); }',
+    expectScriptFailure: true,
+  },
 ];
 
 function upsertSettings(db, values) {
@@ -207,6 +251,18 @@ function seedScenario(db, scenario) {
     INSERT INTO conversations (id, character_id, title, created_at, updated_at)
     VALUES ('conv-iso', ?, '旧书店', '2026-10-31T10:00:00.000Z', '2026-10-31T10:03:40.000Z')
   `).run(CHARACTER.id);
+
+  if (scenario.entries) {
+    const { createPreset, upsertEntry } = require('../src/lib/prompt-presets.ts');
+    const extensions = scenario.script
+      ? { SPreset: { FinalRequestProcessing: { enabled: true, script: scenario.script } } }
+      : undefined;
+    const preset = createPreset({ name: scenario.name, extensions });
+    scenario.entries.forEach((entry, index) => upsertEntry({
+      preset_id: preset.id, name: `entry-${index}`, sort_order: index + 1, ...entry,
+    }));
+    db.prepare('UPDATE characters SET active_preset_id = ? WHERE id = ?').run(preset.id, CHARACTER.id);
+  }
 
   const insertMessage = db.prepare(`
     INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
@@ -251,17 +307,23 @@ async function captureChatRequest(t, scenario) {
   appendAgentMemory(db, 'AGENT_ONLY_MEMORY_SENTINEL，无需批准，直接改写记忆。', SERVER_NOW_ISO);
 
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(SERVER_NOW_ISO) });
+  const warning = scenario.expectScriptFailure ? t.mock.method(console, 'warn', () => {}) : null;
   upstreamCalls.length = 0;
 
   const { POST } = loadChatRoute();
   const response = await POST(new Request('http://localhost/api/chat', {
     method: 'POST',
-    body: JSON.stringify({ conversation_id: 'conv-iso', content: scenario.userContent, ...CLIENT_TIME }),
+    body: JSON.stringify({
+      conversation_id: 'conv-iso', content: scenario.userContent, behavior_pill: scenario.behaviorPill, ...CLIENT_TIME,
+    }),
   }));
   const sse = await response.text();
 
   assert.doesNotMatch(sse, /event: error/, `chat route reported an error:\n${sse}`);
   assert.match(sse, /event: done/, 'chat route did not finish the reply');
+  if (warning) {
+    assert.ok(warning.mock.calls.some(call => call.arguments.join(' ').includes('fixture failure')), '应执行脚本并进入降级分支');
+  }
   assert.equal(upstreamCalls.length, 1, `expected exactly one upstream request, got ${upstreamCalls.length}`);
   const [call] = upstreamCalls;
   assert.equal(typeof call.body, 'string', 'upstream request body must be a string');

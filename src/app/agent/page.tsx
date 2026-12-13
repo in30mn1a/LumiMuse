@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { AgentSession } from '@/lib/agent/store';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { getErrorMessage } from '@/lib/http';
 import { useToast } from '@/components/ui/Toast';

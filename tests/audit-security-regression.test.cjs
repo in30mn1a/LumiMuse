@@ -249,9 +249,7 @@ test('summary coverage IDs survive actual export/import and select only summary 
     const imported = await fresh('src/app/api/import/route.ts').POST(request(backup, '/api/import'));
     assert.equal(imported.status, 200);
     let captured;
-    mocks['@/lib/api-client'] = { chatCompletion: async (_settings, messages) => { captured = messages; return '测试回复'; } };
-    mocks['@/lib/memory-engine'] = { retrieveRelevantMemories: () => [] };
-    mocks['@/lib/memory-retrieval'] = { retrieveWorkingMemoryPackage: async () => ({ text: '', selectedMemories: [], tokenCount: 0, mode: 'test' }) };
+    const llm = { chatCompletion: async (_settings, messages) => { captured = messages; return '测试回复'; } };
     const { DEFAULT_SETTINGS } = fresh('src/types/index.ts');
     const { runChat } = fresh('src/lib/chat-engine.ts');
     for (const conversation of target.prepare('SELECT * FROM conversations ORDER BY title').all()) {
@@ -262,7 +260,7 @@ test('summary coverage IDs survive actual export/import and select only summary 
       const errors = [];
       await runChat(conversation.id, '', { ...DEFAULT_SETTINGS, streaming: false, memory_inject: false, show_timestamps: false }, {
         onChunk() {}, onDone() {}, onError(error) { errors.push(error); },
-      }, { skipUserInsert: true });
+      }, { skipUserInsert: true }, llm);
       assert.deepEqual(errors, []);
       const prompt = JSON.stringify(captured);
       assert.equal(prompt.includes('RAW_COVERED_BEFORE'), false);

@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import type { Message } from '@/types';
 import type { ToastType } from '@/components/ui/Toast';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import { HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import { getCachedMessagesSnapshot } from '@/lib/chat-message-cache';

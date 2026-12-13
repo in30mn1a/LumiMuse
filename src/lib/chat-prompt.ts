@@ -1,0 +1,246 @@
+import type { Character, Message, Settings } from '@/types';
+import type { ChatMessage } from '@/lib/api-client';
+import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, type ChatTimeContext } from '@/lib/chat-time';
+import { renderBehaviorPill } from '@/lib/behavior-pill';
+import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
+import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeMemoryContextText } from '@/lib/prompt-messages';
+import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
+import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
+import type { RunPresetChatParams } from '@/lib/spreset/runtime';
+import { estimateTokens } from '@/lib/token-counter';
+
+interface ChatPromptInput {
+  character: Character;
+  messages: Message[];
+  settings: Settings;
+  memories: string[] | string;
+  memoryIsStable: boolean;
+  worksCatalogText: string;
+  timeContext?: ChatTimeContext;
+  behaviorPill?: string;
+  generationType: 'normal' | 'regenerate';
+  signal?: AbortSignal;
+}
+
+/** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
+export async function assembleChatPrompt(input: ChatPromptInput) {
+  const { character, messages, settings, timeContext, worksCatalogText, generationType } = input;
+  // 到组装前才渲染，检索、联网和落库都拿不到行为药丸。
+  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName: '用户' });
+  const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
+  const preset = resolveActivePreset(character, settings.model);
+  const strip = {
+    storyPlotStrip: preset?.story_plot_strip === true,
+    stripTags: preset?.strip_tags ?? [],
+  };
+  if (!preset) {
+    const standard = await assemblePrompt(
+      character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
+    );
+    return { ...strip, messages: standard, runPlugin: null };
+  }
+
+  const entries = loadEnabledEntries(preset.id);
+  const memoryText = resolveMemoryText(input.memories, settings);
+  const assemble = (ignoreRequestProcessor: boolean) => assemblePresetPrompt(
+    character, messages, settings, memoryText, timeContext, preset, entries,
+    { generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText },
+  );
+  const assembled = await assemble(false);
+  if (!hasSpresetRuntime(parseSpresetConfig(preset.extensions))) {
+    return { ...strip, messages: assembled, runPlugin: null };
+  }
+
+  const { initializeSandbox } = await import('@/lib/spreset/sandbox');
+  await initializeSandbox();
+  const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
+  if (input.signal?.aborted) return null;
+  const runtime = createPresetRuntime(preset, entries);
+  if (!runtime) return { ...strip, messages: assembled, runPlugin: null };
+  try {
+    const result = runtime.buildRequest(assembled, settings);
+    let request = result.request;
+    if (result.error) {
+      // 只在请求脚本失败时按无脚本语义重装；不再压缩，保留原工具、采样参数及图片。
+      console.warn('[spreset] FinalRequestProcessing 失败，使用未改写请求:', result.error);
+      request = restoreDroppedImages({ ...request, messages: await assemble(true) }, assembled);
+    }
+    // 含协议控制符的中间消息不暴露给回合层，只交付一次性工具循环。
+    const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete'>) =>
+      runPresetChat({ runtime, request, ...params });
+    return { ...strip, runPlugin };
+  } catch (error) {
+    // 正常返回后由工具循环负责释放；组装中断时仍由这里持有沙箱。
+    runtime.dispose();
+    if (input.signal?.aborted) return null;
+    throw error;
+  }
+}
+
+function resolveMemoryText(memories: string[] | string, settings: Settings): string {
+  if (!settings.memory_inject) return '';
+  return typeof memories === 'string' ? memories.trim() : renderLegacyMemoryContext(memories, settings);
+}
+
+function memoryPackageTokenBudget(settings: Settings): number {
+  const budget = Number(settings.memory_engine?.memory_package_token_budget);
+  return Number.isFinite(budget) && budget > 0 ? budget : DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET;
+}
+
+function renderLegacyMemoryContext(memories: string[], settings: Settings): string {
+  const selected: string[] = [];
+  const budget = memoryPackageTokenBudget(settings);
+
+  for (const memory of memories) {
+    const content = memory.trim();
+    if (!content) continue;
+
+    const next = [...selected, content];
+    const candidateText = normalizeMemoryContextText(
+      `### 本轮相关回忆\n${next.map(item => `- ${item}`).join('\n')}`,
+    );
+    if (estimateTokens(candidateText) <= budget) {
+      selected.push(content);
+    }
+  }
+
+  if (selected.length === 0) return '';
+  return `### 本轮相关回忆\n${selected.map(item => `- ${item}`).join('\n')}`;
+}
+
+function buildSystemPrompt(
+  character: Character,
+  exampleDialogue: string,
+  memoryText: string,
+  worksCatalogText: string,
+  instructions: string,
+): string {
+  let prompt = '';
+
+  if (character.name) {
+    prompt += `## 角色名称\n${character.name}\n\n`;
+  }
+
+  if (character.system_prompt) {
+    prompt += `${character.system_prompt}\n\n`;
+  }
+
+  if (character.basic_info) {
+    prompt += `## 基本信息\n${character.basic_info}\n\n`;
+  }
+
+  if (character.personality) {
+    prompt += `## 角色性格\n${character.personality}\n\n`;
+  }
+
+  if (character.scenario) {
+    prompt += `## 场景设定\n${character.scenario}\n\n`;
+  }
+
+  if (character.other_info) {
+    prompt += `## 其他补充信息\n${character.other_info}\n\n`;
+  }
+
+  if (exampleDialogue) {
+    prompt += `${exampleDialogue}\n\n`;
+  }
+
+  if (memoryText) {
+    prompt += `${normalizeMemoryContextText(memoryText)}\n\n`;
+  }
+
+  // 作品片单固定跟在记忆槽位之后：片单变化时不会让前面的全量记忆缓存失效。
+  // 检索模式下记忆移到尾部块，片单仍留在这里，所以它始终在稳定前缀里。
+  if (worksCatalogText) {
+    prompt += `${worksCatalogText}\n\n`;
+  }
+
+  return prompt + instructions;
+}
+
+const EXAMPLE_MACRO_RE = /\{\{(user|char)\}\}/gi;
+const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
+
+/**
+ * 把角色示例对话渲染成 system 里一段带标注的文本，而不是拆成 user/assistant 轮次。
+ *
+ * 拆成轮次时，模型会把示例当成本次对话已经发生的内容：示例里的事件、情绪和用户的话
+ * （如"别碰我""今天很烦"）会延续到正式聊天里。示例又多以 {{char}} 结尾，开场白是第一条
+ * assistant 消息，mergeConsecutiveRoles 会把两者合成一条，示例和正式对话之间完全没有边界。
+ *
+ * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
+ */
+export function renderExampleDialogue(raw: string, charName: string): string {
+  const speakerChar = charName.trim() || '角色';
+  const body = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : '用户'));
+  if (!body) return '';
+
+  return [
+    '## 示例对话',
+    `以下示例只用于示范${speakerChar}的说话风格和互动方式，各组相互独立，不是本次对话中已经发生的内容。示例里的事件、动作和用户说过的话都不能当作真实经历或已知信息，回复时也不要照搬原句。`,
+    `<example_dialogue>\n${body}\n</example_dialogue>`,
+  ].join('\n\n');
+}
+
+export async function assemblePrompt(
+  character: Character,
+  messages: Message[],
+  settings: Settings,
+  memories: string[] | string,
+  timeContext?: ChatTimeContext,
+  memoryIsStable = true,
+  /** 已渲染的作品片单；调用方按 memory_inject 决定是否读取，不注入时传空串。 */
+  worksCatalogText = '',
+  /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
+  behaviorPillText = '',
+): Promise<ChatMessage[]> {
+  const memoryText = resolveMemoryText(memories, settings);
+
+  // 上游按顺序匹配前缀缓存。续聊要命中，第 N 轮请求必须是第 N+1 轮的严格前缀。
+  // 据此分配：
+  //   - 时间说明：静态文本 → 进 system；具体时刻由消息 [时间戳] 前缀承载
+  //   - 完整生图指令：按 inline_prompt_position 决定——'last_user'（默认）挂最后一条
+  //     user（约束力最强，模型最难忽略；代价是续聊会改写上一轮 last user，缓存命中下降）；
+  //     'system' 进 system（字节稳定、利于前缀缓存；约束力较弱，部分模型会被角色人设压掉）
+  //   - full 记忆包：不看 query，本轮字节稳定，必须留在 system
+  //   - 检索模式记忆包逐轮变 → 进尾部块
+  //   - 作品片单：确定性渲染，片单不变时逐字节相同 → 两种模式都留在 system
+  const useStableTimeInstruction = Boolean(timeContext) && settings.show_timestamps;
+  const instructions = buildPromptInstructions(
+    character,
+    settings,
+    useStableTimeInstruction ? buildTimestampAnchoredTimeInstruction(timeContext) : '',
+    behaviorPillText,
+  );
+
+  const systemPrompt = buildSystemPrompt(
+    character,
+    settings.example_dialogue && character.example_dialogue
+      ? renderExampleDialogue(character.example_dialogue, character.name)
+      : '',
+    memoryIsStable ? memoryText : '',
+    worksCatalogText,
+    instructions.system,
+  );
+  const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
+
+  const tailBlock = [
+    memoryIsStable ? '' : (memoryText ? normalizeMemoryContextText(memoryText) : ''),
+    timeContext && !useStableTimeInstruction
+      ? `## Current Time\n${buildCurrentTimeInstruction(timeContext)}`
+      : '',
+  ].filter(Boolean).join('\n\n');
+
+  const baseTokens = estimateTokens(systemPrompt) + instructions.tailTokens
+    + (tailBlock ? estimateTokens(tailBlock) : 0);
+  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
+  result.push(...history);
+  return finishPrompt(result, instructions, { kind: 'standard', tailBlock });
+}

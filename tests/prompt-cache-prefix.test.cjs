@@ -39,7 +39,8 @@ require.extensions['.ts'] = function loadTs(module, filename) {
   module._compile(output.outputText, filename);
 };
 
-const { assemblePrompt, normalizeMemoryContextText } = require('../src/lib/chat-engine.ts');
+const { assemblePrompt } = require('../src/lib/chat-prompt.ts');
+const { normalizeMemoryContextText } = require('../src/lib/prompt-messages.ts');
 
 function baseCharacter(overrides = {}) {
   return {

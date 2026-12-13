@@ -9,7 +9,7 @@ import { useComposerAttachments } from '@/hooks/useComposerAttachments';
 import { SendIcon, StopIcon } from '@/components/ui/icons';
 import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components/ui/ComposerActions';
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { BehaviorPill, ReasoningEffort } from '@/types';
 
 interface Props {

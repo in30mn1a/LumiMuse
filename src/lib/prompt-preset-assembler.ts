@@ -7,28 +7,19 @@
  *   - 完全按酒馆模型组装（Q5）+ 末尾强制追加隐藏 system 行为/时间条目。
  *   - 完全按酒馆语义实现 in-chat 深度注入（Q7）。
  *
- * 与 chat-engine.assemblePrompt 关系：
- *   - 启用预设时由 chat-engine.runChat 主动调用本模块，**完全替代** LumiMuse 原骨架；
- *   - 但 buildHistoryMessages（历史构建）/ mergeConsecutiveRoles / inline image prompt
- *     这些子流程**复用** chat-engine / merge-messages，保证两条路径的"历史、附件、预算截断、合并"行为完全一致。
+ * 标准提示词与预设共用历史、附件、行为与生图指令的渲染和预算。
  */
 
-import { ChatMessage } from '@/lib/api-client';
+import type { ChatMessage } from '@/lib/api-client';
 import {
-  appendToLastUserMessage,
-  BEHAVIOR_INSTRUCTION,
   buildHistoryMessages,
+  buildPromptInstructions,
+  finishPrompt,
   normalizeMemoryContextText,
-} from '@/lib/chat-engine';
+} from '@/lib/prompt-messages';
 import { buildCurrentTimeInstruction, ChatTimeContext } from '@/lib/chat-time';
 import { estimateTokens } from '@/lib/token-counter';
 import { buildMessageTokenCountContent } from '@/lib/message-token-provenance';
-import { mergeConsecutiveRoles } from '@/lib/merge-messages';
-import { buildInlinePromptInstruction, INLINE_PROMPT_SYSTEM_REMINDER } from '@/lib/inline-image-prompt';
-import { resolveImagePromptStyle } from '@/lib/nai-image';
-import {
-  prepareImageTagsForLlm,
-} from '@/lib/image-prompt-sensitive-tags';
 import {
   createStMacroState,
   renderStMacros,
@@ -87,23 +78,6 @@ export interface MacroContext {
 
 export function substitutePresetMacros(content: string, ctx: MacroContext): string {
   return content.replace(MACRO_NAME_RE, (_, name: string) => name.toLowerCase() === 'char' ? ctx.charName : ctx.userName);
-}
-
-function formatBehaviorAndTimeSystemContent(
-  timeContext?: ChatTimeContext,
-  includeInlinePromptReminder = false,
-  inlinePromptFullInstruction = '',
-): string {
-  let content = `## 行为要求\n${BEHAVIOR_INSTRUCTION}`;
-  if (timeContext) {
-    content += `\n\n## Current Time\n${buildCurrentTimeInstruction(timeContext)}`;
-  }
-  if (inlinePromptFullInstruction) {
-    content += `\n\n${inlinePromptFullInstruction}`;
-  } else if (includeInlinePromptReminder) {
-    content += `\n\n${INLINE_PROMPT_SYSTEM_REMINDER}`;
-  }
-  return content;
 }
 
 /**
@@ -457,27 +431,13 @@ export async function assemblePresetPrompt(
       }
     },
   );
-  let inlinePromptInstruction = '';
-  if (settings.image_gen?.enabled && settings.image_gen?.inline_prompt) {
-    const { tagsForLlm } = prepareImageTagsForLlm(character.image_tags);
-    const { tagsForLlm: userTagsForLlm } = prepareImageTagsForLlm(character.user_image_tags);
-    inlinePromptInstruction = buildInlinePromptInstruction(
-      tagsForLlm,
-      userTagsForLlm,
-      resolveImagePromptStyle(settings.image_gen),
-      character.image_prompt_other_requirements,
-    );
-  }
-  // 'system' 时完整指令进行为/时间隐藏 system；'last_user'（默认）时 system 只留短提醒，
-  // 完整指令挂最后一条 user。
-  const inlinePromptInSystem = settings.image_gen?.inline_prompt_position === 'system';
-  const behaviorAndTimeContent = formatBehaviorAndTimeSystemContent(
-    timeContext,
-    Boolean(inlinePromptInstruction),
-    inlinePromptInSystem ? inlinePromptInstruction : '',
+  const instructions = buildPromptInstructions(
+    character,
+    settings,
+    timeContext ? buildCurrentTimeInstruction(timeContext) : '',
+    behaviorPillText,
   );
-
-  let baseTokens = estimateTokens(behaviorAndTimeContent);
+  let baseTokens = estimateTokens(instructions.system) + instructions.tailTokens;
   for (const segment of segments) {
     if (segment.kind === 'messages') {
       baseTokens += segment.messages.reduce(
@@ -494,11 +454,6 @@ export async function assemblePresetPrompt(
   }
   // memoryPackage 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
   if (memoryMessages.length > 0) baseTokens += estimateTokens(memorySlotText);
-  // 进 system 的生图指令已含在 behaviorAndTimeContent 里，只有挂最后一条 user 时才需另计。
-  if (inlinePromptInstruction && !inlinePromptInSystem) {
-    baseTokens += estimateTokens(inlinePromptInstruction);
-  }
-  if (behaviorPillText) baseTokens += estimateTokens(behaviorPillText);
 
   const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
 
@@ -562,49 +517,6 @@ export async function assemblePresetPrompt(
       history.includes(message) || macroUserCarriers.has(message)
     ));
 
-  // 末尾强制追加隐藏 system：行为要求 + Current Time（Q5 决定）
-  result.push({
-    role: 'system',
-    content: behaviorAndTimeContent,
-  });
-
-  // 合并连续同 role（与 assemblePrompt 一致）
-  const merged = mergeConsecutiveRoles(result);
-
-  // 行为药丸：跟在主人原话之后，并先于生图指令；没有 user 可挂时单独成为末尾的 user。
-  if (behaviorPillText) {
-    if (lastUserIsStale) merged.push({ role: 'user', content: behaviorPillText });
-    else appendToLastUserMessage(merged, behaviorPillText);
-  }
-
-  // 内联生图提示词：与 assemblePrompt 同等对待，仅在 image_gen.enabled && image_gen.inline_prompt
-  // 且 inline_prompt_position 为默认 'last_user' 时，追加到 **最后一条 user** 消息尾部（约束力最强）。
-  // 'system' 时完整指令已经进行为/时间隐藏 system，不再挂 user。
-  // 注意：仅作用于发给模型的请求副本，不落库——避免污染对话记录 / 记忆 / 前端显示。
-  if (inlinePromptInstruction && !inlinePromptInSystem) {
-    for (let i = merged.length - 1; i >= 0; i -= 1) {
-      const msg = merged[i];
-      if (msg.role !== 'user') continue;
-      if (typeof msg.content === 'string') {
-        msg.content = `${msg.content}\n\n${inlinePromptInstruction}`;
-      } else if (Array.isArray(msg.content)) {
-        const textIdx = (msg.content as Array<{ type: string }>).findIndex(p => p.type === 'text');
-        if (textIdx >= 0) {
-          const part = (msg.content as Array<{ type: 'text'; text: string }>)[textIdx];
-          (msg.content as Array<{ type: 'text'; text: string }>)[textIdx] = {
-            type: 'text',
-            text: `${part.text}\n\n${inlinePromptInstruction}`,
-          };
-        } else {
-          (msg.content as Array<{ type: 'text'; text: string }>).unshift({
-            type: 'text',
-            text: inlinePromptInstruction,
-          });
-        }
-      }
-      break;
-    }
-  }
-
-  return merged;
+  result.push({ role: 'system', content: instructions.system });
+  return finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
 }

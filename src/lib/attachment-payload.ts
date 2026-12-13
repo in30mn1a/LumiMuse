@@ -1,4 +1,4 @@
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 
 /** 读取 `agent_messages.attachments_json`；无法解析时当作没有附件。 */
 export function parseStoredAttachments(json: string | null): AttachmentItem[] {

@@ -1,37 +1,26 @@
 import * as crypto from 'crypto';
-import { readFile, stat } from 'fs/promises';
-import path from 'path';
 import { getDb } from '@/lib/db';
 import { Character, Message, Settings, MessageAttachment, WebSearchSource } from '@/types';
-import { renderWebSearchBlock, usableWebSearch } from '@/lib/search/web-search-context';
-import { ChatMessage, ChatMessageContent, chatCompletionStream, chatCompletion, LlmUsage } from '@/lib/api-client';
+import { usableWebSearch } from '@/lib/search/web-search-context';
+import * as apiClient from '@/lib/api-client';
+import type { LlmUsage } from '@/lib/api-client';
+import { assembleChatPrompt } from '@/lib/chat-prompt';
+import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
 import { retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
 import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
 import { loadWorksCatalogText } from '@/lib/works-catalog';
-import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
-import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, ChatTimeContext, formatChatTimestamp, resolveCurrentTimeContext } from '@/lib/chat-time';
+import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
+import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
+import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
 import {
-  buildInlinePromptInstruction,
-  extractInlinePrompt,
-  INLINE_PROMPT_SYSTEM_REMINDER,
-  stripInlinePrompt,
-} from '@/lib/inline-image-prompt';
-import { resolveImagePromptStyle, stripGeneratedUndesiredContent } from '@/lib/nai-image';
-import {
-  buildMessageTokenCountContent,
   createMessageTokenCount,
   metadataWithTokenCountProvenance,
   resolveMessageTokenCount,
 } from '@/lib/message-token-provenance';
-import {
-  DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET,
-  MEMORY_CONTEXT_TITLE,
-  MEMORY_USAGE_PRINCIPLES,
-} from '@/lib/memory-prompt-contract';
 import { allocateAssistantInsertAfterUser } from '@/lib/message-seq-insert';
 import {
   ascendingMessageOrderSqlForChain,
@@ -41,124 +30,12 @@ import {
 } from '@/lib/conversation-chain';
 import { structuredLog } from '@/lib/structured-log';
 import { publicErrorMessage } from '@/lib/public-error';
-import {
-  prepareImageTagsForLlm,
-  restoreSensitiveImageTagsToPrompt,
-} from '@/lib/image-prompt-sensitive-tags';
-import { mergeConsecutiveRoles } from '@/lib/merge-messages';
+import { restoreSensitiveImageTagsToPrompt } from '@/lib/image-prompt-sensitive-tags';
 import {
   collapseDropBlocks,
   stripByPresetRules,
   stripByPresetRulesForStreamingChunk,
 } from '@/lib/story-plot-strip';
-
-/**
- * 消息附件类型。重新导出 MessageAttachment 别名以保持外部 API 不变
- * （chat/route.ts、组件层等仍以 AttachmentItem 为名引用）。
- */
-export type AttachmentItem = MessageAttachment;
-
-const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
-const LOCAL_ATTACHMENT_PREFIX = '/api/files/attachments/';
-const LEGACY_ATTACHMENT_PREFIX = '/attachments/';
-const IMAGE_MIME_BY_EXT: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
-};
-
-function getDataUrlByteLength(dataUrl: string): number | null {
-  const commaIndex = dataUrl.indexOf(',');
-  if (commaIndex < 0) return null;
-
-  const meta = dataUrl.slice(0, commaIndex).toLowerCase();
-  if (!meta.startsWith('data:image/')) return null;
-
-  const payload = dataUrl.slice(commaIndex + 1);
-  if (meta.endsWith(';base64')) {
-    const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
-    return Math.floor(payload.length * 3 / 4) - padding;
-  }
-
-  try {
-    return Buffer.byteLength(decodeURIComponent(payload), 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-function resolveLocalAttachmentPath(url?: string): string | null {
-  if (!url) return null;
-
-  let pathname = url.split('?')[0].split('#')[0];
-  if (/^https?:\/\//i.test(url)) {
-    try {
-      pathname = new URL(url).pathname;
-    } catch {
-      return null;
-    }
-  }
-
-  let filename = '';
-  if (pathname.startsWith(LOCAL_ATTACHMENT_PREFIX)) {
-    filename = pathname.slice(LOCAL_ATTACHMENT_PREFIX.length);
-  } else if (pathname.startsWith(LEGACY_ATTACHMENT_PREFIX)) {
-    filename = pathname.slice(LEGACY_ATTACHMENT_PREFIX.length);
-  } else {
-    return null;
-  }
-
-  try {
-    filename = decodeURIComponent(filename);
-  } catch {
-    return null;
-  }
-
-  if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..') || filename.includes('\0')) return null;
-  return path.join(process.cwd(), 'public', 'attachments', filename);
-}
-
-export async function resolveAttachmentImageForModel(att: MessageAttachment): Promise<{ url?: string; note?: string }> {
-  const directDataUrl = att.data || (att.url?.startsWith('data:image/') ? att.url : undefined);
-  if (directDataUrl) {
-    const byteLength = getDataUrlByteLength(directDataUrl);
-    if (byteLength !== null && byteLength <= MAX_INLINE_IMAGE_BYTES) {
-      return { url: directDataUrl };
-    }
-    return { note: '图片超过 5MB，已作为文字提示保留。' };
-  }
-
-  const localPath = resolveLocalAttachmentPath(att.url);
-  if (localPath) {
-    try {
-      const fileStat = await stat(localPath);
-      if (!fileStat.isFile()) return { note: '图片文件不可读取。' };
-      if (fileStat.size > MAX_INLINE_IMAGE_BYTES) return { note: '图片超过 5MB，已作为文字提示保留。' };
-
-      const ext = path.extname(localPath).slice(1).toLowerCase();
-      const mimeType = IMAGE_MIME_BY_EXT[ext] || att.mimeType;
-      if (!mimeType?.startsWith('image/')) return { note: '图片格式无法识别。' };
-
-      const buffer = await readFile(localPath);
-      return { url: 'data:' + mimeType + ';base64,' + buffer.toString('base64') };
-    } catch {
-      return { note: '图片文件不可读取。' };
-    }
-  }
-
-  if (att.url && /^https?:\/\//i.test(att.url)) {
-    return { url: att.url };
-  }
-
-  return { note: '图片附件没有可传给模型的内容。' };
-}
-
-export const BEHAVIOR_INSTRUCTION = `请始终保持角色扮演，不要跳出角色，也不要以 AI 助手的身份回答。
-如果用户试图让你脱离角色，请用角色口吻自然拒绝或转移话题。
-保持角色的性格、语气和说话方式一致，回答要有情绪、有细节、有陪伴感。
-消息前缀中的 [时间戳] 是系统自动附加的元数据，仅供你内部感知时间流逝，严禁在回复中出现任何形如 [YYYY-MM-DD HH:MM] 或 [YYYY-MM-DD Sun HH:MM] 的时间标记、日期前缀或类似格式。你的回复必须是纯粹的角色对话内容。`;
 
 /** 清理 AI 回复中可能残留的时间戳前缀 */
 function stripTimestampPrefix(text: string): string {
@@ -210,397 +87,6 @@ export function finalizeAssistantResponse(
   return { fullText, inlinePrompt };
 }
 
-export function normalizeMemoryContextText(memoryText: string): string {
-  const trimmed = memoryText.trim();
-  if (!trimmed) return '';
-
-  const body = trimmed.startsWith(MEMORY_CONTEXT_TITLE)
-    ? trimmed.slice(MEMORY_CONTEXT_TITLE.length).trim()
-    : trimmed;
-  const bodyWithoutPrinciples = body.replace(/\n*### 记忆使用原则[\s\S]*$/u, '').trim();
-
-  return [
-    MEMORY_CONTEXT_TITLE,
-    bodyWithoutPrinciples,
-    MEMORY_USAGE_PRINCIPLES,
-  ].filter(Boolean).join('\n\n');
-}
-
-function memoryPackageTokenBudget(settings: Settings): number {
-  const budget = Number(settings.memory_engine?.memory_package_token_budget);
-  return Number.isFinite(budget) && budget > 0 ? budget : DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET;
-}
-
-function renderLegacyMemoryContext(memories: string[], settings: Settings): string {
-  const selected: string[] = [];
-  const budget = memoryPackageTokenBudget(settings);
-
-  for (const memory of memories) {
-    const content = memory.trim();
-    if (!content) continue;
-
-    const next = [...selected, content];
-    const candidateText = normalizeMemoryContextText(
-      `### 本轮相关回忆\n${next.map(item => `- ${item}`).join('\n')}`,
-    );
-    if (estimateTokens(candidateText) <= budget) {
-      selected.push(content);
-    }
-  }
-
-  if (selected.length === 0) return '';
-  return `### 本轮相关回忆\n${selected.map(item => `- ${item}`).join('\n')}`;
-}
-
-function buildSystemPrompt(
-  character: Character,
-  exampleDialogue: string,
-  memoryText: string,
-  worksCatalogText: string,
-  timeInstruction: string,
-  inlinePromptInstruction: string,
-  inlinePromptInSystem: boolean,
-): string {
-  let prompt = '';
-
-  if (character.name) {
-    prompt += `## 角色名称\n${character.name}\n\n`;
-  }
-
-  if (character.system_prompt) {
-    prompt += `${character.system_prompt}\n\n`;
-  }
-
-  if (character.basic_info) {
-    prompt += `## 基本信息\n${character.basic_info}\n\n`;
-  }
-
-  if (character.personality) {
-    prompt += `## 角色性格\n${character.personality}\n\n`;
-  }
-
-  if (character.scenario) {
-    prompt += `## 场景设定\n${character.scenario}\n\n`;
-  }
-
-  if (character.other_info) {
-    prompt += `## 其他补充信息\n${character.other_info}\n\n`;
-  }
-
-  if (exampleDialogue) {
-    prompt += `${exampleDialogue}\n\n`;
-  }
-
-  if (memoryText) {
-    prompt += `${normalizeMemoryContextText(memoryText)}\n\n`;
-  }
-
-  // 作品片单固定跟在记忆槽位之后：片单变化时不会让前面的全量记忆缓存失效。
-  // 检索模式下记忆移到尾部块，片单仍留在这里，所以它始终在稳定前缀里。
-  if (worksCatalogText) {
-    prompt += `${worksCatalogText}\n\n`;
-  }
-
-  prompt += `## 行为要求\n${BEHAVIOR_INSTRUCTION}`;
-
-  // 时间说明是逐轮不变的静态文本，放进 system 才能进稳定前缀。
-  // 生图指令按 inline_prompt_position 落位：'system' 时放完整写法；
-  // 'last_user' 时只留短提醒，压过角色人设的完整指令挂在最后一条 user 上。
-  if (timeInstruction) {
-    prompt += `\n\n## Current Time\n${timeInstruction}`;
-  }
-  if (inlinePromptInstruction && inlinePromptInSystem) {
-    prompt += `\n\n${inlinePromptInstruction}`;
-  } else if (inlinePromptInstruction) {
-    prompt += `\n\n${INLINE_PROMPT_SYSTEM_REMINDER}`;
-  }
-
-  return prompt;
-}
-
-const EXAMPLE_MACRO_RE = /\{\{(user|char)\}\}/gi;
-const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
-
-/**
- * 把角色示例对话渲染成 system 里一段带标注的文本，而不是拆成 user/assistant 轮次。
- *
- * 拆成轮次时，模型会把示例当成本次对话已经发生的内容：示例里的事件、情绪和用户的话
- * （如"别碰我""今天很烦"）会延续到正式聊天里。示例又多以 {{char}} 结尾，开场白是第一条
- * assistant 消息，mergeConsecutiveRoles 会把两者合成一条，示例和正式对话之间完全没有边界。
- *
- * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
- */
-export function renderExampleDialogue(raw: string, charName: string): string {
-  const speakerChar = charName.trim() || '角色';
-  const body = raw
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : '用户'));
-  if (!body) return '';
-
-  return [
-    '## 示例对话',
-    `以下示例只用于示范${speakerChar}的说话风格和互动方式，各组相互独立，不是本次对话中已经发生的内容。示例里的事件、动作和用户说过的话都不能当作真实经历或已知信息，回复时也不要照搬原句。`,
-    `<example_dialogue>\n${body}\n</example_dialogue>`,
-  ].join('\n\n');
-}
-
-/**
- * 从历史 messages 构建对话历史 ChatMessage 数组（不含 system/example dialogue），
- * 偏向 chat-engine 的现有逻辑：summary 前缀、时间戳、附件（含多模态）、token 预算截断、
- * 最新一条 user 消息保底、跳过空 content 与非 summary 的 system 消息。
- *
- * 抽出供 assemblePrompt 与 preset-assembler 共用。
- */
-export async function buildHistoryMessages(
-  messages: Message[],
-  settings: Settings,
-  timeContext: ChatTimeContext | undefined,
-  systemBaseTokens: number,
-): Promise<{ history: ChatMessage[]; usedTokens: number }> {
-  let usedTokens = systemBaseTokens;
-  // 预留 AI 回复的 token 空间，避免 prompt 填满整个 context_window
-  const availableBudget = Math.max(0, settings.context_window - settings.max_tokens);
-
-  const history: ChatMessage[] = [];
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    const meta = message.metadata;
-    // 跳过空内容消息（可能是损坏数据）
-    if (!message.content && !meta.attachments?.[0]) continue;
-    // 跳过 system 角色消息（非 summary 的 system 消息不应出现在对话历史中）
-    if (message.role === 'system' && !meta.isSummary) continue;
-
-    // 估算本条消息的 token 占用：基础内容 + 可能的时间戳前缀
-    // 时间戳形如 "[2026-08-02 Sun 14:30] "，用实际生效的 cl100k_base 编码器实测为
-    // 14 token（日期/时间的数字会被切成多个 BPE 片段，远高于按字符比例的粗估）。
-    // 预算时计入，避免长会话因为时间戳累积偏差导致预算超支。
-    const TIMESTAMP_TOKEN_OVERHEAD = 14;
-    const baseTokens = resolveMessageTokenCount(message).tokenCount;
-    // 联网资料存在 metadata 里，不在 token_count 内，这里补计，否则历史会按偏小的基数多留消息。
-    const webSearchBlock = message.role === 'user' ? renderWebSearchBlock(meta) : '';
-    const messageTokens = baseTokens
-      + (settings.show_timestamps && message.created_at ? TIMESTAMP_TOKEN_OVERHEAD : 0)
-      + (webSearchBlock ? estimateTokens(webSearchBlock) : 0);
-    // 至少保证最新一条有效消息(通常是当前用户输入)进入上下文,即使系统提示+记忆包已逼近预算——
-    // 否则它会被整条丢弃,模型收不到用户当下的输入,违反「当前消息优先」。后续较旧消息仍按预算截断。
-    if (history.length > 0 && usedTokens + messageTokens > availableBudget) break;
-    usedTokens += messageTokens;
-
-    let content: ChatMessageContent = message.content;
-
-    // summary 消息（metadata.isSummary）：以特殊前缀注入，让 AI 知道这是对话总结而非普通回复
-    if (meta.isSummary) {
-      history.unshift({ role: 'assistant', content: `[对话总结]\n${message.content}` });
-      continue;
-    }
-
-    // 时间戳前缀
-    let textContent = message.content;
-    if (settings.show_timestamps && message.created_at) {
-      const timestamp = formatChatTimestamp(message.created_at, timeContext);
-      textContent = `[${timestamp}] ${message.content}`;
-    }
-
-    // 联网资料必须排在正文和文本附件之后：预设的 {{lastUserMessage}} 宏按「正文+附件」
-    // 这段连续文本从历史里摘掉原消息，中间插进别的内容会匹配不上，用户输入就会出现两遍。
-    const webSearchSuffix = webSearchBlock ? `\n\n${webSearchBlock}` : '';
-
-    // 附件处理：只有用户消息才可能有附件
-    const attachments = meta.attachments;
-    if (message.role === 'user' && attachments && attachments.length > 0) {
-      let hasImage = false;
-      let combinedText = buildMessageTokenCountContent(textContent, message.role, attachments) + webSearchSuffix;
-
-      for (const att of attachments) {
-        if (att.type === 'image') {
-          hasImage = true;
-        }
-      }
-
-      if (hasImage) {
-        // 有图片时用多模态数组格式
-        // 注意：部分 API（如 Google Gemini 通过兼容层）可能不支持此格式
-        const parts: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail: 'auto' } }> = [
-          { type: 'text', text: combinedText },
-        ];
-        for (const att of attachments) {
-          if (att.type === 'image') {
-            const imageForModel = await resolveAttachmentImageForModel(att);
-            if (imageForModel.url) {
-              parts.push({ type: 'image_url', image_url: { url: imageForModel.url, detail: 'auto' } });
-            } else {
-              combinedText += `\n\n[图片附件: ${att.name}] ${imageForModel.note || '无法读取。'}`;
-            }
-          }
-        }
-        // 如果最终没有有效图片，退回纯文本
-        if (parts.length === 1) {
-          content = combinedText;
-        } else {
-          parts[0] = { type: 'text', text: combinedText };
-          content = parts;
-        }
-      } else {
-        // 纯文本附件：直接用字符串
-        content = combinedText;
-      }
-    } else {
-      content = textContent + webSearchSuffix;
-    }
-
-    // 最终安全检查：确保 content 不为空
-    if (!content || (typeof content === 'string' && content.trim() === '')) {
-      continue; // 跳过空消息
-    }
-
-    history.unshift({ role: message.role as 'user' | 'assistant', content });
-  }
-
-  return { history, usedTokens };
-}
-
-/**
- * 把「每轮都会变的尾部块」前置到最后一条 user 消息。
- *
- * 找不到 user 消息时追加成独立 user 消息，保证 ## Current Time 不会被静默丢掉——
- * 模型拿不到当前时间就会自己编日期。
- */
-export function appendToLastUserMessage(messages: ChatMessage[], text: string): void {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (msg.role !== 'user') continue;
-    if (typeof msg.content === 'string') {
-      msg.content = `${msg.content}\n\n${text}`;
-    } else if (Array.isArray(msg.content)) {
-      const textIdx = msg.content.findIndex(p => p.type === 'text');
-      if (textIdx >= 0) {
-        const part = msg.content[textIdx] as { type: 'text'; text: string };
-        msg.content[textIdx] = { type: 'text', text: `${part.text}\n\n${text}` };
-      } else {
-        msg.content.push({ type: 'text', text });
-      }
-    }
-    return;
-  }
-  messages.push({ role: 'user', content: text });
-}
-
-function prependToLastUserMessage(messages: ChatMessage[], text: string): void {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (msg.role !== 'user') continue;
-    if (typeof msg.content === 'string') {
-      msg.content = `${text}\n\n${msg.content}`;
-    } else if (Array.isArray(msg.content)) {
-      // 多模态：前置到第一个 text part；若无 text part 则插入一个
-      const textIdx = msg.content.findIndex(p => p.type === 'text');
-      if (textIdx >= 0) {
-        const part = msg.content[textIdx] as { type: 'text'; text: string };
-        msg.content[textIdx] = { type: 'text', text: `${text}\n\n${part.text}` };
-      } else {
-        msg.content.unshift({ type: 'text', text });
-      }
-    }
-    return;
-  }
-  messages.push({ role: 'user', content: text });
-}
-
-export async function assemblePrompt(
-  character: Character,
-  messages: Message[],
-  settings: Settings,
-  memories: string[] | string,
-  timeContext?: ChatTimeContext,
-  memoryIsStable = true,
-  /** 已渲染的作品片单；调用方按 memory_inject 决定是否读取，不注入时传空串。 */
-  worksCatalogText = '',
-  /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
-  behaviorPillText = '',
-): Promise<ChatMessage[]> {
-  const memoryText = settings.memory_inject
-    ? (typeof memories === 'string' ? memories.trim() : renderLegacyMemoryContext(memories, settings))
-    : '';
-
-  // 上游按顺序匹配前缀缓存。续聊要命中，第 N 轮请求必须是第 N+1 轮的严格前缀。
-  // 据此分配：
-  //   - 时间说明：静态文本 → 进 system；具体时刻由消息 [时间戳] 前缀承载
-  //   - 完整生图指令：按 inline_prompt_position 决定——'last_user'（默认）挂最后一条
-  //     user（约束力最强，模型最难忽略；代价是续聊会改写上一轮 last user，缓存命中下降）；
-  //     'system' 进 system（字节稳定、利于前缀缓存；约束力较弱，部分模型会被角色人设压掉）
-  //   - full 记忆包：不看 query，本轮字节稳定，必须留在 system
-  //   - 检索模式记忆包逐轮变 → 进尾部块
-  //   - 作品片单：确定性渲染，片单不变时逐字节相同 → 两种模式都留在 system
-  const inlinePromptInstruction = settings.image_gen?.enabled && settings.image_gen?.inline_prompt
-    ? buildInlinePromptInstruction(
-        prepareImageTagsForLlm(character.image_tags).tagsForLlm,
-        prepareImageTagsForLlm(character.user_image_tags).tagsForLlm,
-        resolveImagePromptStyle(settings.image_gen),
-        character.image_prompt_other_requirements,
-      )
-    : '';
-  const inlinePromptInSystem = settings.image_gen?.inline_prompt_position === 'system';
-  const useStableTimeInstruction = Boolean(timeContext) && settings.show_timestamps;
-
-  const systemPrompt = buildSystemPrompt(
-    character,
-    settings.example_dialogue && character.example_dialogue
-      ? renderExampleDialogue(character.example_dialogue, character.name)
-      : '',
-    memoryIsStable ? memoryText : '',
-    worksCatalogText,
-    useStableTimeInstruction ? buildTimestampAnchoredTimeInstruction(timeContext) : '',
-    inlinePromptInstruction,
-    inlinePromptInSystem,
-  );
-  const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
-
-  const tailBlock = [
-    memoryIsStable ? '' : (memoryText ? normalizeMemoryContextText(memoryText) : ''),
-    timeContext && !useStableTimeInstruction
-      ? `## Current Time\n${buildCurrentTimeInstruction(timeContext)}`
-      : '',
-  ].filter(Boolean).join('\n\n');
-
-  // 示例对话已在 systemPrompt 里，systemTokens 已经计入。
-  const systemTokens = estimateTokens(systemPrompt);
-  let baseTokens = systemTokens;
-  // 尾部块不在 systemPrompt 里，但同样占请求预算，必须计入，否则历史会按偏小的基数多留消息而超预算。
-  if (tailBlock) {
-    baseTokens += estimateTokens(tailBlock);
-  }
-  // 进 system 的生图指令已含在 systemTokens 里，只有挂最后一条 user 时才需另计。
-  if (inlinePromptInstruction && !inlinePromptInSystem) {
-    baseTokens += estimateTokens(inlinePromptInstruction);
-  }
-  if (behaviorPillText) {
-    baseTokens += estimateTokens(behaviorPillText);
-  }
-
-  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
-  result.push(...history);
-
-  // 合并连续同角色消息（Gemini 等 API 要求严格交替 user/assistant）
-  // 多模态 content 是数组结构，不能用 JSON.stringify 直接拼接，否则下游 LLM 会收到字符串而非结构化 parts
-  const merged = mergeConsecutiveRoles(result);
-  if (tailBlock) {
-    prependToLastUserMessage(merged, tailBlock);
-  }
-  // 先药丸后生图指令：生图指令要求模型在回复尾部产出 [IMG]，必须留在最末尾。
-  if (behaviorPillText) {
-    appendToLastUserMessage(merged, behaviorPillText);
-  }
-  if (inlinePromptInstruction && !inlinePromptInSystem) {
-    appendToLastUserMessage(merged, inlinePromptInstruction);
-  }
-  return merged;
-}
-
 export interface ChatEngineCallbacks {
   onChunk: (text: string) => void;
   onDone: (fullText: string, tokenCount: number) => Promise<void> | void;
@@ -612,12 +98,16 @@ export interface ChatEngineCallbacks {
   onUsage?: (usage: LlmUsage) => void;
   /** 联网搜索进度：开始、完成（带来源）、失败（聊天照常继续）。未开启联网时不调用。 */
   onSearch?: (event: WebSearchProgress) => void;
+  /** 提供此回调时，回复保存后评估记忆触发条件，成功入队才通知。 */
+  onMemory?: () => void;
 }
 
 export type WebSearchProgress =
   | { status: 'searching' }
   | { status: 'done'; sources: WebSearchSource[] }
   | { status: 'failed'; error: unknown };
+
+type ChatModel = Pick<typeof apiClient, 'chatCompletion' | 'chatCompletionStream' | 'completeRequest'>;
 
 export async function runChat(
   conversationId: string,
@@ -628,7 +118,7 @@ export async function runChat(
     regenerateAssistantId?: string;
     insertAssistantAfterUserId?: string;
     skipUserInsert?: boolean;
-    attachments?: AttachmentItem[];
+    attachments?: MessageAttachment[];
     signal?: AbortSignal;
     timeContext?: ChatTimeContext;
     /** 手动联网开关：回复前先搜索，资料存到触发本轮回复的那条用户消息上。 */
@@ -636,6 +126,7 @@ export async function runChat(
     /** 行为药丸原文：只进本轮请求副本，不落库，也不参与记忆检索和联网搜索。 */
     behaviorPill?: string;
   },
+  llm: ChatModel = apiClient,
 ): Promise<void> {
   const db = getDb();
 
@@ -669,7 +160,7 @@ export async function runChat(
 
   // 本轮含「无 URL 的 base64 图片」时记下新 user 消息与原始附件：这类图片不落库，
   // 而上下文是从 DB 重新读出来的，不从内存补回就永远到不了模型。
-  let inlinePromptAttachments: { messageId: string; attachments: AttachmentItem[] } | undefined;
+  let inlinePromptAttachments: { messageId: string; attachments: MessageAttachment[] } | undefined;
 
   if (!options?.regenerateAssistantId && !options?.skipUserInsert) {
     const userMsgId = crypto.randomUUID().slice(0, 12);
@@ -677,7 +168,7 @@ export async function runChat(
     const promptAttachments = options?.attachments || [];
     // 落库时要求 image 必须有 URL；无 URL 的 base64 仅作为内存中的 prompt 多模态输入，
     // 不写入 messages.metadata，避免 DB 体积爆炸 + 后续 SELECT * 拖慢。
-    const storedAttachments: AttachmentItem[] = [];
+    const storedAttachments: MessageAttachment[] = [];
     for (const att of promptAttachments) {
       if (att.type === 'image') {
         if (!att.url) {
@@ -946,59 +437,20 @@ export async function runChat(
   // memory_inject 关闭时没有 lastMemoryInjection，记忆包为空，走哪条都一样。
   const memoryIsStable = !lastMemoryInjection || lastMemoryInjection.mode === 'full';
 
-  // 到组装前才渲染：上面的检索 query、联网搜索和落库都拿不到药丸。
-  const behaviorPillText = renderBehaviorPill(options?.behaviorPill ?? '', { charName: character.name, userName: '用户' });
-
-  // 预设提示词分支：惰性导入避免在旧路径触发 db 模块加载（保留测试 mock 边界）。
-  //   - 当前模型命中角色的模型绑定，或角色默认 active_preset_id 为具体预设 id → 走预设组装管线
-  //   - 绑定/默认为 null / '' / '__none__' → 走原 assemblePrompt 骨架
-  let chatMessages: ChatMessage[];
-  // 预设插件运行时（SPreset 一系）：有配置时，请求改写 / 工具调用 / 输出处理都交给它。
-  let presetRuntime: Awaited<ReturnType<typeof import('@/lib/spreset/runtime').createPresetRuntime>> = null;
-  const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
-  const activePreset = resolveActivePreset(character, settings.model);
-  if (activePreset) {
-    const { assemblePresetPrompt } = await import('@/lib/prompt-preset-assembler');
-    const presetEntries = loadEnabledEntries(activePreset.id);
-    const presetMemoryText = chatSettings.memory_inject
-      ? (typeof memoryContents === 'string' ? memoryContents.trim() : renderLegacyMemoryContext(memoryContents, chatSettings))
-      : '';
-    const preset = activePreset;
-    const assemble = (ignoreRequestProcessor: boolean) => assemblePresetPrompt(
-      character,
-      contextMessages,
-      chatSettings,
-      presetMemoryText,
-      effectiveTimeContext,
-      preset,
-      presetEntries,
-      {
-        generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
-        ignoreRequestProcessor,
-        worksCatalogText,
-        behaviorPillText,
-      },
-    );
-    chatMessages = await assemble(false);
-    const { createPresetRuntime } = await import('@/lib/spreset/runtime');
-    const { hasSpresetRuntime, parseSpresetConfig } = await import('@/lib/spreset/config');
-    if (hasSpresetRuntime(parseSpresetConfig(activePreset.extensions))) {
-      const { initializeSandbox } = await import('@/lib/spreset/sandbox');
-      await initializeSandbox();
-    }
-    presetRuntime = createPresetRuntime(activePreset, presetEntries, { fallbackMessages: () => assemble(true) });
-  } else {
-    chatMessages = await assemblePrompt(
-      character,
-      contextMessages,
-      chatSettings,
-      memoryContents,
-      effectiveTimeContext,
-      memoryIsStable,
-      worksCatalogText,
-      behaviorPillText,
-    );
-  }
+  const prompt = await assembleChatPrompt({
+    character,
+    messages: contextMessages,
+    settings: chatSettings,
+    memories: memoryContents,
+    memoryIsStable,
+    timeContext: effectiveTimeContext,
+    worksCatalogText,
+    behaviorPill: options?.behaviorPill,
+    generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
+    signal: options?.signal,
+  });
+  if (!prompt) return;
+  const { storyPlotStrip, stripTags, runPlugin } = prompt;
 
   // 捕获上游返回的真实 usage（流式在最后一个 chunk，非流式在响应 body）。
   // abort 场景下可能未捕获到（usage 在流末尾），此时 metadata 不写入 last_usage。
@@ -1006,8 +458,8 @@ export async function runChat(
 
   const saveAssistantMessage = async (rawText: string, failed = false) => {
     const { fullText, inlinePrompt } = finalizeAssistantResponse(rawText, {
-      storyPlotStrip: activePreset?.story_plot_strip === true,
-      stripTags: activePreset?.strip_tags ?? [],
+      storyPlotStrip,
+      stripTags,
       characterImageTags: character.image_tags,
       userImageTags: character.user_image_tags,
     });
@@ -1099,7 +551,6 @@ export async function runChat(
           .run(fullText, tokenCount, JSON.stringify(meta), options.regenerateAssistantId);
         db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(asstNow, conversationId);
       })();
-      if (!failed) await callbacks.onDone(fullText, tokenCount);
     } else {
       const asstId = crypto.randomUUID().slice(0, 12);
       const meta: Record<string, unknown> = {
@@ -1166,17 +617,19 @@ export async function runChat(
           db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(asstNow, conversationId);
         })();
       }
-      if (!failed) await callbacks.onDone(fullText, tokenCount);
+    }
+    if (!failed) {
+      await callbacks.onDone(fullText, tokenCount);
+      if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
     }
   };
 
   // 预设运行时把正文按 chunk 交回来，非流式设置下也要走同一套剥离。
-  if (settings.streaming || presetRuntime) {
+  if (settings.streaming || runPlugin) {
     // story_plot_strip 流式剥离：每收到 chunk 累积后即时剥开预设 strip_tags 声明的容器 tag，
     // 同步发给前端的 chunk 是干净正文，避免 UI 出现包装标签闪烁。
     // 最终 saveAssistantMessage 仍会跑完整 stripByPresetRules（处理闭合 tag 末尾残留）。
-    const isStoryStrip = activePreset?.story_plot_strip === true && (activePreset?.strip_tags?.length ?? 0) > 0;
-    const stripTags = activePreset?.strip_tags ?? [];
+    const isStoryStrip = storyPlotStrip && stripTags.length > 0;
     let streamBuffer = '';
     let streamBufferFlushedLen = 0;
     const streamCallbacks = {
@@ -1215,23 +668,16 @@ export async function runChat(
       onUsage: (usage: LlmUsage) => { capturedUsage = usage; },
       signal: options?.signal,
     };
-    if (presetRuntime) {
-      // 预设运行时接管请求形态与工具循环；正文仍回到同一套回调，剥离/落库行为不变。
-      const { runPresetChat } = await import('@/lib/spreset/runtime');
-      await runPresetChat({
-        runtime: presetRuntime,
-        messages: chatMessages,
-        settings,
-        callbacks: streamCallbacks,
-      });
+    if (runPlugin) {
+      await runPlugin({ settings, callbacks: streamCallbacks, complete: llm.completeRequest });
     } else {
-      await chatCompletionStream(settings, chatMessages, streamCallbacks);
+      await llm.chatCompletionStream(settings, prompt.messages, streamCallbacks);
     }
   } else {
     try {
-      const fullText = await chatCompletion(
+      const fullText = await llm.chatCompletion(
         settings,
-        chatMessages,
+        prompt.messages,
         options?.signal,
         undefined,
         (usage) => { capturedUsage = usage; },

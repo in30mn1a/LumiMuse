@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import { formatTemplate } from '@/lib/i18n';
 import { useTranslation } from '@/lib/i18n-context';
 

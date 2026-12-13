@@ -5,7 +5,7 @@ import type { AgentContextStatus } from '@/lib/agent/context';
 import { toAgentAttachmentView, type AgentAttachmentView, type AgentMessageView } from '@/lib/agent/messages';
 import type { AgentSession } from '@/lib/agent/store';
 import type { AgentTaskPlan } from '@/lib/agent/task-plan';
-import type { AttachmentItem } from '@/lib/chat-engine';
+import type { MessageAttachment as AttachmentItem } from '@/types';
 import { HttpResponseError, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { readAgentStream, type AgentStreamEvent } from './agent-stream';
 

@@ -178,9 +178,8 @@ test('/api/characters/[id]/images DELETE returns 400 for invalid JSON', async ()
   const route = requireFreshWithMocks('../src/app/api/characters/[id]/images/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/character-file-utils': {
-      deleteLocalAssetUrls: failIfCalled('deleteLocalAssetUrls'),
-      filterUnreferencedLocalAssetUrls: failIfCalled('filterUnreferencedLocalAssetUrls'),
+    '@/lib/local-asset-store': {
+      deleteUnreferencedLocalAssets: failIfCalled('deleteUnreferencedLocalAssets'),
     },
     '@/lib/generated-image-assets': {
       collectUniqueGeneratedImageItems: failIfCalled('collectUniqueGeneratedImageItems'),
@@ -197,9 +196,8 @@ test('/api/characters/[id]/images DELETE returns 400 for a non-object body', asy
   const route = requireFreshWithMocks('../src/app/api/characters/[id]/images/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/character-file-utils': {
-      deleteLocalAssetUrls: failIfCalled('deleteLocalAssetUrls'),
-      filterUnreferencedLocalAssetUrls: failIfCalled('filterUnreferencedLocalAssetUrls'),
+    '@/lib/local-asset-store': {
+      deleteUnreferencedLocalAssets: failIfCalled('deleteUnreferencedLocalAssets'),
     },
     '@/lib/generated-image-assets': {
       collectUniqueGeneratedImageItems: failIfCalled('collectUniqueGeneratedImageItems'),
@@ -216,9 +214,8 @@ test('/api/image-gen/delete POST returns 400 for invalid JSON', async () => {
   const route = requireFreshWithMocks('../src/app/api/image-gen/delete/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/character-file-utils': {
-      deleteLocalAssetUrls: failIfCalled('deleteLocalAssetUrls'),
-      filterUnreferencedLocalAssetUrls: failIfCalled('filterUnreferencedLocalAssetUrls'),
+    '@/lib/local-asset-store': {
+      deleteUnreferencedLocalAssets: failIfCalled('deleteUnreferencedLocalAssets'),
     },
   });
 
@@ -231,9 +228,8 @@ test('/api/image-gen/delete POST returns 400 for a non-object body', async () =>
   const route = requireFreshWithMocks('../src/app/api/image-gen/delete/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: failIfCalled('getDb') },
-    '@/lib/character-file-utils': {
-      deleteLocalAssetUrls: failIfCalled('deleteLocalAssetUrls'),
-      filterUnreferencedLocalAssetUrls: failIfCalled('filterUnreferencedLocalAssetUrls'),
+    '@/lib/local-asset-store': {
+      deleteUnreferencedLocalAssets: failIfCalled('deleteUnreferencedLocalAssets'),
     },
   });
 

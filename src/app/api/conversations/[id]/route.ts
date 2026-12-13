@@ -1,10 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import {
-  collectConversationLocalAssetUrls,
-  deleteLocalAssetUrls,
-  filterUnreferencedLocalAssetUrls,
-} from '@/lib/character-file-utils';
+import { collectConversationLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { conversationUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { findChildConversations } from '@/lib/conversation-chain';
 
@@ -52,8 +48,7 @@ export async function DELETE(
   if (changes === 0) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   // 清理该对话独有的本地文件
-  const orphanUrls = filterUnreferencedLocalAssetUrls(db, fileUrls);
-  const deletedUrls = await deleteLocalAssetUrls(orphanUrls);
+  const deletedUrls = await deleteUnreferencedLocalAssets(db, fileUrls);
 
   return NextResponse.json({ ok: true, deletedUrls });
 }

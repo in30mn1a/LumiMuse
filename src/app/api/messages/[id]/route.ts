@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { parseMessageMetadata, serializeMessage } from '@/lib/messages';
-import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/message-assets';
+import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { removeMessageImageVersion, sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { messageUpdateSchema, formatZodFieldErrors, MAX_MESSAGE_GENERATED_IMAGES } from '@/lib/schemas';
 import type { MessageAttachment, MessageMetadata } from '@/types';

@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { createRouteAssets } = require('./helpers/route-assets.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -32,7 +33,7 @@ require.extensions['.ts'] = function loadTs(module, filename) {
   module._compile(output.outputText, filename);
 };
 
-function loadRoute(db) {
+function loadRoute(db, assets) {
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === 'next/server') {
       return {
@@ -44,6 +45,7 @@ function loadRoute(db) {
       };
     }
     if (request === '@/lib/db') return { getDb: () => db };
+    if (request === '@/lib/local-asset-store' && assets) return assets.store;
     return originalLoad.call(this, request, parent, isMain);
   };
   try {
@@ -206,8 +208,10 @@ test('DELETE /api/messages removes more than 500 selected messages in the linked
   }
 });
 
-test('DELETE /api/messages cleans up images only the deleted messages still referenced', async () => {
+test('DELETE /api/messages cleans up images only the deleted messages still referenced', async t => {
   const db = createDb();
+  t.after(() => db.close());
+  const assets = createRouteAssets(t, db, ['batch-delete-own.png', 'batch-delete-shared.png']);
   insertMessage(db, {
     id: 'a1',
     conversationId: 'conv-a',
@@ -227,12 +231,14 @@ test('DELETE /api/messages cleans up images only the deleted messages still refe
       generatedImages: [{ id: 'img-keep', url: '/api/files/generated/batch-delete-shared.png', prompt: 'shared' }],
     },
   });
-  const route = loadRoute(db);
+  const route = loadRoute(db, assets);
 
   const response = await route.DELETE(jsonRequest({ conversation_id: 'conv-a', ids: ['a1'] }));
   const payload = await response.json();
 
   assert.equal(response.status, 200);
+  assert.equal(assets.exists('batch-delete-own.png'), false);
+  assert.equal(assets.exists('batch-delete-shared.png'), true);
   assert.deepEqual([...payload.deletedUrls].sort(), [
     '/api/files/generated/batch-delete-own.png',
     '/generated/batch-delete-own.png',
@@ -241,7 +247,7 @@ test('DELETE /api/messages cleans up images only the deleted messages still refe
 
 test('single-message route keeps using the shared asset helpers', () => {
   const source = fs.readFileSync(path.join(root, 'src/app/api/messages/[id]/route.ts'), 'utf8');
-  assert.match(source, /from '@\/lib\/message-assets'/);
+  assert.match(source, /from '@\/lib\/local-asset-store'/);
   assert.doesNotMatch(source, /function collectMessageLocalAssetUrls/);
 });
 

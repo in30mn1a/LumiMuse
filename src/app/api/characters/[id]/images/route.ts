@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { deleteLocalAssetUrls, filterUnreferencedLocalAssetUrls } from '@/lib/character-file-utils';
+import { deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import {
   collectUniqueGeneratedImageItems,
   removeGeneratedImageReferences,
@@ -136,8 +136,7 @@ export async function DELETE(
     cleanup();
   }
 
-  const orphanUrls = filterUnreferencedLocalAssetUrls(db, fileUrls);
-  const deletedUrls = await deleteLocalAssetUrls(orphanUrls);
+  const deletedUrls = await deleteUnreferencedLocalAssets(db, fileUrls);
 
   return NextResponse.json({
     ok: true,

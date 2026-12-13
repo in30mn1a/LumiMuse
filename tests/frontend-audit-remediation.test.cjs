@@ -370,7 +370,7 @@ test('message image cancellation CAS preserves newer tasks and other metadata in
   db.prepare('INSERT INTO messages VALUES (?, ?)').run('m', JSON.stringify(state));
   Module._load = function(request, ...args) {
     if (request === '@/lib/db') return { getDb: () => db };
-    if (request === '@/lib/character-file-utils') return {};
+    if (request === '@/lib/local-asset-store') return {};
     if (request === '@/lib/message-token-provenance') return {};
     return loadOriginal.call(this, request, ...args);
   };

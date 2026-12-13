@@ -122,7 +122,7 @@ function loadMessagePutRoute(db, attemptedDeletes) {
   };
 
   try {
-    for (const modPath of ['../src/lib/message-assets.ts', '../src/app/api/messages/[id]/route.ts']) {
+    for (const modPath of ['../src/lib/local-asset-store.ts', '../src/app/api/messages/[id]/route.ts']) {
       const resolved = require.resolve(modPath);
       delete require.cache[resolved];
     }

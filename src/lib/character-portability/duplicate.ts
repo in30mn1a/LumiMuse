@@ -262,7 +262,7 @@ function readCharacterSnapshot(db: Database, id: string) {
   })();
 }
 
-export async function duplicateCharacter(db: Database, id: string) {
+export async function duplicateCharacter(db: Database, id: string, publicRoot?: string) {
   const snapshot = readCharacterSnapshot(db, id);
   if (!snapshot) return null;
   const {
@@ -274,7 +274,7 @@ export async function duplicateCharacter(db: Database, id: string) {
   const newCharacterId = crypto.randomUUID().slice(0, 12);
   const suffix = '（副本）';
   const newName = original.name.slice(0, MAX_NAME - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix;
-  const fileCopyOptions = { generatedCharacterId: newCharacterId };
+  const fileCopyOptions = { publicRoot, generatedCharacterId: newCharacterId };
 
   try {
     // 链式对话共享时间轴，保留父子边界和原序号。独立对话仍连续重编号。

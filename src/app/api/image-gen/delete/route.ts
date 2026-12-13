@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import {
-  deleteLocalAssetUrls,
-  filterUnreferencedLocalAssetUrls,
-  resolveLocalAssetUrl,
-} from '@/lib/character-file-utils';
+import { resolveLocalAssetUrl } from '@/lib/character-file-utils';
+import { deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { readJsonObject } from '@/lib/request-json';
 import { publicErrorMessage } from '@/lib/public-error';
 
@@ -31,8 +28,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 保留调用方实际使用的 URL 形式，确保返回后能精确失效对应的缓存 key。
-    const orphanUrls = filterUnreferencedLocalAssetUrls(getDb(), [url]);
-    const deletedUrls = await deleteLocalAssetUrls(orphanUrls);
+    const deletedUrls = await deleteUnreferencedLocalAssets(getDb(), [url]);
 
     return NextResponse.json({ ok: true, deletedUrls });
   } catch (err) {

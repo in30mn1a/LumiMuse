@@ -3,7 +3,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { NextRequest } = require('next/server');
@@ -15,7 +14,7 @@ const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
 const ssrfGuard = require('../src/lib/ssrf-guard.ts');
 const chatRoute = require('../src/app/api/agent/chat/route.ts');
 const sessionRoute = require('../src/app/api/agent/sessions/[id]/route.ts');
-const { collectAgentAttachmentUrls, filterUnreferencedLocalAssetUrls } = require('../src/lib/character-file-utils.ts');
+const { collectAgentAttachmentUrls, filterUnreferencedLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
 const {
   IMAGES_REJECTED_NOTE, buildAgentHistoryMessages, compactAgentSession, runAgentTurn,
 } = require('../src/lib/agent/loop.ts');
@@ -43,7 +42,9 @@ function setup(t, files = { 'photo.png': PNG }) {
   db.prepare("INSERT INTO conversations (id, character_id, title) VALUES ('conv-1', 'char-1', '午后')").run();
   const session = createAgentSession(db, {}, NOW);
 
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-agent-attachments-'));
+  const scratch = path.resolve(__dirname, '../.tmp-tests');
+  fs.mkdirSync(scratch, { recursive: true });
+  const tempRoot = fs.mkdtempSync(path.join(scratch, 'agent-attachments-'));
   const dir = path.join(tempRoot, 'public', 'attachments');
   fs.mkdirSync(dir, { recursive: true });
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);

@@ -80,8 +80,8 @@ test.beforeEach(async () => {
   db.pragma('foreign_keys = ON');
   dbModule.__migrateForTests(db);
   dbModule.__setDbForTests(db);
-  const fileUtils = { collectCharacterLocalAssetUrls: () => new Set(), filterUnreferencedLocalAssetUrls: () => [], deleteLocalAssetUrls: async () => [] };
-  route = load('../src/app/api/characters/[id]/route.ts', { '@/lib/character-file-utils': fileUtils });
+  const assets = { collectCharacterLocalAssetUrls: () => new Set(), deleteUnreferencedLocalAssets: async () => [] };
+  route = load('../src/app/api/characters/[id]/route.ts', { '@/lib/local-asset-store': assets });
   const create = load('../src/app/api/characters/route.ts');
   character = await (await create.POST(new Request('http://localhost/api/characters', { method: 'POST', body: JSON.stringify({ name: 'New Character' }) }))).json();
   global.fetch = async (url, init = {}) => {

@@ -49,11 +49,11 @@ function jsonResponseMock() {
   };
 }
 
-function loadDeleteRoute(db, fileUtils) {
+function loadDeleteRoute(db, assets) {
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === 'next/server') return jsonResponseMock();
     if (request === '@/lib/db') return { getDb: () => db };
-    if (request === '@/lib/character-file-utils') return fileUtils;
+    if (request === '@/lib/local-asset-store') return assets;
     return originalLoad.call(this, request, parent, isMain);
   };
 
@@ -113,23 +113,19 @@ test('character DELETE checks only collected candidates and preserves other char
     '/api/files/generated/target.png',
     '/api/files/avatars/shared.png',
   ]);
-  const calls = { filter: [], deleted: [] };
+  const calls = [];
   const route = loadDeleteRoute(db, {
     collectCharacterLocalAssetUrls(actualDb, characterId) {
       assert.equal(actualDb, db);
       assert.equal(characterId, 'char-target');
       return candidateUrls;
     },
-    filterUnreferencedLocalAssetUrls(actualDb, candidates) {
+    async deleteUnreferencedLocalAssets(actualDb, candidates) {
       assert.equal(actualDb, db);
+      assert.equal(db.inTransaction, false);
       assert.equal(db.prepare("SELECT 1 FROM characters WHERE id = 'char-target'").get(), undefined);
-      calls.filter.push([...candidates]);
+      calls.push([...candidates]);
       return ['/api/files/generated/target.png'];
-    },
-    async deleteLocalAssetUrls(urls) {
-      const candidates = [...urls];
-      calls.deleted.push(candidates);
-      return candidates;
     },
   });
 
@@ -142,8 +138,7 @@ test('character DELETE checks only collected candidates and preserves other char
     ok: true,
     deletedUrls: ['/api/files/generated/target.png'],
   });
-  assert.deepEqual(calls.filter, [[...candidateUrls]]);
-  assert.deepEqual(calls.deleted, [['/api/files/generated/target.png']]);
+  assert.deepEqual(calls, [[...candidateUrls]]);
   assert.deepEqual(db.prepare('SELECT id FROM characters ORDER BY id').all(), [{ id: 'char-keep' }]);
   assert.deepEqual(db.prepare('SELECT id FROM conversations ORDER BY id').all(), [{ id: 'conv-keep' }]);
   assert.deepEqual(db.prepare('SELECT id FROM messages ORDER BY id').all(), [{ id: 'msg-keep' }]);
@@ -195,8 +190,7 @@ test('character DELETE cascades the works catalog and its pending update tasks t
 
     const route = loadDeleteRoute(db, {
       collectCharacterLocalAssetUrls: () => new Set(),
-      filterUnreferencedLocalAssetUrls: () => [],
-      deleteLocalAssetUrls: async () => [],
+      deleteUnreferencedLocalAssets: async () => [],
     });
     const response = await route.DELETE({}, { params: Promise.resolve({ id: 'char-target' }) });
 

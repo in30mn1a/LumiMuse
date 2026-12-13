@@ -7,11 +7,12 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader();
 
+const { filterUnreferencedLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
+
 const {
   collectLocalAssetUrlsFromContent,
   copyLocalAssetUrl,
   deleteLocalAssetUrls,
-  filterUnreferencedLocalAssetUrls,
   resolveLocalAssetUrl,
 } = require(path.resolve(__dirname, '../src/lib/character-file-utils.ts'));
 
@@ -19,20 +20,19 @@ test('deleting local assets reports both canonical aliases only for files confir
   const tempRoot = path.resolve(__dirname, '../.tmp-tests');
   fs.mkdirSync(tempRoot, { recursive: true });
   const workspace = fs.mkdtempSync(path.join(tempRoot, 'character-delete-files-'));
-  const previousCwd = process.cwd();
+  const publicRoot = path.join(workspace, 'public');
 
   try {
-    const existingPath = path.join(workspace, 'public', 'generated', 'char-a', 'existing.png');
+    const existingPath = path.join(publicRoot, 'generated', 'char-a', 'existing.png');
     fs.mkdirSync(path.dirname(existingPath), { recursive: true });
     fs.writeFileSync(existingPath, 'image');
-    process.chdir(workspace);
 
     const deletedUrls = await deleteLocalAssetUrls([
       '/api/files/generated/char-a/existing.png?cache=1',
       '/generated/char-a/existing.png#duplicate-alias',
       '/api/files/generated/char-a/missing.png',
       'https://example.com/not-local.png',
-    ]);
+    ], publicRoot);
 
     assert.deepEqual(deletedUrls, [
       '/generated/char-a/existing.png',
@@ -42,7 +42,6 @@ test('deleting local assets reports both canonical aliases only for files confir
     ]);
     assert.equal(fs.existsSync(existingPath), false);
   } finally {
-    process.chdir(previousCwd);
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
@@ -51,18 +50,17 @@ test('deleting local assets excludes files whose unlink failed', async () => {
   const tempRoot = path.resolve(__dirname, '../.tmp-tests');
   fs.mkdirSync(tempRoot, { recursive: true });
   const workspace = fs.mkdtempSync(path.join(tempRoot, 'character-delete-error-'));
-  const previousCwd = process.cwd();
+  const publicRoot = path.join(workspace, 'public');
   const originalWarn = console.warn;
 
   try {
-    fs.mkdirSync(path.join(workspace, 'public', 'generated', 'char-a', 'directory.png'), { recursive: true });
-    process.chdir(workspace);
+    fs.mkdirSync(path.join(publicRoot, 'generated', 'char-a', 'directory.png'), { recursive: true });
     console.warn = () => {};
 
     const deletedUrls = await deleteLocalAssetUrls([
       '/api/files/generated/char-a/directory.png',
       '/api/files/generated/char-a/missing.png',
-    ]);
+    ], publicRoot);
 
     assert.deepEqual(deletedUrls, [
       '/generated/char-a/missing.png',
@@ -70,7 +68,6 @@ test('deleting local assets excludes files whose unlink failed', async () => {
     ]);
   } finally {
     console.warn = originalWarn;
-    process.chdir(previousCwd);
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
@@ -85,6 +82,30 @@ test('generated asset URLs accept one safe character directory and preserve the 
     asset.filePath,
     path.resolve(process.cwd(), 'public', 'generated', 'char_A-12', 'image-1.png'),
   );
+});
+
+test('targeted deletion and duplication never follow linked media directories', async t => {
+  const tempRoot = path.resolve(__dirname, '../.tmp-tests');
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const publicRoot = fs.mkdtempSync(path.join(tempRoot, 'linked-assets-'));
+  t.after(() => fs.rmSync(publicRoot, { recursive: true, force: true }));
+  const target = path.join(publicRoot, 'unmanaged');
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'keep.png'), 'keep');
+  fs.mkdirSync(path.join(publicRoot, 'generated'));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(target, path.join(publicRoot, 'avatars'), linkType);
+  fs.symlinkSync(target, path.join(publicRoot, 'generated', 'linked'), linkType);
+
+  const urls = ['/avatars/keep.png', '/generated/linked/keep.png'];
+  assert.deepEqual(await deleteLocalAssetUrls(urls, publicRoot), []);
+  for (const url of urls) {
+    await assert.rejects(
+      copyLocalAssetUrl(url, new Map(), { publicRoot, generatedCharacterId: 'linked' }),
+      /linked asset directory/,
+    );
+  }
+  assert.deepEqual(fs.readdirSync(target), ['keep.png']);
 });
 
 test('local asset URL parsing rejects traversal, backslashes, and nested non-generated assets', () => {
@@ -287,26 +308,24 @@ test('copying a generated asset can target the duplicated character directory', 
   const tempRoot = path.resolve(__dirname, '../.tmp-tests');
   fs.mkdirSync(tempRoot, { recursive: true });
   const workspace = fs.mkdtempSync(path.join(tempRoot, 'character-files-'));
-  const previousCwd = process.cwd();
+  const publicRoot = path.join(workspace, 'public');
 
   try {
-    const source = path.join(workspace, 'public', 'generated', 'source.png');
+    const source = path.join(publicRoot, 'generated', 'source.png');
     fs.mkdirSync(path.dirname(source), { recursive: true });
     fs.writeFileSync(source, 'image');
-    process.chdir(workspace);
 
     const copiedUrl = await copyLocalAssetUrl(
       '/api/files/generated/source.png',
       new Map(),
-      { generatedCharacterId: 'char-copy' },
+      { publicRoot, generatedCharacterId: 'char-copy' },
     );
 
     assert.match(copiedUrl, /^\/api\/files\/generated\/char-copy\/[a-f0-9-]{12}\.png$/);
-    const copied = resolveLocalAssetUrl(copiedUrl);
+    const copied = resolveLocalAssetUrl(copiedUrl, publicRoot);
     assert.ok(copied);
     assert.equal(fs.readFileSync(copied.filePath, 'utf8'), 'image');
   } finally {
-    process.chdir(previousCwd);
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });

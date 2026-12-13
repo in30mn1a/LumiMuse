@@ -49,7 +49,6 @@ function requireFreshWithMocks(modulePath, mocks) {
 test('/api/image-gen/delete preserves the character directory while checking nested references', async () => {
   const db = {};
   let checkedCandidates = null;
-  let deletedCandidates = null;
   const route = requireFreshWithMocks('../src/app/api/image-gen/delete/route.ts', {
     'next/server': {
       NextResponse: {
@@ -65,20 +64,11 @@ test('/api/image-gen/delete preserves the character directory while checking nes
         data: { url: '/api/files/generated/char-a/image.png' },
       }),
     },
-    '@/lib/character-file-utils': {
-      resolveLocalAssetUrl: () => ({
-        dir: 'generated',
-        filename: 'char-a/image.png',
-        filePath: 'unused',
-      }),
-      filterUnreferencedLocalAssetUrls(receivedDb, candidates) {
+    '@/lib/local-asset-store': {
+      async deleteUnreferencedLocalAssets(receivedDb, candidates) {
         assert.equal(receivedDb, db);
         checkedCandidates = [...candidates];
         return checkedCandidates;
-      },
-      async deleteLocalAssetUrls(candidates) {
-        deletedCandidates = [...candidates];
-        return deletedCandidates;
       },
     },
   });
@@ -87,7 +77,6 @@ test('/api/image-gen/delete preserves the character directory while checking nes
 
   assert.equal(response.status, 200);
   assert.deepEqual(checkedCandidates, ['/api/files/generated/char-a/image.png']);
-  assert.deepEqual(deletedCandidates, checkedCandidates);
   assert.deepEqual(await response.json(), {
     ok: true,
     deletedUrls: ['/api/files/generated/char-a/image.png'],
@@ -139,13 +128,9 @@ test('/api/characters/[id]/images returns only URLs confirmed physically absent'
         metadata: {},
       }),
     },
-    '@/lib/character-file-utils': {
-      filterUnreferencedLocalAssetUrls(receivedDb, urls) {
+    '@/lib/local-asset-store': {
+      async deleteUnreferencedLocalAssets(receivedDb, urls) {
         assert.equal(receivedDb, db);
-        assert.deepEqual([...urls], candidates);
-        return candidates;
-      },
-      async deleteLocalAssetUrls(urls) {
         assert.deepEqual([...urls], candidates);
         return ['/api/files/generated/deleted.png'];
       },

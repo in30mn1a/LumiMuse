@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db';
 import { Message, MessageAttachment } from '@/types';
 import { serializeTypedMessages } from '@/lib/messages';
 import { messageBatchDeleteSchema, messageCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
-import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/message-assets';
+import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import {
   ascendingMessageOrderSqlForChain,

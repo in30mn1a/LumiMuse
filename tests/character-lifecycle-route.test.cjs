@@ -311,25 +311,21 @@ function createCharacterDb() {
 // 每例都在工作区内的临时 public 目录运行，检查真正复制和清理的文件。
 const originals = { avatars: 'source.png', generated: 'source-image.png', attachments: 'source-note.txt' };
 
+let publicRoot;
 test.beforeEach(t => {
   const testRoot = path.join(root, '.tmp-tests');
   fs.mkdirSync(testRoot, { recursive: true });
-  const workspace = fs.mkdtempSync(path.join(testRoot, 'duplicate-'));
-  const previous = process.cwd();
-  t.after(() => {
-    process.chdir(previous);
-    fs.rmSync(workspace, { recursive: true, force: true });
-  });
-  process.chdir(workspace);
+  publicRoot = fs.mkdtempSync(path.join(testRoot, 'duplicate-'));
+  t.after(() => fs.rmSync(publicRoot, { recursive: true, force: true }));
   for (const [dir, file] of Object.entries(originals)) {
-    fs.mkdirSync(path.join('public', dir), { recursive: true });
-    fs.writeFileSync(path.join('public', dir, file), file);
+    fs.mkdirSync(path.join(publicRoot, dir), { recursive: true });
+    fs.writeFileSync(path.join(publicRoot, dir, file), file);
   }
 });
 
 function assertNoCopies() {
   for (const [dir, file] of Object.entries(originals)) {
-    assert.deepEqual(fs.readdirSync(path.join('public', dir)), [file]);
+    assert.deepEqual(fs.readdirSync(path.join(publicRoot, dir)), [file]);
   }
 }
 
@@ -337,10 +333,10 @@ function copiedFiles(characterId) {
   const result = {};
   for (const [dir, original] of Object.entries(originals)) {
     const subdir = dir === 'generated' ? dir + '/' + characterId : dir;
-    const files = fs.readdirSync(path.join('public', subdir)).filter(name => name !== original);
+    const files = fs.readdirSync(path.join(publicRoot, subdir)).filter(name => name !== original);
     assert.equal(files.length, 1, subdir);
     const filename = subdir + '/' + files[0];
-    assert.equal(fs.readFileSync(path.join('public', filename), 'utf8'), original);
+    assert.equal(fs.readFileSync(path.join(publicRoot, filename), 'utf8'), original);
     result[dir] = '/api/files/' + filename;
   }
   return result;
@@ -378,7 +374,7 @@ function loadDuplicateRoute(db, model = 'embed-model') {
   const indexTriggerCalls = [];
   delete require.cache[path.join(root, 'src/lib/character-portability/duplicate.ts')];
   delete require.cache[path.join(root, 'src/lib/memory-index.ts')];
-  const route = requireFreshWithMocks('../src/app/api/characters/[id]/duplicate/route.ts', {
+  const deps = {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
     '@/lib/memory-index/worker': {
@@ -388,8 +384,13 @@ function loadDuplicateRoute(db, model = 'embed-model') {
         return true;
       },
     },
+  };
+  const service = requireFreshWithMocks('../src/lib/character-portability/duplicate.ts', deps);
+  const duplicateCharacter = (storage, id) => service.duplicateCharacter(storage, id, publicRoot);
+  const route = requireFreshWithMocks('../src/app/api/characters/[id]/duplicate/route.ts', {
+    ...deps,
+    '@/lib/character-portability/duplicate': { duplicateCharacter },
   });
-  const { duplicateCharacter } = require('../src/lib/character-portability/duplicate.ts');
   return { ...route, indexTriggerCalls, duplicateCharacter };
 }
 
@@ -728,7 +729,7 @@ test('duplicateCharacter copies version assets once across aliases and leaves ex
   const { duplicateCharacter } = loadDuplicateRoute(db);
   const external = 'https://example.test/view?src=/avatars/source.png www.example.org/avatars/source.png';
   const content = '/avatars/source.png /api/files/avatars/source.png?x=1 ' + external;
-  fs.writeFileSync('public/generated/history.png', 'history');
+  fs.writeFileSync(path.join(publicRoot, 'generated/history.png'), 'history');
   db.prepare("UPDATE messages SET content = ?, metadata = ? WHERE id = 'msg-user'").run(content, JSON.stringify({
     versions: [
       {
@@ -748,13 +749,13 @@ test('duplicateCharacter copies version assets once across aliases and leaves ex
   const metadata = JSON.parse(message.metadata);
   const expected = copied.avatar_url + ' ' + copied.avatar_url + '?x=1 ' + external;
   assert.equal(message.content, expected);
-  assert.equal(fs.readdirSync('public/avatars').length, 2);
-  assert.equal(fs.readdirSync('public/attachments').length, 2);
+  assert.equal(fs.readdirSync(path.join(publicRoot, 'avatars')).length, 2);
+  assert.equal(fs.readdirSync(path.join(publicRoot, 'attachments')).length, 2);
   assert.match(metadata.versions[0].attachments[0].url, /^\/api\/files\/attachments\/[a-f0-9-]+\.txt#past$/);
   const history = metadata.versions[0].content.slice(expected.length + 1);
   assert.equal(metadata.versions[0].content, expected + ' ' + history);
   assert.ok(history.startsWith('/api/files/generated/' + copied.id + '/'));
-  assert.equal(fs.readFileSync(history.replace('/api/files/', 'public/'), 'utf8'), 'history');
+  assert.equal(fs.readFileSync(path.join(publicRoot, history.slice('/api/files/'.length)), 'utf8'), 'history');
   assert.deepEqual(metadata.versions[0].summarizedIds, [message.id]);
   assert.deepEqual(metadata.extension.ids, [message.id]);
   assert.equal(metadata.versions[1].content, 'msg-user');
@@ -766,11 +767,12 @@ test('deleting a copy collects version-only files but preserves the original and
   const { duplicateCharacter } = loadDuplicateRoute(db);
   const {
     collectCharacterLocalAssetUrls, collectConversationLocalAssetUrls,
-    filterUnreferencedLocalAssetUrls, deleteLocalAssetUrls, resolveLocalAssetUrl,
-  } = require('../src/lib/character-file-utils.ts');
+    deleteUnreferencedLocalAssets,
+  } = require('../src/lib/local-asset-store.ts');
+  const { resolveLocalAssetUrl } = require('../src/lib/character-file-utils.ts');
   const version = { content: '/generated/history.png', attachments: [{ url: '/attachments/history.txt' }] };
-  fs.writeFileSync('public/generated/history.png', 'history');
-  fs.writeFileSync('public/attachments/history.txt', 'attachment');
+  fs.writeFileSync(path.join(publicRoot, 'generated/history.png'), 'history');
+  fs.writeFileSync(path.join(publicRoot, 'attachments/history.txt'), 'attachment');
   db.prepare("UPDATE messages SET metadata = ? WHERE id = 'msg-user'").run(JSON.stringify({ versions: [version] }));
   const copied = await duplicateCharacter(db, 'char-source');
   const message = db.prepare(`
@@ -790,10 +792,10 @@ test('deleting a copy collects version-only files but preserves the original and
   // 另一条消息引用副本附件的短路径，删除副本时不可误删共享文件。
   db.prepare("UPDATE messages SET content = ? WHERE id = 'msg-user'").run(attachment.replace('/api/files/', '/'));
   db.prepare('DELETE FROM characters WHERE id = ?').run(copied.id);
-  await deleteLocalAssetUrls(filterUnreferencedLocalAssetUrls(db, characterFiles));
-  assert.equal(fs.existsSync(resolveLocalAssetUrl(image).filePath), false);
+  await deleteUnreferencedLocalAssets(db, characterFiles, publicRoot);
+  assert.equal(fs.existsSync(resolveLocalAssetUrl(image, publicRoot).filePath), false);
   for (const url of [version.content, version.attachments[0].url, attachment]) {
-    assert.ok(fs.existsSync(resolveLocalAssetUrl(url).filePath));
+    assert.ok(fs.existsSync(resolveLocalAssetUrl(url, publicRoot).filePath));
   }
 });
 
@@ -801,7 +803,7 @@ test('duplicateCharacter keeps missing file references without leaving an empty 
   const db = createCharacterDb();
   t.after(() => db.close());
   const { duplicateCharacter } = loadDuplicateRoute(db);
-  fs.renameSync('public/generated/source-image.png', 'public/generated/other.png');
+  fs.renameSync(path.join(publicRoot, 'generated/source-image.png'), path.join(publicRoot, 'generated/other.png'));
   db.prepare("UPDATE characters SET avatar_url = '/avatars/absent.png' WHERE id = 'char-source'").run();
   const copied = await duplicateCharacter(db, 'char-source');
   assert.equal(copied.avatar_url, '/avatars/absent.png');
@@ -811,13 +813,13 @@ test('duplicateCharacter keeps missing file references without leaving an empty 
   `).get(copied.id);
   assert.ok(message.content.includes('![](/api/files/generated/source-image.png?view=1)'));
   assert.equal(JSON.parse(message.metadata).generatedImages[0].url, '/api/files/generated/source-image.png');
-  assert.deepEqual(fs.readdirSync('public/generated'), ['other.png']);
+  assert.deepEqual(fs.readdirSync(path.join(publicRoot, 'generated')), ['other.png']);
 });
 
 test('/api/characters/[id]/duplicate compensates files when pre-transaction asset copying fails', async () => {
   const db = createCharacterDb();
   // 读取目录当作附件必须失败，此时头像和生成图已复制。
-  fs.mkdirSync('public/attachments/source-directory.txt');
+  fs.mkdirSync(path.join(publicRoot, 'attachments/source-directory.txt'));
   db.prepare("UPDATE messages SET content = content || ' /attachments/source-directory.txt' WHERE id = 'msg-assistant'").run();
   const route = loadDuplicateRoute(db);
 
@@ -828,7 +830,7 @@ test('/api/characters/[id]/duplicate compensates files when pre-transaction asse
     assert.equal(response.status, 500);
     assert.equal(payload.error, '复制角色失败');
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM characters WHERE id <> 'char-source'").get().count, 0);
-    fs.rmdirSync('public/attachments/source-directory.txt');
+    fs.rmdirSync(path.join(publicRoot, 'attachments/source-directory.txt'));
     assertNoCopies();
     assert.deepEqual(route.indexTriggerCalls, []);
   } finally {

@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { createRouteAssets } = require('./helpers/route-assets.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -248,10 +249,11 @@ function createSearchDb() {
   return db;
 }
 
-function loadRoute(modulePath, db) {
+function loadRoute(modulePath, db, assets) {
   return requireFreshWithMocks(modulePath, {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
+    ...(assets && { '@/lib/local-asset-store': assets.store }),
     // 搜索路由按用户上报时区解析日期范围；这里的 db 是按 SQL 分派的手写 stub，
     // 不认识 settings 表查询。空时区 = 沿用服务器本地时区，与这些用例的既有断言一致。
     '@/lib/settings': { loadSettings: () => ({ client_timezone: '' }) },
@@ -435,7 +437,7 @@ test('/api/conversations/[id] PUT writes ISO updated_at for title and ignore_mem
   assert.match(ignorePayload.updated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 });
 
-test('/api/conversations/[id] DELETE reports only files no longer referenced after deletion', async () => {
+test('/api/conversations/[id] DELETE reports only files no longer referenced after deletion', async t => {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE characters (id TEXT PRIMARY KEY, avatar_url TEXT);
@@ -472,7 +474,8 @@ test('/api/conversations/[id] DELETE reports only files no longer referenced aft
     );
     INSERT INTO memory_tasks VALUES (1, 'conv-delete');
   `);
-  const route = loadRoute('../src/app/api/conversations/[id]/route.ts', db);
+  const assets = createRouteAssets(t, db, ['deleted.png', 'shared.png']);
+  const route = loadRoute('../src/app/api/conversations/[id]/route.ts', db, assets);
 
   try {
     const response = await route.DELETE({}, {
@@ -480,6 +483,8 @@ test('/api/conversations/[id] DELETE reports only files no longer referenced aft
     });
 
     assert.equal(response.status, 200);
+    assert.equal(assets.exists('deleted.png'), false);
+    assert.equal(assets.exists('shared.png'), true);
     assert.deepEqual(await response.json(), {
       ok: true,
       deletedUrls: [
@@ -678,8 +683,9 @@ test('/api/messages/[id] PUT refreshes token provenance after content and attach
   assert.equal(payload.metadata.token_count_provenance.source, 'server');
 });
 
-test('/api/messages/[id] PUT metadata merge honors explicit empty values for one-shot image fields', async () => {
+test('/api/messages/[id] PUT metadata merge honors explicit empty values for one-shot image fields', async t => {
   const db = createConversationMessagesDb();
+  t.after(() => db.close());
   // 该消息 metadata 带本地生成图 URL，PUT 后会走孤儿文件检查，需要 characters 与 agent_messages 表
   db.exec(`
     CREATE TABLE characters (id TEXT PRIMARY KEY, avatar_url TEXT);
@@ -692,7 +698,8 @@ test('/api/messages/[id] PUT metadata merge honors explicit empty values for one
     inlineImagePrompt: '1girl, stale prompt',
     generatedImages: [{ id: 'img-1', url: '/api/files/generated/a.png', prompt: 'old' }],
   }));
-  const route = loadRoute('../src/app/api/messages/[id]/route.ts', db);
+  const assets = createRouteAssets(t, db, ['a.png']);
+  const route = loadRoute('../src/app/api/messages/[id]/route.ts', db, assets);
 
   // 浅合并语义下缺失的 key 会保留旧值；客户端删光图片时必须发显式空值
   const response = await route.PUT(
@@ -706,6 +713,7 @@ test('/api/messages/[id] PUT metadata merge honors explicit empty values for one
   );
   assert.deepEqual(stored.generatedImages, []);
   assert.equal(stored.inlineImagePrompt, '');
+  assert.equal(assets.exists('a.png'), false);
   assert.deepEqual((await response.json()).deletedUrls, [
     '/generated/a.png',
     '/api/files/generated/a.png',

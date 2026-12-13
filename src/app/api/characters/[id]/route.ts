@@ -1,11 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { Character } from '@/types';
-import {
-  collectCharacterLocalAssetUrls,
-  deleteLocalAssetUrls,
-  filterUnreferencedLocalAssetUrls,
-} from '@/lib/character-file-utils';
+import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import {
@@ -179,7 +175,6 @@ export async function DELETE(
   }
   if (changes === 0) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  const orphanUrls = filterUnreferencedLocalAssetUrls(db, fileUrls);
-  const deletedUrls = await deleteLocalAssetUrls(orphanUrls);
+  const deletedUrls = await deleteUnreferencedLocalAssets(db, fileUrls);
   return NextResponse.json({ ok: true, ...(cleanupCreatedAt !== null && cleanupCreatedAt !== undefined ? { deleted: true } : {}), deletedUrls });
 }

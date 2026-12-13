@@ -1,0 +1,211 @@
+import type { Database } from 'better-sqlite3';
+import { lstat, readdir } from 'fs/promises';
+import path from 'path';
+import { parseStoredAttachments } from '@/lib/attachment-payload';
+import {
+  collectLocalAssetUrlsFromContent,
+  collectLocalAssetUrlsFromMetadata,
+  deleteLocalAssetUrls,
+  getPublicRoot,
+  LOCAL_ASSET_DIRS,
+  type LocalAssetDir,
+  removeLocalAssetFile,
+  resolveLocalAssetUrl,
+} from '@/lib/character-file-utils';
+import { cleanOrphans, countOrphans, countRemainingRecords } from '@/lib/maintenance-records';
+
+type MessageRow = { metadata?: unknown; content?: unknown };
+
+// 只有明确属于消息的资源才是删除候选，未知扩展字段中的 URL 只用来保护存活引用。
+export function collectMessageLocalAssetUrls(message: MessageRow): Set<string> {
+  const urls = collectLocalAssetUrlsFromMetadata(message.metadata);
+  if (typeof message.content === 'string') {
+    for (const url of collectLocalAssetUrlsFromContent(message.content)) urls.add(url);
+  }
+  return urls;
+}
+
+function collectStoredMessageAssets(rows: Iterable<MessageRow>, urls = new Set<string>()): Set<string> {
+  for (const row of rows) {
+    for (const url of collectMessageLocalAssetUrls(row)) urls.add(url);
+  }
+  return urls;
+}
+
+export function collectCharacterLocalAssetUrls(db: Database, characterId: string): Set<string> {
+  const urls = new Set<string>();
+  const character = db.prepare('SELECT avatar_url FROM characters WHERE id = ?')
+    .get(characterId) as { avatar_url: string | null } | undefined;
+  if (character?.avatar_url && resolveLocalAssetUrl(character.avatar_url)) urls.add(character.avatar_url);
+  const rows = db.prepare(`
+    SELECT messages.metadata, messages.content
+    FROM messages
+    INNER JOIN conversations ON conversations.id = messages.conversation_id
+    WHERE conversations.character_id = ?
+  `).iterate(characterId) as Iterable<MessageRow>;
+  return collectStoredMessageAssets(rows, urls);
+}
+
+export function collectConversationLocalAssetUrls(db: Database, conversationId: string): Set<string> {
+  const rows = db.prepare('SELECT metadata, content FROM messages WHERE conversation_id = ?')
+    .iterate(conversationId) as Iterable<MessageRow>;
+  return collectStoredMessageAssets(rows);
+}
+
+function* agentAttachmentUrls(db: Database, sessionId?: string) {
+  const rows = db.prepare(`
+    SELECT attachments_json FROM agent_messages
+    WHERE attachments_json IS NOT NULL AND (@sessionId IS NULL OR session_id = @sessionId)
+  `).iterate({ sessionId: sessionId ?? null }) as Iterable<{ attachments_json: string }>;
+  for (const row of rows) {
+    for (const attachment of parseStoredAttachments(row.attachments_json)) {
+      if (attachment.type === 'image' && attachment.url && resolveLocalAssetUrl(attachment.url)) yield attachment.url;
+    }
+  }
+}
+
+export function collectAgentAttachmentUrls(db: Database, sessionId?: string): Set<string> {
+  return new Set(agentAttachmentUrls(db, sessionId));
+}
+
+/** 逐行读取存活引用，候选全部命中时立即释放 SQLite 游标，不在遍历期间等待文件 IO。 */
+function* referencedUrls(db: Database) {
+  const characters = db.prepare('SELECT avatar_url FROM characters')
+    .iterate() as Iterable<{ avatar_url: string | null }>;
+  for (const { avatar_url } of characters) {
+    if (avatar_url) yield avatar_url;
+  }
+
+  const messages = db.prepare('SELECT metadata, content FROM messages').iterate() as Iterable<MessageRow>;
+  for (const message of messages) {
+    yield* collectMessageLocalAssetUrls(message);
+    // 兼容非标准字段和损坏的历史 JSON，保留原文中仍可辨认的本地引用。
+    const raw = typeof message.metadata === 'string' ? message.metadata : JSON.stringify(message.metadata);
+    if (raw) yield* collectLocalAssetUrlsFromContent(raw);
+  }
+
+  yield* agentAttachmentUrls(db);
+}
+
+function assetIdentity(url: string) {
+  const asset = resolveLocalAssetUrl(url);
+  return asset && `${asset.dir}/${asset.filename}`;
+}
+
+function* referencedIdentities(db: Database) {
+  for (const url of referencedUrls(db)) {
+    const identity = assetIdentity(url);
+    if (identity) yield identity;
+  }
+}
+
+export function filterUnreferencedLocalAssetUrls(db: Database, candidates: Iterable<string>): string[] {
+  const remaining = new Map<string, string>();
+  for (const url of candidates) {
+    const identity = assetIdentity(url);
+    if (identity && !remaining.has(identity)) remaining.set(identity, url);
+  }
+  if (remaining.size === 0) return [];
+
+  for (const identity of referencedIdentities(db)) {
+    remaining.delete(identity);
+    if (remaining.size === 0) break;
+  }
+  return [...remaining.values()];
+}
+
+// 单写入连接下，异步文件检查期间若有写入，在发起 unlink 前同步刷新引用。
+// 没有写入时只读 SQLite 连接计数器，不按文件重复扫描数据库。
+function watchNewReferences(db: Database) {
+  const changes = db.prepare('SELECT total_changes()').pluck();
+  let previous = changes.get();
+  let refreshed: Set<string> | undefined;
+  return (identity: string) => {
+    const current = changes.get();
+    if (current !== previous) {
+      refreshed = new Set(referencedIdentities(db));
+      previous = current;
+    }
+    return refreshed?.has(identity) ?? false;
+  };
+}
+
+/** 数据库修改提交后调用，只清理本次操作涉及且已无引用的文件。 */
+export async function deleteUnreferencedLocalAssets(db: Database, candidates: Iterable<string>, publicRoot?: string) {
+  const orphans = filterUnreferencedLocalAssetUrls(db, candidates);
+  if (!orphans.length) return [];
+  return deleteLocalAssetUrls(orphans, publicRoot, watchNewReferences(db));
+}
+
+// 上传或生图写盘后，消息可能尚未落库。宽限期只用于全盘维护。
+const ORPHAN_FILE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+async function* listFiles(directory: string, recursive: boolean, prefix = ''): AsyncGenerator<string> {
+  const entries = await readdir(/* turbopackIgnore: true */ directory, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isFile()) yield prefix + entry.name;
+    else if (recursive && entry.isDirectory()) {
+      yield* listFiles(path.join(directory, entry.name), true, prefix + entry.name + '/');
+    }
+  }
+}
+
+async function scanOrphanFiles(db: Database, publicRoot: string, nowMs: number) {
+  const referenced = new Set(referencedIdentities(db));
+
+  const scans = {} as Record<LocalAssetDir, { total: number; orphans: string[] }>;
+  for (const dir of LOCAL_ASSET_DIRS) {
+    const directory = path.join(publicRoot, dir);
+    scans[dir] = { total: 0, orphans: [] };
+    try {
+      if (!(await lstat(/* turbopackIgnore: true */ directory)).isDirectory()) continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    for await (const filename of listFiles(directory, dir === 'generated')) {
+      scans[dir].total++;
+      if (referenced.has(`${dir}/${filename}`)) continue;
+      try {
+        const info = await lstat(/* turbopackIgnore: true */ path.join(directory, filename));
+        if (info.isFile() && nowMs - info.mtimeMs >= ORPHAN_FILE_MIN_AGE_MS) scans[dir].orphans.push(filename);
+      } catch {
+        // 文件已消失或无权读取，留到下次扫描。
+      }
+    }
+  }
+  return scans;
+}
+
+export async function previewMaintenance(db: Database, publicRoot = getPublicRoot(), nowMs = Date.now()) {
+  const counts = countOrphans(db);
+  const scans = await scanOrphanFiles(db, publicRoot, nowMs);
+  const orphanFiles = {} as Record<LocalAssetDir, { total: number; orphanCount: number }>;
+  for (const dir of LOCAL_ASSET_DIRS) {
+    orphanFiles[dir] = { total: scans[dir].total, orphanCount: scans[dir].orphans.length };
+  }
+  return { ...counts, orphanFiles };
+}
+
+export async function cleanMaintenance(db: Database, publicRoot = getPublicRoot(), nowMs = Date.now()) {
+  // 必须先清理数据库，已删除的孤儿消息不再保护文件。
+  const dbDeleted = cleanOrphans(db);
+  const isReferenced = watchNewReferences(db);
+  const scans = await scanOrphanFiles(db, publicRoot, nowMs);
+  const fileResults = {} as Record<LocalAssetDir, { deleted: number; errors: number }>;
+  const deletedUrls: string[] = [];
+  for (const dir of LOCAL_ASSET_DIRS) {
+    fileResults[dir] = { deleted: 0, errors: 0 };
+    for (const filename of scans[dir].orphans) {
+      const aliases = await removeLocalAssetFile(publicRoot, dir, filename, isReferenced);
+      if (aliases === 'referenced') continue;
+      if (aliases) {
+        fileResults[dir].deleted++;
+        deletedUrls.push(aliases[1], aliases[0]);
+      } else {
+        fileResults[dir].errors++;
+      }
+    }
+  }
+  return { dbDeleted, fileResults, deletedUrls, after: countRemainingRecords(db) };
+}

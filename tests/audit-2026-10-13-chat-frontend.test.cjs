@@ -487,3 +487,21 @@ test('ResetExtractionModal reloads in place when the server pending count change
   await act(async () => { attempts[1].resolve([extractionItem({ preview: 'waiting', extracted: true })]); });
   assert.match(view.getByText('waiting').closest('button').textContent, /✓/);
 });
+
+test('extraction status allows selecting messages across distant pages', async () => {
+  const ResetExtractionModal = loadModule('src/components/chat/ResetExtractionModal.tsx').default;
+  const items = Array.from({ length: 61 }, (_, i) => extractionItem({ id: String(i), preview: 'message ' + i }));
+  let submitted;
+  const view = render(React.createElement(ResetExtractionModal, resetModalProps({
+    loadExtractionStatus: async () => items,
+    onSubmit: async ids => { submitted = ids; },
+  })));
+  const picker = await view.findByRole('combobox');
+  assert.equal(picker.options.length, 3);
+  fireEvent.click(view.getByText('message 60'));
+  fireEvent.change(picker, { target: { value: '3' } });
+  assert.equal(view.queryByText('message 60'), null);
+  fireEvent.click(view.getByText('message 0'));
+  fireEvent.click(view.getByText('chat.resetSelected'));
+  assert.deepEqual(submitted, ['60', '0']);
+});

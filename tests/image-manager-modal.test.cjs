@@ -77,7 +77,7 @@ function loadImageManagerModal(imageBlobCache, { useRealModal = false, images = 
       return { formatTemplate: template => template };
     }
     if (request === '@/components/ui/icons') {
-      return { ChatIcon: icon, ImageIcon: icon, TrashIcon: icon };
+      return { ChevronDownIcon: icon, ChatIcon: icon, ImageIcon: icon, TrashIcon: icon };
     }
     if (!useRealModal && request === '@/components/ui/Modal') {
       return {
@@ -427,4 +427,23 @@ test('gallery preview anchors controls to a full-viewport dialog and closes on b
   ));
   assert.equal(closeCalls, 0);
   assert.ok(within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' }));
+});
+
+test('gallery jumps directly to the last page and back', async () => {
+  const images = Array.from({ length: 729 }, (_, i) => ({ ...image, url: '/image-' + i }));
+  const view = renderModal({
+    peekImageBlobUrl: url => url,
+    warmImageBlob: async url => url,
+    forgetImageBlobs() {},
+  }, { images });
+  const picker = await view.findByRole('combobox');
+  assert.equal(picker.options.length, 61);
+  const user = userEvent.setup({ document });
+  await user.selectOptions(picker, '61');
+  assert.equal(view.container.querySelectorAll('img').length, 9);
+  assert.equal(view.container.querySelector('img').getAttribute('src'), '/image-720');
+  assert.equal(view.getByText('common.nextPage').disabled, true);
+  await user.selectOptions(picker, '1');
+  assert.equal(view.container.querySelector('img').getAttribute('src'), '/image-0');
+  assert.equal(view.getByText('common.prevPage').disabled, true);
 });

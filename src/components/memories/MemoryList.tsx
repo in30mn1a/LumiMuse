@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Memory, MEMORY_CATEGORIES } from '@/types';
 import MemoryCard from './MemoryCard';
+import PagePicker from '@/components/ui/PagePicker';
 import { useTranslation } from '@/lib/i18n-context';
 import { expectOkResponse, parseJsonResponse } from '@/lib/http';
 import { PlusIcon, SearchIcon, SparkIcon, TrashIcon } from '@/components/ui/icons';
@@ -199,6 +200,11 @@ export default function MemoryList({ characterId, refreshNonce = 0, onNestedModa
   }, [totalMemories]);
 
   const totalPages = Math.max(1, Math.ceil(totalMemories / PAGE_SIZE));
+
+  const changePage = (target: number) => {
+    clearSelection();
+    setPage(target);
+  };
 
   const handleTagFilterClick = useCallback((tag: string) => {
     setTagFilters(prev => (prev.includes(tag) ? prev : [...prev, tag]));
@@ -468,22 +474,25 @@ export default function MemoryList({ characterId, refreshNonce = 0, onNestedModa
             )}
 
             <div className="flex items-center justify-between gap-3 border-t border-border-light px-4 py-3 text-xs text-text-muted">
-              <span>
-                {t('memory.pageStatus')
+              <PagePicker
+                page={page}
+                totalPages={totalPages}
+                status={t('memory.pageStatus')
                   .replace('{page}', String(page))
                   .replace('{totalPages}', String(totalPages))
                   .replace('{pageSize}', String(PAGE_SIZE))}
-              </span>
+                onChange={changePage}
+              />
               <div className="flex gap-2">
                 <button
-                  onClick={() => { clearSelection(); setPage(prev => Math.max(1, prev - 1)); }}
+                  onClick={() => changePage(page - 1)}
                   disabled={page <= 1}
                   className="soft-button px-3 py-2 text-xs"
                 >
                   {t('memory.prevPage')}
                 </button>
                 <button
-                  onClick={() => { clearSelection(); setPage(prev => prev + 1); }}
+                  onClick={() => changePage(page + 1)}
                   disabled={!hasMore}
                   className="soft-button px-3 py-2 text-xs"
                 >

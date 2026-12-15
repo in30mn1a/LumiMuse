@@ -537,3 +537,24 @@ test('ChatView refreshes the summarized conversation, not the one the owner swit
   await waitFor(() => assert.ok(messageFetches.slice(fetchedBeforeSummary).includes('conv-a'),
     `the finished summary must refresh conv-a; fetched after it: ${messageFetches.slice(fetchedBeforeSummary)}`));
 });
+
+test('memory page picker jumps to the requested offset and resets after filtering', async () => {
+  const offsets = [];
+  global.fetch = async url => {
+    const params = new URL(url, 'http://test').searchParams;
+    const offset = Number(params.get('offset'));
+    offsets.push(offset);
+    const total = params.has('keyword') ? 1 : 960;
+    return json({ memories: [{ id: 'm', content: 'item ' + offset, tags: [] }], total, hasMore: offset + 20 < total });
+  };
+  const view = render(React.createElement(loadMemoryList(), { characterId: 'a' }));
+  const picker = await view.findByRole('combobox', { name: 'memory.pageStatus' });
+  assert.equal(picker.options.length, 48);
+  fireEvent.change(picker, { target: { value: '48' } });
+  await view.findByText('item 940');
+  assert.equal(view.getByText('memory.nextPage').disabled, true);
+  fireEvent.change(view.getByLabelText('memory.search'), { target: { value: 'test' } });
+  await view.findByText('item 0');
+  assert.deepEqual(offsets, [0, 940, 0]);
+  assert.equal(view.queryByRole('combobox', { name: 'memory.pageStatus' }), null);
+});

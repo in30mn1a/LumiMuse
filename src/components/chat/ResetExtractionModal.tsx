@@ -5,6 +5,7 @@ import type { Conversation, ExtractionStatusItem } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { formatDateTime } from '@/lib/chat-view-utils';
+import { ModalPagination } from '@/components/ui/PagePicker';
 import Modal from '@/components/ui/Modal';
 
 const PAGE_SIZE = 30;
@@ -63,7 +64,7 @@ function ResetExtractionModalInner({
   // 点「重试」时递增，仅用于让下面的加载 effect 重跑
   const [retryRevision, setRetryRevision] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(1);
 
   // serverUnextractedCount 变化（弹窗开着时后台提取完成等）时重拉，让列表与顶栏计数一致；
   // 重拉期间旧列表保持可见，不闪回「加载中」。
@@ -77,8 +78,9 @@ function ResetExtractionModalInner({
   }, [conversationId, loadExtractionStatus, retryRevision, serverUnextractedCount]);
 
   const userMsgs = items ? [...items].reverse() : [];
-  const visible = userMsgs.slice(0, visibleCount);
-  const hasMore = userMsgs.length > visibleCount;
+  const totalPages = Math.max(1, Math.ceil(userMsgs.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const visible = userMsgs.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   return (
     <Modal open={open} onClose={onClose} title={t('chat.resetExtractionTitle')} maxWidth="max-w-md">
@@ -124,7 +126,7 @@ function ResetExtractionModalInner({
           {t('common.loading')}
         </div>
       ) : (
-        <div className="mt-2 max-h-64 overflow-y-auto rounded-xl border border-border-light">
+        <div key={currentPage} className="mt-2 max-h-64 overflow-y-auto rounded-xl border border-border-light">
           {visible.map(m => {
             const extracted = m.extracted;
             const selected = selectedIds.has(m.id);
@@ -162,16 +164,9 @@ function ResetExtractionModalInner({
               </button>
             );
           })}
-          {hasMore && (
-            <button
-              onClick={() => setVisibleCount(v => v + PAGE_SIZE)}
-              className="w-full px-4 py-3 text-center text-xs text-accent-dark hover:bg-accent/5"
-            >
-              {formatTemplate(t('chat.resetLoadMore'), { count: userMsgs.length - visibleCount })}
-            </button>
-          )}
         </div>
       )}
+      <ModalPagination page={currentPage} totalPages={totalPages} onChange={setPage} />
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {/* 忽略本对话开关 */}

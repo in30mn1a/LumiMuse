@@ -12,6 +12,7 @@ import {
 } from '@/lib/character-image-list-cache';
 import { forgetImageBlobs, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
 import { ChatIcon, ImageIcon, TrashIcon } from '@/components/ui/icons';
+import { ModalPagination } from '@/components/ui/PagePicker';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import Modal from '@/components/ui/Modal';
@@ -468,24 +469,12 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
 
           {/* 翻页栏 */}
           {!loading && images.length > PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-border-light px-5 py-3">
-              <button
-                onClick={() => setPage(p => Math.max(0, p - 1))}
-                disabled={currentPage === 0}
-                className="soft-button soft-button-secondary px-3 py-1.5 text-sm disabled:opacity-40"
-              >
-                {t('chat.imagePrevPage')}
-              </button>
-              <span className="text-sm text-text-muted">
-                {formatTemplate(t('chat.imagePageStatus'), { current: currentPage + 1, total: totalPages })}
-              </span>
-              <button
-                onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                disabled={currentPage >= totalPages - 1}
-                className="soft-button soft-button-secondary px-3 py-1.5 text-sm disabled:opacity-40"
-              >
-                {t('chat.imageNextPage')}
-              </button>
+            <div className="shrink-0 border-t border-border-light px-2 py-3 sm:px-5">
+              <ModalPagination
+                page={currentPage + 1}
+                totalPages={totalPages}
+                onChange={target => setPage(target - 1)}
+              />
             </div>
           )}
         </div>

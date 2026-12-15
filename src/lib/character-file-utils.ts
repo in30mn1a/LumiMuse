@@ -6,7 +6,7 @@ import { parseMessageMetadata } from '@/lib/messages';
 export const LOCAL_ASSET_DIRS = ['avatars', 'attachments', 'generated'] as const;
 export type LocalAssetDir = typeof LOCAL_ASSET_DIRS[number];
 
-const GENERATED_CHARACTER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const GENERATED_CHARACTER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 interface CopyLocalAssetOptions {
   publicRoot?: string;

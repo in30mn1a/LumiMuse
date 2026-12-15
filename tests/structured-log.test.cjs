@@ -148,7 +148,7 @@ test('structured logger keeps actionable operational messages and redacts sensit
 
 test('request and background failure paths use structured correlation logging', () => {
   const proxy = fs.readFileSync(path.join(root, 'src/proxy.ts'), 'utf8');
-  const imageRoute = fs.readFileSync(path.join(root, 'src/app/api/image-gen/route.ts'), 'utf8');
+  const imageRoute = fs.readFileSync(path.join(root, 'src/app/api/image-gen/handler.ts'), 'utf8');
   const promptRoute = fs.readFileSync(path.join(root, 'src/app/api/image-gen/prompt/route.ts'), 'utf8');
   const memoryQueue = fs.readFileSync(path.join(root, 'src/lib/memory-queue.ts'), 'utf8');
   const memoryProfile = fs.readFileSync(path.join(root, 'src/lib/memory-profile.ts'), 'utf8');

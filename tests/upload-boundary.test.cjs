@@ -32,6 +32,8 @@ require.extensions['.ts'] = function loadTs(module, filename) {
   module._compile(output.outputText, filename);
 };
 
+const { detectImageFormat } = require('@/lib/image-format');
+
 function requireFreshWithMocks(modulePath, mocks) {
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (Object.prototype.hasOwnProperty.call(mocks, request)) {
@@ -203,4 +205,39 @@ test('/api/upload accepts a normal small image upload', async () => {
   assert.equal(mkdirs.length, 1);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].size, 12);
+});
+
+test('/api/upload requires the full PNG signature while generated images accept the PNG prefix', async () => {
+  const { route, writes } = createUploadHarness();
+  const bytes = Buffer.alloc(12);
+  bytes.set([0x89, 0x50, 0x4e, 0x47]);
+  const response = await route.POST(uploadRequest({ file: imageFile({ bytes }) }));
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, 'Invalid file type');
+  assert.deepEqual(writes, []);
+  assert.equal(detectImageFormat(bytes, 'generated'), 'png');
+});
+
+test('/api/upload accepts GIF files while generated images reject them', async () => {
+  const { route, writes } = createUploadHarness();
+  const bytes = Buffer.from('GIF89a123456');
+  const file = imageFile({ name: 'avatar.gif', type: 'image/gif', bytes });
+  const response = await route.POST(uploadRequest({ file }));
+
+  assert.equal(response.status, 200);
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].filePath, /\.gif$/);
+  assert.equal(detectImageFormat(bytes, 'generated'), null);
+});
+
+test('uploads and generated images share JPEG, WebP and minimum length checks', () => {
+  const jpeg = new Uint8Array(12);
+  jpeg.set([0xff, 0xd8, 0xff]);
+  for (const purpose of ['upload', 'generated']) {
+    assert.equal(detectImageFormat(jpeg, purpose), 'jpeg');
+    assert.equal(detectImageFormat(jpeg.subarray(0, 11), purpose), null);
+    assert.equal(detectImageFormat(Buffer.from('RIFF1234WEBP'), purpose), 'webp');
+    assert.equal(detectImageFormat(Buffer.from('RIFF1234WAVE'), purpose), null);
+  }
 });

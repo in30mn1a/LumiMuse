@@ -385,7 +385,7 @@ export interface ImageGenSettings {
   /**
    * 出图请求总时限（毫秒）。适用于所有生图引擎的提交、等待、轮询与下载阶段，
    * 避免慢/半挂上游让请求无限挂起。默认 120000。
-   * 用户可按上游性能调大/调小。≤0 视为未设置，由路由层兜底为默认值。
+   * 用户可按上游性能调大/调小。≤0 视为未设置，由生图模块兜底为默认值。
    */
   generate_timeout_ms: number;
   auto_generate: boolean;

@@ -13,7 +13,6 @@ const allowedDirectJsonRoutes = [
   'src/app/api/conversations/[id]/route.ts',
   'src/app/api/conversations/route.ts',
   'src/app/api/image-gen/prompt/route.ts',
-  'src/app/api/image-gen/route.ts',
   'src/app/api/memories/[id]/route.ts',
   'src/app/api/memories/route.ts',
   'src/app/api/memory-archive/route.ts',

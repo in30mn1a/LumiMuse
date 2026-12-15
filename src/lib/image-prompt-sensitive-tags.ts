@@ -6,7 +6,7 @@ import { formatNaiPromptFields, parseNaiPromptFields } from '@/lib/nai-image';
  * 不区分模型，所有模型统一走剥离 + 拼回。
  */
 
-export const IMAGE_PROMPT_SENSITIVE_TAG_PATTERN =
+const IMAGE_PROMPT_SENSITIVE_TAG_PATTERN =
   /(?<![A-Za-z0-9])(?:loli|shota|underage|child|children|childlike|kindergarten|kindergartener|toddler|infant|baby|grade[\s_]+schooler|(?:little|young)[\s_]+girl|(?:elementary|primary|middle|junior[\s_]+high)[\s_]+school(?:[\s_]+(?:student|uniform|girl|boy))?)(?![A-Za-z0-9])|萝莉|正太|幼女|幼儿|幼态|未成年/i;
 
 /** 人数/主体 tag：仅作「原顺序锚点都找不到」时的兜底位置 */
@@ -61,6 +61,41 @@ export function splitTags(tags: string): string[] {
     .split(/[,，;；\r\n]+/)
     .map(t => t.trim())
     .filter(Boolean);
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 角色信息、消息和临时要求中也可能出现外貌标签里的敏感词，出站前统一剥离。 */
+export function stripKnownSensitiveImageTags(text: string, originalImageTags: string): string {
+  const sensitiveMatcher = new RegExp(IMAGE_PROMPT_SENSITIVE_TAG_PATTERN.source, 'giu');
+  const sensitiveTerms = [...new Set(
+    splitTags(originalImageTags)
+      .map(imageTagCoreForSensitivity)
+      .flatMap(core => [...core.matchAll(sensitiveMatcher)].map(match => match[0].toLowerCase())),
+  )].sort((left, right) => right.length - left.length);
+
+  return sensitiveTerms.reduce((sanitized, term) => {
+    const termPattern = term.split(/[\s_]+/).map(escapeRegex).join('[\\s_]+');
+    const latinBoundaryStart = /^[\x00-\x7F]+$/.test(term)
+      ? '(?<![A-Za-z0-9])'
+      : '';
+    const latinBoundaryEnd = /^[\x00-\x7F]+$/.test(term)
+      ? '(?![A-Za-z0-9])'
+      : '';
+    const variants = [
+      `(?:\\d+(?:\\.\\d+)?\\s*::\\s*|::\\s*)${termPattern}\\s*(?:::)?`,
+      `${termPattern}\\s*:\\s*\\d+(?:\\.\\d+)?`,
+      `(?:<\\s*)?lora\\s*:\\s*${termPattern}(?:\\s*:[^\\s,，;；>]+)?[ \\t]*>?`,
+      termPattern,
+    ];
+    const pattern = new RegExp(
+      `${latinBoundaryStart}(?:${variants.join('|')})${latinBoundaryEnd}`,
+      'giu',
+    );
+    return sanitized.replace(pattern, '');
+  }, text);
 }
 
 function coreKey(tag: string): string {

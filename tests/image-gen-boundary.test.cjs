@@ -2,139 +2,64 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const Module = require('node:module');
-const ts = require('typescript');
+const { NextRequest } = require('next/server');
+const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
+registerTsLoader();
+const { handleImageGeneration } = require('../src/app/api/image-gen/handler.ts');
 const root = path.resolve(__dirname, '..');
-const originalResolveFilename = Module._resolveFilename;
-const originalLoad = Module._load;
 
-Module._resolveFilename = function resolveFilename(request, parent, isMain, options) {
-  if (request.startsWith('@/')) {
-    const mapped = path.join(root, 'src', request.slice(2));
-    for (const candidate of [mapped, `${mapped}.ts`, `${mapped}.tsx`, path.join(mapped, 'index.ts')]) {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
-    }
-  }
-  return originalResolveFilename.call(this, request, parent, isMain, options);
-};
-
-require.extensions['.ts'] = function loadTs(module, filename) {
-  const source = fs.readFileSync(filename, 'utf8');
-  const output = ts.transpileModule(source, {
-    compilerOptions: {
-      esModuleInterop: true,
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-    },
-    fileName: filename,
+function createImageGenHarness(t, { imageGenSettings, safeFetchImpl, delay }) {
+  const scratch = path.join(root, '.tmp-tests');
+  fs.mkdirSync(scratch, { recursive: true });
+  const expectedScratch = path.join(fs.realpathSync(root), '.tmp-tests');
+  assert.equal(fs.realpathSync(scratch), expectedScratch);
+  const publicRoot = fs.mkdtempSync(path.join(scratch, 'image-gen-'));
+  t.after(() => {
+    assert.equal(fs.realpathSync(publicRoot), path.join(expectedScratch, path.basename(publicRoot)));
+    fs.rmSync(publicRoot, { recursive: true, force: true });
   });
-  module._compile(output.outputText, filename);
-};
 
-function requireFreshWithMocks(modulePath, mocks) {
-  Module._load = function loadWithMocks(request, parent, isMain) {
-    if (Object.prototype.hasOwnProperty.call(mocks, request)) {
-      return mocks[request];
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-
-  try {
-    for (const resetPath of [
-      modulePath,
-      '../src/lib/schemas.ts',
-      '../src/types/index.ts',
-    ]) {
-      const resolved = require.resolve(resetPath);
-      delete require.cache[resolved];
-    }
-    return require(modulePath);
-  } finally {
-    Module._load = originalLoad;
-  }
-}
-
-function jsonResponseMock() {
-  return {
-    NextResponse: {
-      json(body, init = {}) {
-        return {
-          status: init.status ?? 200,
-          body,
-          async json() {
-            return body;
-          },
-        };
-      },
-    },
-  };
-}
-
-function jsonRequest(body, signal = new AbortController().signal) {
-  return {
-    signal,
-    async json() {
-      return body;
-    },
-  };
-}
-
-function createImageGenHarness({ imageGenSettings, safeFetchImpl }) {
-  const writes = [];
-  const mkdirs = [];
   const safeFetchCalls = [];
-  const route = requireFreshWithMocks('../src/app/api/image-gen/route.ts', {
-    'next/server': jsonResponseMock(),
-    '@/lib/settings': {
-      loadSettings: () => ({
-        image_gen: imageGenSettings,
-      }),
+  const io = {
+    publicRoot,
+    delay,
+    async transport(url, init) {
+      safeFetchCalls.push({ url, init });
+      return safeFetchImpl(url, init);
     },
-    '@/lib/ssrf-guard': {
-      safeFetch: async (url, init) => {
-        safeFetchCalls.push({ url, init });
-        return safeFetchImpl(url, init);
-      },
-    },
-    'fs/promises': {
-      async mkdir(dir, options) {
-        mkdirs.push({ dir, options });
-      },
-      async writeFile(filePath, buffer) {
-        writes.push({ filePath, size: buffer.byteLength });
-      },
-    },
-    crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
-  });
+  };
 
-  return { route, writes, mkdirs, safeFetchCalls };
+  return {
+    safeFetchCalls,
+    post(body, signal) {
+      const request = new NextRequest('http://test.local/api/image-gen', {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      });
+      return handleImageGeneration(request, () => imageGenSettings, io);
+    },
+    assertNoOutput() {
+      assert.deepEqual(fs.readdirSync(publicRoot), []);
+    },
+    assertSavedPng(url, characterId = '') {
+      const filename = path.posix.basename(url);
+      assert.match(filename, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png$/);
+      assert.equal(url, path.posix.join('/api/files/generated', characterId, filename));
+      const generated = path.join(publicRoot, 'generated');
+      assert.deepEqual(fs.readdirSync(publicRoot), ['generated']);
+      if (characterId) assert.deepEqual(fs.readdirSync(generated), [characterId]);
+      const dir = path.join(generated, characterId);
+      assert.deepEqual(fs.readdirSync(dir), [filename]);
+      assert.deepEqual(fs.readFileSync(path.join(dir, filename)), pngBytes());
+    },
+  };
 }
 
-function createInvalidBodyHarness() {
-  const route = requireFreshWithMocks('../src/app/api/image-gen/route.ts', {
-    'next/server': jsonResponseMock(),
-    '@/lib/settings': {
-      loadSettings: () => {
-        throw new Error('loadSettings should not be called for invalid request body');
-      },
-    },
-    '@/lib/ssrf-guard': {
-      safeFetch: () => {
-        throw new Error('safeFetch should not be called for invalid request body');
-      },
-    },
-    'fs/promises': {
-      mkdir: () => {
-        throw new Error('mkdir should not be called for invalid request body');
-      },
-      writeFile: () => {
-        throw new Error('writeFile should not be called for invalid request body');
-      },
-    },
-  });
-
-  return { route };
+async function immediatePoll(ms, signal) {
+  assert.equal(ms, 2000);
+  signal.throwIfAborted();
 }
 
 function customSettings(extra = {}) {
@@ -257,18 +182,6 @@ async function withCapturedConsoleError(callback) {
   }
 }
 
-async function withImmediateComfyPollDelay(callback) {
-  const originalSetTimeout = global.setTimeout;
-  global.setTimeout = (handler, delay, ...args) => (
-    originalSetTimeout(handler, delay === 2000 ? 0 : delay, ...args)
-  );
-  try {
-    return await callback();
-  } finally {
-    global.setTimeout = originalSetTimeout;
-  }
-}
-
 function rejectWhenAborted(signal, label) {
   if (!signal) {
     return Promise.reject(new Error(`${label} signal missing`));
@@ -316,9 +229,9 @@ for (const scenario of [
     expectedError: '自定义 API 请求失败（HTTP 502）',
   },
 ]) {
-  test(`/api/image-gen redacts ${scenario.name} upstream error bodies from responses and console output`, async () => {
+  test(`/api/image-gen redacts ${scenario.name} upstream error bodies from responses and console output`, async t => {
     const upstreamBody = 'debug Bearer sk-upstream-secret http://10.0.0.8/internal';
-    const harness = createImageGenHarness({
+    const harness = createImageGenHarness(t, {
       imageGenSettings: scenario.settings,
       safeFetchImpl: async url => {
         assert.equal(url, scenario.expectedUrl);
@@ -327,7 +240,7 @@ for (const scenario of [
     });
 
     const { result: response, calls } = await withCapturedConsoleError(
-      () => harness.route.POST(jsonRequest({ prompt: 'cat' })),
+      () => harness.post({ prompt: 'cat' }),
     );
     const body = await response.json();
     const observableOutput = `${JSON.stringify(body)}\n${calls.join('\n')}`;
@@ -341,15 +254,15 @@ for (const scenario of [
   });
 }
 
-test('/api/image-gen rejects disabled saved settings before override can re-enable or call upstream', async () => {
-  const harness = createImageGenHarness({
+test('/api/image-gen rejects disabled saved settings before override can re-enable or call upstream', async t => {
+  const harness = createImageGenHarness(t, {
     imageGenSettings: customSettings({ enabled: false }),
     safeFetchImpl: () => {
       throw new Error('safeFetch should not be called when saved image_gen is disabled');
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'cat',
     override: {
       enabled: true,
@@ -357,34 +270,33 @@ test('/api/image-gen rejects disabled saved settings before override can re-enab
       custom_url: 'https://attacker.example/v1/images',
       custom_api_key: 'attacker-key',
     },
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 400);
   assert.equal(body.error, '生图功能未启用，请先在设置中开启');
   assert.deepEqual(harness.safeFetchCalls, []);
-  assert.deepEqual(harness.writes, []);
+  harness.assertNoOutput();
 });
 
 test('/api/image-gen rejects non-object request bodies before loading settings', async () => {
-  const { route } = createInvalidBodyHarness();
-
-  const response = await route.POST(jsonRequest([]));
+  const request = new NextRequest('http://test.local/api/image-gen', { method: 'POST', body: '[]' });
+  const response = await handleImageGeneration(request, () => assert.fail('unexpected settings read'));
   const body = await response.json();
 
   assert.equal(response.status, 400);
   assert.equal(body.error, 'Invalid request body');
 });
 
-test('/api/image-gen rejects unsafe override configuration fields', async () => {
-  const harness = createImageGenHarness({
+test('/api/image-gen rejects unsafe override configuration fields', async t => {
+  const harness = createImageGenHarness(t, {
     imageGenSettings: customSettings(),
     safeFetchImpl: () => {
       throw new Error('safeFetch should not be called for invalid override');
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'cat',
     override: {
       api_base: 'https://attacker.example',
@@ -392,23 +304,23 @@ test('/api/image-gen rejects unsafe override configuration fields', async () => 
       nai_custom_url: 'https://attacker.example/ai/generate-image',
       custom_url: 'https://attacker.example/v1/images',
     },
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 400);
   assert.equal(body.error, 'Invalid request body');
   assert.deepEqual(harness.safeFetchCalls, []);
-  assert.deepEqual(harness.writes, []);
+  harness.assertNoOutput();
 });
 
-test('/api/image-gen stops no-Content-Length remote image streams after MAX_IMAGE_SIZE is exceeded', async () => {
+test('/api/image-gen stops no-Content-Length remote image streams after MAX_IMAGE_SIZE is exceeded', async t => {
   const tenMb = new Uint8Array(10 * 1024 * 1024);
   let imageStreamCancelled = false;
   const imageStream = streamResponse(
     [tenMb, tenMb, tenMb, tenMb],
     { onCancel: () => { imageStreamCancelled = true; } },
   );
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: customSettings(),
     safeFetchImpl: async url => {
       if (url === 'https://images.example/v1/images') {
@@ -424,17 +336,17 @@ test('/api/image-gen stops no-Content-Length remote image streams after MAX_IMAG
     },
   });
 
-  const response = await withSilencedConsoleError(() => harness.route.POST(jsonRequest({ prompt: 'cat' })));
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
   const body = await response.json();
 
   assert.equal(response.status, 500);
   assert.match(body.error, /响应体过大/);
   assert.ok(imageStream.getPulls() < 5);
   assert.equal(imageStreamCancelled, true);
-  assert.deepEqual(harness.writes, []);
+  harness.assertNoOutput();
 });
 
-test('/api/image-gen stops no-Content-Length NovelAI responses after MAX_IMAGE_SIZE is exceeded', async () => {
+test('/api/image-gen stops no-Content-Length NovelAI responses after MAX_IMAGE_SIZE is exceeded', async t => {
   const tenMb = new Uint8Array(10 * 1024 * 1024);
   let naiStreamCancelled = false;
   const naiStream = streamResponse(
@@ -444,7 +356,7 @@ test('/api/image-gen stops no-Content-Length NovelAI responses after MAX_IMAGE_S
       onCancel: () => { naiStreamCancelled = true; },
     },
   );
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiSettings(),
     safeFetchImpl: async url => {
       assert.equal(url, 'https://image.novelai.net/ai/generate-image');
@@ -452,19 +364,44 @@ test('/api/image-gen stops no-Content-Length NovelAI responses after MAX_IMAGE_S
     },
   });
 
-  const response = await withSilencedConsoleError(() => harness.route.POST(jsonRequest({ prompt: 'cat' })));
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
   const body = await response.json();
 
   assert.equal(response.status, 500);
   assert.match(body.error, /NovelAI 响应过大/);
   assert.ok(naiStream.getPulls() < 5);
   assert.equal(naiStreamCancelled, true);
-  assert.deepEqual(harness.writes, []);
+  harness.assertNoOutput();
 });
 
-test('/api/image-gen still persists normal small remote images', async () => {
+for (const [name, result] of [
+  ['data[].b64_json', image => ({ data: [{ b64_json: image, url: 'https://unused.example' }] })],
+  ['images[]', image => ({ images: [image] })],
+  ['image', image => ({ image })],
+]) {
+  test(`/api/image-gen accepts custom ${name} without a second download`, async t => {
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: customSettings({ quality_tags: 'vivid' }),
+      safeFetchImpl: async () => Response.json(result(pngBytes().toString('base64'))),
+    });
+
+    const response = await harness.post({ prompt: 'cat', override: { custom_size: '1024x1536' } });
+    assert.equal(response.status, 200);
+    harness.assertSavedPng((await response.json()).url);
+    assert.equal(harness.safeFetchCalls.length, 1);
+    const { url, init } = harness.safeFetchCalls[0];
+    assert.equal(url, 'https://images.example/v1/images');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers.Authorization, 'Bearer custom-secret');
+    assert.deepEqual(JSON.parse(init.body), {
+      model: 'img-model', prompt: 'vivid, cat', n: 1, size: '1024x1536', response_format: 'b64_json',
+    });
+  });
+}
+
+test('/api/image-gen still persists normal small remote images', async t => {
   const smallImage = streamResponse([pngBytes()]);
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: customSettings(),
     safeFetchImpl: async url => {
       if (url === 'https://images.example/v1/images') {
@@ -480,18 +417,16 @@ test('/api/image-gen still persists normal small remote images', async () => {
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({ prompt: 'cat' }));
+  const response = await harness.post({ prompt: 'cat' });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.url, '/api/files/generated/11111111-1111-4111-8111-111111111111.png');
+  harness.assertSavedPng(body.url);
   assert.equal(smallImage.getPulls(), 2);
-  assert.equal(harness.writes.length, 1);
-  assert.equal(harness.writes[0].size, pngBytes().byteLength);
 });
 
-test('/api/image-gen persists first-party images inside the character directory', async () => {
-  const harness = createImageGenHarness({
+test('/api/image-gen persists first-party images inside the character directory', async t => {
+  const harness = createImageGenHarness(t, {
     imageGenSettings: sdSettings(),
     safeFetchImpl: async () => new Response(JSON.stringify({
       images: [Buffer.from(pngBytes()).toString('base64')],
@@ -501,46 +436,39 @@ test('/api/image-gen persists first-party images inside the character directory'
     }),
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'character portrait',
     character_id: 'char_A-12',
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.url, '/api/files/generated/char_A-12/11111111-1111-4111-8111-111111111111.png');
-  assert.equal(harness.mkdirs.length, 1);
-  assert.equal(harness.mkdirs[0].options.recursive, true);
-  assert.match(harness.mkdirs[0].dir, /public[\\/]generated[\\/]char_A-12$/);
-  assert.match(
-    harness.writes[0].filePath,
-    /public[\\/]generated[\\/]char_A-12[\\/]11111111-1111-4111-8111-111111111111\.png$/,
-  );
+  harness.assertSavedPng(body.url, 'char_A-12');
 });
 
-test('/api/image-gen rejects unsafe character directory segments before calling upstream', async () => {
-  const harness = createImageGenHarness({
+test('/api/image-gen rejects unsafe character directory segments before calling upstream', async t => {
+  const harness = createImageGenHarness(t, {
     imageGenSettings: sdSettings(),
     safeFetchImpl: async () => {
       throw new Error('safeFetch should not be called for an unsafe character id');
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'character portrait',
     character_id: '../escape',
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 400);
   assert.equal(body.error, 'Invalid request body');
   assert.deepEqual(harness.safeFetchCalls, []);
-  assert.deepEqual(harness.writes, []);
+  harness.assertNoOutput();
 });
 
-test('/api/image-gen sends the exact SD WebUI txt2img payload with a composed signal', async () => {
+test('/api/image-gen sends the exact SD WebUI txt2img payload with a composed signal', async t => {
   let capturedInit;
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: sdSettings({
       quality_tags: 'masterpiece, best quality',
       sd_negative_prompt: 'saved negative',
@@ -563,14 +491,14 @@ test('/api/image-gen sends the exact SD WebUI txt2img payload with a composed si
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: '1girl, rainy library',
     negative_prompt: 'request negative',
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.url, '/api/files/generated/11111111-1111-4111-8111-111111111111.png');
+  harness.assertSavedPng(body.url);
   assert.equal(capturedInit.method, 'POST');
   assert.equal(capturedInit.headers['Content-Type'], 'application/json');
   assert.ok(capturedInit.signal instanceof AbortSignal);
@@ -585,12 +513,11 @@ test('/api/image-gen sends the exact SD WebUI txt2img payload with a composed si
     batch_size: 1,
     n_iter: 1,
   });
-  assert.equal(harness.writes.length, 1);
 });
 
-test('/api/image-gen sends NovelAI V5 v4_prompt with character captions', async () => {
+test('/api/image-gen sends NovelAI V5 v4_prompt with character captions', async t => {
   let capturedBody;
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiSettings({
       nai_model: 'nai-diffusion-5-full',
       nai_artist_tags: 'artist:foo',
@@ -614,13 +541,13 @@ test('/api/image-gen sends NovelAI V5 v4_prompt with character captions', async 
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'Prompt:\n1girl, from side\n\nCharacter 1:\ngirl, silver hair',
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.url, '/api/files/generated/11111111-1111-4111-8111-111111111111.png');
+  harness.assertSavedPng(body.url);
   assert.equal(capturedBody.model, 'nai-diffusion-5-full');
   assert.equal(capturedBody.parameters.params_version, 4);
   assert.equal(capturedBody.parameters.autoSmea, false);
@@ -632,10 +559,9 @@ test('/api/image-gen sends NovelAI V5 v4_prompt with character captions', async 
     capturedBody.parameters.v4_prompt.caption.char_captions[0].char_caption,
     'girl, silver hair',
   );
-  assert.equal(harness.writes.length, 1);
 });
 
-test('/api/image-gen sends the same NovelAI request to the custom API with only its own key', async () => {
+test('/api/image-gen sends the same NovelAI request to the custom API with only its own key', async t => {
   const shared = {
     nai_model: 'nai-diffusion-5-full',
     nai_artist_tags: 'artist:foo',
@@ -645,13 +571,13 @@ test('/api/image-gen sends the same NovelAI request to the custom API with only 
   };
   const requestBody = { prompt: 'Prompt:\n1girl\n\nCharacter 1:\ngirl, silver hair', negative_prompt: 'neg' };
   const run = async imageGenSettings => {
-    const harness = createImageGenHarness({
+    const harness = createImageGenHarness(t, {
       imageGenSettings,
       safeFetchImpl: async () => new Response(pngBytes(), { status: 200, headers: { 'content-type': 'image/png' } }),
     });
-    const response = await harness.route.POST(jsonRequest(requestBody));
+    const response = await harness.post(requestBody);
     assert.equal(response.status, 200);
-    assert.equal(harness.writes.length, 1);
+    harness.assertSavedPng((await response.json()).url);
     assert.equal(harness.safeFetchCalls.length, 1);
     const { url, init } = harness.safeFetchCalls[0];
     const body = JSON.parse(init.body);
@@ -674,12 +600,23 @@ test('/api/image-gen sends the same NovelAI request to the custom API with only 
   assert.equal('Authorization' in keyless.headers, false);
 });
 
-test('/api/image-gen unpacks zip responses from the NovelAI-format custom API', async () => {
+test('/api/image-gen accepts the first base64 image in NovelAI JSON output', async t => {
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: naiSettings(),
+    safeFetchImpl: async () => Response.json({ output: [pngBytes().toString('base64'), 'unused'] }),
+  });
+
+  const response = await harness.post({ prompt: 'cat' });
+  assert.equal(response.status, 200);
+  harness.assertSavedPng((await response.json()).url);
+});
+
+test('/api/image-gen unpacks zip responses from the NovelAI-format custom API', async t => {
   const JSZip = require('jszip');
   const zip = new JSZip();
   zip.file('image_0.png', pngBytes());
   const archive = await zip.generateAsync({ type: 'nodebuffer' });
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiCustomSettings({ nai_custom_url: 'https://relay.example' }),
     safeFetchImpl: async url => {
       assert.equal(url, 'https://relay.example/ai/generate-image');
@@ -687,28 +624,20 @@ test('/api/image-gen unpacks zip responses from the NovelAI-format custom API', 
     },
   });
 
-  const originalLog = console.log;
-  console.log = () => {};
-  let response;
-  try {
-    response = await harness.route.POST(jsonRequest({ prompt: 'cat' }));
-  } finally {
-    console.log = originalLog;
-  }
-
+  const response = await harness.post({ prompt: 'cat' });
   assert.equal(response.status, 200);
-  assert.deepEqual(harness.writes.map(write => write.size), [pngBytes().length]);
+  harness.assertSavedPng((await response.json()).url);
 });
 
-test('/api/image-gen reports a missing NovelAI-format custom API URL without calling upstream', async () => {
-  const harness = createImageGenHarness({
+test('/api/image-gen reports a missing NovelAI-format custom API URL without calling upstream', async t => {
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiCustomSettings({ nai_custom_url: '' }),
     safeFetchImpl: () => {
       throw new Error('safeFetch should not be called without a custom URL');
     },
   });
 
-  const response = await withSilencedConsoleError(() => harness.route.POST(jsonRequest({ prompt: 'cat' })));
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
   const body = await response.json();
 
   assert.equal(response.status, 500);
@@ -716,9 +645,9 @@ test('/api/image-gen reports a missing NovelAI-format custom API URL without cal
   assert.deepEqual(harness.safeFetchCalls, []);
 });
 
-test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overrides', async () => {
+test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overrides', async t => {
   let capturedBody;
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiSettings({
       nai_model: 'nai-diffusion-5-full-medium',
       nai_artist_tags: 'artist:foo',
@@ -742,7 +671,7 @@ test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overr
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'Prompt:\n1girl, smile\n\nCharacter 1:\ngirl, silver hair',
     negative_prompt: 'custom-neg',
     override: {
@@ -753,9 +682,10 @@ test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overr
       nai_scale: 5.5,
       nai_negative_prompt: 'override-neg',
     },
-  }));
+  });
 
   assert.equal(response.status, 200);
+  harness.assertSavedPng((await response.json()).url);
   assert.equal(capturedBody.model, 'nai-diffusion-5-full-medium');
   assert.equal(capturedBody.parameters.params_version, 4);
   assert.equal(capturedBody.parameters.steps, 14);
@@ -768,12 +698,11 @@ test('/api/image-gen enforces NovelAI V5 Medium fixed parameters even with overr
     capturedBody.parameters.v4_negative_prompt.caption.base_caption,
     capturedBody.parameters.negative_prompt,
   );
-  assert.equal(harness.writes.length, 1);
 });
 
-test('/api/image-gen aborts a stalled SD WebUI request at generate_timeout_ms', async () => {
+test('/api/image-gen aborts a stalled SD WebUI request at generate_timeout_ms', async t => {
   let upstreamSignal;
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: sdSettings({ generate_timeout_ms: 40 }),
     safeFetchImpl: async (_url, init) => {
       upstreamSignal = init.signal;
@@ -782,20 +711,94 @@ test('/api/image-gen aborts a stalled SD WebUI request at generate_timeout_ms', 
   });
 
   const response = await withSilencedConsoleError(
-    () => harness.route.POST(jsonRequest({ prompt: 'stalled sd request' })),
+    () => harness.post({ prompt: 'stalled sd request' }),
   );
   const body = await response.json();
 
   assert.equal(response.status, 500);
   assert.match(body.error, /SD WebUI 出图超时或已取消/);
   assert.equal(upstreamSignal.aborted, true);
-  assert.deepEqual(harness.writes, []);
+  harness.assertNoOutput();
 });
 
-test('/api/image-gen writes ComfyUI prompt placeholders through parsed JSON values', async () => {
+test('/api/image-gen checks ComfyUI workflow size in UTF-8 bytes only when in use', async t => {
+  const comfyui_workflow = JSON.stringify({ text: '海'.repeat(22000) });
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: comfySettings({ comfyui_workflow }),
+    safeFetchImpl: () => assert.fail('unexpected upstream request'),
+  });
+
+  const response = await harness.post({ prompt: 'cat' });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /ComfyUI 工作流过大/);
+  assert.deepEqual(harness.safeFetchCalls, []);
+  harness.assertNoOutput();
+
+  const sd = createImageGenHarness(t, {
+    imageGenSettings: sdSettings({ comfyui_workflow }),
+    safeFetchImpl: async () => Response.json({ images: [pngBytes().toString('base64')] }),
+  });
+  const sdResponse = await sd.post({ prompt: 'cat' });
+  assert.equal(sdResponse.status, 200);
+  sd.assertSavedPng((await sdResponse.json()).url);
+});
+
+test('/api/image-gen retries temporary ComfyUI history failures and pending results', async t => {
+  const history = [
+    new Response(null, { status: 503 }),
+    Response.json({}),
+    Response.json({ job: { outputs: { '9': { images: [{ filename: 'a & b.png', subfolder: 'a/b' }] } } } }),
+  ];
+  const waits = [];
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: comfySettings(),
+    delay: async (ms, signal) => {
+      waits.push(signal);
+      await immediatePoll(ms, signal);
+    },
+    safeFetchImpl: async url => {
+      if (url === 'https://comfy.example/prompt') return Response.json({ prompt_id: 'job' });
+      if (url === 'https://comfy.example/history/job' && history.length) return history.shift();
+      if (url === 'https://comfy.example/view?filename=a%20%26%20b.png&subfolder=a%2Fb&type=output') {
+        return new Response(pngBytes());
+      }
+      throw new Error(`unexpected url: ${url}`);
+    },
+  });
+
+  const response = await harness.post({ prompt: 'cat' });
+  assert.equal(response.status, 200);
+  harness.assertSavedPng((await response.json()).url);
+  assert.equal(waits.length, 3);
+  for (const signal of waits) assert.equal(signal, harness.safeFetchCalls[0].init.signal);
+  assert.equal(harness.safeFetchCalls.length, 5);
+});
+
+test('/api/image-gen stops polling after ComfyUI reports a failed job', async t => {
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: comfySettings(),
+    delay: immediatePoll,
+    safeFetchImpl: async url => {
+      if (url.endsWith('/prompt')) return Response.json({ prompt_id: 'job' });
+      if (url.endsWith('/history/job') && harness.safeFetchCalls.length === 2) {
+        return Response.json({ job: { status: { status_str: 'error' } } });
+      }
+      throw new Error(`unexpected url: ${url}`);
+    },
+  });
+
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).error, 'ComfyUI 生成失败');
+  assert.equal(harness.safeFetchCalls.length, 2);
+  harness.assertNoOutput();
+});
+
+test('/api/image-gen writes ComfyUI prompt placeholders through parsed JSON values', async t => {
   let queuedWorkflow = null;
   const smallImage = streamResponse([pngBytes()]);
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
+    delay: immediatePoll,
     imageGenSettings: comfySettings({
       comfyui_workflow: JSON.stringify({
         '6': { class_type: 'CLIPTextEncode', inputs: { text: '{{positive_prompt}}' } },
@@ -831,22 +834,22 @@ test('/api/image-gen writes ComfyUI prompt placeholders through parsed JSON valu
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({
+  const response = await harness.post({
     prompt: 'line one\nline two \\ slash "quote"',
     negative_prompt: 'bad\nline \\ slash "quote"',
-  }));
+  });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.url, '/api/files/generated/11111111-1111-4111-8111-111111111111.png');
+  harness.assertSavedPng(body.url);
   assert.equal(queuedWorkflow['6'].inputs.text, 'line one\nline two \\ slash "quote"');
   assert.equal(queuedWorkflow['7'].inputs.text, 'bad\nline \\ slash "quote"');
 });
 
-test('/api/image-gen applies generate_timeout_ms to NovelAI through an abort signal', async () => {
+test('/api/image-gen applies generate_timeout_ms to NovelAI through an abort signal', async t => {
   const clientController = new AbortController();
   let upstreamSignal = null;
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiSettings({ generate_timeout_ms: 40 }),
     safeFetchImpl: async (url, init) => {
       assert.equal(url, 'https://image.novelai.net/ai/generate-image');
@@ -855,10 +858,10 @@ test('/api/image-gen applies generate_timeout_ms to NovelAI through an abort sig
     },
   });
 
-  const response = await withSilencedConsoleError(() => harness.route.POST(jsonRequest(
+  const response = await withSilencedConsoleError(() => harness.post(
     { prompt: 'cat' },
     clientController.signal,
-  )));
+  ));
   const body = await response.json();
 
   assert.equal(response.status, 500);
@@ -867,9 +870,9 @@ test('/api/image-gen applies generate_timeout_ms to NovelAI through an abort sig
   assert.equal(upstreamSignal.aborted, true);
 });
 
-test('/api/image-gen reuses the custom engine deadline signal for a returned image URL download', async () => {
+test('/api/image-gen reuses the custom engine deadline signal for a returned image URL download', async t => {
   const signals = [];
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: customSettings({ generate_timeout_ms: 5000 }),
     safeFetchImpl: async (url, init) => {
       signals.push(init?.signal ?? null);
@@ -880,25 +883,28 @@ test('/api/image-gen reuses the custom engine deadline signal for a returned ima
         });
       }
       if (url === 'https://cdn.example/image.png') {
+        assert.equal(new Headers(init.headers).has('authorization'), false);
         return streamResponse([pngBytes()]).response;
       }
       throw new Error(`unexpected url: ${url}`);
     },
   });
 
-  const response = await harness.route.POST(jsonRequest({ prompt: 'cat' }));
+  const response = await harness.post({ prompt: 'cat' });
   assert.equal(response.status, 200);
+  harness.assertSavedPng((await response.json()).url);
   assert.ok(signals[0] instanceof AbortSignal);
   assert.equal(signals[1], signals[0]);
 });
 
 for (const engine of ['custom', 'comfyui']) {
   for (const stage of ['headers', 'body']) {
-    test(`/api/image-gen retains the ${engine} total deadline during stalled download ${stage}`, async () => {
+    test(`/api/image-gen retains the ${engine} total deadline during stalled download ${stage}`, async t => {
       const client = new AbortController();
       let downloadSignal;
       let bodyCancelled = false;
-      const harness = createImageGenHarness({
+      const harness = createImageGenHarness(t, {
+        delay: engine === 'comfyui' ? immediatePoll : undefined,
         imageGenSettings: engine === 'custom'
           ? customSettings({ generate_timeout_ms: 50 })
           : comfySettings({ generate_timeout_ms: 50 }),
@@ -913,31 +919,28 @@ for (const engine of ['custom', 'comfyui']) {
           });
         },
       });
-      let response;
       try {
-        await withImmediateComfyPollDelay(async () => {
-          const pending = harness.route.POST(jsonRequest({ prompt: 'cat' }, client.signal));
-          response = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve(null), 500))]);
-        });
+        const pending = withSilencedConsoleError(() => harness.post({ prompt: 'cat' }, client.signal));
+        const response = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve(null), 500))]);
         assert.ok(response, '下载必须在总截止时间内结束');
         assert.equal(response.status, 500);
         assert.match((await response.json()).error, /出图超时/);
         assert.equal(downloadSignal.aborted, true);
         if (stage === 'body') assert.equal(bodyCancelled, true);
-        assert.equal(harness.writes.length, 0);
+        harness.assertNoOutput();
       } finally { client.abort(); }
     });
   }
 }
 
-test('/api/image-gen aborts a stalled NovelAI response body at the configured deadline', async () => {
+test('/api/image-gen aborts a stalled NovelAI response body at the configured deadline', async t => {
   let responseBodyCancelled = false;
   const stalledBody = new ReadableStream({
     cancel() {
       responseBodyCancelled = true;
     },
   });
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: naiSettings({ generate_timeout_ms: 40 }),
     safeFetchImpl: async url => {
       assert.equal(url, 'https://image.novelai.net/ai/generate-image');
@@ -948,18 +951,10 @@ test('/api/image-gen aborts a stalled NovelAI response body at the configured de
     },
   });
 
-  const originalError = console.error;
-  console.error = () => {};
-  let result;
-  try {
-    const routePromise = harness.route.POST(jsonRequest({ prompt: 'cat' }));
-    result = await Promise.race([
-      routePromise,
-      new Promise(resolve => setTimeout(() => resolve('still-reading'), 250)),
-    ]);
-  } finally {
-    console.error = originalError;
-  }
+  const result = await withSilencedConsoleError(() => Promise.race([
+    harness.post({ prompt: 'cat' }),
+    new Promise(resolve => setTimeout(() => resolve('still-reading'), 250)),
+  ]));
 
   assert.notEqual(result, 'still-reading');
   const body = await result.json();
@@ -968,10 +963,11 @@ test('/api/image-gen aborts a stalled NovelAI response body at the configured de
   assert.equal(responseBodyCancelled, true);
 });
 
-test('/api/image-gen reuses one ComfyUI deadline signal for prompt, history, and view requests', async () => {
+test('/api/image-gen reuses one ComfyUI deadline signal for prompt, history, and view requests', async t => {
   const signals = new Map();
   const smallImage = streamResponse([pngBytes()]);
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
+    delay: immediatePoll,
     imageGenSettings: comfySettings({ generate_timeout_ms: 5000 }),
     safeFetchImpl: async (url, init) => {
       if (url === 'https://comfy.example/prompt') {
@@ -1004,20 +1000,18 @@ test('/api/image-gen reuses one ComfyUI deadline signal for prompt, history, and
     },
   });
 
-  const response = await withImmediateComfyPollDelay(
-    () => harness.route.POST(jsonRequest({ prompt: 'cat' })),
-  );
+  const response = await harness.post({ prompt: 'cat' });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.url, '/api/files/generated/11111111-1111-4111-8111-111111111111.png');
+  harness.assertSavedPng(body.url);
   assert.ok(signals.get('prompt') instanceof AbortSignal);
   assert.equal(signals.get('history'), signals.get('prompt'));
   assert.equal(signals.get('view'), signals.get('prompt'));
 });
 
-test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline expires', async () => {
-  const harness = createImageGenHarness({
+test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline expires', async t => {
+  const harness = createImageGenHarness(t, {
     imageGenSettings: comfySettings({ generate_timeout_ms: 40 }),
     safeFetchImpl: async url => {
       if (url === 'https://comfy.example/prompt') {
@@ -1031,7 +1025,7 @@ test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline 
   });
 
   const routePromise = withSilencedConsoleError(
-    () => harness.route.POST(jsonRequest({ prompt: 'cat' })),
+    () => harness.post({ prompt: 'cat' }),
   );
   const result = await Promise.race([
     routePromise,
@@ -1045,9 +1039,9 @@ test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline 
   assert.deepEqual(harness.safeFetchCalls.map(call => call.url), ['https://comfy.example/prompt']);
 });
 
-test('/api/image-gen aborts the ComfyUI wait stage immediately when the client disconnects', async () => {
+test('/api/image-gen aborts the ComfyUI wait stage immediately when the client disconnects', async t => {
   const clientController = new AbortController();
-  const harness = createImageGenHarness({
+  const harness = createImageGenHarness(t, {
     imageGenSettings: comfySettings({ generate_timeout_ms: 5000 }),
     safeFetchImpl: async url => {
       if (url === 'https://comfy.example/prompt') {
@@ -1061,10 +1055,10 @@ test('/api/image-gen aborts the ComfyUI wait stage immediately when the client d
     },
   });
 
-  const routePromise = withSilencedConsoleError(() => harness.route.POST(jsonRequest(
+  const routePromise = withSilencedConsoleError(() => harness.post(
     { prompt: 'cat' },
     clientController.signal,
-  )));
+  ));
   const result = await Promise.race([
     routePromise,
     new Promise(resolve => setTimeout(() => resolve('still-waiting'), 250)),
@@ -1075,6 +1069,93 @@ test('/api/image-gen aborts the ComfyUI wait stage immediately when the client d
   assert.equal(result.status, 500);
   assert.match(body.error, /ComfyUI 出图超时/);
   assert.deepEqual(harness.safeFetchCalls.map(call => call.url), ['https://comfy.example/prompt']);
+});
+
+test('the default image transport rejects non-HTTP URLs on submit and download', async () => {
+  const { createImageClient } = require('../src/lib/image-generation/client.ts');
+  const client = createImageClient('test', new AbortController().signal, {});
+  const url = 'data:text/plain,not-an-upstream';
+  await assert.rejects(client.post(url, {}), /http\/https/);
+  await assert.rejects(client.download(url), /http\/https/);
+  await assert.rejects(client.download('invalid?token=private-test-marker'), /^Error: URL 格式无效，仅允许 http\/https 协议$/);
+});
+
+test('direct image generation rejects unsafe character paths before submitting', async () => {
+  const { generateImage } = require('../src/lib/image-generation/index.ts');
+  let sent = false;
+  await assert.rejects(
+    generateImage(sdSettings(), { prompt: 'cat', characterId: '../escape' }, {
+      transport: async () => { sent = true; throw new Error('unexpected request'); },
+    }),
+    /Invalid generated character directory/,
+  );
+  assert.equal(sent, false);
+});
+
+test('/api/image-gen keeps malformed upstream bodies, URLs and stream errors private', async t => {
+  const secret = 'private-test-marker';
+  for (const safeFetchImpl of [
+    async () => new Response(secret),
+    async () => { throw new Error('URL 格式无效: ' + secret); },
+    async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new Error(secret)); },
+    })),
+  ]) {
+    const harness = createImageGenHarness(t, { imageGenSettings: sdSettings(), safeFetchImpl });
+    const { result, calls } = await withCapturedConsoleError(() => harness.post({ prompt: 'cat' }));
+    assert.equal(result.status, 500);
+    assert.doesNotMatch(await result.text() + calls.join(''), /private-test-marker/);
+    harness.assertNoOutput();
+  }
+});
+
+test('/api/image-gen cancels rejected responses before reading their bodies', async t => {
+  for (const status of [200, 502]) {
+    let cancelled = false;
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: naiSettings(),
+      safeFetchImpl: async () => new Response(new ReadableStream({
+        cancel() { cancelled = true; },
+      }), { status, headers: { 'content-length': String(20 * 1024 * 1024 + 1) } }),
+    });
+    const result = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+    assert.equal(result.status, 500);
+    assert.match((await result.json()).error, status === 200 ? /响应过大/ : /HTTP 502/);
+    assert.equal(cancelled, true);
+    harness.assertNoOutput();
+  }
+});
+
+test('/api/image-gen cancels a stalled SD JSON body on client disconnect', async t => {
+  const client = new AbortController();
+  let cancelled = false;
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: sdSettings(),
+    safeFetchImpl: async () => new Response(new ReadableStream({
+      pull() { setImmediate(() => client.abort()); },
+      cancel() { cancelled = true; },
+    })),
+  });
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }, client.signal));
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /SD WebUI 出图超时或已取消/);
+  assert.equal(cancelled, true);
+  harness.assertNoOutput();
+});
+
+test('/api/image-gen checks the decompressed size of the first NovelAI file', async t => {
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  zip.file('nested/large.png', Buffer.alloc(20 * 1024 * 1024 + 1));
+  const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: naiSettings(),
+    safeFetchImpl: async () => new Response(archive),
+  });
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /图片过大/);
+  harness.assertNoOutput();
 });
 
 test('image generation timeout settings describe the full pipeline for every engine', () => {

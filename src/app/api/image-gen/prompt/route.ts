@@ -7,27 +7,8 @@ import { formatZodFieldErrors, imagePromptBodySchema } from '@/lib/schemas';
 import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
 import { structuredLog } from '@/lib/structured-log';
 import { publicErrorMessage } from '@/lib/public-error';
-import {
-  IMAGE_PROMPT_SENSITIVE_TAG_PATTERN,
-  imageTagCoreForSensitivity,
-  partitionSensitiveImageTags,
-  restoreSensitiveImageTagsToPrompt,
-  splitTags,
-} from '@/lib/image-prompt-sensitive-tags';
-import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { resolveMessageScope } from '@/lib/conversation-chain';
-import {
-  formatNaiPromptFields,
-  parseNaiPromptFields,
-  resolveImagePromptStyle,
-  stripGeneratedUndesiredContent,
-  type ImagePromptStyle,
-} from '@/lib/nai-image';
-import {
-  appearanceTagsContextLabel,
-  promptGenerationSystemForStyle,
-  promptGenerationUserFooterForStyle,
-} from '@/lib/image-prompt-instructions';
+import { prepareStandaloneImagePrompt, type ImagePromptCharacter } from '@/lib/standalone-image-prompt';
 
 /**
  * AI 生成图片 prompt — 根据对话上下文和角色信息生成适合文生图的英文标签
@@ -36,87 +17,6 @@ import {
  * - user_hint: 额外补充说明（最高优先级）
  * 返回: { prompt: string; negative_prompt: string }
  */
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function stripKnownSensitiveImageTags(text: string, originalImageTags: string): string {
-  const sensitiveMatcher = new RegExp(IMAGE_PROMPT_SENSITIVE_TAG_PATTERN.source, 'giu');
-  const sensitiveTerms = [...new Set(
-    splitTags(originalImageTags)
-      .map(imageTagCoreForSensitivity)
-      .flatMap(core => [...core.matchAll(sensitiveMatcher)].map(match => match[0].toLowerCase())),
-  )].sort((left, right) => right.length - left.length);
-
-  return sensitiveTerms.reduce((sanitized, term) => {
-    const termPattern = term.split(/[\s_]+/).map(escapeRegex).join('[\\s_]+');
-    const latinBoundaryStart = /^[\x00-\x7F]+$/.test(term)
-      ? '(?<![A-Za-z0-9])'
-      : '';
-    const latinBoundaryEnd = /^[\x00-\x7F]+$/.test(term)
-      ? '(?![A-Za-z0-9])'
-      : '';
-    const variants = [
-      `(?:\\d+(?:\\.\\d+)?\\s*::\\s*|::\\s*)${termPattern}\\s*(?:::)?`,
-      `${termPattern}\\s*:\\s*\\d+(?:\\.\\d+)?`,
-      `(?:<\\s*)?lora\\s*:\\s*${termPattern}(?:\\s*:[^\\s,，;；>]+)?[ \\t]*>?`,
-      termPattern,
-    ];
-    const pattern = new RegExp(
-      `${latinBoundaryStart}(?:${variants.join('|')})${latinBoundaryEnd}`,
-      'giu',
-    );
-    return sanitized.replace(pattern, '');
-  }, text);
-}
-
-function parseLegacyPositiveNegative(result: string): { prompt: string; negativePrompt: string } {
-  let prompt = '';
-  let negativePrompt = '';
-  for (const line of result.split('\n')) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('POSITIVE:')) {
-      prompt = trimmed.slice(9).trim();
-    } else if (trimmed.startsWith('NEGATIVE:')) {
-      negativePrompt = trimmed.slice(9).trim();
-    }
-  }
-  if (!prompt) {
-    prompt = result.replace(/POSITIVE:|NEGATIVE:.*$/gm, '').trim();
-  }
-  return { prompt, negativePrompt };
-}
-
-function parseGeneratedImagePrompt(
-  result: string,
-  style: ImagePromptStyle,
-  tags: {
-    characterImageTags?: string;
-    userImageTags?: string;
-  },
-): { prompt: string; negativePrompt: string } {
-  if (style === 'nai-v5') {
-    const fields = parseNaiPromptFields(result);
-    if (fields.structured) {
-      return {
-        prompt: restoreSensitiveImageTagsToPrompt(
-          formatNaiPromptFields(fields),
-          tags.characterImageTags,
-          tags.userImageTags,
-        ),
-        negativePrompt: fields.uc,
-      };
-    }
-  }
-
-  const parsed = parseLegacyPositiveNegative(result);
-  return {
-    prompt: restoreSensitiveImageTagsToPrompt(parsed.prompt, tags.characterImageTags, tags.userImageTags),
-    negativePrompt: parsed.negativePrompt,
-  };
-}
-
 export async function POST(request: NextRequest) {
   let rawBody: unknown;
   try {
@@ -142,7 +42,6 @@ export async function POST(request: NextRequest) {
 
     const db = getDb();
     const settings = loadSettings();
-    const promptStyle = resolveImagePromptStyle(settings.image_gen);
 
     // 获取对话信息
     const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversation_id) as { character_id: string } | undefined;
@@ -151,16 +50,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 获取角色信息（含 image_tags）
-    const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as {
-      name: string;
-      basic_info?: string;
-      personality: string;
-      other_info?: string;
-      scenario: string;
-      image_tags?: string;
-      user_image_tags?: string;
-      image_prompt_other_requirements?: string;
-    } | undefined;
+    const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as ImagePromptCharacter | undefined;
     const task = prepareBackgroundTask({ db, settings, characterRow: character, task: 'image_prompt' });
     if (!task) {
       return NextResponse.json({ error: '请先配置 LLM API' }, { status: 400 });
@@ -190,68 +80,14 @@ export async function POST(request: NextRequest) {
     }
     messages.reverse();
 
-    // 构建上下文
-    let context = '';
-    const originalImageTags = [character?.image_tags, character?.user_image_tags]
-      .filter(Boolean)
-      .join(', ')
-      .trim();
-    if (character) {
-      context += `【角色信息】\n`;
-      context += `角色名：${character.name}\n`;
-      if (character.basic_info) context += `基本信息：${character.basic_info}\n`;
-      if (character.personality) context += `性格：${character.personality}\n`;
-      if (character.scenario) context += `世界观/场景设定：${character.scenario}\n`;
-      if (character.other_info) context += `其他补充信息：${character.other_info}\n`;
-      if (character.image_tags) {
-        const { safeForLlm } = partitionSensitiveImageTags(character.image_tags);
-        if (safeForLlm) {
-          context += `\n${appearanceTagsContextLabel(promptStyle, 'character')}\n${safeForLlm}\n`;
-        }
-      }
-      if (character.user_image_tags) {
-        const { safeForLlm: safeUserTags } = partitionSensitiveImageTags(character.user_image_tags);
-        if (safeUserTags) {
-          context += `\n${appearanceTagsContextLabel(promptStyle, 'user')}\n${safeUserTags}\n`;
-        }
-      }
-    }
-
-    context += '\n【最近对话（用于推断当前场景、动作、情绪）】\n';
-    for (const msg of messages) {
-      const role = msg.role === 'user' ? '用户' : character?.name || 'AI';
-      context += `${role}：${stripInlinePrompt(msg.content)}\n`;
-    }
-
-    if (character?.image_prompt_other_requirements?.trim()) {
-      context += `\n【生图其他要求】\n${character.image_prompt_other_requirements}\n`;
-    }
-
-    if (user_hint) {
-      context += `\n【用户额外指定（最高优先级）】\n${user_hint}\n`;
-    }
-
-    context += `\n${promptGenerationUserFooterForStyle(promptStyle)}`;
-
-    // 气泡生图会把角色描述、场景与最近消息一并发给提示词生成 LLM。
-    // 即使 image_tags 中的敏感项在这些自由文本字段里重复出现，出站前也必须统一剥离；
-    // LLM 返回后仍会按 originalImageTags 恢复到最终 NAI/SD prompt。
-    const contextForLlm = stripKnownSensitiveImageTags(context, originalImageTags);
-
-    const result = await task.complete([
-      { role: 'system', content: promptGenerationSystemForStyle(promptStyle) },
-      { role: 'user', content: contextForLlm },
-    ], request.signal);
-
-    const parsedOutput = parseGeneratedImagePrompt(result, promptStyle, {
-      characterImageTags: character?.image_tags,
-      userImageTags: character?.user_image_tags,
+    const prompt = prepareStandaloneImagePrompt({
+      imageGen: settings.image_gen,
+      character,
+      messages,
+      userHint: user_hint,
     });
-
-    return NextResponse.json({
-      prompt: stripGeneratedUndesiredContent(parsedOutput.prompt),
-      negative_prompt: '',
-    });
+    const result = await task.complete(prompt.messages, request.signal);
+    return NextResponse.json({ prompt: prompt.parse(result), negative_prompt: '' });
   } catch (err) {
     if (err instanceof BackgroundLlmTimeoutError) {
       return NextResponse.json(

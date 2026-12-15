@@ -8,6 +8,27 @@ registerTsLoader();
 
 const { IMAGE_PROMPT_POV_POLICY } = require('../src/lib/image-prompt-instructions.ts');
 const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+const { prepareStandaloneImagePrompt } = require('../src/lib/standalone-image-prompt.ts');
+
+test('standalone prompt keeps the last legacy positive line and discards generated negative fields', () => {
+  for (const engine of ['sd', 'nai', 'nai_custom']) {
+    const prompt = prepareStandaloneImagePrompt({
+      imageGen: { enabled: true, engine, nai_model: 'nai-diffusion-5-full' },
+      character: undefined,
+      messages: [{ role: 'assistant', content: '窗外的雨。[IMG]old prompt[/IMG]' }],
+    });
+    assert.match(prompt.messages[1].content, /AI：窗外的雨。/);
+    assert.doesNotMatch(prompt.messages[1].content, /old prompt/);
+    assert.equal(prompt.parse('POSITIVE: first\nPOSITIVE: last\nNEGATIVE: unused'), 'last');
+    assert.equal(prompt.parse('  rainy cafe\nNEGATIVE: unused'), 'rainy cafe');
+    if (engine !== 'sd') {
+      assert.equal(
+        prompt.parse('Prompt: rain\r\nCharacter 1: silver hair\r\nUC: unused'),
+        'Prompt:\nrain\n\nCharacter 1:\nsilver hair',
+      );
+    }
+  }
+});
 
 async function capturePromptRequest(style, requirements) {
   const db = new Database(':memory:');

@@ -11,16 +11,10 @@ const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const ssrfGuard = require('../src/lib/ssrf-guard.ts');
 const { completeRequest } = require('../src/lib/api-client.ts');
 const { defineReadTool, defineWriteTool } = require('../src/lib/agent/tools/types.ts');
-const { createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
+const { appendAgentMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
 const { readAgentDocument, saveAgentDocument } = require('../src/lib/agent/documents.ts');
 const { AGENT_BASE_PROMPT } = require('../src/lib/agent/prompt.ts');
-const {
-  AGENT_MAX_ROUNDS,
-  CONTEXT_OVER_LIMIT_NOTE,
-  EMPTY_REPLY_NOTE,
-  buildAgentHistoryMessages,
-  runAgentTurn,
-} = require('../src/lib/agent/loop.ts');
+const { AGENT_MAX_ROUNDS, EMPTY_REPLY_NOTE, runAgentTurn } = require('../src/lib/agent/loop.ts');
 
 const BASE_SETTINGS = {
   ...DEFAULT_SETTINGS,
@@ -451,7 +445,8 @@ test('old tool results fold under context pressure, pairing stays intact and a r
   assert.equal(stored[0].content, stored[2].content);
   assert.equal(JSON.parse(stored[2].content).text, pages[1]);
   // 最新一页本身就超出预算：折叠后仍超出，本轮只提示一次
-  assert.deepEqual(notes, [CONTEXT_OVER_LIMIT_NOTE]);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /上下文已接近模型上限，较早的工具结果已折叠/);
 });
 
 test('a latest tool round that cannot fit the input budget is replaced by an oversized notice, largest first', async t => {
@@ -648,16 +643,19 @@ test('upstream errors are recorded as an event and the session stays usable', as
   assert.match(messages[1].content, /^在吗\n\n（系统记录：上一轮因请求失败中断。）\n\n再试$/);
 });
 
-test('history building merges adjacent user and event rows and skips unreadable events', () => {
-  const rows = [
-    { id: 1, role: 'user', content: '甲', tool_calls_json: null, tool_call_id: null, tool_name: null, assistant_fields_json: null },
-    { id: 2, role: 'event', content: '{"kind":"interrupted"}', tool_calls_json: null, tool_call_id: null, tool_name: null, assistant_fields_json: null },
-    { id: 3, role: 'event', content: 'not json', tool_calls_json: null, tool_call_id: null, tool_name: null, assistant_fields_json: null },
-    { id: 4, role: 'user', content: '乙', tool_calls_json: null, tool_call_id: null, tool_name: null, assistant_fields_json: null },
-    { id: 5, role: 'assistant', content: '丙', tool_calls_json: null, tool_call_id: null, tool_name: null, assistant_fields_json: '{"reasoning_content":"想"}' },
-  ];
-  assert.deepEqual(buildAgentHistoryMessages(rows), [
-    { role: 'user', content: '甲\n\n（系统记录：上一轮中断，未完成的工具调用没有执行。）\n\n乙' },
-    { role: 'assistant', content: '丙', reasoning_content: '想' },
+test('history building merges adjacent user and event rows and skips unreadable events', async t => {
+  const { db, sessionId } = setup(t);
+  appendAgentMessage(db, sessionId, { role: 'user', content: '甲' }, now());
+  appendAgentMessage(db, sessionId, { role: 'event', content: '{"kind":"interrupted"}' }, now());
+  appendAgentMessage(db, sessionId, { role: 'event', content: 'not json' }, now());
+  const { complete, requests } = scripted([
+    { text: '丙', assistantFields: { reasoning_content: '想' }, toolCalls: [call('c', 'lookup', { a: 1 })] },
+    { text: '好了' },
   ]);
+  await runAgentTurn({ db, sessionId, userContent: '乙', tools: [lookup], settings: BASE_SETTINGS, complete, now });
+  assert.deepEqual(requests[0].messages.slice(1), [
+    { role: 'user', content: '甲\n\n（系统记录：上一轮中断，未完成的工具调用没有执行。）\n\n乙' },
+  ]);
+  assert.equal(requests[1].messages[2].content, '丙');
+  assert.equal(requests[1].messages[2].reasoning_content, '想');
 });

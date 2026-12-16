@@ -16,7 +16,8 @@ const { registerAppEventSink } = require('../src/lib/app-events.ts');
 const { setStructuredLogSink } = require('../src/lib/structured-log.ts');
 const { UpstreamApiError } = require('../src/lib/upstream-error.ts');
 const { appendAgentMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
-const { EMPTY_REPLY_NOTE, compactAgentSession, runAgentTurn } = require('../src/lib/agent/loop.ts');
+const { compactAgentSession } = require('../src/lib/agent/context.ts');
+const { EMPTY_REPLY_NOTE, runAgentTurn } = require('../src/lib/agent/loop.ts');
 const chatRoute = require('../src/app/api/agent/chat/route.ts');
 
 const PRIVATE_MARKER = 'PRIVATE-MARKER-5d20';
@@ -187,6 +188,23 @@ test('a failed manual compaction is logged as an error, a cancelled one is not',
   assert.deepEqual(pickCorrelation(logs[0]), { ...CORRELATION, sessionId: ctx.sessionId });
   assert.deepEqual(listAgentMessages(ctx.db, ctx.sessionId), before);
   assertSafe(ctx);
+});
+
+test('a manual compaction commit failure rolls back the summary without reporting a model failure', async t => {
+  const ctx = setup(t);
+  appendAgentMessage(ctx.db, ctx.sessionId, { role: 'user', content: '先看记忆' }, now());
+  const before = listAgentMessages(ctx.db, ctx.sessionId);
+  // 摘要事件已经写入，但同一事务里的会话时间更新失败。
+  ctx.db.exec(`
+    CREATE TRIGGER fail_session_touch BEFORE UPDATE OF updated_at ON agent_sessions
+    BEGIN SELECT RAISE(ABORT, 'session update failed'); END;
+  `);
+  await assert.rejects(compactAgentSession({
+    db: ctx.db, sessionId: ctx.sessionId, tools: [], settings: SETTINGS, now,
+    complete: reply({ text: '摘要已生成' }),
+  }), /session update failed/);
+  assert.deepEqual(listAgentMessages(ctx.db, ctx.sessionId), before);
+  assert.deepEqual(ctx.logs(), []);
 });
 
 test('only fixed explanations pass the log sanitizer', async t => {

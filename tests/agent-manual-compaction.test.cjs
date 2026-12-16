@@ -12,10 +12,9 @@ registerTsLoader();
 const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const { appendAgentMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
-const { agentCompactThreshold, saveAgentLastUsage } = require('../src/lib/agent/context.ts');
 const { estimateTokens } = require('../src/lib/token-counter.ts');
-const { COMPACTION_SYSTEM_PROMPT } = require('../src/lib/agent/compaction.ts');
-const { buildAgentHistoryMessages, compactAgentSession, getAgentContextStatus, runAgentTurn, undoAgentCompaction } = require('../src/lib/agent/loop.ts');
+const { compactAgentSession, getAgentContextStatus, undoAgentCompaction } = require('../src/lib/agent/context.ts');
+const { runAgentTurn } = require('../src/lib/agent/loop.ts');
 
 const SETTINGS = {
   ...DEFAULT_SETTINGS,
@@ -60,6 +59,19 @@ function compactions(db, sessionId) {
     .filter(event => event.kind === 'compaction');
 }
 
+async function nextRequest(ctx) {
+  let nextBody;
+  const result = await runAgentTurn({
+    ...ctx, userContent: '继续下一轮', tools: [], settings: SETTINGS, now,
+    complete: async (_settings, body) => {
+      nextBody = body;
+      return { text: '开始核对 mem-2。', toolCalls: [], completed: true };
+    },
+  });
+  assert.equal(result.status, 'done');
+  return nextBody;
+}
+
 test('manual compaction includes the just-finished first turn below the threshold and preserves all original rows', async t => {
   const ctx = setup(t);
   const ids = seedTurn(ctx.db, ctx.sessionId);
@@ -76,7 +88,8 @@ test('manual compaction includes the just-finished first turn below the threshol
   });
   assert.deepEqual(result, { compacted: true });
   assert.equal(requests.length, 1, 'only the summary request runs; no task starts');
-  assert.equal(requests[0].messages[0].content, COMPACTION_SYSTEM_PROMPT);
+  assert.equal(requests[0].messages[0].role, 'system');
+  assert.match(requests[0].messages[0].content, /上下文压缩器/);
   assert.equal(requests[0].tools, undefined);
   const transcript = requests[0].messages[1].content;
   assert.match(transcript, /【主人】\n本轮检查虚构角色的记忆/);
@@ -87,15 +100,9 @@ test('manual compaction includes the just-finished first turn below the threshol
   assert.deepEqual(after.slice(0, before.length), before);
   assert.equal(after.length, before.length + 1);
   assert.equal(compactions(ctx.db, ctx.sessionId)[0].through_id, ids.at(-1));
+  assert.equal(compactions(ctx.db, ctx.sessionId)[0].tokens_before, status.used);
 
-  let nextBody;
-  await runAgentTurn({
-    ...ctx, userContent: '继续下一轮', tools: [], settings: SETTINGS, now,
-    complete: async (_settings, body) => {
-      nextBody = body;
-      return { text: '开始核对 mem-2。', toolCalls: [], completed: true };
-    },
-  });
+  const nextBody = await nextRequest(ctx);
   assert.equal(nextBody.messages.length, 2);
   assert.match(nextBody.messages[1].content, /已审查 mem-1；mem-2 未审查/);
   assert.match(nextBody.messages[1].content, /继续下一轮$/);
@@ -131,7 +138,7 @@ test('undoing compactions newest first restores the previous summary and then th
     ...ctx, tools: [], settings: SETTINGS, now, complete: async () => ({ text, toolCalls: [], completed: true }),
   });
   const latestId = () => listAgentMessages(ctx.db, ctx.sessionId).findLast(row => row.role === 'event').id;
-  const sent = () => JSON.stringify(buildAgentHistoryMessages(listAgentMessages(ctx.db, ctx.sessionId)));
+  const sent = async () => JSON.stringify((await nextRequest(ctx)).messages.slice(1));
   const oldIds = seedTurn(ctx.db, ctx.sessionId, '旧轮');
   await compactWith('旧轮成果摘要');
   const firstId = latestId();
@@ -144,17 +151,20 @@ test('undoing compactions newest first restores the previous summary and then th
   assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, newIds[0], now()), false, 'only compaction records can be undone');
   assert.equal(undoAgentCompaction(ctx.db, 'another-session', secondId, now()), false);
   assert.equal(compactions(ctx.db, ctx.sessionId).length, 2);
-  assert.match(sent(), /合并后的成果摘要/);
+  assert.match(await sent(), /合并后的成果摘要/);
 
   assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, secondId, now()), true);
-  assert.match(sent(), /旧轮成果摘要/);
-  assert.match(sent(), /新轮检查两条记忆/);
-  assert.equal(sent().includes('合并后的成果摘要'), false);
+  const previous = await sent();
+  assert.match(previous, /旧轮成果摘要/);
+  assert.match(previous, /新轮检查两条记忆/);
+  assert.doesNotMatch(previous, /合并后的成果摘要/);
 
   assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, firstId, now()), true);
-  assert.equal(sent().includes('成果摘要'), false);
-  assert.match(sent(), /旧轮检查两条记忆/);
-  assert.deepEqual(listAgentMessages(ctx.db, ctx.sessionId), original, 'the original records are untouched');
+  const restored = await sent();
+  assert.doesNotMatch(restored, /成果摘要/);
+  assert.match(restored, /旧轮检查两条记忆/);
+  assert.match(restored, /开始核对 mem-2/, 'turns after compaction survive undo');
+  assert.deepEqual(listAgentMessages(ctx.db, ctx.sessionId).filter(row => row.id <= secondId), original, 'the original records are untouched');
   assert.equal(undoAgentCompaction(ctx.db, ctx.sessionId, firstId, now()), false, 'undoing twice changes nothing');
 });
 
@@ -237,10 +247,11 @@ test('manual compaction rolling requests honor calibrated input space', async t 
   seedTurn(ctx.db, ctx.sessionId);
   appendAgentMessage(ctx.db, ctx.sessionId, { role: 'assistant', content: ' A'.repeat(18000) }, now());
   const settings = { ...SETTINGS, agent_context_window: 20000 };
-  saveAgentLastUsage(ctx.db, ctx.sessionId, {
+  ctx.db.prepare('UPDATE agent_sessions SET last_usage_json = ? WHERE id = ?').run(JSON.stringify({
     model: SETTINGS.model, prompt_tokens: 2000, completion_tokens: 1, estimated_prompt_tokens: 1000, at: now(),
-  });
-  const budget = Math.floor(agentCompactThreshold(20000, 16384) / 2);
+  }), ctx.sessionId);
+  const { threshold } = getAgentContextStatus(ctx.db, ctx.sessionId, { tools: [], settings });
+  const budget = Math.floor(threshold / 2);
   const requests = [];
   await compactAgentSession({
     ...ctx, tools: [], settings, now,

@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { collectAgentAttachmentUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { agentSessionUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { readJsonObject } from '@/lib/request-json';
-import { getAgentContextStatus } from '@/lib/agent/loop';
+import { getAgentContextStatus } from '@/lib/agent/context';
 import { toAgentMessageView } from '@/lib/agent/messages';
 import { isAgentRunActive } from '@/lib/agent/runs';
 import { deleteAgentSession, getAgentSession, listAgentMessages, renameAgentSession } from '@/lib/agent/store';

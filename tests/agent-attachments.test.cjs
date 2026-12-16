@@ -15,9 +15,8 @@ const ssrfGuard = require('../src/lib/ssrf-guard.ts');
 const chatRoute = require('../src/app/api/agent/chat/route.ts');
 const sessionRoute = require('../src/app/api/agent/sessions/[id]/route.ts');
 const { collectAgentAttachmentUrls, filterUnreferencedLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
-const {
-  IMAGES_REJECTED_NOTE, buildAgentHistoryMessages, compactAgentSession, runAgentTurn,
-} = require('../src/lib/agent/loop.ts');
+const { compactAgentSession } = require('../src/lib/agent/context.ts');
+const { IMAGES_REJECTED_NOTE, runAgentTurn } = require('../src/lib/agent/loop.ts');
 const { createMemoryProposal } = require('../src/lib/agent/proposals.ts');
 const { agentToolsFor } = require('../src/lib/agent/tools/index.ts');
 const { appendAgentUserMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
@@ -228,12 +227,12 @@ test('an image stays attached when its message is merged with a following event'
   assert.equal(users.length, 1, 'user, error event and the next user are one message');
   assert.equal(users[0].content.filter(part => part.type === 'image_url').length, 1);
   assert.match(users[0].content[0].text, /再试$/);
-  // 调试用的历史不含图片数据
-  assert.equal(JSON.stringify(buildAgentHistoryMessages(listAgentMessages(db, sessionId))).includes('base64'), false);
+  assert.doesNotMatch(JSON.stringify(listAgentMessages(db, sessionId)), /base64/);
+  assert.doesNotMatch(JSON.stringify((await getSession(sessionId)).messages), /base64/);
 });
 
 test('compaction summarizes attachment text and only names images', async t => {
-  const { db, sessionId } = setup(t);
+  const { db, sessionId, upstream } = setup(t);
   appendAgentUserMessage(db, sessionId, '按这个建', NOW, [text('她怕打雷'), image()]);
   let input = '';
   const result = await compactAgentSession({
@@ -242,8 +241,12 @@ test('compaction summarizes attachment text and only names images', async t => {
   });
   assert.equal(result.compacted, true);
   assert.match(input, /【主人】\n按这个建\n\n\[附件: 设定\.md\]\n她怕打雷\n\n\[图片附件: photo\.png\]/);
-  const history = JSON.stringify(buildAgentHistoryMessages(listAgentMessages(db, sessionId)));
-  assert.equal(history.includes('图片附件'), false, 'images stop being sent after compaction');
+  assert.doesNotMatch(input, /base64/);
+  await post(sessionId, { content: '继续' });
+  const next = upstream.bodies[0];
+  assert.match(lastUser(next).content, /主人发来设定：她怕打雷/);
+  assert.doesNotMatch(lastUser(next).content, /图片附件/);
+  assert.equal(hasImage(next), false, 'images stop being sent after compaction');
 });
 
 test('attachment text is neither the owner\'s own words nor a source of readable urls', async t => {

@@ -10,24 +10,9 @@ const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const { estimateTokens } = require('../src/lib/token-counter.ts');
 const { defineReadTool } = require('../src/lib/agent/tools/types.ts');
-const { toolDefinitions } = require('../src/lib/agent/tools/registry.ts');
 const { appendAgentMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
-const {
-  agentCalibrationRatio,
-  agentCompactThreshold,
-  agentOutputReserve,
-  readAgentLastUsage,
-  saveAgentLastUsage,
-} = require('../src/lib/agent/context.ts');
-const { COMPACTION_SYSTEM_PROMPT, compactAgentHistory } = require('../src/lib/agent/compaction.ts');
-const { hasSummaryContent } = require('../src/lib/agent/messages.ts');
-const {
-  COMPACT_FAILED_NOTE,
-  CONTEXT_OVER_LIMIT_NOTE,
-  buildAgentHistoryMessages,
-  getAgentContextStatus,
-  runAgentTurn,
-} = require('../src/lib/agent/loop.ts');
+const { compactAgentSession, getAgentContextStatus } = require('../src/lib/agent/context.ts');
+const { runAgentTurn } = require('../src/lib/agent/loop.ts');
 
 const BASE_SETTINGS = {
   ...DEFAULT_SETTINGS,
@@ -68,7 +53,7 @@ function filler(label, n) {
 }
 
 function isCompactionRequest(body) {
-  return body.messages[0]?.content === COMPACTION_SYSTEM_PROMPT;
+  return body.messages[0].content.startsWith('你是内置 Agent 的上下文压缩器。');
 }
 
 /**
@@ -94,6 +79,18 @@ function fakeUpstream({ summarize = () => ({ text: '摘要：主人想整理星�
     return { text: '', toolCalls: [], completed: true, ...result };
   };
   return { complete, requests, compactions, mainRequests: () => requests.filter(body => !isCompactionRequest(body)) };
+}
+
+async function nextRequest(db, sessionId, settings = BASE_SETTINGS) {
+  const { complete, mainRequests } = fakeUpstream({ main: [{ text: '好的' }] });
+  const result = await runAgentTurn({ db, sessionId, userContent: '继续', tools: [lookup], settings, complete, now });
+  assert.equal(result.status, 'done');
+  return mainRequests()[0];
+}
+
+function seedUsage(db, sessionId, prompt, estimated = 1000, model = BASE_SETTINGS.model) {
+  const usage = { model, prompt_tokens: prompt, completion_tokens: 1, estimated_prompt_tokens: estimated, at: now() };
+  db.prepare('UPDATE agent_sessions SET last_usage_json = ? WHERE id = ?').run(JSON.stringify(usage), sessionId);
 }
 
 /** 写入一段较早的对话：一问一答加一组工具调用 */
@@ -122,27 +119,36 @@ function compactionEvents(db, sessionId) {
 
 // ---- 阈值与校准 ----
 
-test('the compact threshold reserves output space and keeps half the window for small windows', () => {
-  assert.equal(agentOutputReserve({ max_tokens: 4096 }), 16384);
-  assert.equal(agentOutputReserve({ max_tokens: 32000 }), 32000);
-  assert.equal(agentCompactThreshold(272000, 16384), Math.floor((272000 - 16384) * 0.8));
-  assert.equal(agentCompactThreshold(20000, 16384), 8000);
-  assert.equal(agentCompactThreshold(10000, 16384), 4000);
+test('the compact threshold reserves output space and keeps half the window for small windows', async t => {
+  const { db, sessionId } = setup(t);
+  for (const [window, max, expectedReserve, expectedThreshold] of [
+    [272000, 4096, 16384, Math.floor((272000 - 16384) * 0.8)],
+    [272000, 32000, 32000, (272000 - 32000) * 0.8],
+    [20000, 4096, 16384, 8000],
+    [10000, 4096, 16384, 4000],
+  ]) {
+    const settings = { ...BASE_SETTINGS, agent_context_window: window, max_tokens: max };
+    assert.equal(getAgentContextStatus(db, sessionId, { tools: [lookup], settings }).threshold, expectedThreshold);
+    assert.equal((await nextRequest(db, sessionId, settings)).max_tokens, expectedReserve);
+  }
 });
 
-test('calibration scales both ways within bounds and ignores other models', () => {
-  const usage = (prompt, estimated, model = 'm') => ({
-    model, prompt_tokens: prompt, completion_tokens: 1, estimated_prompt_tokens: estimated, at: '',
-  });
-  assert.equal(agentCalibrationRatio(null, 'm'), 1);
-  assert.equal(agentCalibrationRatio(usage(150, 100), 'm'), 1.5);
-  // 实测：本地估 203872，上游 137934
-  assert.equal(agentCalibrationRatio(usage(137934, 203872), 'm'), 137934 / 203872);
-  assert.equal(agentCalibrationRatio(usage(10, 100), 'm'), 0.5);
-  assert.equal(agentCalibrationRatio(usage(1000, 100), 'm'), 3);
-  assert.equal(agentCalibrationRatio(usage(150, 100, 'other'), 'm'), 1);
-  assert.equal(agentCalibrationRatio(usage(150, 0), 'm'), 1);
-  assert.equal(agentCalibrationRatio(usage(0, 100), 'm'), 1);
+test('calibration scales both ways within bounds and ignores other models', t => {
+  const { db, sessionId } = setup(t);
+  const used = () => getAgentContextStatus(db, sessionId, { tools: [lookup], settings: BASE_SETTINGS }).used;
+  const raw = used();
+  for (const [prompt, estimated, ratio, model] of [
+    [150, 100, 1.5],
+    [137934, 203872, 137934 / 203872],
+    [10, 100, 0.5],
+    [1000, 100, 3],
+    [150, 100, 1, 'other'],
+    [150, 0, 1],
+    [0, 100, 1],
+  ]) {
+    seedUsage(db, sessionId, prompt, estimated, model);
+    assert.equal(used(), Math.ceil(raw * ratio));
+  }
 });
 
 test('the last_usage_json column is added once and survives a second migration', t => {
@@ -150,14 +156,15 @@ test('the last_usage_json column is added once and survives a second migration',
   __migrateForTests(db);
   const cols = db.prepare('PRAGMA table_info(agent_sessions)').all().map(col => col.name);
   assert.equal(cols.filter(name => name === 'last_usage_json').length, 1);
-  assert.equal(readAgentLastUsage(db, sessionId), null);
+  const status = () => getAgentContextStatus(db, sessionId, { tools: [], settings: BASE_SETTINGS });
+  assert.equal(status().last_usage, null);
   db.prepare('UPDATE agent_sessions SET last_usage_json = ? WHERE id = ?').run('{broken', sessionId);
-  assert.equal(readAgentLastUsage(db, sessionId), null);
+  assert.equal(status().last_usage, null);
 });
 
 // ---- 历史组装 ----
 
-test('history after a compaction starts with the summary merged into the next user message', t => {
+test('history after a compaction starts with the summary merged into the next user message', async t => {
   const { db, sessionId } = setup(t);
   const ids = seedHistory(db, sessionId, 200);
   const userId = appendAgentMessage(db, sessionId, { role: 'user', content: '继续整理' }, now());
@@ -176,8 +183,8 @@ test('history after a compaction starts with the summary merged into the next us
     role: 'tool', content: '{"ok":true,"value":2}', tool_call_id: 'new-1', tool_name: 'lookup',
   }, now());
 
-  const messages = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
-  assert.equal(messages.length, 3);
+  const messages = (await nextRequest(db, sessionId)).messages.slice(1);
+  assert.equal(messages.length, 4);
   assert.equal(messages[0].role, 'user');
   assert.match(messages[0].content, /较早的对话已压缩/);
   assert.match(messages[0].content, /新摘要\n\n继续整理$/);
@@ -185,29 +192,31 @@ test('history after a compaction starts with the summary merged into the next us
   assert.equal(JSON.stringify(messages).includes('old line'), false);
   assert.deepEqual(messages[1].tool_calls.map(call => call.id), ['new-1']);
   assert.equal(messages[2].tool_call_id, 'new-1');
+  assert.deepEqual(messages[3], { role: 'user', content: '继续' });
   assert.ok(userId > ids[3]);
 });
 
-test('a compaction event with an unusable payload is ignored', t => {
+test('a compaction event with an unusable payload is ignored', async t => {
   const { db, sessionId } = setup(t);
   seedHistory(db, sessionId, 100);
   appendAgentMessage(db, sessionId, {
     role: 'event', content: JSON.stringify({ kind: 'compaction', through_id: 'x', summary: '', tokens_before: 0 }),
   }, now());
-  const messages = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
+  const messages = (await nextRequest(db, sessionId)).messages.slice(1);
   assert.equal(messages[0].content, '先看看星野的记忆');
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 5);
 });
 
 // ---- 状态 ----
 
-test('an empty session reports the system prompt and tool definitions as its usage', t => {
+test('an empty session reports the system prompt and tool definitions as its usage', async t => {
   const { db, sessionId } = setup(t);
   const status = getAgentContextStatus(db, sessionId, { tools: [lookup], settings: BASE_SETTINGS });
   assert.equal(status.window, 272000);
-  assert.equal(status.threshold, agentCompactThreshold(272000, 16384));
+  assert.equal(status.threshold, 204492);
   assert.equal(status.last_usage, null);
-  assert.ok(status.used > estimateTokens(JSON.stringify(toolDefinitions([lookup]))));
+  const body = await nextRequest(db, sessionId);
+  assert.equal(status.used, estimateTokens(body.messages[0].content) + estimateTokens(JSON.stringify(body.tools)));
   assert.equal(getAgentContextStatus(db, 'missing', { tools: [lookup], settings: BASE_SETTINGS }), null);
 });
 
@@ -224,7 +233,7 @@ test('usage is stored with the estimate it was measured against and calibrates t
     db, sessionId, userContent: '你好', tools: [lookup], settings: BASE_SETTINGS, complete, now,
     events: { onContext: status => contexts.push(status) },
   });
-  const stored = readAgentLastUsage(db, sessionId);
+  const stored = JSON.parse(db.prepare('SELECT last_usage_json FROM agent_sessions WHERE id = ?').get(sessionId).last_usage_json);
   assert.equal(stored.model, 'agent-test-model');
   assert.equal(stored.prompt_tokens, 99999);
   assert.equal(stored.cached_tokens, 64);
@@ -273,6 +282,10 @@ test('crossing the threshold compacts earlier history once and sends only the su
 
   assert.equal(compactions.length, 1);
   const transcript = compactions[0].messages[1].content;
+  assert.doesNotMatch(transcript, /【主人】\n继续/);
+  for (const term of ['plan_id', '记忆状态', '已读批次编号', 'offset', '排序方向', '已读到的范围']) {
+    assert.ok(compactions[0].messages[0].content.includes(term), term);
+  }
   assert.match(transcript, /【主人】\n先看看星野的记忆/);
   assert.match(transcript, /→ 调用 lookup \{"a":1\}/);
   assert.match(transcript, /【工具结果 lookup】/);
@@ -299,6 +312,33 @@ test('crossing the threshold compacts earlier history once and sends only the su
   for (const row of before) assert.deepEqual(after.find(item => item.id === row.id), row);
 });
 
+test('exactly at the threshold the first request fits and later compaction preserves this turn’s tool pair', async t => {
+  const { db, sessionId } = setup(t);
+  const ids = seedHistory(db, sessionId, 1500);
+  // 倒推小窗口，让加上本次提问后的占用恰好达到阈值，下一组工具结果才会触发压缩。
+  const { used } = getAgentContextStatus(db, sessionId, { tools: [lookup], settings: SMALL });
+  const first = used + estimateTokens(JSON.stringify({ role: 'user', content: '继续' }));
+  const settings = { ...SMALL, agent_context_window: 2 * Math.ceil(first / 0.8) };
+  const { complete, requests, compactions } = fakeUpstream({
+    main: [{ toolCalls: [{ id: 'current', name: 'lookup', arguments: '{"a":2}' }] }, { text: '好' }],
+  });
+  const contexts = [];
+  const result = await runAgentTurn({
+    db, sessionId, userContent: '继续', tools: [lookup], settings, complete, now,
+    events: { onContext: status => contexts.push(status) },
+  });
+  assert.equal(result.status, 'done');
+  assert.equal(contexts[0].used, contexts[0].threshold);
+  assert.deepEqual(requests.map(isCompactionRequest), [false, true, false]);
+  assert.equal(compactionEvents(db, sessionId)[0].through_id, ids.at(-1));
+  assert.doesNotMatch(compactions[0].messages[1].content, /【主人】\n继续|"a":2/);
+  const [, user, assistant, tool] = requests[2].messages;
+  assert.match(user.content, /摘要：.*\n\n继续$/);
+  assert.equal(assistant.tool_calls[0].id, 'current');
+  assert.equal(tool.tool_call_id, 'current');
+  assert.equal(JSON.parse(tool.content).value, 2);
+});
+
 test('the same history is not compacted twice within a turn even when the turn itself stays over the limit', async t => {
   const { db, sessionId } = setup(t);
   seedHistory(db, sessionId);
@@ -312,7 +352,8 @@ test('the same history is not compacted twice within a turn even when the turn i
   });
   assert.equal(compactions.length, 1);
   assert.equal(mainRequests().length, 2);
-  assert.deepEqual(notes, [CONTEXT_OVER_LIMIT_NOTE]);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /上下文已接近模型上限/);
 });
 
 test('a later compaction folds the previous summary into the new one', async t => {
@@ -353,52 +394,52 @@ test('a failed compaction falls back to folding, notes once and does not retry w
   assert.equal(compactions.length, 1);
   assert.equal(mainRequests().length, 2);
   assert.deepEqual(phases, ['start', 'failed']);
-  assert.equal(notes[0], COMPACT_FAILED_NOTE);
-  assert.equal(notes.filter(note => note === COMPACT_FAILED_NOTE).length, 1);
+  assert.match(notes[0], /自动压缩上下文失败/);
+  assert.equal(notes.filter(note => note.includes('自动压缩上下文失败')).length, 1);
   assert.equal(compactionEvents(db, sessionId).length, 0);
   // 退回原有的工具结果折叠：第二个回合里较早的结果变成占位
   const firstTool = mainRequests()[1].messages.find(message => message.role === 'tool');
   assert.equal(JSON.parse(firstTool.content).folded, true);
 });
 
-test('a stored summary without real content is ignored and the previous compaction still applies', t => {
+test('a stored summary without real content is ignored and the previous compaction still applies', async t => {
   const { db, sessionId } = setup(t);
   const ids = seedHistory(db, sessionId, 200);
   const record = (through, summary) => appendAgentMessage(db, sessionId, {
     role: 'event', content: JSON.stringify({ kind: 'compaction', through_id: through, summary, tokens_before: 157344 }),
   }, now());
   record(ids[3], '䷀<thinking>');
-  appendAgentMessage(db, sessionId, { role: 'user', content: '继续' }, now());
-  const restored = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
+  const restored = (await nextRequest(db, sessionId)).messages.slice(1);
   assert.equal(JSON.stringify(restored).includes('<thinking>'), false);
   assert.equal(restored[0].content, '先看看星野的记忆', 'the original records are sent again');
   assert.equal(restored.at(-1).content, '继续');
 
   record(ids[0], '较早的有效摘要');
-  const withPrevious = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
+  const withPrevious = (await nextRequest(db, sessionId)).messages.slice(1);
   assert.match(withPrevious[0].content, /较早的有效摘要/);
   assert.equal(JSON.stringify(withPrevious).includes('<thinking>'), false);
 });
 
-test('summary content ignores thinking blocks but keeps summaries that merely mention the tag', () => {
+test('summary content ignores thinking blocks but keeps summaries that merely mention the tag', async t => {
+  const { db } = setup(t);
+  const compact = text => compactRecords(db, ['检查记忆'], { summarize: () => text });
   for (const text of ['', '  ', '䷀<thinking>', '<thinking>', '<thinking>只有思考', '<think>只有思考</think>\n', '</thinking>', '<thinking>x</thinking>', '…——']) {
-    assert.equal(hasSummaryContent(text), false, JSON.stringify(text));
+    await assert.rejects(compact(text), /压缩摘要为空|压缩摘要没有实际内容/, JSON.stringify(text));
   }
   for (const text of ['摘要', '已查看 mem-1', '<think>想一想</think>主人要整理记忆', '主人要求去掉预设里的 <thinking> 标签', '12']) {
-    assert.equal(hasSummaryContent(text), true, JSON.stringify(text));
+    assert.equal((await compact(text)).summary, text);
   }
 });
 
-test('a summary far too short for a long input is rejected, while short inputs may have short summaries', async () => {
-  const compact = (tokens, text) => compactAgentHistory({
-    blocks: [filler('block', tokens)], previousSummary: null, settings: SMALL,
-    complete: async () => ({ text, toolCalls: [], completed: true }),
-    inputBudget: 60000, maxTokens: 16384, streaming: false, timeoutMs: 0,
+test('a summary far too short for a long input is rejected, while short inputs may have short summaries', async t => {
+  const { db } = setup(t);
+  const compact = (tokens, text) => compactRecords(db, [filler('block', tokens)], {
+    settings: BASE_SETTINGS, summarize: () => text,
   });
   await assert.rejects(compact(30000, '抱歉，我不能处理这段内容。'), /过短/);
-  assert.equal(await compact(5000, '已查看 mem-1。'), '已查看 mem-1。');
+  assert.equal((await compact(5000, '已查看 mem-1。')).summary, '已查看 mem-1。');
   const full = '已查看 mem-1，结论是重复，提案 #152 已批准。'.repeat(10);
-  assert.equal(await compact(30000, full), full);
+  assert.equal((await compact(30000, full)).summary, full);
 });
 
 test('an unusable or truncated summary counts as a failure', async t => {
@@ -415,7 +456,7 @@ test('an unusable or truncated summary counts as a failure', async t => {
         db, sessionId, userContent: '继续', tools: [lookup], settings: SMALL, complete, now,
         events: { onNote: note => notes.push(note) },
       });
-      assert.equal(notes[0], COMPACT_FAILED_NOTE);
+      assert.match(notes[0], /自动压缩上下文失败/);
       assert.equal(compactionEvents(db, sessionId).length, 0);
     });
   }
@@ -459,7 +500,8 @@ test('a first turn with no earlier history folds instead of compacting', async t
     events: { onNote: note => notes.push(note) },
   });
   assert.equal(compactions.length, 0);
-  assert.deepEqual(notes, [CONTEXT_OVER_LIMIT_NOTE]);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /上下文已接近模型上限/);
 });
 
 test('real usage from the same model makes compaction start earlier', async t => {
@@ -468,9 +510,7 @@ test('real usage from the same model makes compaction start earlier', async t =>
       const { db, sessionId } = setup(t2);
       seedHistory(db, sessionId, 4500);
       // 上次真实输入是估算的 2 倍：约 6000 的估算按 12000 计，超过 8000 的阈值
-      saveAgentLastUsage(db, sessionId, {
-        model, prompt_tokens: 2000, completion_tokens: 1, estimated_prompt_tokens: 1000, at: '',
-      });
+      seedUsage(db, sessionId, 2000, 1000, model);
       const { complete, compactions } = fakeUpstream({ main: [{ text: '好' }] });
       await runAgentTurn({ db, sessionId, userContent: '继续', tools: [lookup], settings: SMALL, complete, now });
       if (expected) assert.ok(compactions.length >= 1);
@@ -482,14 +522,14 @@ test('real usage from the same model makes compaction start earlier', async t =>
 
 test('real usage below the estimate lets compaction wait until it is really needed', async t => {
   // 默认历史的估算超过 8000 的阈值；上次真实输入只有估算的六成时按真实量计，不必压缩
-  for (const [label, usage, expected] of [
+  for (const [label, prompt, expected] of [
     ['uncalibrated', null, 1],
-    ['calibrated down', { model: 'agent-test-model', prompt_tokens: 600, completion_tokens: 1, estimated_prompt_tokens: 1000, at: '' }, 0],
+    ['calibrated down', 600, 0],
   ]) {
     await t.test(label, async t2 => {
       const { db, sessionId } = setup(t2);
       seedHistory(db, sessionId);
-      if (usage) saveAgentLastUsage(db, sessionId, usage);
+      if (prompt) seedUsage(db, sessionId, prompt);
       const { complete, compactions } = fakeUpstream({ main: [{ text: '好' }] });
       await runAgentTurn({ db, sessionId, userContent: '继续', tools: [lookup], settings: SMALL, complete, now });
       assert.equal(compactions.length > 0 ? 1 : 0, expected);
@@ -502,10 +542,10 @@ test('real usage below the estimate lets compaction wait until it is really need
 
 const fragments = text => [...text].map(char => ({ type: 'reasoning.text', text: char, format: 'unknown', index: 0 }));
 
-test('streamed reasoning fragments are merged per block and unknown parts are kept in place', () => {
-  const { mergeReasoningDetails, compactAssistantFields } = require('../src/lib/agent/reasoning.ts');
+test('streamed reasoning fragments are merged per block and unknown parts are kept in place', async t => {
+  const { db, sessionId } = setup(t);
   const signedTail = { type: 'reasoning.text', text: '。', format: 'anthropic-claude-v1', index: 1, signature: 'sig-1' };
-  const merged = mergeReasoningDetails([
+  const details = [
     ...fragments('先查'),
     { type: 'reasoning.text', text: '记忆', format: 'unknown', index: 0, id: 'r1' },
     { type: 'reasoning.text', text: '另一块', format: 'anthropic-claude-v1', index: 1 },
@@ -514,19 +554,32 @@ test('streamed reasoning fragments are merged per block and unknown parts are ke
     { type: 'reasoning.encrypted', data: 'opaque' },
     { type: 'reasoning.text', text: '加密之后', format: 'unknown', index: 0 },
     { type: 'reasoning.text', text: '带陌生字段', format: 'unknown', index: 0, extra: true },
-  ]);
-  assert.deepEqual(merged, [
+  ];
+  const expected = [
     { type: 'reasoning.text', text: '先查记忆', format: 'unknown', index: 0, id: 'r1' },
     { type: 'reasoning.text', text: '另一块。', format: 'anthropic-claude-v1', index: 1, signature: 'sig-1' },
     { type: 'reasoning.text', text: '签名后的新块', format: 'anthropic-claude-v1', index: 1 },
     { type: 'reasoning.encrypted', data: 'opaque' },
     { type: 'reasoning.text', text: '加密之后', format: 'unknown', index: 0 },
     { type: 'reasoning.text', text: '带陌生字段', format: 'unknown', index: 0, extra: true },
-  ]);
-  const fields = { reasoning_content: '原样', reasoning_details: fragments('一二三') };
-  assert.deepEqual(compactAssistantFields(fields), { reasoning_content: '原样', reasoning_details: [{ type: 'reasoning.text', text: '一二三', format: 'unknown', index: 0 }] });
+  ];
   const plain = { reasoning_content: '只有文本' };
-  assert.equal(compactAssistantFields(plain), plain);
+  const { complete, requests } = fakeUpstream({
+    main: [
+      {
+        toolCalls: [{ id: 'c1', name: 'lookup', arguments: '{"a":1}' }],
+        assistantFields: { reasoning_content: '原样', reasoning_details: details },
+      },
+      { text: '查完了', assistantFields: plain },
+    ],
+  });
+  await runAgentTurn({ db, sessionId, userContent: '查一下', tools: [lookup], settings: BASE_SETTINGS, complete, now });
+  const stored = listAgentMessages(db, sessionId).filter(row => row.role === 'assistant');
+  assert.deepEqual(JSON.parse(stored[0].assistant_fields_json), { reasoning_content: '原样', reasoning_details: expected });
+  assert.deepEqual(JSON.parse(stored[1].assistant_fields_json), plain);
+  const replayed = requests[1].messages.find(message => message.role === 'assistant');
+  assert.deepEqual(replayed.reasoning_details, expected);
+  assert.equal(replayed.reasoning_content, '原样');
 });
 
 test('reasoning is stored and replayed merged, and a finished turn no longer counts it', async t => {
@@ -551,55 +604,65 @@ test('reasoning is stored and replayed merged, and a finished turn no longer cou
 
   // 这一轮已结束：下次请求不带思考链，空闲占用也不算它
   const status = getAgentContextStatus(db, sessionId, { tools: [lookup], settings: BASE_SETTINGS });
-  const withoutReasoning = estimateTokens(JSON.stringify(requests[1].tools))
-    + estimateTokens(requests[1].messages[0].content)
-    + buildAgentHistoryMessages(listAgentMessages(db, sessionId))
-      .map(message => {
-        const { reasoning_details: _dropped, ...rest } = message;
-        return estimateTokens(JSON.stringify(rest));
-      })
-      .reduce((sum, tokens) => sum + tokens, 0);
+  const next = await nextRequest(db, sessionId);
+  assert.equal(next.messages.some(message => 'reasoning_details' in message), false);
+  const withoutReasoning = estimateTokens(JSON.stringify(next.tools))
+    + estimateTokens(next.messages[0].content)
+    + next.messages.slice(1, -1).reduce((sum, message) => sum + estimateTokens(JSON.stringify(message)), 0);
   assert.equal(status.used, withoutReasoning);
 });
 
 // ---- 滚动摘要 ----
 
-test('oversized history is summarized in rolling chunks, carrying each summary forward', async () => {
-  const calls = [];
-  const complete = async (_settings, body) => {
-    calls.push(body.messages[1].content);
-    return { text: `摘要${calls.length}`, toolCalls: [], completed: true };
-  };
-  const big = label => filler(label, 1500);
-  const summary = await compactAgentHistory({
-    blocks: [big('a'), big('b'), big('c'), filler('giant', 20000)],
-    previousSummary: '最初摘要',
-    settings: BASE_SETTINGS,
-    complete,
-    inputBudget: 3000,
-    maxTokens: 1000,
-    streaming: false,
-    timeoutMs: 0,
+// 7500 的窗口保留一半作输入，其中 80% 即 3000 token 可用于单次摘要请求。
+const ROLLING_SETTINGS = { ...BASE_SETTINGS, agent_context_window: 7500 };
+
+async function compactRecords(db, records, { previousSummary, settings = ROLLING_SETTINGS, summarize = () => '虚构摘要' } = {}) {
+  const sessionId = createAgentSession(db, {}, now()).id;
+  if (previousSummary) {
+    const through = appendAgentMessage(db, sessionId, { role: 'user', content: '旧任务' }, now());
+    appendAgentMessage(db, sessionId, {
+      role: 'event', content: JSON.stringify({ kind: 'compaction', through_id: through, summary: previousSummary, tokens_before: 1 }),
+    }, now());
+  }
+  for (const content of records) appendAgentMessage(db, sessionId, { role: 'user', content }, now());
+  const requests = [];
+  const result = await compactAgentSession({
+    db, sessionId, tools: [], settings, now,
+    complete: async (_settings, body) => {
+      requests.push(body);
+      if (settings === ROLLING_SETTINGS) {
+        const input = body.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
+        assert.ok(input <= 3000, `sent ${input} tokens with a 3000 token input budget`);
+      }
+      return { text: summarize(requests.length), toolCalls: [], completed: true };
+    },
   });
+  assert.equal(result.compacted, true);
+  return { requests, summary: compactionEvents(db, sessionId).at(-1).summary };
+}
+
+test('oversized history is summarized in rolling chunks, carrying each summary forward', async t => {
+  const { db } = setup(t);
+  const big = label => filler(label, 1500);
+  const { requests, summary } = await compactRecords(db, [big('a'), big('b'), big('c'), filler('giant', 20000)], {
+    previousSummary: '最初摘要', summarize: index => `摘要${index}`,
+  });
+  const calls = requests.map(body => body.messages[1].content);
   assert.ok(calls.length >= 3, `expected rolling calls, got ${calls.length}`);
   assert.match(calls[0], /^【已有摘要】\n最初摘要/);
   for (let i = 1; i < calls.length; i += 1) assert.match(calls[i], new RegExp(`^【已有摘要】\\n摘要${i}\\n`));
   assert.equal(summary, `摘要${calls.length}`);
   const last = calls.at(-1);
   assert.match(last, /摘要输入中只保留了开头/);
-  assert.ok(estimateTokens(last) < 3000 + 200, `last chunk ${estimateTokens(last)}`);
   for (const label of ['a line', 'b line', 'c line']) assert.ok(calls.some(content => content.includes(label)));
 });
-
-// ---- 流解析与实时状态 ----
 
 test('compaction requests use the same real-usage calibration as the main request', async t => {
   const { db, sessionId } = setup(t);
   appendAgentMessage(db, sessionId, { role: 'user', content: '检查虚构记录' }, now());
   appendAgentMessage(db, sessionId, { role: 'assistant', content: ' A'.repeat(150000) }, now());
-  saveAgentLastUsage(db, sessionId, {
-    model: BASE_SETTINGS.model, prompt_tokens: 2000, completion_tokens: 1, estimated_prompt_tokens: 1000, at: '',
-  });
+  seedUsage(db, sessionId, 2000);
   const requests = [];
   const result = await runAgentTurn({
     db, sessionId, userContent: '继续', tools: [], settings: BASE_SETTINGS, now,
@@ -612,40 +675,24 @@ test('compaction requests use the same real-usage calibration as the main reques
   });
   assert.equal(result.status, 'done');
   assert.ok(requests.some(request => request.compaction));
-  const rawBudget = Math.floor(agentCompactThreshold(272000, 16384) / 2);
+  const rawBudget = Math.floor(getAgentContextStatus(db, sessionId, { tools: [], settings: BASE_SETTINGS }).threshold / 2);
   for (const request of requests.filter(request => request.compaction)) assert.ok(request.input <= rawBudget);
   assert.equal(compactionEvents(db, sessionId).length, 1);
 });
 
-test('truncating a token-dense prefix checks the complete summary request budget', async () => {
-  const requests = [];
-  await compactAgentHistory({
-    blocks: [Array.from({ length: 800 }, (_, index) => `汉😀编号${index} `).join('') + ' hello'.repeat(5000)],
-    previousSummary: null, settings: BASE_SETTINGS,
-    complete: async (_settings, body) => {
-      requests.push(body);
-      return { text: '虚构摘要', toolCalls: [], completed: true };
-    },
-    inputBudget: 3000, maxTokens: 1000, streaming: false, timeoutMs: 0,
-  });
+test('truncating a token-dense prefix checks the complete summary request budget', async t => {
+  const { db } = setup(t);
+  const dense = Array.from({ length: 800 }, (_, index) => `汉😀编号${index} `).join('');
+  const { requests } = await compactRecords(db, [dense + ' hello'.repeat(5000)]);
   assert.equal(requests.length, 1);
   assert.match(requests[0].messages[1].content, /摘要输入中只保留了开头/);
-  const input = requests[0].messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
-  assert.ok(input <= 3000, `sent ${input} tokens with a 3000 token input budget`);
 });
 
-test('a large previous summary is reduced before consuming the room for new records', async () => {
-  const requests = [];
+test('a large previous summary is reduced before consuming the room for new records', async t => {
+  const { db } = setup(t);
   const previous = ' A'.repeat(2400);
-  await compactAgentHistory({
-    blocks: [' B'.repeat(1500)], previousSummary: previous, settings: BASE_SETTINGS,
-    complete: async (_settings, body) => {
-      requests.push(body);
-      const input = body.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
-      assert.ok(input <= 3000, `sent ${input} tokens with a 3000 token input budget`);
-      return { text: '精简的虚构摘要', toolCalls: [], completed: true };
-    },
-    inputBudget: 3000, maxTokens: 1000, streaming: false, timeoutMs: 0,
+  const { requests } = await compactRecords(db, [' B'.repeat(1500)], {
+    previousSummary: previous, summarize: () => '精简的虚构摘要',
   });
   assert.equal(requests.length, 2);
   assert.ok(requests[0].messages[1].content.includes(previous.trim()));
@@ -654,33 +701,26 @@ test('a large previous summary is reduced before consuming the room for new reco
   assert.ok(requests[1].messages[1].content.includes(' B'));
 });
 
-test('a previous summary that cannot fit fails without sending an oversized request', async () => {
+test('a previous summary that cannot fit fails without sending an oversized request', async t => {
+  const { db } = setup(t);
   let calls = 0;
-  await assert.rejects(compactAgentHistory({
-    blocks: ['虚构的新记录'], previousSummary: ' A'.repeat(4000), settings: BASE_SETTINGS,
-    complete: async () => {
-      calls += 1;
-      return { text: '摘要', toolCalls: [], completed: true };
-    },
-    inputBudget: 3000, maxTokens: 1000, streaming: false, timeoutMs: 0,
-  }));
+  await assert.rejects(compactRecords(db, ['虚构的新记录'], {
+    previousSummary: ' A'.repeat(4000),
+    summarize: () => { calls += 1; return '摘要'; },
+  }), /压缩摘要超出输入预算/);
   assert.equal(calls, 0);
 });
 
-test('an oversized rolling summary fails before sending the next chunk', async () => {
+test('an oversized rolling summary fails before sending the next chunk', async t => {
+  const { db } = setup(t);
   let calls = 0;
-  await assert.rejects(compactAgentHistory({
-    blocks: [' hello'.repeat(1800), ' goodbye'.repeat(1800)], previousSummary: null, settings: BASE_SETTINGS,
-    complete: async (_settings, body) => {
-      calls += 1;
-      const input = body.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
-      assert.ok(input <= 3000);
-      return { text: ' summary'.repeat(3200), toolCalls: [], completed: true };
-    },
-    inputBudget: 3000, maxTokens: 16384, streaming: false, timeoutMs: 0,
-  }));
+  await assert.rejects(compactRecords(db, [' hello'.repeat(1800), ' goodbye'.repeat(1800)], {
+    summarize: () => { calls += 1; return ' summary'.repeat(3200); },
+  }), /压缩摘要超出输入预算/);
   assert.equal(calls, 1);
 });
+
+// ---- 流解析与实时状态 ----
 
 function sseStream(text) {
   return new ReadableStream({
@@ -732,10 +772,4 @@ test('live compaction segments run, finish in place, and disappear on failure', 
 
   const context = { window: 100, used: 10, threshold: 80, last_usage: null };
   assert.equal(applyAgentStreamEvent(base, { type: 'context', context }).context, context);
-});
-
-test('compaction prompt keeps in-progress batch and paging parameters', () => {
-  for (const term of ['plan_id', '记忆状态', '已读批次编号', 'offset', '排序方向', '已读到的范围']) {
-    assert.ok(COMPACTION_SYSTEM_PROMPT.includes(term), term);
-  }
 });

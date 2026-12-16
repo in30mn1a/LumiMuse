@@ -17,7 +17,8 @@ const { defineReadTool } = require('../src/lib/agent/tools/types.ts');
 const { toolDefinitions } = require('../src/lib/agent/tools/registry.ts');
 const { AGENT_BASE_PROMPT } = require('../src/lib/agent/prompt.ts');
 const { MEMORY_REVIEW_SKILL } = require('../src/lib/agent/skills/memory-review.ts');
-const { runAgentTurn, compactAgentSession, buildAgentHistoryMessages } = require('../src/lib/agent/loop.ts');
+const { compactAgentSession } = require('../src/lib/agent/context.ts');
+const { runAgentTurn } = require('../src/lib/agent/loop.ts');
 
 const NOW = '2026-11-06T02:00:00.000Z';
 const SETTINGS = { ...DEFAULT_SETTINGS, api_key: 'fixture-task-plan-key', model: 'fixture-task-plan-model', streaming: false };
@@ -325,16 +326,14 @@ test('the next request and next turn carry the latest full plan, including after
     db, sessionId, settings: SETTINGS, tools: [updateTaskPlanTool],
     complete: async () => ({ text: '摘要故意不包含任务计划。', toolCalls: [], completed: true }),
   }), { compacted: true });
-  const history = buildAgentHistoryMessages(listAgentMessages(db, sessionId));
-  assert.equal(history[0].content.includes(JSON.stringify(updated)), true);
-  assert.equal(history[0].content.includes(JSON.stringify(initial)), false);
-  assert.equal(history.some(message => message.role === 'tool'), false);
   let nextBody;
   await runAgentTurn({
     db, sessionId, settings: SETTINGS, tools: [updateTaskPlanTool], userContent: '继续下一轮。',
     complete: async (_settings, body) => { nextBody = body; return { text: '先核验 msg-35 的原文。', toolCalls: [] }; },
   });
   assert.equal(injected(nextBody).includes(JSON.stringify(updated)), true);
+  assert.equal(injected(nextBody).includes(JSON.stringify(initial)), false);
+  assert.equal(nextBody.messages.some(message => message.role === 'tool'), false);
 });
 
 test('automatic compression and tool-result replacement leave the latest task plan in the request', async t => {

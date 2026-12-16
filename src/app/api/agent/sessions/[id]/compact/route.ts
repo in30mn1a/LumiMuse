@@ -5,7 +5,7 @@ import { loadSettings } from '@/lib/settings';
 import type { Settings } from '@/types';
 import { readJsonObject } from '@/lib/request-json';
 import { agentCompactionUndoSchema, formatZodFieldErrors } from '@/lib/schemas';
-import { compactAgentSession, undoAgentCompaction } from '@/lib/agent/loop';
+import { compactAgentSession, undoAgentCompaction } from '@/lib/agent/context';
 import { finishAgentRun, isAgentRunActive, startAgentRun } from '@/lib/agent/runs';
 import { getAgentSession } from '@/lib/agent/store';
 import { agentToolsFor } from '@/lib/agent/tools';

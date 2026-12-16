@@ -710,6 +710,9 @@ test('/api/conversations/[id]/reset-extraction POST accepts an empty object as d
       if (sql.startsWith('UPDATE messages SET metadata = ? WHERE id = ?')) {
         return { run: (metadata, id) => updates.push({ metadata, id }) };
       }
+      if (sql.includes('SELECT COUNT(*) AS cnt') && sql.includes('FROM messages')) {
+        return { get: () => ({ cnt: 1 }) };
+      }
       throw new Error(`unexpected sql: ${sql}`);
     },
     transaction(fn) {
@@ -730,7 +733,7 @@ test('/api/conversations/[id]/reset-extraction POST accepts an empty object as d
   const payload = await response.json();
 
   assert.equal(response.status, 200);
-  assert.deepEqual(payload, { resetCount: 1, action: 'reset' });
+  assert.deepEqual(payload, { resetCount: 1, action: 'reset', unextractedCount: 1 });
   assert.equal(updates.length, 1);
   assert.equal(updates[0].id, 'msg-user-1');
   assert.deepEqual(JSON.parse(updates[0].metadata), { keep: 'yes' });
@@ -835,7 +838,7 @@ test('/api/conversations/[id]/reset-extraction scopes all and explicit IDs to th
     jsonRequest({}),
     { params: Promise.resolve({ id: 'conv-child' }) },
   );
-  assert.deepEqual(await resetResponse.json(), { resetCount: 3, action: 'reset' });
+  assert.deepEqual(await resetResponse.json(), { resetCount: 3, action: 'reset', unextractedCount: 3 });
   assert.deepEqual(
     JSON.parse(db.prepare('SELECT metadata FROM messages WHERE id = ?').get('parent-visible').metadata),
     {},
@@ -864,7 +867,7 @@ test('/api/conversations/[id]/reset-extraction scopes all and explicit IDs to th
     }),
     { params: Promise.resolve({ id: 'conv-child' }) },
   );
-  assert.deepEqual(await markResponse.json(), { resetCount: 1, action: 'mark' });
+  assert.deepEqual(await markResponse.json(), { resetCount: 1, action: 'mark', unextractedCount: 2 });
   assert.equal(
     JSON.parse(db.prepare('SELECT metadata FROM messages WHERE id = ?').get('parent-visible').metadata).memory_extracted,
     true,
@@ -883,7 +886,7 @@ test('/api/conversations/[id]/reset-extraction scopes all and explicit IDs to th
   );
   assert.deepEqual(
     await emptySelectionResponse.json(),
-    { resetCount: 0, action: 'reset' },
+    { resetCount: 0, action: 'reset', unextractedCount: 2 },
   );
   assert.deepEqual(
     db.prepare('SELECT id, metadata FROM messages ORDER BY id').all(),
@@ -942,13 +945,12 @@ test('/api/conversations/[id]/reset-extraction GET lists only the linked view\'s
     { id: 'child-local', preview: 'pending', created_at: '2026-08-23T00:00:03.000Z', extracted: false },
   ]);
 
-  // mark 只计入真正从未处理变为已处理的消息：只有 noop 标记的旧数据本就不在「待提取」里，
-  // 计入 resetCount 会让前端把顶栏计数多扣
+  // mark 只计入真正从未处理变为已处理的消息，只有 noop 标记的旧数据本就不在「待提取」里。
   const markResponse = await route.POST(
     jsonRequest({ action: 'mark', messageIds: ['parent-noop', 'child-local'] }),
     { params: Promise.resolve({ id: 'conv-child' }) },
   );
-  assert.deepEqual(await markResponse.json(), { resetCount: 1, action: 'mark' });
+  assert.deepEqual(await markResponse.json(), { resetCount: 1, action: 'mark', unextractedCount: 0 });
   assert.equal(
     db.prepare('SELECT metadata FROM messages WHERE id = ?').get('parent-noop').metadata,
     '{"memory_noop_extracted_at":"2026-08-23T00:00:00.000Z"}',
@@ -957,7 +959,7 @@ test('/api/conversations/[id]/reset-extraction GET lists only the linked view\'s
 
   // 与 POST 的判定一致：全部重置后列表里不再有已提取项
   const resetResponse = await route.POST(jsonRequest({}), { params: Promise.resolve({ id: 'conv-child' }) });
-  assert.deepEqual(await resetResponse.json(), { resetCount: 3, action: 'reset' });
+  assert.deepEqual(await resetResponse.json(), { resetCount: 3, action: 'reset', unextractedCount: 3 });
   assert.deepEqual((await list()).map(item => item.extracted), [false, false, false]);
   db.close();
 });

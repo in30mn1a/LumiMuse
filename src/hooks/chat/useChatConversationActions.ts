@@ -265,7 +265,7 @@ export function useChatConversationActions({
         body: JSON.stringify({ messageIds, action }),
       });
       if (!res.ok) throw new Error(t('chat.resetExtractionFail'));
-      const { resetCount } = await res.json() as { resetCount: number };
+      const { resetCount, unextractedCount } = await res.json() as { resetCount: number; unextractedCount: number };
       const targetSet = messageIds ? new Set(messageIds) : null;
       const updateMeta = (m: Message) => {
         if (m.role !== 'user') return m;
@@ -278,14 +278,10 @@ export function useChatConversationActions({
         }
         return { ...m, metadata: meta };
       };
-      const currentUnextractedCount = getCachedMessagesSnapshot(targetConvId)?.unextractedCount ?? 0;
-      const nextUnextractedCount = action === 'mark'
-        ? Math.max(0, currentUnextractedCount - resetCount)
-        : currentUnextractedCount + resetCount;
       updateMessagesForConversation(
         targetConvId,
         messages => messages.map(updateMeta),
-        { unextractedCount: nextUnextractedCount },
+        { unextractedCount },
       );
       const actionText = action === 'mark' ? t('chat.resetActionMark') : t('chat.resetActionReset');
       showToast(formatTemplate(t('chat.resetActionDone'), { action: actionText, count: resetCount }), 'info');

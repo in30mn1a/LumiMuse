@@ -2,8 +2,7 @@ import * as crypto from 'crypto';
 import { mergeIdLists } from '@/lib/works-catalog';
 import { asRecord } from '@/lib/character-portability/format';
 
-/** 仅保留本次迁移的来源，避免副本继续依赖原角色的消息或记忆。 */
-function mappedSources(value: unknown, ids: ReadonlyMap<string, string>): string[] {
+export function parseSourceIds(value: unknown): string[] {
   if (typeof value === 'string') {
     try {
       value = JSON.parse(value);
@@ -11,18 +10,19 @@ function mappedSources(value: unknown, ids: ReadonlyMap<string, string>): string
       return [];
     }
   }
-  if (!Array.isArray(value)) return [];
-  return value.flatMap(id => {
-    const mapped = typeof id === 'string' && ids.get(id);
-    return mapped ? [mapped] : [];
-  });
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && !!id) : [];
+}
+
+/** 仅保留本次迁移的来源，避免副本继续依赖原角色的消息或记忆。 */
+function mappedSources(value: unknown, ids: ReadonlyMap<string, string | string[]>): string[] {
+  return parseSourceIds(value).flatMap(id => ids.get(id) ?? []);
 }
 
 export function remapSourceMessageIds(value: unknown, ids: ReadonlyMap<string, string>): string {
   return JSON.stringify(mappedSources(value, ids));
 }
 
-export function remapWorkSourceIds(value: unknown, ids: ReadonlyMap<string, string>): string {
+export function remapWorkSourceIds(value: unknown, ids: ReadonlyMap<string, string | string[]>): string {
   return JSON.stringify(mergeIdLists(mappedSources(value, ids)));
 }
 
@@ -47,7 +47,7 @@ export function createReferenceMaps() {
     memoryIdMap: new Map<string, string>(),
     messageIdMap: new Map<string, string>(),
     batchIdMap: new Map<string, string>(),
-    profileSourceCopies: new Map<string, string[]>(),
+    sourceCopies: new Map<string, string[]>(),
   };
 }
 

@@ -409,7 +409,22 @@ function eventText(content: string): string | null {
   return payload ? eventModelText(payload) : null;
 }
 
-function foldedPlaceholder(name: string, rawArguments: string | undefined): string {
+function toolSucceeded(message: AgentRequestMessage): boolean | undefined {
+  // 工具结果首行是 JSON，后面可能附有重复调用提醒。
+  return parseJson<{ ok?: boolean }>(message.content.split('\n', 1)[0])?.ok;
+}
+
+function foldedWriteReceipt(name: string): string {
+  // 写入已提交。原参数仍在配对的 assistant 工具调用里，无需再回显一遍。
+  const note = name === 'remember'
+    ? '笔记已追加，不得重复 remember。下一轮以当前 memory.md 为准。'
+    : name === 'update_task_plan'
+      ? '任务计划已保存，不得重复提交。'
+      : '提案已创建，等待主人批准；不得重复提交。';
+  return JSON.stringify({ ok: true, folded: true, tool: name, note });
+}
+
+function foldedReadPlaceholder(name: string, rawArguments: string | undefined): string {
   let args: unknown = rawArguments ?? '';
   try {
     args = rawArguments ? JSON.parse(rawArguments) : {};
@@ -419,9 +434,7 @@ function foldedPlaceholder(name: string, rawArguments: string | undefined): stri
   return JSON.stringify({
     ok: true,
     folded: true,
-    note: name === 'remember'
-      ? '笔记写入结果已折叠，不得重复 remember；原追加内容在 arguments 中，下一轮以当前 memory.md 为准。'
-      : '较早的结果已折叠以节省上下文；需要引用时用相同参数重新调用。',
+    note: '较早的结果已折叠以节省上下文；需要引用时用相同参数重新调用。',
     tool: name,
     arguments: args,
   });
@@ -434,6 +447,7 @@ function foldedPlaceholder(name: string, rawArguments: string | undefined): stri
  */
 function foldToolResults(
   entries: readonly ContextEntry[],
+  writeTools: ReadonlySet<string>,
   tokenOf: (entry: ContextEntry) => number,
   estimate: number,
   limit: number,
@@ -463,25 +477,31 @@ function foldToolResults(
       }
       continue;
     }
-    const placeholder = foldedPlaceholder(String(entry.message.name), callArguments.get(String(entry.message.tool_call_id)));
+    // 只折叠明确成功的结果，保留失败原因。
+    if (toolSucceeded(entry.message) !== true) continue;
+    const name = String(entry.message.name);
+    const placeholder = writeTools.has(name)
+      ? foldedWriteReceipt(name)
+      : foldedReadPlaceholder(name, callArguments.get(String(entry.message.tool_call_id)));
     const folded: AgentRequestMessage = { ...entry.message, content: placeholder };
-    total += estimateTokens(JSON.stringify(folded)) - tokenOf(entry);
+    const saved = tokenOf(entry) - estimateTokens(JSON.stringify(folded));
+    if (saved <= 0) continue;
+    total -= saved;
     messages[i] = folded;
   }
 
-  // 折叠完旧结果仍超过输入可用空间：最后一组本身就装不下，原样发出去会把请求撑过窗口
-  // （曾有一组两条结果共约 1MB）。从最大的结果开始换成「结果过大」提示，让模型缩小范围重调；
+  // 输入仍装不下时，从未折叠的最大结果开始替换，包括上一轮就已超大的错误。
   // 库里的原始结果不变。只超压缩阈值、还装得下时照旧原样发送。
   if (total > hardLimit) {
-    const lastRound = entries
+    const remaining = entries
       .map((entry, index) => ({ entry, index }))
-      .slice(lastToolRoundStart + 1)
-      .filter(({ entry }) => entry.message.role === 'tool')
+      .filter(({ entry, index }) => entry.message.role === 'tool' && messages[index] === entry.message)
       .sort((a, b) => tokenOf(b.entry) - tokenOf(a.entry));
-    for (const { entry, index } of lastRound) {
+    for (const { entry, index } of remaining) {
       if (total <= hardLimit) break;
       const tokens = tokenOf(entry);
-      const replaced: AgentRequestMessage = { ...entry.message, content: oversizedPlaceholder(String(entry.message.name), tokens) };
+      const content = oversizedPlaceholder(entry.message, tokens, writeTools);
+      const replaced: AgentRequestMessage = { ...entry.message, content };
       const replacedTokens = estimateTokens(JSON.stringify(replaced));
       if (replacedTokens >= tokens) continue;
       total += replacedTokens - tokens;
@@ -491,13 +511,18 @@ function foldToolResults(
   return { messages, overLimit: total > limit, total };
 }
 
-function oversizedPlaceholder(name: string, tokens: number): string {
+function oversizedPlaceholder(message: AgentRequestMessage, tokens: number, writeTools: ReadonlySet<string>): string {
+  const name = String(message.name);
+  const succeeded = toolSucceeded(message);
+  if (succeeded === true && writeTools.has(name)) return foldedWriteReceipt(name);
   return JSON.stringify({
     ok: false,
     oversized: true,
     tool: name,
     estimated_tokens: tokens,
-    error: '这次结果太大，放不进上下文，没有发给你。请缩小范围重新调用：减少一次传入的 ID、调小 limit，或按结果里的 offset 分页读取。没读到的内容不能当作不存在。',
+    error: succeeded === false
+      ? '工具调用失败，错误信息过长，无法放入上下文。'
+      : '这次结果太大，放不进上下文，没有发给你。请缩小范围重新调用：减少一次传入的 ID、调小 limit，或按结果里的 offset 分页读取。没读到的内容不能当作不存在。',
   });
 }
 
@@ -576,6 +601,7 @@ function createSessionContext(input: AgentContextInput, session: AgentSession) {
   };
   const window = config.context_window;
   const definitions = tools.length > 0 ? toolDefinitions(tools) : undefined;
+  const writeTools = new Set(tools.filter(tool => tool.kind === 'write').map(tool => tool.name));
   const characterName = session.character_id
     ? (db.prepare('SELECT name FROM characters WHERE id = ?').get(session.character_id) as { name: string } | undefined)?.name ?? null
     : null;
@@ -663,7 +689,7 @@ function createSessionContext(input: AgentContextInput, session: AgentSession) {
 
   function fold(before: ReturnType<typeof measure>) {
     const { entries, total, rawLimit, ratio, status } = before;
-    const folded = foldToolResults(entries, tokenOf, total, rawLimit, Math.floor(inputBudget / ratio));
+    const folded = foldToolResults(entries, writeTools, tokenOf, total, rawLimit, Math.floor(inputBudget / ratio));
     return { ...folded, status: { ...status, used: Math.ceil(folded.total * ratio) } };
   }
 

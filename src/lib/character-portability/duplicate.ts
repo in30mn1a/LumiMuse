@@ -181,6 +181,7 @@ type CharacterWorkRow = {
   note: string;
   source_memory_ids: string;
   source_msg_ids: string;
+  first_seen_msg_ids: string;
   first_seen_at: string;
   dismissed_at: string | null;
   created_at: string;
@@ -374,6 +375,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
       id: crypto.randomUUID().slice(0, 12),
       source_memory_ids: remapWorkSourceIds(work.source_memory_ids, newMemoryIdMap),
       source_msg_ids: remapWorkSourceIds(work.source_msg_ids, newMessageIdMap),
+      first_seen_msg_ids: remapWorkSourceIds(work.first_seen_msg_ids, newMessageIdMap),
     }));
     const active = preparedMemories
       .filter(memory => memory.status === 'active')

@@ -51,6 +51,43 @@ test('migrate is idempotent', (t) => {
   assert.equal(listWorks(db, 'char-a').length, 1);
 });
 
+test('旧片单迁移保留原快照，历史回复只按与首次时间一致的来源判断', t => {
+  const db = setup(t);
+  const original = add(db, {
+    work_type: 'movie', title: '旧片单', source_msg_ids: ['first', 'rating'], first_seen_at: T0,
+  });
+  db.exec('ALTER TABLE character_works DROP COLUMN first_seen_msg_ids');
+  __migrateForTests(db);
+  assert.deepEqual(getWork(db, original.id), original);
+  const options = {
+    cutoff: T1, seq: 4, inclusive: false,
+    lookupSourceMessage: id => id === 'first' ? { seq: 5, created_at: T0 } : { seq: 6, created_at: T2 },
+  };
+  assert.equal(loadWorksCatalogText(db, 'char-a', options).count, 0);
+  assert.equal(loadWorksCatalogText(db, 'char-a', { ...options, seq: 6 }).count, 1);
+  assert.equal(loadWorksCatalogText(db, 'char-a', { ...options, lookupSourceMessage: () => undefined }).count, 1);
+});
+
+test('同一时刻只以首次提取批次的末条消息为准，后续补充依据不改变可见顺序', t => {
+  const db = setup(t);
+  const entry = add(db, {
+    work_type: 'series', title: '同一时刻', source_msg_ids: ['user', 'reply'],
+    first_seen_msg_id: 'reply', first_seen_at: T1,
+  });
+  const updated = updateWork(db, entry.id, { source_msg_ids: ['user', 'reply', 'rating'], rating: '9' }, T2);
+  assert.deepEqual(updated.first_seen_msg_ids, ['reply']);
+  const options = {
+    cutoff: T1, seq: 4, inclusive: false,
+    lookupSourceMessage: id => ({ seq: { user: 3, reply: 4, rating: 6 }[id], created_at: T1 }),
+  };
+  assert.equal(loadWorksCatalogText(db, 'char-a', options).count, 0);
+  assert.equal(loadWorksCatalogText(db, 'char-a', { ...options, inclusive: true }).count, 1);
+  assert.equal(loadWorksCatalogText(db, 'char-a', { ...options, seq: 5 }).count, 1);
+  assert.equal(loadWorksCatalogText(db, 'char-a', { ...options, seq: 3, inclusive: true }).count, 0);
+  updateWork(db, entry.id, { first_seen_at: T0 }, T2);
+  assert.equal(loadWorksCatalogText(db, 'char-a', options).count, 1, '显式更正的时间优先');
+});
+
 test('normalizeWorkTitle ignores width, case, brackets, spaces and punctuation', () => {
   assert.equal(normalizeWorkTitle('《Better Call Saul》'), normalizeWorkTitle('better call saul'));
   assert.equal(normalizeWorkTitle('彗星来的那一夜'), normalizeWorkTitle('「彗星来的那一夜」'));

@@ -91,7 +91,7 @@ export async function POST(
   const updateStmt = db.prepare('UPDATE messages SET metadata = ? WHERE id = ?');
 
   try {
-    const count = db.transaction(() => {
+    const { resetCount, unextractedCount } = db.transaction(() => {
       let updated = 0;
 
       for (const msg of allMessages) {
@@ -103,8 +103,8 @@ export async function POST(
         try { meta = JSON.parse(msg.metadata || '{}'); } catch { meta = {}; }
 
         if (action === 'mark') {
-          // 标记为已提取；已处理的（含只有 noop 标记的旧数据）不计入 resetCount，
-          // 否则前端按 resetCount 扣减「N 待提取」会多扣
+          // 标记为已提取；已处理的（含只有 noop 标记的旧数据）不计入 resetCount。
+          // 响应同时返回事务内的权威待提取数，前端无需根据本地缓存推算。
           if (!isMessageMemoryExtracted(meta as MessageMetadata)) {
             meta.memory_extracted = true;
             updateStmt.run(JSON.stringify(meta), msg.id);
@@ -122,10 +122,14 @@ export async function POST(
         }
       }
 
-      return updated;
+      const remaining = db.prepare(
+        `SELECT COUNT(*) AS cnt FROM messages
+         WHERE ${scope.sql} AND role = 'user' AND NOT (${MEMORY_PROCESSED_SQL})`,
+      ).get(...scope.params) as { cnt: number };
+      return { resetCount: updated, unextractedCount: remaining.cnt };
     })();
 
-    return NextResponse.json({ resetCount: count, action });
+    return NextResponse.json({ resetCount, action, unextractedCount });
   } catch (error) {
     console.error('[reset-extraction] Failed to update message metadata:', error);
     return NextResponse.json({ error: 'Failed to reset extraction state' }, { status: 500 });

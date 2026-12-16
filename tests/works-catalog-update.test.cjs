@@ -147,6 +147,7 @@ test('new work is created with source time, message ids and clipped optional fie
   assert.equal(entry.work_type, 'series');
   assert.equal(entry.first_seen_at, T2, 'first_seen_at 取本批最后一条消息的时间');
   assert.deepEqual(entry.source_msg_ids, ['msg-9']);
+  assert.deepEqual(entry.first_seen_msg_ids, ['msg-9']);
   assert.equal(entry.created_at, NOW);
 
   const noTime = apply(db, [item({ title: '她' })], {}, { sourceTime: null });
@@ -585,6 +586,45 @@ test('stale processing tasks are recovered at boot; unexpired leases are left al
     ['进行中', 'processing', 'live-token'],
   ]);
   assert.equal(triggers, 1);
+});
+
+test('restart: a live lease holds back later updates only for the same character', async (t) => {
+  const db = setup(t);
+  const enqueue = (characterId, sourceText, sourceTime) => enqueueWorksCatalogUpdate(characterId, {
+    sourceText, sourceMsgIds: [], sourceTime, conversationId: null,
+  }, db);
+  const first = enqueue('char-a', '看到第 1 集', T1);
+  enqueue('char-a', '看到第 5 集', T2);
+  enqueue('char-b', '无关对话', T2);
+  db.prepare(`
+    UPDATE character_works_update_tasks SET status = 'processing', claim_token = 'previous-process',
+      lease_expires_at = datetime('now', '+1 hour') WHERE id = ?
+  `).run(first);
+
+  const calls = [];
+  const callLlm = async ({ characterId, prompt }) => {
+    calls.push(characterId);
+    if (characterId === 'char-b') return '{"works":[]}';
+    const progress = prompt.includes('看到第 1 集') ? '第 1 集' : '第 5 集';
+    return JSON.stringify({ works: [{ type: 'series', title: '黑镜', status: 'watching', progress }] });
+  };
+  recoverStaleWorksCatalogTasks(db);
+  const result = await processWorksCatalogUpdateTasks({ db, callLlm, limit: 1 });
+  assert.deepEqual(calls, ['char-b']);
+  assert.equal(result.remaining, 0, '等待租约的任务不计入当前可认领数');
+  assert.equal((await processWorksCatalogUpdateTasks({ db, callLlm })).claimed, 0);
+  assert.deepEqual(taskRows(db).map(r => [r.status, r.claim_token]), [
+    ['processing', 'previous-process'], ['pending', null], ['done', null],
+  ]);
+
+  // 模拟租约到期后的唤醒，无须等待真实计时器。
+  db.prepare("UPDATE character_works_update_tasks SET lease_expires_at = datetime('now', '-1 second') WHERE id = ?").run(first);
+  recoverStaleWorksCatalogTasks(db);
+  const resumed = await processWorksCatalogUpdateTasks({ db, callLlm });
+  assert.equal(resumed.claimed, 2);
+  assert.deepEqual(calls, ['char-b', 'char-a', 'char-a']);
+  assert.deepEqual(taskRows(db).map(r => r.status), ['done', 'done', 'done']);
+  assert.equal(listWorks(db, 'char-a')[0].progress, '第 5 集');
 });
 
 test('db boot registry recovers and wakes the works catalog queue', () => {

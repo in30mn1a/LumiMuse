@@ -130,8 +130,17 @@ interface ComfyImage {
 }
 
 interface ComfyResult {
-  status?: { status_str?: string };
+  status?: { status_str?: string; completed?: boolean };
   outputs?: Record<string, { images?: ComfyImage[] }>;
+}
+
+const SAFE_COMFY_PROMPT_ID = /^[A-Za-z0-9._-]{1,200}$/;
+
+function isValidComfyPromptId(value: unknown): value is string {
+  return typeof value === 'string'
+    && SAFE_COMFY_PROMPT_ID.test(value)
+    && value !== '.'
+    && value !== '..';
 }
 
 async function generateComfyUI({ cfg, prompt, negativePrompt, client }: Generation) {
@@ -156,19 +165,27 @@ async function generateComfyUI({ cfg, prompt, negativePrompt, client }: Generati
 
   const baseUrl = cfg.comfyui_url.replace(/\/$/, '');
   const queue = await client.post(`${baseUrl}/prompt`, { prompt: workflow });
-  const { prompt_id } = await client.json<{ prompt_id: string }>(queue);
+  const promptId = (await client.json<{ prompt_id?: unknown } | null>(queue))?.prompt_id;
+  if (!isValidComfyPromptId(promptId)) throw new Error('ComfyUI 未返回有效的任务 ID');
   while (true) {
-    const response = await client.poll(`${baseUrl}/history/${prompt_id}`, 2000);
+    const response = await client.poll(`${baseUrl}/history/${encodeURIComponent(promptId)}`, 2000);
     if (!response) continue;
-    const history = await client.json<Record<string, ComfyResult>>(response);
-    const result = history[prompt_id];
-    if (!result) continue;
-    if (result.status?.status_str === 'error') throw new Error('ComfyUI 生成失败');
+    const history = await client.json<Record<string, ComfyResult> | null>(response);
+    const result = history && typeof history === 'object' && !Array.isArray(history) && Object.hasOwn(history, promptId)
+      ? history[promptId]
+      : undefined;
+    if (!result || typeof result !== 'object') continue;
+    const { status_str, completed } = result.status ?? {};
+    if (status_str === 'error') throw new Error('ComfyUI 生成失败');
     for (const node of Object.values(result.outputs || {})) {
-      const img = node.images?.[0];
+      if (!Array.isArray(node?.images)) continue;
+      const img = node.images.find(image => typeof image?.filename === 'string' && image.filename.trim());
       if (!img) continue;
       const url = `${baseUrl}/view?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder || '')}&type=${encodeURIComponent(img.type || 'output')}`;
       return client.download(url);
+    }
+    if (completed === true || (completed === undefined && status_str === 'success')) {
+      throw new Error('ComfyUI 任务已完成，但没有输出图片');
     }
   }
 }

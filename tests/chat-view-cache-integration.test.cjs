@@ -998,7 +998,7 @@ test('reset-extraction updates only its target conversation count without wiping
     if (u.pathname === '/api/memories') return json([]);
     if (u.pathname === '/api/conversations/conv-r1/reset-extraction' && init.method === 'POST') {
       await resetGate.promise;
-      return json({ resetCount: 2 });
+      return json({ resetCount: 2, unextractedCount: 1 });
     }
     if (u.pathname === '/api/messages') {
       const cid = u.searchParams.get('conversation_id');
@@ -1027,6 +1027,78 @@ test('reset-extraction updates only its target conversation count without wiping
 
   assert.equal(readCachedMessages('conv-r1').unextractedCount, 1);
   assert.equal(latestModals.serverUnextractedCount, 7, 'conv-r2 unextracted count must remain intact');
+});
+
+for (const [scenario, cached, resetCount, unextractedCount] of [
+  ['cold, no change', false, 0, 1],
+  ['cold, reset one', false, 1, 2],
+  ['stale cache, reset one', true, 1, 2],
+]) {
+  test(`a reset before the first page settles keeps the server count and accepts page tokens (${scenario})`, async () => {
+    const { useMessagePaging } = require(path.join(root, 'src/hooks/chat/useMessagePaging.ts'));
+    const { useChatConversationActions } = require(path.join(root, 'src/hooks/chat/useChatConversationActions.ts'));
+    const activeConvId = 'conv-reset';
+    const gate = deferred();
+    const page = {
+      messages: [makeMessage(activeConvId, 'm1', 1), makeMessage(activeConvId, 'm2', 2)],
+      hasMore: false, oldestSeq: 1, unextractedCount: 1, totalTokens: 11,
+    };
+    if (cached) writeCachedMessages(activeConvId, { ...page, messages: page.messages.slice(0, 1), unextractedCount: 0, totalTokens: 10 });
+    global.fetch = async url => {
+      const u = new URL(url, 'http://localhost');
+      if (u.pathname.endsWith('/reset-extraction')) return json({ resetCount, unextractedCount });
+      if (u.pathname !== '/api/messages') throw new Error(`Unexpected fetch ${url}`);
+      await gate.promise;
+      return json(page);
+    };
+    const { result } = renderHook(() => {
+      const paging = useMessagePaging({ activeConvId, pageSize: 60 });
+      const { handleResetExtraction } = useChatConversationActions({
+        updateMessagesForConversation: paging.updateMessagesForConversation, showToast, t: translate,
+      });
+      return { ...paging, handleResetExtraction };
+    });
+    await act(async () => { assert.equal(await result.current.handleResetExtraction(activeConvId), true); });
+    if (!cached) assert.equal(readCachedMessages(activeConvId), null);
+    await act(async () => { gate.resolve(); });
+    assert.equal(result.current.messages.length, 2);
+    assert.equal(result.current.serverUnextractedCount, unextractedCount);
+    assert.equal(result.current.serverTotalTokens?.value, 11);
+  });
+}
+
+test('a newer memory poll refresh wins over stale page counts without discarding the page', async () => {
+  const { useMessagePaging } = require(path.join(root, 'src/hooks/chat/useMessagePaging.ts'));
+  const { useMemoryTaskPolling } = require(path.join(root, 'src/hooks/chat/useMemoryTaskPolling.ts'));
+  const activeConvId = 'conv-poll';
+  const gate = deferred();
+  const page = {
+    messages: [makeMessage(activeConvId, 'm1', 1)],
+    hasMore: false, oldestSeq: 1, unextractedCount: 1, totalTokens: 10,
+  };
+  writeCachedMessages(activeConvId, page);
+  global.fetch = async url => {
+    const u = new URL(url, 'http://localhost');
+    if (u.pathname === '/api/memory-tasks') return json({ status: 'idle', mergeCount: 0 });
+    if (u.pathname !== '/api/messages') throw new Error(`Unexpected fetch ${url}`);
+    if (u.searchParams.get('limit') === '1') return json({ ...page, unextractedCount: 0, totalTokens: 12 });
+    await gate.promise;
+    return json({ ...page, messages: [...page.messages, makeMessage(activeConvId, 'm2', 2, 'assistant')] });
+  };
+  const { result } = renderHook(() => {
+    const paging = useMessagePaging({ activeConvId, pageSize: 60 });
+    const polling = useMemoryTaskPolling({
+      activeConvId, showToast, t: translate,
+      refreshMessageCountsForConversation: paging.refreshMessageCountsForConversation,
+    });
+    return { ...paging, ...polling };
+  });
+  await act(async () => { await result.current.pollMemoryTask(activeConvId); });
+  assert.equal(result.current.serverUnextractedCount, 0);
+  await act(async () => { gate.resolve(); });
+  assert.deepEqual(result.current.messages.map(m => m.id), ['m1', 'm2']);
+  assert.equal(result.current.serverUnextractedCount, 0);
+  assert.equal(result.current.serverTotalTokens.value, 12);
 });
 
 test('SWR network refresh after cache hit does not re-emit initial-load scroll intent', async () => {
@@ -1106,7 +1178,7 @@ test('memory polling completion refreshes character memories across sibling conv
       activeConvId: convId,
       showToast,
       t: translate,
-      updateServerCounts: noop,
+      refreshMessageCountsForConversation: async () => {},
     }),
     { initialProps: { convId: 'conv-1' } },
   );
@@ -1686,7 +1758,7 @@ test('P2 regression: slower memory list refresh from conv A cannot overwrite new
     activeConvId: 'conv-b',
     showToast,
     t: translate,
-    updateServerCounts: noop,
+    refreshMessageCountsForConversation: async () => {},
   }));
 
   let pollA;

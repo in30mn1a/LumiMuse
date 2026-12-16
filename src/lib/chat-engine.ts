@@ -410,7 +410,7 @@ export async function runChat(
 
   // 作品片单：与记忆同受 memory_inject 控制，每轮整份注入。它不经过记忆检索，
   // 不占 memory_package_token_budget，也不影响记忆的入选集合。
-  // 重新生成 / 插入历史回复时与记忆共用同一个时间截断，只给那一刻之前就有的作品。
+  // 重新生成 / 插入历史回复时与记忆共用同一段可见对话，只给那一刻之前就有的作品。
   let worksCatalogText = '';
   let lastWorksCatalogInjection: { count: number; tokens: number } | undefined;
   if (chatSettings.memory_inject) {
@@ -418,7 +418,7 @@ export async function runChat(
       const catalog = loadWorksCatalogText(
         db,
         conversation.character_id,
-        memoryCutoff ? { cutoff: memoryCutoff.cutoff, inclusive: memoryCutoff.inclusive } : {},
+        memoryCutoff ? { ...memoryCutoff, lookupSourceMessage } : {},
       );
       if (catalog.count > 0 && catalog.text) {
         worksCatalogText = catalog.text;

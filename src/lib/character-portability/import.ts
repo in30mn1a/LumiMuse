@@ -13,7 +13,7 @@ import {
 } from '@/lib/character-portability/format';
 import { MESSAGE_ROLES, normalizeImportedBinding, prepareImport } from '@/lib/character-portability/prepare-import';
 import {
-  createReferenceMaps, remapMemoryMetadataReferences, remapProfileSnapshotCharacterId,
+  createReferenceMaps, parseSourceIds, remapMemoryMetadataReferences, remapProfileSnapshotCharacterId,
   remapSourceMessageIds, remapWorkSourceIds,
 } from '@/lib/character-portability/references';
 import { withMemoryIndexTransaction } from '@/lib/memory-index';
@@ -208,14 +208,20 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     }
     return maps;
   }
-  // 链式备份展开后，同一来源会在多份对话中出现。仅收集画像引用的消息，并按备份角色隔开。
-  for (const row of [...profilesToImport, ...profileVersionsToImport]) {
-    const sources = parseProfileSourceMessageIds(row.source_msg_ids);
-    if (!sources) continue;
-    const copiesById = references(asString(row.character_id)).profileSourceCopies;
-    for (const id of sources.flat()) {
+  // 链式备份展开后，同一来源会在多份对话中出现。只为画像和片单的历史判断保留全部副本。
+  function trackSources(row: Record<string, unknown>, ids: string[]) {
+    if (!ids.length) return;
+    const copiesById = references(asString(row.character_id)).sourceCopies;
+    for (const id of ids) {
       if (!copiesById.has(id)) copiesById.set(id, []);
     }
+  }
+  for (const row of [...profilesToImport, ...profileVersionsToImport]) {
+    trackSources(row, parseProfileSourceMessageIds(row.source_msg_ids)?.flat() ?? []);
+  }
+  for (const row of worksToImport) {
+    trackSources(row, parseSourceIds(row.first_seen_msg_ids));
+    trackSources(row, parseSourceIds(row.source_msg_ids));
   }
   const presetIdMap = new Map<string, string>();
   const missingPresetIds = new Set<string>();
@@ -399,7 +405,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
       // 导入该对话的消息
       const messages = asRecordArray<Record<string, unknown>>(conv.messages);
       const conversationMessageIdMap = new Map<string, string>();
-      const { messageIdMap, profileSourceCopies } = references(convCharId);
+      const { messageIdMap, sourceCopies } = references(convCharId);
       // 始终按稳定顺序重建 1..N，避免外部重复/非整数/稀疏 seq 破坏游标分页。
       const seqByIndex = resolveImportMessageSeq(messages);
       for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
@@ -409,7 +415,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         if (originalMsgId) {
           messageIdMap.set(originalMsgId, newMsgId);
           conversationMessageIdMap.set(originalMsgId, newMsgId);
-          profileSourceCopies.get(originalMsgId)?.push(newMsgId);
+          sourceCopies.get(originalMsgId)?.push(newMsgId);
         }
 
         // 导入包属于外部信任边界：不复用其中的 token_count/provenance，按当前
@@ -566,7 +572,8 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         const existingNames = existingWorkNames.get(workKey(newCharId, work.work_type));
         if (existingNames && [title, ...aliases].some(name => existingNames.has(normalizeWorkTitle(name)))) continue;
 
-        const { memoryIdMap, messageIdMap } = references(asString(work.character_id));
+        const { memoryIdMap, messageIdMap, sourceCopies } = references(asString(work.character_id));
+        const firstSeenIds = remapWorkSourceIds(work.first_seen_msg_ids, sourceCopies);
         const createdAt = normalizeWorkTimestamp(work.created_at) || now;
         insertWork.run({
           id: crypto.randomUUID().slice(0, 12),
@@ -579,7 +586,9 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
           progress: clipWorkText(asString(work.progress), WORK_FIELD_LIMITS.progress),
           note: clipWorkText(asString(work.note), WORK_FIELD_LIMITS.note),
           source_memory_ids: remapWorkSourceIds(work.source_memory_ids, memoryIdMap),
-          source_msg_ids: remapWorkSourceIds(work.source_msg_ids, messageIdMap),
+          // 首次来源缺失时，历史判断会回查普通依据，每个展开的对话都要能找到自己的副本。
+          source_msg_ids: remapWorkSourceIds(work.source_msg_ids, firstSeenIds === '[]' ? sourceCopies : messageIdMap),
+          first_seen_msg_ids: firstSeenIds,
           first_seen_at: normalizeWorkTimestamp(work.first_seen_at) || createdAt,
           dismissed_at: normalizeWorkTimestamp(work.dismissed_at) || null,
           created_at: createdAt,
@@ -630,7 +639,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         updated_at: asString(profile.updated_at) || now,
         // 画像的信息时刻（旧备份没有）：缺失时读取端退回 updated_at
         source_time: asString(profile.source_time) || null,
-        source_msg_ids: remapProfileSourceMessageIds(profile.source_msg_ids, references(originalCharId).profileSourceCopies),
+        source_msg_ids: remapProfileSourceMessageIds(profile.source_msg_ids, references(originalCharId).sourceCopies),
       });
       results.profilesImported++;
     }
@@ -659,7 +668,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         task_id: null,
         created_at: asString(version.created_at) || now,
         source_time: asString(version.source_time) || null,
-        source_msg_ids: remapProfileSourceMessageIds(version.source_msg_ids, references(originalCharId).profileSourceCopies),
+        source_msg_ids: remapProfileSourceMessageIds(version.source_msg_ids, references(originalCharId).sourceCopies),
         superseded: version.superseded === 1 || version.superseded === true ? 1 : 0,
       });
       results.profileVersionsImported++;

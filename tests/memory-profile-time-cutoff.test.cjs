@@ -362,10 +362,11 @@ for (const [scenario, batches, visibleProfileExpected] of [
   ['later turn extracted first', [[4], [0]], false],
   ['both turns extracted together', [[0, 4]], false],
 ]) {
-  test(`regeneration excludes profiles from later messages with older imported timestamps (${scenario})`, async t => {
+  test(`regeneration excludes profiles and works from later messages with older imported timestamps (${scenario})`, async t => {
     const { NextRequest } = require('next/server');
     const { POST: importBackup } = require('../src/app/api/import/route.ts');
     const { enqueueExtraction, isProcessing } = require('../src/lib/memory-queue.ts');
+    const { processWorksCatalogUpdateTasks } = require('../src/lib/works-catalog-update.ts');
     const { loadSettings } = require('../src/lib/settings.ts');
     const { runChat } = require('../src/lib/chat-engine.ts');
     const db = new Database(':memory:');
@@ -439,6 +440,13 @@ for (const [scenario, batches, visibleProfileExpected] of [
         }),
       });
       assert.equal(result.processed, 1);
+      const works = await processWorksCatalogUpdateTasks({
+        db,
+        callLlm: async ({ prompt }) => JSON.stringify({
+          works: [{ type: 'movie', status: 'watched', title: prompt.includes('FUTURE_REPLY') ? 'FUTURE_WORK' : 'VISIBLE_WORK' }],
+        }),
+      });
+      assert.equal(works.processed, 1);
     }
     const currentProfile = rawProfile(db, characterId);
     assert.equal(currentProfile.relationship_state, 'VISIBLE_PROFILE');
@@ -457,6 +465,8 @@ for (const [scenario, batches, visibleProfileExpected] of [
     assert.doesNotMatch(regeneratedRequest, /FUTURE_(USER|REPLY)/);
     assert.equal(regeneratedRequest.includes('FUTURE_PROFILE'), false, 'uneven clocks must not expose the later profile');
     assert.equal(regeneratedRequest.includes('VISIBLE_PROFILE'), visibleProfileExpected);
+    assert.doesNotMatch(regeneratedRequest, /FUTURE_WORK/);
+    assert.equal(regeneratedRequest.includes('VISIBLE_WORK'), batches.length > 1);
   });
 }
 

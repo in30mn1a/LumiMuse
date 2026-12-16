@@ -478,7 +478,8 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
           const worksTaskId = enqueueWorksCatalogUpdate(task.character_id, {
             sourceText: convText,
             sourceMsgIds: Object.values(messageRefs),
-            sourceTime: messages[messages.length - 1].created_at,
+            // 与 messageRefs 的末条来源保持一致，空正文没有进入提取文本。
+            sourceTime: messages.findLast(message => message.content)?.created_at ?? null,
             conversationId: task.conversation_id,
           }, db);
           if (worksTaskId !== null) triggerWorksCatalogQueue();

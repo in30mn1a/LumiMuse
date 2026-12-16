@@ -478,7 +478,6 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
       reactMock => {
         const { useMemoryTaskPolling } = requireFreshWithMocks('../src/hooks/chat/useMemoryTaskPolling.ts', {
           react: reactMock,
-          '@/lib/chat-stream-client': { fetchMessagesPage: async () => ({ unextractedCount: 0, totalTokens: 0 }) },
         });
         return useMemoryTaskPolling;
       },
@@ -490,7 +489,7 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
         },
         showToast: (message, type) => toasts.push({ message, type }),
         t: key => key,
-        updateServerCounts: () => {},
+        refreshMessageCountsForConversation: async () => {},
       }),
     );
 
@@ -531,7 +530,6 @@ test('memory task polling owns abort controllers per conversation and cleans the
       reactMock => {
         const { useMemoryTaskPolling } = requireFreshWithMocks('../src/hooks/chat/useMemoryTaskPolling.ts', {
           react: reactMock,
-          '@/lib/chat-stream-client': { fetchMessagesPage: async () => ({ unextractedCount: 0, totalTokens: 0 }) },
         });
         return useMemoryTaskPolling;
       },
@@ -541,7 +539,7 @@ test('memory task polling owns abort controllers per conversation and cleans the
         setMemories: () => {},
         showToast: () => {},
         t: key => key,
-        updateServerCounts: () => {},
+        refreshMessageCountsForConversation: async () => {},
       }),
     );
 
@@ -589,7 +587,6 @@ test('memory task polling keeps extract status per conversation so switching awa
       reactMock => {
         const { useMemoryTaskPolling } = requireFreshWithMocks('../src/hooks/chat/useMemoryTaskPolling.ts', {
           react: reactMock,
-          '@/lib/chat-stream-client': { fetchMessagesPage: async () => ({ unextractedCount: 0, totalTokens: 0 }) },
         });
         return useMemoryTaskPolling;
       },
@@ -600,7 +597,7 @@ test('memory task polling keeps extract status per conversation so switching awa
         setMemories: () => {},
         showToast: () => {},
         t: key => key,
-        updateServerCounts: () => {},
+        refreshMessageCountsForConversation: async () => {},
       }),
     );
 
@@ -649,7 +646,6 @@ test('memory task polling consumes non-abort failures and exposes an error toast
       reactMock => {
         const { useMemoryTaskPolling } = requireFreshWithMocks('../src/hooks/chat/useMemoryTaskPolling.ts', {
           react: reactMock,
-          '@/lib/chat-stream-client': { fetchMessagesPage: async () => ({ unextractedCount: 0, totalTokens: 0 }) },
         });
         return useMemoryTaskPolling;
       },
@@ -659,7 +655,7 @@ test('memory task polling consumes non-abort failures and exposes an error toast
         setMemories: () => {},
         showToast: (message, type) => toasts.push({ message, type }),
         t: key => key,
-        updateServerCounts: () => {},
+        refreshMessageCountsForConversation: async () => {},
       }),
     );
 

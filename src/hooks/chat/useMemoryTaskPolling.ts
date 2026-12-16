@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type { Character, MemoryListItem } from '@/types';
 import { formatTemplate } from '@/lib/i18n';
-import { fetchMessagesPage } from '@/lib/chat-stream-client';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { updateCharacterMemories } from '@/lib/character-context-cache';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
@@ -25,7 +24,7 @@ type UseMemoryTaskPollingOptions = {
   setMemories?: Dispatch<SetStateAction<MemoryListItem[]>>;
   showToast: (message: string, type?: 'info' | 'error') => void;
   t: (key: string) => string;
-  updateServerCounts: (conversationId: string, unextractedCount?: number, totalTokens?: number) => void;
+  refreshMessageCountsForConversation: (conversationId: string, signal?: AbortSignal) => Promise<void>;
 };
 
 const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
@@ -37,7 +36,7 @@ export function useMemoryTaskPolling({
   setMemories,
   showToast,
   t,
-  updateServerCounts,
+  refreshMessageCountsForConversation,
 }: UseMemoryTaskPollingOptions) {
   // 状态按对话分开存：ChatView 切换对话/角色时不重新挂载，若只存一份，
   // 提取中途切走后旧对话的完成结果不会回写，新对话会一直卡在 'extracting'（并禁用手动提取）。
@@ -94,17 +93,6 @@ export function useMemoryTaskPolling({
     delete seenMemoryTaskRef.current[convId];
     setConvStatus(convId, 'idle');
   }, [clearStatusTimer, setConvStatus]);
-
-  // 只要整对话的两个计数：服务端首页请求不论 limit 多少都算它们，limit: 1 免得为两个数字拉整页消息。
-  // 返回 Promise 供 pollMemoryTask await，确保对话删除时 cancelMemoryPoll 仍能中止飞行中的计数请求。
-  const refreshCounts = useCallback((convId: string, signal?: AbortSignal): Promise<void> => {
-    return fetchMessagesPage(convId, { limit: 1, signal })
-      .then(({ unextractedCount: uc, totalTokens: tt }) => {
-        if (signal?.aborted) return;
-        updateServerCounts(convId, uc, tt);
-      })
-      .catch(() => {});
-  }, [updateServerCounts]);
 
   const scheduleStatusReset = useCallback((convId: string) => {
     clearStatusTimer(convId);
@@ -215,7 +203,7 @@ export function useMemoryTaskPolling({
             }
           }
 
-          await refreshCounts(convId, controller.signal);
+          await refreshMessageCountsForConversation(convId, controller.signal).catch(() => {});
           if (!controller.signal.aborted) {
             scheduleStatusReset(convId);
           }
@@ -227,7 +215,7 @@ export function useMemoryTaskPolling({
       }
 
       setConvStatus(convId, 'failed');
-      await refreshCounts(convId, controller.signal);
+      await refreshMessageCountsForConversation(convId, controller.signal).catch(() => {});
       if (!controller.signal.aborted) {
         scheduleStatusReset(convId);
       }
@@ -240,7 +228,7 @@ export function useMemoryTaskPolling({
     clearStatusTimer,
     getCurrentActiveConvId,
     getCurrentCharacterId,
-    refreshCounts,
+    refreshMessageCountsForConversation,
     scheduleStatusReset,
     setConvStatus,
     setMemories,

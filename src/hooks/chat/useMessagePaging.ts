@@ -10,6 +10,7 @@ import {
   subscribeCachedMessages,
   touchCachedMessages,
   uniqueMessagesById,
+  updateCachedMessageCounts,
   updateCachedMessages,
 } from '@/lib/chat-message-cache';
 import { chatRuntimeStore, IDLE_CONV_RUNTIME } from '@/lib/chat-runtime-store';
@@ -37,6 +38,10 @@ type UseMessagePagingOptions = {
 const EMPTY_MESSAGES: Message[] = [];
 const noopSubscribe = () => () => {};
 const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
+const COUNT_FIELDS = ['unextractedCount', 'totalTokens'] as const;
+type CountField = typeof COUNT_FIELDS[number];
+type CountValues = Partial<Pick<MessagesResponse, CountField>>;
+type CountState = Partial<Record<CountField, { value: number; seq: number }>>;
 
 export function useMessagePaging({
   activeConvId,
@@ -97,6 +102,10 @@ export function useMessagePaging({
   const scrollSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
   const refreshSeqByConvRef = useRef<Map<string, number>>(new Map());
+  // 整页请求和纯计数请求共享顺序。只记录已生效的版本，避免较新的请求失败时丢掉有效结果。
+  const countSeqRef = useRef(0);
+  const countStateByConvRef = useRef(new Map<string, CountState>());
+  const countFloorByConvRef = useRef(new Map<string, number>());
   const initialLoadAbortRef = useRef<Map<string, AbortController>>(new Map());
   const refreshAbortRef = useRef<Map<string, AbortController>>(new Map());
   const loadOlderAbortRef = useRef<Map<string, AbortController>>(new Map());
@@ -143,32 +152,62 @@ export function useMessagePaging({
     setScrollSignal({ seq, ...intent });
   }, []);
 
-  const updateServerCounts = useCallback((conversationId: string, unextractedCount?: number, totalTokens?: number) => {
-    const metadata: Partial<Omit<MessagesResponse, 'messages'>> = {};
-    if (unextractedCount !== undefined) metadata.unextractedCount = unextractedCount;
-    if (totalTokens !== undefined) metadata.totalTokens = totalTokens;
-    if (Object.keys(metadata).length === 0) return;
-    // 只写对应对话的缓存快照，绝不串写到当前活跃的另一段对话
-    updateCachedMessages(conversationId, current => current, metadata);
+  const acceptCounts = useCallback((conversationId: string, counts: CountValues, seq: number): CountValues => {
+    if (seq < (countFloorByConvRef.current.get(conversationId) ?? 0)) return {};
+    const state = countStateByConvRef.current.get(conversationId) ?? {};
+    const accepted: CountValues = {};
+    for (const field of COUNT_FIELDS) {
+      const value = counts[field];
+      if (value === undefined) continue;
+      const previous = state[field];
+      if (previous && seq < previous.seq) continue;
+      state[field] = { value, seq };
+      accepted[field] = value;
+    }
+    countStateByConvRef.current.set(conversationId, state);
+    return accepted;
   }, []);
+
+  const refreshMessageCountsForConversation = useCallback(async (conversationId: string, signal?: AbortSignal) => {
+    const seq = ++countSeqRef.current;
+    const response = await fetchMessagesPage(conversationId, { limit: 1, signal });
+    if (signal?.aborted) return;
+    const accepted = acceptCounts(conversationId, response, seq);
+    if (Object.keys(accepted).length === 0) return;
+    updateCachedMessageCounts(conversationId, accepted);
+    if (activeConvIdRef.current === conversationId) setMessagePagingError(null);
+  }, [acceptCounts]);
 
   const updateMessagesForConversation = useCallback((
     conversationIdToUpdate: string,
     updater: (messages: Message[]) => Message[],
     metadata?: Partial<Omit<MessagesResponse, 'messages'>>,
   ) => {
+    if (metadata?.unextractedCount !== undefined || metadata?.totalTokens !== undefined) {
+      acceptCounts(conversationIdToUpdate, metadata, ++countSeqRef.current);
+    }
     updateCachedMessages(conversationIdToUpdate, updater, metadata);
-  }, []);
+  }, [acceptCounts]);
 
   const applyMessagesResponse = useCallback((
     conversationIdToApply: string,
     response: MessagesResponse,
     options?: {
+      countSeq?: number;
       preserveEarlierBeforeSeq?: number | null;
       preserveMode?: 'before-cutoff' | 'before-response';
     },
   ): boolean => {
-    cacheMessagesResponse(conversationIdToApply, response, options);
+    // 搜索定位等请求仍须展示消息，但不能把更新的计数覆盖掉。
+    const accepted = acceptCounts(conversationIdToApply, response, options?.countSeq ?? ++countSeqRef.current);
+    const state = countStateByConvRef.current.get(conversationIdToApply);
+    const effective: MessagesResponse = { ...response };
+    for (const field of COUNT_FIELDS) {
+      const value = state?.[field]?.value ?? accepted[field];
+      if (value === undefined) delete effective[field];
+      else effective[field] = value;
+    }
+    cacheMessagesResponse(conversationIdToApply, effective, options);
     const isCurrent = activeConvIdRef.current === conversationIdToApply;
     if (isCurrent) {
       setInitialLoad(prev => prev?.convId === conversationIdToApply && prev.error === null
@@ -176,7 +215,7 @@ export function useMessagePaging({
         : { convId: conversationIdToApply, error: null });
     }
     return isCurrent;
-  }, []);
+  }, [acceptCounts]);
 
   const reportMessagePagingError = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -256,6 +295,7 @@ export function useMessagePaging({
       ? { limit: pageSize, aroundMessageId: activeTargetMessageId }
       : loadedRangePageOptions(loadingConvId, pageSize, cached?.messages.length ?? 0);
     const requestedFromSeq = 'fromSeq' in pageOpts ? pageOpts.fromSeq : null;
+    let countSeq = ++countSeqRef.current;
     fetchMessagesPage(loadingConvId, {
       ...pageOpts,
       signal: ctl.signal,
@@ -277,6 +317,7 @@ export function useMessagePaging({
             && typeof checkedFromSeq === 'number'
             && latestFromSeq < checkedFromSeq) {
             // 并发上翻或冷启动读盘带来了首个请求未覆盖的历史，重新校验已展示的完整范围。
+            countSeq = ++countSeqRef.current;
             finalResponse = await fetchMessagesPage(loadingConvId, {
               fromSeq: latestFromSeq,
               signal: ctl.signal,
@@ -297,6 +338,7 @@ export function useMessagePaging({
         networkApplied = true;
         setMessagePagingError(null);
         const applied = applyMessagesResponse(loadingConvId, finalResponse, {
+          countSeq,
           preserveEarlierBeforeSeq,
         });
         if (!applied) return;
@@ -341,27 +383,28 @@ export function useMessagePaging({
 
   // 页面重新可见时刷新未提取数量（处理后台提取完成但前端不知道的情况）。
   useEffect(() => {
+    const controller = new AbortController();
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && activeConvId) {
-        const cid = activeConvId;
-        fetchMessagesPage(cid, { limit: 1 })
-          .then(({ unextractedCount: uc, totalTokens: tt }) => {
-            if (activeConvIdRef.current !== cid) return;
-            setMessagePagingError(null);
-            updateServerCounts(cid, uc, tt);
-          })
+        refreshMessageCountsForConversation(activeConvId, controller.signal)
           .catch(error => {
+            if (controller.signal.aborted) return;
             if (isAbortError(error)) return;
             reportMessagePagingError(error);
           });
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [activeConvId, reportMessagePagingError, updateServerCounts]);
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [activeConvId, reportMessagePagingError, refreshMessageCountsForConversation]);
 
   /** 删除对话时中止该对话全部在途消息加载/刷新/翻页请求，并推进序号防止迟到响应复活缓存。 */
   const cancelConversationPaging = useCallback((conversationIdToCancel: string) => {
+    countFloorByConvRef.current.set(conversationIdToCancel, ++countSeqRef.current);
+    countStateByConvRef.current.delete(conversationIdToCancel);
     refreshSeqByConvRef.current.set(
       conversationIdToCancel,
       (refreshSeqByConvRef.current.get(conversationIdToCancel) ?? 0) + 1,
@@ -396,6 +439,7 @@ export function useMessagePaging({
     refreshAbortRef.current.set(conversationIdToRefresh, controller);
 
     try {
+      const countSeq = ++countSeqRef.current;
       const response = await fetchMessagesPage(conversationIdToRefresh, {
         ...pageOpts,
         signal: controller.signal,
@@ -405,6 +449,7 @@ export function useMessagePaging({
       }
       setMessagePagingError(null);
       applyMessagesResponse(conversationIdToRefresh, response, {
+        countSeq,
         preserveEarlierBeforeSeq: requestedFromSeq,
         preserveMode: 'before-cutoff',
       });
@@ -426,12 +471,6 @@ export function useMessagePaging({
     if (!convId) return;
     await refreshMessagesForConversation(convId);
   }, [refreshMessagesForConversation]);
-
-  const refreshMessageCountsForConversation = useCallback(async (conversationIdToRefresh: string) => {
-    const { unextractedCount, totalTokens } = await fetchMessagesPage(conversationIdToRefresh, { limit: 1 });
-    updateServerCounts(conversationIdToRefresh, unextractedCount, totalTokens);
-    setMessagePagingError(null);
-  }, [updateServerCounts]);
 
   const loadOlderMessages = useCallback(async (waitForScrollIdle?: WaitForScrollIdle) => {
     const loadingConvId = activeConvId;
@@ -493,7 +532,6 @@ export function useMessagePaging({
     refreshMessagesForConversation,
     refreshMessageCountsForConversation,
     loadOlderMessages,
-    updateServerCounts,
     cancelConversationPaging,
   };
 }

@@ -299,7 +299,9 @@ export interface WorkEntry {
   note: string;
   source_memory_ids: string[];
   source_msg_ids: string[];
-  /** 最早依据的时间，历史重新生成按它截断 */
+  /** 首次提取批次末条消息及其在展开的对话中的等价副本，后续更新不追加 */
+  first_seen_msg_ids?: string[];
+  /** 最早依据的时间，无法按对话顺序判断时使用 */
   first_seen_at: string;
   /** 非空 = 已移除（墓碑） */
   dismissed_at: string | null;

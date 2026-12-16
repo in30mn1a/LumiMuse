@@ -30,7 +30,9 @@ const {
   cacheMessagesResponse,
   clearCachedMessages,
   getCachedMessagesSnapshot,
+  readCachedMessages,
   subscribeCachedMessages,
+  updateCachedMessageCounts,
   updateCachedMessages,
   writeCachedMessages,
 } = require(path.resolve(__dirname, '../src/lib/chat-message-cache.ts'));
@@ -248,9 +250,34 @@ test('updateCachedMessages does not fabricate an empty snapshot for missing conv
   __setChatCachePersistenceForTests(fake);
 
   const result = updateCachedMessages('conv-missing', msgs => msgs, { unextractedCount: 3, totalTokens: 42 });
+  updateCachedMessageCounts('conv-missing', { unextractedCount: 3, totalTokens: 42 });
   assert.equal(result, null);
   assert.equal(getCachedMessagesSnapshot('conv-missing'), null);
   assert.equal(fake.calls.schedulePut.length, 0);
+});
+
+test('count-only writes persist once without cloning history or weakening defensive reads', t => {
+  const fake = createControlledPersistence();
+  __setChatCachePersistenceForTests(fake);
+  writeCachedMessages('conv-1', {
+    messages: [makeMessage('m1', 1), makeMessage('temp-user', 2)],
+    hasMore: true, oldestSeq: 1, unextractedCount: 1, totalTokens: 42,
+  });
+  let notifications = 0;
+  t.after(subscribeCachedMessages('conv-1', () => { notifications++; }));
+  const clone = t.mock.method(global, 'structuredClone');
+  updateCachedMessageCounts('conv-1', { unextractedCount: 0 });
+  updateCachedMessageCounts('conv-1', { unextractedCount: 0, totalTokens: 42 });
+  assert.equal(clone.mock.callCount(), 0);
+  assert.equal(notifications, 1);
+  assert.equal(fake.calls.schedulePut.length, 2);
+  const persisted = fake.calls.schedulePut.at(-1).snapshot;
+  assert.deepEqual(persisted.messages.map(m => m.id), ['m1']);
+  assert.equal(persisted.unextractedCount, 0);
+  assert.equal(persisted.totalTokens, 42);
+  const copy = readCachedMessages('conv-1');
+  copy.messages[0].metadata.changed = true;
+  assert.deepEqual(getCachedMessagesSnapshot('conv-1').messages[0].metadata, {});
 });
 
 test('cacheMessagesResponse before-response mode avoids mid-history gaps on SWR + older-page race and lets fresh server rows win on fallback overlap', () => {

@@ -484,8 +484,15 @@ test('count-only refresh preserves a search-loaded 205-message window', async ()
     await Promise.resolve();
     assert.equal(runtime.current.visibleMessages.length, 205);
 
+    const before = realMessageCache.getCachedMessagesSnapshot('conv-a');
     await runtime.current.refreshMessageCountsForConversation('conv-a');
 
+    const updated = realMessageCache.getCachedMessagesSnapshot('conv-a');
+    assert.notEqual(updated, before);
+    assert.ok(updated.messages === before.messages, 'counts must reuse the existing message array');
+    assert.equal(before.unextractedCount, undefined, 'the previous snapshot remains immutable');
+    await runtime.current.refreshMessageCountsForConversation('conv-a');
+    assert.ok(realMessageCache.getCachedMessagesSnapshot('conv-a') === updated, 'unchanged counts skip the write');
     assert.equal(runtime.current.visibleMessages.length, 205);
     assert.equal(runtime.current.visibleMessages[0].id, 'search-target');
     assert.deepEqual(runtime.current.serverTotalTokens, { convId: 'conv-a', value: 999 });
@@ -798,6 +805,64 @@ function deferred() {
   const promise = new Promise(resolvePromise => { resolve = resolvePromise; });
   return { promise, resolve };
 }
+
+test('late visibility counts cannot undo a manual mark or a newer count refresh, even when it was a no-op', async t => {
+  const originalDocument = global.document;
+  const cache = require('../src/lib/chat-message-cache.ts');
+  const activeConvId = 'conv-counts';
+  const page = {
+    messages: [{ id: 'm1', conversation_id: activeConvId, role: 'user', seq: 1, metadata: {} }],
+    hasMore: false, oldestSeq: 1, unextractedCount: 1, totalTokens: 10,
+  };
+  let visible;
+  global.document = {
+    visibilityState: 'visible',
+    addEventListener(name, handler) { if (name === 'visibilitychange') visible = handler; },
+    removeEventListener() {},
+  };
+  const pending = [];
+  const runtime = createHookRuntime(
+    react => requireFreshWithMocks('../src/hooks/chat/useMessagePaging.ts', {
+      react,
+      '@/lib/chat-stream-client': {
+        fetchMessagesPage: (_, options) => {
+          if (options.limit !== 1) return Promise.resolve(page);
+          const gate = deferred();
+          pending.push(gate);
+          return gate.promise;
+        },
+      },
+    }).useMessagePaging,
+    () => ({ activeConvId, pageSize: 60 }),
+  );
+  t.after(() => {
+    runtime.cleanup();
+    cache.clearCachedMessages(activeConvId);
+    global.document = originalDocument;
+  });
+  runtime.render();
+  await new Promise(resolve => setImmediate(resolve));
+  visible();
+  runtime.current.updateMessagesForConversation(
+    activeConvId,
+    messages => messages.map(message => ({ ...message, metadata: { memory_extracted: true } })),
+    { unextractedCount: 0 },
+  );
+  pending[0].resolve({ ...page, totalTokens: 11 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runtime.current.serverUnextractedCount, 0);
+  assert.equal(runtime.current.serverTotalTokens.value, 11);
+  assert.equal(runtime.current.messages[0].metadata.memory_extracted, true);
+
+  visible();
+  const fresh = runtime.current.refreshMessageCountsForConversation(activeConvId);
+  pending[2].resolve({ ...page, unextractedCount: 0, totalTokens: 11 });
+  await fresh;
+  pending[1].resolve({ ...page, totalTokens: 5 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runtime.current.serverUnextractedCount, 0);
+  assert.equal(runtime.current.serverTotalTokens.value, 11);
+});
 
 for (const olderPageFirst of [false, true]) {
   test(`fully validated history wins when a stale older page applies ${olderPageFirst ? 'before' : 'after'} refresh`, async () => {

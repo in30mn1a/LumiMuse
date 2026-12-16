@@ -1295,6 +1295,7 @@ function migrate(db: Database.Database): void {
       source_memory_ids TEXT NOT NULL DEFAULT '[]',
       source_msg_ids TEXT NOT NULL DEFAULT '[]',
       first_seen_at TEXT NOT NULL,
+      first_seen_msg_ids TEXT NOT NULL DEFAULT '[]',
       dismissed_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -1318,6 +1319,11 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_character_works_update_tasks_status ON character_works_update_tasks(status, id);
   `);
+
+  const workCols = db.prepare('PRAGMA table_info(character_works)').all() as { name: string }[];
+  if (!workCols.some(col => col.name === 'first_seen_msg_ids')) {
+    db.exec("ALTER TABLE character_works ADD COLUMN first_seen_msg_ids TEXT NOT NULL DEFAULT '[]'");
+  }
 
   allowCharacterlessAgentProposals(db);
 

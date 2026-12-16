@@ -252,7 +252,6 @@ export default function ChatView({
     refreshMessagesForConversation,
     refreshMessageCountsForConversation,
     loadOlderMessages,
-    updateServerCounts,
     cancelConversationPaging,
   } = useMessagePaging({
     activeConvId,
@@ -340,7 +339,7 @@ export default function ChatView({
     activeConvId,
     showToast,
     t,
-    updateServerCounts,
+    refreshMessageCountsForConversation,
   });
 
   const {

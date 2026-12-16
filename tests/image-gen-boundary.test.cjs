@@ -747,7 +747,8 @@ test('/api/image-gen retries temporary ComfyUI history failures and pending resu
   const history = [
     new Response(null, { status: 503 }),
     Response.json({}),
-    Response.json({ job: { outputs: { '9': { images: [{ filename: 'a & b.png', subfolder: 'a/b' }] } } } }),
+    Response.json({ job: { status: { completed: false }, outputs: {} } }),
+    Response.json({ job: { status: { completed: true }, outputs: { '9': { images: [{ filename: 'a & b.png', subfolder: 'a/b' }] } } } }),
   ];
   const waits = [];
   const harness = createImageGenHarness(t, {
@@ -769,9 +770,65 @@ test('/api/image-gen retries temporary ComfyUI history failures and pending resu
   const response = await harness.post({ prompt: 'cat' });
   assert.equal(response.status, 200);
   harness.assertSavedPng((await response.json()).url);
-  assert.equal(waits.length, 3);
+  assert.equal(waits.length, 4);
   for (const signal of waits) assert.equal(signal, harness.safeFetchCalls[0].init.signal);
-  assert.equal(harness.safeFetchCalls.length, 5);
+  assert.equal(harness.safeFetchCalls.length, 6);
+});
+
+test('/api/image-gen rejects invalid ComfyUI job IDs before polling', async t => {
+  for (const body of [
+    null,
+    {},
+    { prompt_id: '  ' },
+    { prompt_id: 123 },
+    { prompt_id: '.' },
+    { prompt_id: '..' },
+    { prompt_id: '../view' },
+    { prompt_id: '..\\admin' },
+    { prompt_id: 'a/b' },
+    { prompt_id: 'job?x=1' },
+    { prompt_id: 'job#frag' },
+    { prompt_id: ' job ' },
+  ]) {
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: comfySettings(),
+      delay: immediatePoll,
+      safeFetchImpl: async url => {
+        if (url.endsWith('/prompt')) return Response.json(body);
+        throw new Error(`unexpected url: ${url}`);
+      },
+    });
+    const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).error, 'ComfyUI 未返回有效的任务 ID');
+    assert.equal(harness.safeFetchCalls.length, 1);
+    harness.assertNoOutput();
+  }
+});
+
+test('/api/image-gen stops polling when a completed ComfyUI job has no images', async t => {
+  for (const job of [
+    { status: { completed: true } },
+    { status: { completed: true, status_str: 'success' }, outputs: {} },
+    { status: { status_str: 'success' }, outputs: { '9': { images: [{ filename: '  ' }] } } },
+  ]) {
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: comfySettings(),
+      delay: immediatePoll,
+      safeFetchImpl: async url => {
+        if (url.endsWith('/prompt')) return Response.json({ prompt_id: 'constructor' });
+        if (url.endsWith('/history/constructor') && harness.safeFetchCalls.length === 2) return Response.json(null);
+        if (url.endsWith('/history/constructor') && harness.safeFetchCalls.length === 3) return Response.json({});
+        if (url.endsWith('/history/constructor') && harness.safeFetchCalls.length === 4) return Response.json({ constructor: job });
+        throw new Error(`unexpected url: ${url}`);
+      },
+    });
+    const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).error, 'ComfyUI 任务已完成，但没有输出图片');
+    assert.equal(harness.safeFetchCalls.length, 4);
+    harness.assertNoOutput();
+  }
 });
 
 test('/api/image-gen stops polling after ComfyUI reports a failed job', async t => {

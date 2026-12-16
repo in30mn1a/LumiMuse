@@ -50,7 +50,7 @@ function copySnapshot(snapshot: CachedMessages): CachedMessages {
 export const chatMessageStore = createPersistentLruStore<CachedMessages>({
   maxEntries: MAX_CACHED_CONVERSATIONS,
   persistence: createChatCachePersistence(createIndexedDbBackend<CachedMessages>()),
-  clone: copySnapshot,
+  clone: (value, previous) => value.messages === previous?.messages ? { ...value } : copySnapshot(value),
   // 持久化时剥掉乐观占位，避免刷新后残留幽灵 temp-user
   beforePersist: snapshot => {
     const durableMessages = stripOptimisticMessages(snapshot.messages);
@@ -164,6 +164,19 @@ export function writeCachedMessages(conversationId: string, snapshot: CachedMess
     unextractedCount: snapshot.unextractedCount ?? previous?.unextractedCount,
     totalTokens: snapshot.totalTokens ?? previous?.totalTokens,
   });
+}
+
+/** 计数变化只替换外层快照，不为已淘汰或删除的会话创建空缓存。 */
+export function updateCachedMessageCounts(
+  conversationId: string,
+  counts: Pick<CachedMessages, 'unextractedCount' | 'totalTokens'>,
+): void {
+  const previous = chatMessageStore.getSnapshot(conversationId);
+  if (!previous) return;
+  const unextractedCount = counts.unextractedCount ?? previous.unextractedCount;
+  const totalTokens = counts.totalTokens ?? previous.totalTokens;
+  if (unextractedCount === previous.unextractedCount && totalTokens === previous.totalTokens) return;
+  chatMessageStore.set(conversationId, { ...previous, unextractedCount, totalTokens });
 }
 
 export function uniqueMessagesById(messages: Message[]): Message[] {

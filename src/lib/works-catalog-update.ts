@@ -47,6 +47,17 @@ const worksTaskQueue = createDbTaskQueue({
   timestampMode: 'sqlite_now',
 });
 
+// 快速重启时，旧进程留下的租约可能还有效。同角色的后续任务等它到期再按 id 顺序处理，
+// 其他角色仍可认领。已到期和 pending 的前序任务可在同一批中先行处理。
+const worksClaimFilters = [{
+  sql: `NOT EXISTS (
+    SELECT 1 FROM ${worksTaskQueue.table} AS earlier
+    WHERE earlier.status = 'processing' AND NOT ${worksTaskQueue.claimablePredicate('earlier')}
+      AND earlier.character_id = ${worksTaskQueue.table}.character_id
+      AND earlier.id < ${worksTaskQueue.table}.id
+  )`,
+}];
+
 // ── 解析 ──
 
 /** 模型输出的一项（只做形状归一，合法性在 applyWorksUpdate 里校验）。 */
@@ -138,7 +149,7 @@ export function parseWorksUpdateResponse(response: string): WorksUpdateItem[] {
 // ── 合并 ──
 
 export interface WorksUpdateApplyOptions {
-  /** 本批对话的消息 id，并入条目的 source_msg_ids */
+  /** 按对话顺序排列的来源消息 id；全部并入依据，最后一条标记新作品的首次提取位置 */
   sourceMsgIds: readonly string[];
   /** 本批最后一条消息的时间，新条目的 first_seen_at；缺失时用 now */
   sourceTime: string | null;
@@ -284,6 +295,7 @@ export function applyWorksUpdate(
           note: item.note,
           source_msg_ids: options.sourceMsgIds,
           first_seen_at: options.sourceTime || options.now,
+          first_seen_msg_id: options.sourceMsgIds.at(-1),
         }, options.now);
         result.created.push(created.id);
         continue;
@@ -474,7 +486,7 @@ export async function processWorksCatalogUpdateTasks(options: {
   const limit = Math.max(1, Math.floor(options.limit ?? 10));
   const leaseSeconds = Math.max(1, Math.floor(options.leaseSeconds ?? 300));
   const callLlm = options.callLlm || callWorksCatalogLlm;
-  const tasks = worksTaskQueue.claim<WorksCatalogUpdateTaskRow>(db, { limit, leaseSeconds });
+  const tasks = worksTaskQueue.claim<WorksCatalogUpdateTaskRow>(db, { limit, leaseSeconds, filters: worksClaimFilters });
 
   let processed = 0;
   let skipped = 0;
@@ -544,7 +556,7 @@ export async function processWorksCatalogUpdateTasks(options: {
     }
   }
 
-  const remaining = worksTaskQueue.countClaimable(db);
+  const remaining = worksTaskQueue.countClaimable(db, worksClaimFilters);
   return { processed, skipped, failed, retried, retryDelayMs, claimed: tasks.length, remaining };
 }
 

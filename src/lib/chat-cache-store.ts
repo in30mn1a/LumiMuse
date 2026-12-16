@@ -186,8 +186,8 @@ export function createChatCachePersistence<T>(
 export type PersistentLruStoreOptions<T> = {
   maxEntries: number;
   persistence: ChatCachePersistence<T>;
-  /** 写入存储与对外拷贝时使用的防御克隆函数，确保内部快照不被外部就地篡改。 */
-  clone: (value: T) => T;
+  /** 仅 set 时提供同一 key 的旧快照，可复用未变的内部引用；对外拷贝仍须完整克隆。 */
+  clone: (value: T, previous?: T) => T;
   /** 可选：落盘前转换快照（如剥离临时乐观消息）；返回 null 时跳过持久化。 */
   beforePersist?: (value: T) => T | null;
 };
@@ -395,7 +395,7 @@ export function createPersistentLruStore<T>(
     },
 
     set(key, value, setOptions) {
-      const cloned = clone(value);
+      const cloned = clone(value, entries.get(key));
       return writeInternal(key, cloned, setOptions?.persist !== false);
     },
 

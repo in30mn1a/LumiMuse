@@ -9,7 +9,8 @@ registerTsLoader();
 const { __migrateForTests, __setDbForTests } = require('../src/lib/db.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const { estimateTokens } = require('../src/lib/token-counter.ts');
-const { defineReadTool } = require('../src/lib/agent/tools/types.ts');
+const { defineReadTool, defineWriteTool } = require('../src/lib/agent/tools/types.ts');
+const { rememberTool } = require('../src/lib/agent/tools/document-tools.ts');
 const { appendAgentMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
 const { compactAgentSession, getAgentContextStatus } = require('../src/lib/agent/context.ts');
 const { runAgentTurn } = require('../src/lib/agent/loop.ts');
@@ -95,7 +96,7 @@ function seedUsage(db, sessionId, prompt, estimated = 1000, model = BASE_SETTING
 
 /** 写入一段较早的对话：一问一答加一组工具调用 */
 /** 默认约 7300 token：加上系统提示超过 8000 的阈值，单条又放得进一次摘要请求 */
-function seedHistory(db, sessionId, tokens = 7300) {
+function seedHistory(db, sessionId, tokens = 7300, lookupValue = 1) {
   const ids = [];
   ids.push(appendAgentMessage(db, sessionId, { role: 'user', content: '先看看星野的记忆' }, now()));
   ids.push(appendAgentMessage(db, sessionId, {
@@ -104,7 +105,7 @@ function seedHistory(db, sessionId, tokens = 7300) {
     tool_calls_json: JSON.stringify([{ id: 'old-1', type: 'function', function: { name: 'lookup', arguments: '{"a":1}' } }]),
   }, now()));
   ids.push(appendAgentMessage(db, sessionId, {
-    role: 'tool', content: '{"ok":true,"value":1}', tool_call_id: 'old-1', tool_name: 'lookup',
+    role: 'tool', content: JSON.stringify({ ok: true, value: lookupValue }), tool_call_id: 'old-1', tool_name: 'lookup',
   }, now()));
   ids.push(appendAgentMessage(db, sessionId, { role: 'assistant', content: filler('old', tokens) }, now()));
   return ids;
@@ -379,7 +380,7 @@ test('a later compaction folds the previous summary into the new one', async t =
 
 test('a failed compaction falls back to folding, notes once and does not retry within the turn', async t => {
   const { db, sessionId } = setup(t);
-  seedHistory(db, sessionId);
+  seedHistory(db, sessionId, 7300, filler('lookup', 200));
   const { complete, compactions, mainRequests } = fakeUpstream({
     summarize: () => { throw new Error('upstream 502'); },
     main: [{ toolCalls: [{ id: 'c1', name: 'lookup', arguments: '{"a":1}' }] }, { text: '好' }],
@@ -400,6 +401,116 @@ test('a failed compaction falls back to folding, notes once and does not retry w
   // 退回原有的工具结果折叠：第二个回合里较早的结果变成占位
   const firstTool = mainRequests()[1].messages.find(message => message.role === 'tool');
   assert.equal(JSON.parse(firstTool.content).folded, true);
+});
+
+test('folding preserves failed writes, long errors and short successes verbatim', async t => {
+  const { db, sessionId } = setup(t);
+  const failure = defineReadTool({
+    name: 'failure',
+    description: 'fixture error',
+    schema: z.object({}),
+    execute: () => ({ ok: false, error: filler('error', 200) }),
+  });
+  const { complete, mainRequests } = fakeUpstream({
+    main: [
+      { toolCalls: [
+        { id: 'write', name: 'remember', arguments: '{}' },
+        { id: 'long', name: 'failure', arguments: '{}' },
+        { id: 'short', name: 'lookup', arguments: '{"a":1}' },
+      ] },
+      { toolCalls: [{ id: 'last', name: 'lookup', arguments: '{"a":2}' }] },
+      { text: '好' },
+    ],
+  });
+  const notes = [];
+  const result = await runAgentTurn({
+    db, sessionId, userContent: filler('input', 7300), tools: [rememberTool, failure, lookup],
+    settings: SMALL, complete, now, events: { onNote: note => notes.push(note) },
+  });
+  assert.equal(result.status, 'done');
+  assert.ok(notes.some(note => note.includes('上下文已接近模型上限')));
+  const stored = listAgentMessages(db, sessionId).filter(row => row.role === 'tool');
+  assert.equal(JSON.parse(stored[0].content).ok, false);
+  const sent = mainRequests()[2].messages.filter(message => message.role === 'tool');
+  assert.deepEqual(sent.map(message => message.content), stored.map(row => row.content));
+});
+
+test('a successful remember stays successful when later calls push the request over the limit', async t => {
+  const { db, sessionId } = setup(t);
+  const content = filler('note', 700);
+  const { complete, mainRequests } = fakeUpstream({
+    main: [
+      { toolCalls: [{ id: 'note', name: 'remember', arguments: JSON.stringify({ content }) }] },
+      { text: filler('finish', 700), toolCalls: [{ id: 'read', name: 'lookup', arguments: '{"a":2}' }] },
+      { text: '好' },
+    ],
+  });
+  await runAgentTurn({
+    db, sessionId, userContent: filler('input', 6000), tools: [rememberTool, lookup], settings: SMALL, complete, now,
+  });
+  const [original, folded] = mainRequests().slice(1).map(request =>
+    JSON.parse(request.messages.find(message => message.tool_call_id === 'note').content));
+  assert.equal(original.content, content);
+  assert.equal(folded.ok, true);
+  assert.equal(folded.folded, true);
+  assert.match(folded.note, /不得重复/);
+  assert.ok(!JSON.stringify(folded).includes(content));
+  const stored = listAgentMessages(db, sessionId).find(row => row.tool_call_id === 'note');
+  assert.deepEqual(JSON.parse(stored.content), original);
+});
+
+test('oversized successful writes stay successful in the latest round and older history', async t => {
+  const { db, sessionId } = setup(t);
+  const write = defineWriteTool({
+    name: 'save_fixture', description: 'fixture write', schema: z.object({}),
+    execute: () => ({ result: { ok: true, text: filler('saved', 12000) } }),
+  });
+  const { complete, mainRequests } = fakeUpstream({
+    main: [
+      { toolCalls: [{ id: 'write', name: write.name, arguments: '{}' }] },
+      { toolCalls: [{ id: 'read', name: 'lookup', arguments: '{"a":2}' }] },
+      { text: '好' },
+    ],
+  });
+  await runAgentTurn({ db, sessionId, userContent: '保存', tools: [write, lookup], settings: SMALL, complete, now });
+  assert.equal(mainRequests().length, 3);
+  for (const request of mainRequests().slice(1)) {
+    const receipt = JSON.parse(request.messages.find(message => message.tool_call_id === 'write').content);
+    assert.equal(receipt.ok, true);
+    assert.equal(receipt.folded, true);
+    assert.match(receipt.note, /不得重复/);
+  }
+});
+
+test('an oversized tool failure remains a failure and fits even after a later tool call', async t => {
+  const { db, sessionId } = setup(t);
+  const error = filler('error', 12000);
+  const failure = defineReadTool({
+    name: 'failure',
+    description: 'fixture error',
+    schema: z.object({}),
+    execute: () => ({ ok: false, error }),
+  });
+  const { complete, mainRequests } = fakeUpstream({
+    main: [
+      { toolCalls: [{ id: 'long', name: 'failure', arguments: '{}' }] },
+      { toolCalls: [{ id: 'last', name: 'lookup', arguments: '{"a":2}' }] },
+      { text: '好' },
+    ],
+  });
+  const result = await runAgentTurn({
+    db, sessionId, userContent: '继续', tools: [failure, lookup], settings: SMALL, complete, now,
+  });
+  assert.equal(result.status, 'done');
+  for (const request of mainRequests().slice(1)) {
+    const notice = JSON.parse(request.messages.find(message => message.tool_call_id === 'long').content);
+    assert.equal(notice.ok, false);
+    assert.equal(notice.oversized, true);
+    assert.match(notice.error, /工具调用失败/);
+    assert.ok(JSON.stringify(request).length < error.length);
+  }
+  const stored = listAgentMessages(db, sessionId).find(row => row.tool_call_id === 'long');
+  assert.equal(JSON.parse(stored.content).error, error);
 });
 
 test('a stored summary without real content is ignored and the previous compaction still applies', async t => {

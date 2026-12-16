@@ -14,7 +14,7 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { WORK_TYPES, type WorkEntry, type WorkStatus, type WorkType } from '@/types';
-import { parseStoredTimestamp } from '@/lib/memory-time-cutoff';
+import { parseStoredTimestamp, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
 import {
   WORK_STATUS_LABELS,
   WORK_TYPE_LABELS,
@@ -80,6 +80,7 @@ type WorkRow = {
   note: string;
   source_memory_ids: string;
   source_msg_ids: string;
+  first_seen_msg_ids: string;
   first_seen_at: string;
   dismissed_at: string | null;
   created_at: string;
@@ -89,6 +90,7 @@ type WorkRow = {
 /** 行 → WorkEntry。类型或状态不认识的行（只可能来自手工改库或未来版本）返回 null。 */
 export function parseWorkRow(row: WorkRow): WorkEntry | null {
   if (!isWorkType(row.work_type) || !isWorkStatus(row.status)) return null;
+  const firstSeenIds = parseStringArray(row.first_seen_msg_ids);
   return {
     id: row.id,
     character_id: row.character_id,
@@ -101,6 +103,8 @@ export function parseWorkRow(row: WorkRow): WorkEntry | null {
     note: row.note ?? '',
     source_memory_ids: parseStringArray(row.source_memory_ids),
     source_msg_ids: parseStringArray(row.source_msg_ids),
+    // 旧条目保持原有形状，以便批准/撤销时仍能匹配已保存的提案快照。
+    ...(firstSeenIds.length ? { first_seen_msg_ids: firstSeenIds } : {}),
     first_seen_at: row.first_seen_at,
     dismissed_at: row.dismissed_at ?? null,
     created_at: row.created_at,
@@ -172,6 +176,7 @@ export interface WorkCreateInput {
   note?: string;
   source_memory_ids?: readonly string[];
   source_msg_ids?: readonly string[];
+  first_seen_msg_id?: string;
   first_seen_at?: string;
 }
 
@@ -197,8 +202,8 @@ export function createWork(db: Database.Database, input: WorkCreateInput, now: s
   db.prepare(`
     INSERT INTO character_works (
       id, character_id, work_type, title, aliases, status, rating, progress, note,
-      source_memory_ids, source_msg_ids, first_seen_at, dismissed_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      source_memory_ids, source_msg_ids, first_seen_msg_ids, first_seen_at, dismissed_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
   `).run(
     id,
     input.character_id,
@@ -211,6 +216,7 @@ export function createWork(db: Database.Database, input: WorkCreateInput, now: s
     (input.note ?? '').trim(),
     JSON.stringify(mergeIdLists(input.source_memory_ids ?? [])),
     JSON.stringify(mergeIdLists(input.source_msg_ids ?? [])),
+    JSON.stringify(input.first_seen_msg_id ? [input.first_seen_msg_id] : []),
     normalizeFirstSeenAt(input.first_seen_at || now),
     now,
     now,
@@ -288,22 +294,41 @@ export function deleteWork(db: Database.Database, id: string): boolean {
 /** 片单的历史截止：inclusive 与记忆的 MemoryTimeCutoff.inclusive 同义（插入回复含锚点时刻，重新生成严格早于）。 */
 export interface WorksCatalogCutoffOptions {
   cutoff?: string;
+  seq?: number;
+  lookupSourceMessage?: (id: string) => MemorySourceMessage | undefined;
   /** 默认 true：first_seen_at 等于截止时刻也算「之前」 */
   inclusive?: boolean;
 }
 
-function isWithinCutoff(value: string, cutoff: string, inclusive: boolean): boolean {
-  // SQLite 的 "YYYY-MM-DD HH:MM:SS" 是 UTC，裸 Date.parse 会按本地时区读
-  const a = parseStoredTimestamp(value);
-  const b = parseStoredTimestamp(cutoff);
-  // 时间解析不了时不藏条目：宁可多给，也不让片单悄悄缺一块。
-  if (a === null || b === null) return true;
-  return inclusive ? a <= b : a < b;
-}
-
 function filterByCutoff(entries: readonly WorkEntry[], options: WorksCatalogCutoffOptions): WorkEntry[] {
-  const { cutoff, inclusive = true } = options;
-  return cutoff ? entries.filter(entry => isWithinCutoff(entry.first_seen_at, cutoff, inclusive)) : entries.slice();
+  const { cutoff, seq, lookupSourceMessage, inclusive = true } = options;
+  if (!cutoff) return entries.slice();
+  const cutoffTime = parseStoredTimestamp(cutoff);
+  const cache = new Map<string, MemorySourceMessage | undefined>();
+  return entries.filter(entry => {
+    const firstSeen = parseStoredTimestamp(entry.first_seen_at);
+    if (firstSeen === null) return true;
+    if (seq !== undefined && lookupSourceMessage) {
+      // 旧库没有独立的首次来源，只认与 first_seen_at 同时的依据。后来新增的
+      // 进度/评分依据不能把旧作品变成新作品，手动更正过的时间也应保留。
+      let visible: boolean | undefined;
+      const sourceIds = entry.first_seen_msg_ids?.length ? entry.first_seen_msg_ids : entry.source_msg_ids;
+      for (const id of sourceIds) {
+        if (!cache.has(id)) cache.set(id, lookupSourceMessage(id));
+        const source = cache.get(id);
+        if (source?.seq == null || parseStoredTimestamp(source.created_at) !== firstSeen) continue;
+        const before = inclusive ? source.seq <= seq : source.seq < seq;
+        // 同时刻有多条来源且跨越截止点，旧数据无法确定首次批次，沿用时间判断。
+        if (visible !== undefined && visible !== before) {
+          visible = undefined;
+          break;
+        }
+        visible = before;
+      }
+      if (visible !== undefined) return visible;
+    }
+    return cutoffTime === null || (inclusive ? firstSeen <= cutoffTime : firstSeen < cutoffTime);
+  });
 }
 
 function renderWorkLine(entry: WorkEntry): string {
@@ -317,8 +342,7 @@ function renderWorkLine(entry: WorkEntry): string {
 
 /**
  * 渲染片单文本。纯函数、确定性：同样的条目永远得到逐字节相同的文本。
- * 已移除条目不渲染；给了 cutoff 时只渲染 first_seen_at 在截止之前的条目（历史重新生成 / 插入回复用，
- * inclusive 决定等于截止时刻算不算之前）。
+ * 已移除条目不渲染；历史回复优先按首次来源的消息顺序判断，跨对话或来源缺失时按时间判断。
  * 没有可渲染的条目时返回空串，调用方据此一个字节都不加。
  */
 export function renderWorksCatalog(entries: readonly WorkEntry[], options: WorksCatalogCutoffOptions = {}): string {

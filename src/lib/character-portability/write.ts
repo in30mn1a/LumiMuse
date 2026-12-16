@@ -55,7 +55,7 @@ export const WRITE_COLUMNS = {
   ],
   character_works: [
     'id', 'character_id', 'work_type', 'title', 'aliases', 'status', 'rating', 'progress', 'note',
-    'source_memory_ids', 'source_msg_ids', 'first_seen_at', 'dismissed_at', 'created_at', 'updated_at',
+    'source_memory_ids', 'source_msg_ids', 'first_seen_msg_ids', 'first_seen_at', 'dismissed_at', 'created_at', 'updated_at',
   ],
   character_model_preset_bindings: [
     'character_id', 'model', 'preset_id', 'sort_order', 'created_at', 'updated_at',

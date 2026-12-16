@@ -2265,6 +2265,7 @@ test('/api/export and /api/import round-trip the works catalog with dismissed st
             // 依据改写到导入后的新记忆 / 新消息，备份之外的 id 被丢掉。
             source_memory_ids: JSON.stringify([memoryId('用户看完了千与千寻，打了 9 分以上'), memoryId('用户在追葬送的芙莉莲')]),
             source_msg_ids: JSON.stringify([messageId('昨晚看完了千与千寻')]),
+            first_seen_msg_ids: '[]',
             first_seen_at: '2026-07-01T00:00:01.000Z',
             dismissed_at: null,
             created_at: '2026-07-01T00:00:03.000Z',

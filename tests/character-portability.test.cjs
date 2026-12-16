@@ -7,6 +7,7 @@ const { exportBackup } = require('../src/lib/character-portability/export.ts');
 const { importBackup } = require('../src/lib/character-portability/import.ts');
 const { duplicateCharacter } = require('../src/lib/character-portability/duplicate.ts');
 const { WRITE_COLUMNS } = require('../src/lib/character-portability/write.ts');
+const { loadWorksCatalogText } = require('../src/lib/works-catalog.ts');
 
 const parts = {
   includeCharacter: true, includeConversations: true, includeMemories: true,
@@ -81,6 +82,58 @@ test('a backup and its local duplicate keep independent references and vector ow
   assert.deepEqual(db.pragma('foreign_key_check'), []);
 });
 
+test('片单首次来源在展开的对话中保留所有副本，复制角色后只引用新消息', async t => {
+  const db = database(t);
+  const backup = {
+    character: { id: 'a', name: '甲' },
+    conversations: ['parent', 'branch'].map(id => ({
+      id, character_id: 'a', messages: [{ id: 'same', role: 'user', content: '首次提及' }],
+    })),
+    works: [{
+      character_id: 'a', title: '测试作品', work_type: 'movie', status: 'watched',
+      source_msg_ids: ['same'], first_seen_msg_ids: ['same', 'missing'],
+    }],
+  };
+  importBackup(() => db, backup, parts);
+  const restoredId = db.prepare('SELECT id FROM characters').pluck().get();
+  const copy = await duplicateCharacter(db, restoredId);
+  for (const id of [restoredId, copy.id]) {
+    const exported = exportBackup(db, { id }, parts);
+    const ids = exported.conversations.map(c => c.messages[0].id);
+    assert.equal(new Set(ids).size, 2);
+    assert.deepEqual(exported.works[0].first_seen_msg_ids.sort(), ids.sort());
+  }
+});
+
+test('旧片单随父子对话导出再导入后，每个对话都按本地消息顺序隐藏后文作品', t => {
+  const source = database(t);
+  source.exec(`
+    INSERT INTO characters (id, name) VALUES ('a', '甲');
+    INSERT INTO conversations (id, character_id) VALUES ('parent', 'a');
+    INSERT INTO conversations (id, character_id, parent_id, parent_seq_end) VALUES ('branch', 'a', 'parent', 3);
+    INSERT INTO messages (id, conversation_id, role, content, seq, created_at) VALUES
+      ('start', 'parent', 'user', '开场', 1, '2026-05-01 09:00:00'),
+      ('reply', 'parent', 'assistant', '旧回复', 2, '2026-05-01 11:00:00'),
+      ('later', 'parent', 'user', '首次提及', 3, '2026-05-01 10:00:00');
+    INSERT INTO character_works (id, character_id, work_type, title, status, source_msg_ids, first_seen_at, created_at, updated_at)
+      VALUES ('work', 'a', 'movie', '后文作品', 'watched', '["later"]', '2026-05-01 10:00:00', '2026-05-02', '2026-05-02');
+  `);
+  const backup = exportBackup(source, { id: 'a' }, parts);
+  assert.equal(backup.works[0].first_seen_msg_ids, undefined);
+  const db = database(t);
+  importBackup(() => db, backup, parts);
+  const conversations = db.prepare('SELECT id, character_id FROM conversations').all();
+  assert.equal(conversations.length, 2);
+  for (const conv of conversations) {
+    const lookup = db.prepare('SELECT seq, created_at FROM messages WHERE id = ? AND conversation_id = ?');
+    const options = {
+      cutoff: '2026-05-01 11:00:00', seq: 2, inclusive: false, lookupSourceMessage: id => lookup.get(id, conv.id),
+    };
+    assert.equal(loadWorksCatalogText(db, conv.character_id, options).count, 0);
+    assert.equal(loadWorksCatalogText(db, conv.character_id, { ...options, seq: 4 }).count, 1);
+  }
+});
+
 test('identical source IDs in different characters stay separate, even when importing into one character', t => {
   const characters = ['a', 'b'].map(id => ({ id, name: id }));
   const backup = {
@@ -97,7 +150,7 @@ test('identical source IDs in different characters stay separate, even when impo
     })),
     works: characters.map(({ id }) => ({
       character_id: id, title: '作品' + id, work_type: 'movie', status: 'watched',
-      source_msg_ids: ['1'], source_memory_ids: ['2'],
+      source_msg_ids: ['1'], source_memory_ids: ['2'], first_seen_msg_ids: ['1'],
     })),
   };
   for (const target of ['', 'existing']) {
@@ -117,6 +170,7 @@ test('identical source IDs in different characters stay separate, even when impo
       assert.equal(vector.character_id, memory.character_id);
       const work = db.prepare('SELECT * FROM character_works WHERE title = ?').get('作品' + id);
       assert.deepEqual(JSON.parse(work.source_msg_ids), [message.id]);
+      assert.deepEqual(JSON.parse(work.first_seen_msg_ids), [message.id]);
       assert.deepEqual(JSON.parse(work.source_memory_ids), [memory.id]);
     }
     assert.equal(batches.size, 2);

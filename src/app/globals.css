@@ -208,6 +208,13 @@
     overflow: clip;
   }
 
+  /* 与聊天页 h-dvh 一致，避免 iOS 主屏幕模式下 100vh 把状态栏高度算进来。 */
+  @supports (height: 100dvh) {
+    body, .app-shell {
+      min-height: 100dvh;
+    }
+  }
+
   .surface-panel {
     background: var(--color-surface);
     border: 1px solid var(--color-border-light);

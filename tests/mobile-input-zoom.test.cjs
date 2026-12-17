@@ -158,6 +158,28 @@ function loadFormComponents() {
 
 const { ImageGenCard, LoginPage } = loadFormComponents();
 
+test('body and app shell use the dynamic viewport minimum when supported', async () => {
+  const css = await compileGlobalsCss();
+  // iOS 主屏幕模式下，100vh 可能比聊天页的 100dvh 多出整个状态栏。
+  for (const selector of ['body', '.app-shell']) {
+    let fallback;
+    let supported;
+    css.walkRules(rule => {
+      if (!rule.selectors.includes(selector)) return;
+      const guard = rule.parent;
+      rule.walkDecls('min-height', decl => {
+        if (guard.name === 'supports') {
+          if (guard.params === '(height: 100dvh)') supported = decl.value;
+        } else {
+          fallback = supported = decl.value;
+        }
+      });
+    });
+    assert.equal(fallback, '100vh', selector);
+    assert.equal(supported, '100dvh', selector);
+  }
+});
+
 test('compiled globals.css applies an unlayered >=16px and touch-manipulation rule to touch form controls across all font size tiers', async () => {
   const { FONT_SIZES } = require('../src/lib/font-stacks.ts');
   const cssRoot = await compileGlobalsCss();

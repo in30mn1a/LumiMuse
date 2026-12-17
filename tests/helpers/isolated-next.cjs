@@ -1,0 +1,281 @@
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const nextCli = path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
+const SERVER_TIMEOUT_MS = Number(process.env.SMOKE_SERVER_TIMEOUT_MS || 120_000);
+const KEEP_TMP = process.env.SMOKE_KEEP_TMP === '1';
+
+function assertInsideWorkspace(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const allowedRoot = path.join(repoRoot, '.tmp-tests');
+  const relative = path.relative(allowedRoot, resolved);
+  assert.ok(
+    relative && !relative.startsWith('..') && !path.isAbsolute(relative),
+    `Refusing to operate outside .tmp-tests: ${resolved}`,
+  );
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function removeDirIfExists(targetPath) {
+  assertInsideWorkspace(targetPath);
+  // Windows: better-sqlite3 / Next 进程退出后，.db-shm/.db-wal 可能仍短暂占锁。
+  // 清理失败不应把已成功的 smoke 断言变成整文件失败；重试后再尽力删除。
+  const maxAttempts = process.platform === 'win32' ? 8 : 1;
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      const code = error && error.code;
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'ENOTEMPTY') {
+        throw error;
+      }
+      if (attempt < maxAttempts) {
+        sleepSync(150 * attempt);
+      }
+    }
+  }
+  if (process.platform === 'win32' && lastError) {
+    console.warn(`[isolated-next] cleanup skipped after lock: ${lastError.message}`);
+    return;
+  }
+  throw lastError;
+}
+
+function copyFile(tmpRoot, name) {
+  fs.copyFileSync(path.join(repoRoot, name), path.join(tmpRoot, name));
+}
+
+function writeNextEnvFile(tmpRoot) {
+  fs.writeFileSync(
+    path.join(tmpRoot, 'next-env.d.ts'),
+    [
+      '/// <reference types="next" />',
+      '/// <reference types="next/image-types/global" />',
+      '',
+    ].join('\n'),
+  );
+}
+
+function copyDir(tmpRoot, name) {
+  const root = path.join(repoRoot, name);
+  assert.ok(fs.lstatSync(root).isDirectory(), 'Expected a project directory: ' + root);
+  fs.cpSync(root, path.join(tmpRoot, name), {
+    recursive: true,
+    filter(source) {
+      // 在目录入口就跳过用户媒体，避免把指向真实文件的目录联接复制进测试项目。
+      return name !== 'public' || !/^(generated|avatars|attachments)$/i.test(path.relative(root, source));
+    },
+  });
+}
+
+function linkNodeModules(tmpRoot) {
+  fs.symlinkSync(
+    path.join(repoRoot, 'node_modules'),
+    path.join(tmpRoot, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+}
+
+async function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(() => resolve(address.port));
+    });
+  });
+}
+
+function requestJson(baseUrl, route, options = {}) {
+  const url = new URL(route, baseUrl);
+  const body = options.body === undefined ? null : JSON.stringify(options.body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      url,
+      {
+        method: options.method || 'GET',
+        signal: AbortSignal.timeout(options.timeout ?? SERVER_TIMEOUT_MS),
+        headers: {
+          Accept: 'application/json',
+          ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
+          ...(options.headers || {}),
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.on('error', reject);
+        res.setEncoding('utf8');
+        res.on('data', chunk => { raw += chunk; });
+        res.on('end', () => {
+          let json = null;
+          try {
+            json = raw ? JSON.parse(raw) : null;
+          } catch (error) {
+            reject(new Error(`Invalid JSON from ${route}: ${error.message}\n${raw.slice(0, 500)}`));
+            return;
+          }
+          resolve({ status: res.statusCode, json, raw });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function waitForServer(baseUrl, child, buildId) {
+  const startedAt = Date.now();
+  let lastError = null;
+
+  while (Date.now() - startedAt < SERVER_TIMEOUT_MS) {
+    if (child.exitCode !== null) {
+      throw new Error(`Next dev server exited early with code ${child.exitCode}`);
+    }
+
+    let response;
+    try {
+      response = await requestJson(baseUrl, '/api/health', {
+        timeout: Math.max(1, SERVER_TIMEOUT_MS - (Date.now() - startedAt)),
+      });
+    } catch (error) {
+      lastError = error;
+    }
+    if (response?.status === 200) {
+      // 端口可能被另一个实例占用，确认是本次启动的服务后才能写入测试数据。
+      assert.equal(response.json?.build, buildId, `Unexpected server on ${baseUrl}`);
+      return;
+    }
+    if (response) lastError = new Error(`Unexpected /api/health status ${response.status}`);
+
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+  }
+
+  throw new Error(`Timed out waiting for Next dev server: ${lastError?.message || 'no response'}`);
+}
+
+function spawnCommand(command, args, options = {}) {
+  const child = spawn(command, args, {
+    cwd: options.cwd || repoRoot,
+    env: options.env || process.env,
+    shell: options.shell || false,
+    stdio: options.stdio || ['ignore', 'pipe', 'pipe'],
+  });
+
+  let stdout = '';
+  let stderr = '';
+  if (child.stdout) child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+  if (child.stderr) child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+
+  const done = new Promise((resolve) => {
+    child.on('error', error => resolve({ code: -1, stdout, stderr: `${stderr}${error.message}` }));
+    child.on('close', code => resolve({ code, stdout, stderr }));
+  });
+
+  return { child, done, getOutput: () => ({ stdout, stderr }) };
+}
+
+function terminateProcessTree(child) {
+  if (!child || !child.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return;
+  }
+  child.kill('SIGTERM');
+}
+
+async function waitForDoneWithTimeout(done, timeoutMs) {
+  let timeout;
+  try {
+    return await Promise.race([
+      done,
+      new Promise(resolve => {
+        timeout = setTimeout(() => resolve({ code: -1, stdout: '', stderr: `Timed out after ${timeoutMs}ms` }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+async function prepareIsolatedProject(tmpRoot) {
+  fs.mkdirSync(path.join(tmpRoot, 'data'), { recursive: true });
+
+  for (const file of [
+    'package.json',
+    'tsconfig.json',
+    'next.config.ts',
+    'postcss.config.js',
+    'tailwind.config.ts',
+  ]) {
+    copyFile(tmpRoot, file);
+  }
+
+  writeNextEnvFile(tmpRoot);
+  for (const dir of ['src', 'public']) copyDir(tmpRoot, dir);
+  linkNodeModules(tmpRoot);
+}
+
+async function withIsolatedNext(name, run, { port = 0, env = {} } = {}) {
+  const scratch = path.join(repoRoot, '.tmp-tests');
+  fs.mkdirSync(scratch, { recursive: true });
+  assert.equal(fs.realpathSync(scratch), path.join(fs.realpathSync(repoRoot), '.tmp-tests'));
+  const tmpRoot = fs.mkdtempSync(path.join(scratch, name + '-'));
+  await prepareIsolatedProject(tmpRoot);
+
+  port ||= await findFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const buildId = randomBytes(12).toString('hex');
+  const server = spawnCommand(
+    process.execPath,
+    [nextCli, 'dev', tmpRoot, '--turbopack', '-p', String(port), '-H', '127.0.0.1'],
+    {
+      cwd: tmpRoot,
+      env: {
+        ...process.env,
+        ...env,
+        LUMIMUSE_BUILD_SHA: buildId,
+        NODE_ENV: 'development',
+        ACCESS_PASSWORD: '',
+      },
+    },
+  );
+
+  try {
+    await waitForServer(baseUrl, server.child, buildId);
+    return await run(baseUrl, tmpRoot);
+  } catch (error) {
+    const output = server.getOutput();
+    console.error(output.stdout.slice(-4000));
+    console.error(output.stderr.slice(-4000));
+    throw error;
+  } finally {
+    terminateProcessTree(server.child);
+    // 给 Windows 一点时间释放 SQLite WAL/SHM 句柄，再删临时目录。
+    await waitForDoneWithTimeout(server.done, process.platform === 'win32' ? 15_000 : 5_000).catch(() => {});
+    if (process.platform === 'win32') {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    if (!KEEP_TMP) {
+      removeDirIfExists(tmpRoot);
+    }
+  }
+}
+
+module.exports = { requestJson, withIsolatedNext };

@@ -670,6 +670,13 @@ test('scoped image deletion uses the latest versions, removes a placeholder, and
 });
 
 test('deleting a sibling during the five-second failure restore keeps database and rendered state consistent', async t => {
+  const { __setImageBlobPersistBackendForTests, resetImageBlobCache } = require('../src/lib/image-blob-cache.ts');
+  __setImageBlobPersistBackendForTests(null, window.localStorage);
+  t.after(() => {
+    resetImageBlobCache();
+    __setImageBlobPersistBackendForTests();
+  });
+
   const first = readyImage('img-1');
   const second = readyImage('img-2');
   const { readMessage, put, attemptedDeletes } = createImagePutFixture(t, [first, second]);

@@ -112,13 +112,19 @@ test('useSettingsProviders serializes activation writes so the latest selection 
 
   let first;
   let second;
-  first = result.current.handleActivateProvider('a');
-  second = result.current.handleActivateProvider('b');
+  act(() => {
+    first = result.current.handleActivateProvider('a');
+    second = result.current.handleActivateProvider('b');
+  });
   await waitFor(() => assert.deepEqual(activationCalls, ['a']));
-  releaseFirstActivation();
-  await act(() => Promise.all([first, second]));
+  assert.equal(result.current.providerBusy, true);
+  await act(async () => {
+    releaseFirstActivation();
+    await Promise.all([first, second]);
+  });
 
   assert.deepEqual(activationCalls, ['a', 'b']);
+  assert.equal(result.current.providerBusy, false);
   assert.equal(activeOnServer, 'b');
   assert.equal(result.current.activeProviderId, 'b');
   assert.equal(currentSettings.model, 'b-model');

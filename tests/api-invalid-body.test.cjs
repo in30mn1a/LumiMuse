@@ -264,6 +264,23 @@ test('/api/characters/generate POST returns 400 for a non-object body', async ()
   await assertJsonError(response, 400, 'Invalid request body');
 });
 
+test('/api/characters/generate POST omits character chat sampling', async t => {
+  const settings = {
+    api_base: 'https://api.example.test', api_key: 'secret', model: 'main',
+    temperature: 1.02, top_k: 40, seed: 0,
+  };
+  const upstream = t.mock.method(require('../src/lib/ssrf-guard.ts'), 'safeFetch', async () =>
+    Response.json({ choices: [{ message: { content: '{"name":"Alice"}' } }] }));
+  const route = requireFreshWithMocks('../src/app/api/characters/generate/route.ts', {
+    'next/server': jsonResponseMock(),
+    '@/lib/settings': { loadSettings: () => settings },
+  });
+  const response = await route.POST(jsonRequest({ requirement: '生成一个角色' }));
+  assert.equal(response.status, 200);
+  const body = JSON.parse(upstream.mock.calls[0].arguments[1].body);
+  for (const key of ['temperature', 'top_k', 'seed']) assert.equal(Object.hasOwn(body, key), false, key);
+});
+
 test('/api/characters/generate POST does not leak raw upstream errors', async () => {
   const route = requireFreshWithMocks('../src/app/api/characters/generate/route.ts', {
     'next/server': jsonResponseMock(),

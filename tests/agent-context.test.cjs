@@ -89,6 +89,15 @@ async function nextRequest(db, sessionId, settings = BASE_SETTINGS) {
   return mainRequests()[0];
 }
 
+test('Agent uses its own reasoning effort without character chat sampling', async t => {
+  const { db, sessionId } = setup(t);
+  const body = await nextRequest(db, sessionId, {
+    ...BASE_SETTINGS, temperature: 1.02, top_p: 0.8, seed: 0, agent_reasoning_effort: 'low',
+  });
+  assert.equal(body.reasoning_effort, 'low');
+  for (const key of ['temperature', 'top_p', 'seed']) assert.equal(Object.hasOwn(body, key), false, key);
+});
+
 function seedUsage(db, sessionId, prompt, estimated = 1000, model = BASE_SETTINGS.model) {
   const usage = { model, prompt_tokens: prompt, completion_tokens: 1, estimated_prompt_tokens: estimated, at: now() };
   db.prepare('UPDATE agent_sessions SET last_usage_json = ? WHERE id = ?').run(JSON.stringify(usage), sessionId);

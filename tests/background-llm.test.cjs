@@ -9,6 +9,15 @@ const { setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
 const { REASONING_SAFE_MAX_TOKENS } = require('../src/lib/api-client.ts');
 const { prepareBackgroundTask, runBackgroundSearch } = require('../src/lib/background-llm.ts');
 
+const chatSampling = {
+  temperature: 1.02, top_p: 0.7, top_k: 40, frequency_penalty: 0,
+  presence_penalty: -0.3, repetition_penalty: 1.1, seed: 0,
+};
+
+function assertNoChatSampling(body) {
+  for (const key of Object.keys(chatSampling)) assert.equal(Object.hasOwn(body, key), false, key);
+}
+
 function fixture(t) {
   const db = new Database(':memory:');
   t.after(() => db.close());
@@ -25,12 +34,28 @@ function fixture(t) {
   const settings = {
     ...DEFAULT_SETTINGS, model: 'main', api_base: 'https://main.test/v1', api_key: 'main-key',
     reasoning_effort: 'max', reasoning_effort_by_model: { main: 'max', bg: 'max' },
-    memory_background_timeout_ms: 0, max_tokens: 1024, temperature: 0.6, top_p: 0.7,
+    memory_background_timeout_ms: 0, max_tokens: 1024, ...chatSampling,
   };
   return { db, settings, characterId: 'c' };
 }
 
 const user = { role: 'user', content: 'question' };
+
+test('background and image prompt requests omit chat sampling even on the main model', async t => {
+  const input = fixture(t);
+  const upstream = t.mock.method(require('../src/lib/ssrf-guard.ts'), 'safeFetch', async () =>
+    Response.json({ choices: [{ message: { content: 'ok' } }] }));
+  for (const fallback of [false, true]) {
+    if (fallback) input.db.exec("UPDATE characters SET background_provider_id = '', background_model = '', image_prompt_model = ''");
+    for (const task of ['extract', 'profile', 'works', 'archive', 'image_prompt']) {
+      await prepareBackgroundTask({ ...input, task }).complete([user]);
+      const body = JSON.parse(upstream.mock.calls.at(-1).arguments[1].body);
+      assertNoChatSampling(body);
+      assert.equal(body.model, fallback ? 'main' : task === 'image_prompt' ? 'draw' : 'bg');
+      assert.equal(body.reasoning_effort, fallback ? undefined : task === 'image_prompt' ? 'low' : 'high');
+    }
+  }
+});
 
 test('each ordinary task uses its own output policy and the character provider', async t => {
   const input = fixture(t);
@@ -134,7 +159,7 @@ test('pre-cancelled searches never start even when the timeout is disabled', asy
   assert.equal(started, false);
 });
 
-test('summary streams the original body fields only, preserves large limits and collects all chunks', async t => {
+test('summary omits chat sampling, preserves large limits and collects all chunks', async t => {
   const input = fixture(t);
   input.settings.max_tokens = 50000;
   const controller = new AbortController();
@@ -145,7 +170,7 @@ test('summary streams the original body fields only, preserves large limits and 
       assert.strictEqual(init.signal, controller.signal);
       assert.deepEqual(JSON.parse(init.body), {
         model: 'bg', messages: [{ role: 'system', content: 'background prompt' }, user],
-        max_tokens: 50000, temperature: 0.6, stream: true, reasoning_effort: 'high',
+        max_tokens: 50000, stream: true, reasoning_effort: 'high',
       });
       return new Response(['一', '二'].map(content =>
         'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n').join(''));
@@ -167,6 +192,7 @@ test('search retries and synthesis share one deadline without appending system p
     assert.equal(calls.length, 2);
     for (const call of calls) {
       assert.strictEqual(call.signal, signal);
+      assertNoChatSampling(call.body);
       assert.equal(call.body.model, 'bg');
       assert.equal(call.body.reasoning_effort, 'high');
       assert.equal(call.body.max_tokens, REASONING_SAFE_MAX_TOKENS);

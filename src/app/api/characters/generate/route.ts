@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
       signal => chatCompletion(settings, [
         { role: 'system', content: CHARACTER_GENERATION_SYSTEM },
         { role: 'user', content: `用户要求：${requirement.trim()}${currentContext}` },
-      ], signal),
+      ], signal, undefined, undefined, 'task'),
       request.signal,
     );
 

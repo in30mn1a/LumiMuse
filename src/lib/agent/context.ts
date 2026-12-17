@@ -647,7 +647,7 @@ function createSessionContext(input: AgentContextInput, session: AgentSession) {
     requestTools?: ReturnType<typeof toolDefinitions>,
     callbacks?: Pick<CompletionRequestOptions, 'onText' | 'onUsage'>,
   ) {
-    const body = buildChatRequestBody(llmSettings, settings.streaming !== false);
+    const body = buildChatRequestBody(llmSettings, settings.streaming !== false, 'task');
     body.max_tokens = reserve;
     body.messages = messages;
     if (requestTools) body.tools = requestTools;

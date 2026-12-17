@@ -147,24 +147,20 @@ function appendOptionalSamplingParams(body: Record<string, unknown>, settings: S
   if (settings.top_k != null) body.top_k = settings.top_k;
   if (settings.repetition_penalty != null) body.repetition_penalty = settings.repetition_penalty;
   if (settings.seed != null) body.seed = settings.seed;
-  // 思考强度：'default' 表示不发送该字段，交给上游默认行为（部分模型不支持 reasoning_effort）。
-  if (settings.reasoning_effort && settings.reasoning_effort !== 'default') {
-    body.reasoning_effort = settings.reasoning_effort;
-  }
 }
 
+type RequestPurpose = 'chat' | 'task';
+
 /**
- * 组装一次 chat.completions 请求体（聊天主链路与预设运行时共用同一口径）。
- *
- * `messages` 由调用方补；这里只负责模型、采样参数与流式开关，
- * 保证「走预设运行时」与「走普通路径」发出去的字段不会漂移。
+ * 普通对话和预设共用采样设置。其他任务即使回退到同一模型，也使用上游默认采样。
+ * 思考强度由调用方单独配置，与采样无关。
  */
-export function buildChatRequestBody(settings: Settings, stream: boolean): Record<string, unknown> {
+export function buildChatRequestBody(settings: Settings, stream: boolean, purpose: RequestPurpose = 'chat'): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: settings.model,
     messages: [],
     max_tokens: settings.max_tokens,
-    temperature: settings.temperature,
+    ...(purpose === 'chat' ? { temperature: settings.temperature } : {}),
     stream,
   };
   if (stream) {
@@ -172,7 +168,10 @@ export function buildChatRequestBody(settings: Settings, stream: boolean): Recor
     // 兼容上游会忽略未知字段，不支持的也不会报错；支持的上游会在最后一个 chunk 附带 usage。
     body.stream_options = { include_usage: true };
   }
-  appendOptionalSamplingParams(body, settings);
+  if (purpose === 'chat') appendOptionalSamplingParams(body, settings);
+  if (settings.reasoning_effort && settings.reasoning_effort !== 'default') {
+    body.reasoning_effort = settings.reasoning_effort;
+  }
   return body;
 }
 
@@ -471,15 +470,10 @@ export async function chatCompletion(
   signal?: AbortSignal,
   extraBody?: Record<string, unknown>,
   onUsage?: (usage: LlmUsage) => void,
+  purpose: RequestPurpose = 'chat',
 ): Promise<string> {
-  const body: Record<string, unknown> = {
-    model: settings.model,
-    messages,
-    max_tokens: settings.max_tokens,
-    temperature: settings.temperature,
-    stream: false,
-  };
-  appendOptionalSamplingParams(body, settings);
+  const body = buildChatRequestBody(settings, false, purpose);
+  body.messages = messages;
 
   if (settings.json_mode) {
     body.response_format = { type: 'json_object' };

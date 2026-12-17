@@ -116,7 +116,6 @@ async function collectSummary(
       model: settings.model,
       messages,
       max_tokens: settings.max_tokens,
-      temperature: settings.temperature,
       stream: true,
       ...extraBody,
     }),
@@ -160,7 +159,7 @@ export function prepareBackgroundTask(
         if (input.task === 'summary') {
           return collectSummary(settings, prompted, signal, extraBody, transport.safeFetch ?? safeFetch);
         }
-        return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody);
+        return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody, undefined, 'task');
       }, externalSignal);
     },
   };
@@ -182,7 +181,7 @@ export async function runBackgroundSearch<T>(
       request(messages, tools) {
         signal?.throwIfAborted();
         return transport.completeRequest(settings, {
-          ...buildChatRequestBody(settings, false),
+          ...buildChatRequestBody(settings, false, 'task'),
           messages: withSystemPrompt(messages, systemPrompt),
           ...(tools ? { tools } : {}),
           ...extraBody,

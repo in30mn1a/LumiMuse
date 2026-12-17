@@ -209,6 +209,32 @@ test('/api/conversations/[id]/duplicate preserves the successful 201 response an
   ]);
 });
 
+test('复制独立对话时只替换消息引用，保留同名记忆、版本正文和原始数据', async t => {
+  const db = createDb();
+  t.after(() => db.close());
+  const original = JSON.stringify({
+    summarizedIds: ['msg-1', 'missing'],
+    versions: [{ content: 'msg-1', summarizedIds: ['msg-3', 'missing'] }],
+    extension: { ids: ['msg-1', 'mem-1'] },
+    lineage: { messageId: 'msg-3', memoryId: 'msg-3' },
+  });
+  // 只有记忆引用，消息复制不应重写原串，否则扩展中的大整数会丢失精度。
+  const unrelated = '{ "versions": [{ "content": "msg-1" }], "lineage": { "memoryId": "msg-1" }, "customId": 9007199254740993 }';
+  db.prepare("UPDATE messages SET metadata = ? WHERE id = 'msg-1'").run(unrelated);
+  db.prepare("UPDATE messages SET metadata = ? WHERE id = 'msg-2'").run(original);
+  const response = await loadRoute(db).POST(jsonRequest({ mode: 'full' }), { params: Promise.resolve({ id: 'conv-original' }) });
+  assert.equal(response.status, 201);
+  const [first, second, third] = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq').all((await response.json()).id);
+  assert.equal(first.metadata, unrelated);
+  assert.deepEqual(JSON.parse(second.metadata), {
+    summarizedIds: [first.id],
+    versions: [{ content: 'msg-1', summarizedIds: [third.id] }],
+    extension: { ids: [first.id, 'mem-1'] },
+    lineage: { messageId: third.id, memoryId: 'msg-3' },
+  });
+  assert.equal(db.prepare("SELECT metadata FROM messages WHERE id = 'msg-2'").pluck().get(), original);
+});
+
 test('/api/conversations/[id]/duplicate preserves legacy full mode when the request body is empty', async () => {
   const db = createDb();
   const route = loadRoute(db);

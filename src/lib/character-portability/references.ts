@@ -51,6 +51,70 @@ export function createReferenceMaps() {
   };
 }
 
+type MetadataMaps = {
+  messageIdMap: ReadonlyMap<string, string>;
+  memoryIdMap?: ReadonlyMap<string, string>;
+  localMessageIds?: ReadonlyMap<string, string>;
+};
+
+/**
+ * 只改总结、历史版本和旧扩展中的引用。外部备份的短 ID 可能与正文、图片 ID、
+ * 字段名或状态同名，不能在整份 metadata 中做字符串替换。
+ */
+export function remapMetadataReferences(
+  metadata: Record<string, unknown>,
+  maps: MetadataMaps,
+): Record<string, unknown> {
+  const { summarizedIds, versions } = metadata;
+  const lineage = asRecord(metadata.lineage);
+  const extension = asRecord(metadata.extension);
+  const lookup = asRecord(metadata.lookup);
+  if (!Array.isArray(summarizedIds) && !Array.isArray(versions) && !lineage && !Array.isArray(extension?.ids) && !lookup) {
+    return metadata;
+  }
+
+  // 展开父子对话的备份中，同一旧消息可能有多个副本，优先引用当前对话内的那份。
+  const messageId = (id: string) => maps.localMessageIds?.get(id) ?? maps.messageIdMap.get(id);
+  // 没有标明来源类型的旧扩展沿用角色复制的规则：同号时消息优先。
+  const mixedId = (id: string) => messageId(id) ?? maps.memoryIdMap?.get(id) ?? id;
+  const mapRef = (value: unknown) => typeof value === 'string' ? mixedId(value) : value;
+  // 旧版 lookup 同时用来源 ID 做键和值。
+  function remapLookup(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(remapLookup);
+    const record = asRecord(value);
+    if (!record) return mapRef(value);
+    return Object.fromEntries(Object.entries(record).map(([key, item]) => {
+      // 同名对象可能是以旧 ID 为键的引用表，只保护实际的文本。
+      if (typeof item === 'string' && (key === 'content' || key === 'prompt' || key === 'inlineImagePrompt')) {
+        return [key, item];
+      }
+      return [mixedId(key), remapLookup(item)];
+    }));
+  }
+
+  const next = { ...metadata };
+  if (Array.isArray(summarizedIds)) {
+    const ids = summarizedIds.flatMap(id => typeof id === 'string' ? messageId(id) ?? [] : []);
+    next.summarizedIds = maps.localMessageIds && metadata.summaryCoverageVersion === 1 ? [...new Set(ids)] : ids;
+  }
+  if (Array.isArray(versions)) {
+    next.versions = versions.map(version => {
+      const record = asRecord(version);
+      return record ? remapMetadataReferences(record, maps) : version;
+    });
+  }
+  if (lineage) {
+    const copy = { ...lineage };
+    if (typeof copy.messageId === 'string') copy.messageId = messageId(copy.messageId) ?? copy.messageId;
+    if (typeof copy.memoryId === 'string') copy.memoryId = maps.memoryIdMap?.get(copy.memoryId) ?? copy.memoryId;
+    if (Array.isArray(copy.refs)) copy.refs = copy.refs.map(mapRef);
+    next.lineage = copy;
+  }
+  if (Array.isArray(extension?.ids)) next.extension = { ...extension, ids: extension.ids.map(mapRef) };
+  if (lookup) next.lookup = remapLookup(lookup);
+  return next;
+}
+
 /**
  * 导入会给记忆和消息换新 id，metadata 里指向它们的引用要同步改写，否则归档摘要、
  * 合并结果与被覆盖条目之间的链接全部断开：归档列表找不到摘要，Agent 会误判摘要缺失。
@@ -65,7 +129,7 @@ export function remapMemoryMetadataReferences(
     typeof value === 'string' ? map.get(value) ?? value : value;
   const remapList = (map: Map<string, string>, value: unknown) =>
     Array.isArray(value) ? value.map(item => remapId(map, item)) : value;
-  const next: Record<string, unknown> = { ...metadata };
+  const next = { ...remapMetadataReferences(metadata, maps) };
 
   for (const key of MEMORY_REF_KEYS) {
     if (key in next) next[key] = remapId(maps.memoryIdMap, next[key]);

@@ -9,6 +9,7 @@ import { withMemoryIndexTransaction } from '@/lib/memory-index';
 import {
   createReferenceMaps,
   remapMemoryMetadataReferences,
+  remapMetadataReferences,
   remapProfileSnapshotCharacterId,
   remapSourceMessageIds,
   remapWorkSourceIds,
@@ -188,34 +189,6 @@ type CharacterWorkRow = {
   updated_at: string;
 };
 
-// 旧版扩展把来源 id 同时存为键和值。正文和图片提示词即使恰好等于某个旧 id 也要保留。
-function remapNestedIds(
-  value: unknown,
-  messageIdMap: ReadonlyMap<string, string>,
-  memoryIdMap: ReadonlyMap<string, string>,
-): unknown {
-  if (typeof value === 'string') {
-    return messageIdMap.get(value) ?? memoryIdMap.get(value) ?? value;
-  }
-  if (Array.isArray(value)) {
-    return value.map(item => remapNestedIds(item, messageIdMap, memoryIdMap));
-  }
-  if (!value || typeof value !== 'object') return value;
-
-  const result: Record<string, unknown> = Object.create(null);
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    const remappedKey = messageIdMap.get(key) ?? memoryIdMap.get(key) ?? key;
-    if (key === 'summarizedIds' && Array.isArray(item)) {
-      result[key] = item.flatMap(id => messageIdMap.get(id) ?? []);
-    } else if (key === 'content' || key === 'prompt' || key === 'inlineImagePrompt') {
-      result[key] = item;
-    } else {
-      result[remappedKey] = remapNestedIds(item, messageIdMap, memoryIdMap);
-    }
-  }
-  return result;
-}
-
 function readCharacterSnapshot(db: Database, id: string) {
   return db.transaction(() => {
     const original = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as Character | undefined;
@@ -334,9 +307,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
           copiedUrls,
           fileCopyOptions,
         );
-        const remappedMetadata = parseMessageMetadata(
-          remapNestedIds(parseMessageMetadata(duplicatedMetadata), newMessageIdMap, newMemoryIdMap),
-        );
+        const remappedMetadata = remapMetadataReferences(parseMessageMetadata(duplicatedMetadata), maps);
         const tokenResult = createMessageTokenCount(
           duplicatedContent,
           message.role,
@@ -363,7 +334,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
         ...memory,
         id: newMemoryIdMap.get(memory.id) as string,
         source_msg_ids: remapSourceMessageIds(memory.source_msg_ids, newMessageIdMap),
-        metadata: JSON.stringify(remapNestedIds(metadata, newMessageIdMap, newMemoryIdMap)),
+        metadata: JSON.stringify(metadata),
       };
     });
     const preparedEmbeddings = embeddings.flatMap(embedding => {

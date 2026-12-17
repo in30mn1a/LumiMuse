@@ -221,8 +221,8 @@ test('linked history insertion during generation survives sequence shifts and ha
   });
 });
 
-test('physical and character copies remap summary coverage while linked copies preserve inherited IDs', async () => {
-  for (const mode of ['full', 'linked', 'character']) {
+test('imports and physical copies remap summary coverage while linked copies preserve inherited IDs', async () => {
+  for (const mode of ['full', 'linked', 'character', 'import']) {
     await fixture(async h => {
       h.add('covered-u', 'user', 'COVERED_OLD_FACT', 1);
       h.add('covered-a', 'assistant', 'COVERED_OLD_ANSWER', 2);
@@ -232,7 +232,14 @@ test('physical and character copies remap summary coverage while linked copies p
       h.add('uncovered-a', 'assistant', 'UNCOVERED_ANSWER', 5);
       h.add('covered-late', 'assistant', 'COVERED_LATE_ANSWER', 6);
       let copiedConversationId;
-      if (mode === 'character') {
+      if (mode === 'import') {
+        const { exportBackup } = require('../src/lib/character-portability/export.ts');
+        const { importBackup } = require('../src/lib/character-portability/import.ts');
+        const parts = { includeCharacter: true, includeConversations: true };
+        const backup = exportBackup(h.db, { id: 'char' }, parts);
+        assert.equal(importBackup(() => h.db, backup, parts).messagesImported, 6);
+        copiedConversationId = h.db.prepare("SELECT id FROM conversations WHERE character_id != 'char'").get().id;
+      } else if (mode === 'character') {
         const route = require('../src/app/api/characters/[id]/duplicate/route.ts');
         const response = await route.POST({}, { params: Promise.resolve({ id: 'char' }) });
         assert.equal(response.status, 201);

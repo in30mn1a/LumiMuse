@@ -134,12 +134,68 @@ test('旧片单随父子对话导出再导入后，每个对话都按本地消�
   }
 });
 
+test('导入和角色复制将历史版本与旧扩展指向本对话的副本，保留非引用字段', async t => {
+  const db = database(t);
+  const metadata = {
+    summaryCoverageVersion: 1, summarizedIds: ['active', 'active', 'missing'],
+    versions: [{ content: 'active', summarizedIds: ['active', 'missing'] }],
+    extension: { ids: ['active', 'content'], label: 'active' },
+    lineage: { messageId: 'active', memoryId: 'content', refs: ['active', 'content', 'later'] },
+    generatedImages: [{ id: 'active', prompt: 'content' }], inlineImagePrompt: 'active',
+    web_search: { summary: 'active', queries: ['content'] },
+  };
+  const backup = {
+    character: { id: 'a', name: '甲' },
+    conversations: ['parent', 'branch'].map(title => ({
+      character_id: 'a', title, messages: [
+        { id: 'summary', role: 'system', content: '总结', metadata },
+        { id: 'active', role: 'user', content: title },
+        ...(title === 'branch' ? [{ id: 'later', role: 'user', content: '后来' }] : []),
+      ],
+    })),
+    memories: [{
+      id: 'content', character_id: 'a', content: '旧记忆', status: 'archived',
+      metadata: { previousStatus: 'active', lookup: {
+        content: { later: 'content', content: 'active', prompt: 'content', inlineImagePrompt: 'active' },
+      } },
+    }],
+  };
+  assert.equal(importBackup(() => db, backup, parts).messagesImported, 5);
+  const original = db.prepare('SELECT id FROM characters').pluck().get();
+  const copy = await duplicateCharacter(db, original);
+  for (const characterId of [original, copy.id]) {
+    const memory = db.prepare('SELECT id, metadata FROM memories WHERE character_id = ?').get(characterId);
+    const messages = db.prepare(`
+      SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.character_id = ?
+    `).all(characterId);
+    const later = messages.find(m => m.content === '后来').id;
+    assert.deepEqual(JSON.parse(memory.metadata), { previousStatus: 'active', lookup: {
+      [memory.id]: { [later]: memory.id, content: 'active', prompt: 'content', inlineImagePrompt: 'active' },
+    } });
+    const summaries = messages.filter(m => m.role === 'system');
+    assert.equal(summaries.length, 2);
+    for (const summary of summaries) {
+      const local = messages.find(m => m.conversation_id === summary.conversation_id && m.role === 'user' && m.id !== later).id;
+      const data = JSON.parse(summary.metadata);
+      assert.deepEqual(data.summarizedIds, [local]);
+      assert.deepEqual(data.versions, [{ content: 'active', summarizedIds: [local] }]);
+      assert.deepEqual(data.extension, { ids: [local, memory.id], label: 'active' });
+      assert.deepEqual(data.lineage, { messageId: local, memoryId: memory.id, refs: [local, memory.id, later] });
+      assert.deepEqual(data.generatedImages, metadata.generatedImages);
+      assert.equal(data.inlineImagePrompt, 'active');
+      assert.deepEqual(data.web_search, metadata.web_search);
+    }
+  }
+});
+
 test('identical source IDs in different characters stay separate, even when importing into one character', t => {
   const characters = ['a', 'b'].map(id => ({ id, name: id }));
   const backup = {
     characters,
     conversations: characters.map(({ id }) => ({
-      character_id: id, messages: [{ id: '1', role: 'user', content: id }],
+      character_id: id, messages: [{
+        id: '1', role: 'user', content: id, metadata: { lineage: { messageId: '1', memoryId: '2' } },
+      }],
     })),
     memories: characters.map(({ id }) => ({
       id: '2', character_id: id, content: id, status: 'archived', source_msg_ids: ['1'],
@@ -160,8 +216,9 @@ test('identical source IDs in different characters stay separate, even when impo
     assert.equal(result.memoriesImported, 2);
     const batches = new Set();
     for (const { id } of characters) {
-      const message = db.prepare('SELECT id FROM messages WHERE content = ?').get(id);
+      const message = db.prepare('SELECT id, metadata FROM messages WHERE content = ?').get(id);
       const memory = db.prepare('SELECT * FROM memories WHERE content = ?').get(id);
+      assert.deepEqual(JSON.parse(message.metadata).lineage, { messageId: message.id, memoryId: memory.id });
       assert.deepEqual(JSON.parse(memory.source_msg_ids), [message.id]);
       assert.deepEqual(JSON.parse(memory.metadata).coveredMemoryIds, [memory.id]);
       batches.add(JSON.parse(memory.metadata).archiveBatchId);

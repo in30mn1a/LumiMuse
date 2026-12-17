@@ -13,8 +13,8 @@ import {
 } from '@/lib/character-portability/format';
 import { MESSAGE_ROLES, normalizeImportedBinding, prepareImport } from '@/lib/character-portability/prepare-import';
 import {
-  createReferenceMaps, parseSourceIds, remapMemoryMetadataReferences, remapProfileSnapshotCharacterId,
-  remapSourceMessageIds, remapWorkSourceIds,
+  createReferenceMaps, parseSourceIds, remapMemoryMetadataReferences, remapMetadataReferences,
+  remapProfileSnapshotCharacterId, remapSourceMessageIds, remapWorkSourceIds,
 } from '@/lib/character-portability/references';
 import { withMemoryIndexTransaction } from '@/lib/memory-index';
 import { parseStoredTimestamp } from '@/lib/memory-time-cutoff';
@@ -369,13 +369,8 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
   function restoreConversations() {
     const insertConversation = prepareWrite(db, 'conversations');
     const insertMessage = prepareWrite(db, 'messages');
-    const summaryMetadataToRemap: Array<{
-      messageId: string;
-      metadata: ReturnType<typeof parseMessageMetadata>;
-      conversationMessageIdMap: Map<string, string>;
-      messageIdMap: Map<string, string>;
-    }> = [];
-    for (const conv of conversationsToImport) {
+    // 先分配所有消息编号，跨对话引用和指向后续消息的引用都能在插入时写对。
+    const prepared = conversationsToImport.flatMap(conv => {
       // 解析 character_id：优先用 idMap 映射后的新 id
       const convCharId = asString(conv.character_id);
       const newCharId = destination(convCharId);
@@ -383,7 +378,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
       // 确认角色存在
       if (!characterExists(newCharId)) {
         results.conversationsSkipped++;
-        continue;
+        return [];
       }
 
       const newConvId = crypto.randomUUID().slice(0, 12);
@@ -402,22 +397,26 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
       });
       results.conversationsImported++;
 
-      // 导入该对话的消息
       const messages = asRecordArray<Record<string, unknown>>(conv.messages);
-      const conversationMessageIdMap = new Map<string, string>();
-      const { messageIdMap, sourceCopies } = references(convCharId);
-      // 始终按稳定顺序重建 1..N，避免外部重复/非整数/稀疏 seq 破坏游标分页。
-      const seqByIndex = resolveImportMessageSeq(messages);
-      for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
-        const msg = messages[messageIndex];
+      const localMessageIds = new Map<string, string>();
+      const maps = references(convCharId);
+      const messageIds = messages.map(msg => {
         const newMsgId = crypto.randomUUID().slice(0, 12);
         const originalMsgId = asString(msg.id);
         if (originalMsgId) {
-          messageIdMap.set(originalMsgId, newMsgId);
-          conversationMessageIdMap.set(originalMsgId, newMsgId);
-          sourceCopies.get(originalMsgId)?.push(newMsgId);
+          maps.messageIdMap.set(originalMsgId, newMsgId);
+          localMessageIds.set(originalMsgId, newMsgId);
+          maps.sourceCopies.get(originalMsgId)?.push(newMsgId);
         }
+        return newMsgId;
+      });
+      return [{ newConvId, messages, messageIds, maps: { ...maps, localMessageIds } }];
+    });
 
+    for (const { newConvId, messages, messageIds, maps } of prepared) {
+      // 始终按稳定顺序重建 1..N，避免外部重复/非整数/稀疏 seq 破坏游标分页。
+      const seqByIndex = resolveImportMessageSeq(messages);
+      for (const [messageIndex, msg] of messages.entries()) {
         // 导入包属于外部信任边界：不复用其中的 token_count/provenance，按当前
         // 服务端算法和实际 content/attachments 重新生成可信计数。
         const role = (asString(msg.role) || 'user') as (typeof MESSAGE_ROLES)[number];
@@ -429,47 +428,26 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
           metadata.attachments = asRecordArray(metadata.attachments);
         }
         const tokenResult = createMessageTokenCount(content, role, metadata.attachments);
-        const importedMetadata = metadataWithTokenCountProvenance(metadata, tokenResult.provenance);
-        const metaStr = JSON.stringify(importedMetadata);
-        if (metadata.summaryCoverageVersion === 1 && Array.isArray(metadata.summarizedIds)) {
-          summaryMetadataToRemap.push({ messageId: newMsgId, metadata: importedMetadata, conversationMessageIdMap, messageIdMap });
-        }
+        const remapped = remapMetadataReferences(metadata, maps);
 
         insertMessage.run({
-          id: newMsgId,
+          id: messageIds[messageIndex],
           conversation_id: newConvId,
           role,
           content,
           token_count: tokenResult.tokenCount,
           created_at: asString(msg.created_at) || now,
-          metadata: metaStr,
+          metadata: JSON.stringify(metadataWithTokenCountProvenance(remapped, tokenResult.provenance)),
           seq: seqByIndex[messageIndex],
         });
         results.messagesImported++;
       }
     }
-
-    // 完成全部消息 ID 映射后恢复总结覆盖范围。链式对话导出会将祖先消息复制
-    // 到每个独立对话，优先使用本对话的副本 ID，避免指向其他导入对话。
-    if (summaryMetadataToRemap.length > 0) {
-      const updateSummaryMetadata = db.prepare('UPDATE messages SET metadata = ? WHERE id = ?');
-      for (const summary of summaryMetadataToRemap) {
-        summary.metadata.summarizedIds = [...new Set((summary.metadata.summarizedIds ?? [])
-          .flatMap(id => {
-            const mapped = summary.conversationMessageIdMap.get(id) || summary.messageIdMap.get(id);
-            return mapped ? [mapped] : [];
-          }))];
-        updateSummaryMetadata.run(JSON.stringify(summary.metadata), summary.messageId);
-      }
-    }
   }
 
   const uniqueMemorySource = new Map<string, string | null>();
-  function restoreMemories() {
-    const insertMemory = prepareWrite(db, 'memories');
-    const importedActiveMemories: Array<{ memoryId: string; characterId: string }> = [];
-    // 先分配全部记忆编号，向后引用也能一次写对，避免插入后再逐行更新。
-    const preparedMemories = memoriesToImport.flatMap(mem => {
+  function prepareMemories() {
+    return memoriesToImport.flatMap(mem => {
       const source = asString(mem.character_id);
       // 被跳过的角色也参与重号判定，避免它的向量覆盖另一位角色的同号记忆。
       const oldId = asString(mem.id);
@@ -482,7 +460,11 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
       if (oldId) maps.memoryIdMap.set(oldId, newMemId);
       return [{ mem, newCharId, newMemId, maps }];
     });
+  }
 
+  function restoreMemories(preparedMemories: ReturnType<typeof prepareMemories>) {
+    const insertMemory = prepareWrite(db, 'memories');
+    const importedActiveMemories: Array<{ memoryId: string; characterId: string }> = [];
     for (const { mem, newCharId, newMemId, maps } of preparedMemories) {
       const category = normalizeMemoryCategory(asString(mem.category) || '话题历史');
       const defaults = inferMemoryDefaults(category);
@@ -809,12 +791,13 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     }
   }
 
-  // 预设先于角色，消息先于记忆与画像，片单和向量使用已分配的记忆编号。
+  // 消息与记忆互相引用：先分配记忆编号，再写入消息和记忆。
   withMemoryIndexTransaction(db, index => {
     restorePresets();
     restoreCharacters();
+    const preparedMemories = prepareMemories();
     restoreConversations();
-    const active = restoreMemories();
+    const active = restoreMemories(preparedMemories);
     restoreWorks();
     restoreProfiles();
     restoreEmbeddings();

@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { getDb } from '@/lib/db';
 import { topConversationSortOrder } from '@/lib/conversation-order';
 import { Message } from '@/types';
 import { readJsonObject } from '@/lib/request-json';
 import { parseMessageMetadata } from '@/lib/messages';
+import { remapMetadataReferences } from '@/lib/character-portability/references';
 import {
   ascendingMessageOrderSqlForChain,
   buildChainMessageScope,
@@ -99,17 +101,12 @@ export async function POST(
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
       const newMsgId = messageIdMap.get(msg.id)!;
-      // 保留处理标记，但总结的覆盖引用必须指向副本中的消息。
+      // 同一角色下只换消息编号，未涉及引用的旧 metadata 原样保留。
       const metadata = parseMessageMetadata(msg.metadata);
-      const originalMetaStr = typeof msg.metadata === 'string'
-        ? (msg.metadata as unknown as string)
-        : JSON.stringify(msg.metadata || {});
-      const metaStr = Array.isArray(metadata.summarizedIds)
-        ? JSON.stringify({ ...metadata, summarizedIds: metadata.summarizedIds.flatMap(sourceId => {
-          const copiedId = messageIdMap.get(sourceId);
-          return copiedId ? [copiedId] : [];
-        }) })
-        : originalMetaStr;
+      const remapped = remapMetadataReferences(metadata, { messageIdMap });
+      const metaStr = typeof msg.metadata === 'string' && isDeepStrictEqual(remapped, metadata)
+        ? msg.metadata
+        : JSON.stringify(remapped);
 
       insertMsg.run(
         newMsgId,

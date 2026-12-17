@@ -6,7 +6,8 @@ const { chromium } = require('@playwright/test');
 
 async function withBrowser(tmpRoot, baseUrl, run) {
   const shared = process.platform === 'win32' && process.env.GITHUB_ACTIONS !== 'true';
-  const profile = shared ? 'E:\\AI-Browser\\Shared' : path.join(tmpRoot, 'test-chromium');
+  // CI 的浏览器配置持续写盘，放到构建目录避免触发源码监听。
+  const profile = shared ? 'E:\\AI-Browser\\Shared' : path.join(tmpRoot, '.next', 'test-chromium');
   if (!shared) fs.mkdirSync(profile);
   for (let dir = profile; ; dir = path.dirname(dir)) {
     const stat = fs.lstatSync(dir);

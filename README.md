@@ -326,13 +326,18 @@ sqlite3 data/lumimuse.db "VACUUM INTO 'backup.db'"
 
 ## 开发
 
+首次运行浏览器测试或升级 Playwright 后，执行 `npx playwright install --no-shell chromium` 安装匹配的 Chromium。Linux 如需补齐系统依赖可加 `--with-deps`。
+
 ```bash
 npm run dev          # 开发服务器（Turbopack）
 npm run lint         # ESLint
-npm test             # 单元测试（Node 内置 test runner，数据库用内存实例）
+npm test             # 全量测试，包含 Playwright 浏览器回归
+npm run test:e2e     # 仅运行 Chromium 聊天回归
 npm run regression   # 回归脚本
 npm run build        # 生产构建
 ```
+
+浏览器测试在 `.tmp-tests/` 下启动独立的 Next.js 实例，使用临时数据库、虚构对话和本机模拟的模型接口。Windows 本地使用独立的浏览器数据目录 `E:\AI-Browser\Shared`，运行前请确保该目录已创建且空闲。其他平台和 GitHub Actions 使用测试目录中的临时配置。测试不会连接日常浏览器。
 
 提交前请跑完整的验证序列，与 CI 一致：
 

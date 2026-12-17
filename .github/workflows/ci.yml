@@ -32,6 +32,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps --no-shell chromium
+
       - name: Test
         run: npm test
 
@@ -61,6 +64,9 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --no-shell chromium
 
       - name: Test
         # 含 tests/start-script-contract.test.cjs（Start.bat / start 脚本契约）

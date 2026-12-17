@@ -14,6 +14,7 @@
     "start:local": "next start",
     "start:standalone": "node .next/standalone/server.js",
     "test": "node scripts/run-tests.js",
+    "test:e2e": "node --test tests/browser-chat.e2e.cjs",
     "regression": "node scripts/regression-check-character-reorder.js && node scripts/regression-check-immediate-review-fixes.js && node scripts/regression-check-interaction-error-handling.js && node scripts/regression-check-memory-chat-integration.js && node scripts/regression-check-memory-data-layer.js && node scripts/regression-check-memory-extraction-schema.js && node scripts/regression-check-memory-index-api.js && node scripts/regression-check-security-consistency.js",
     "lint": "eslint ."
   },
@@ -35,6 +36,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.3.2",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",

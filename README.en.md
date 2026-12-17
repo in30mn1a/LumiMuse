@@ -326,13 +326,18 @@ Yes, in JSON form. Cards embedded in PNG images are not supported yet, and exten
 
 ## Development
 
+Run `npx playwright install --no-shell chromium` before the first browser test and after upgrading Playwright. On Linux, add `--with-deps` if system dependencies are missing.
+
 ```bash
 npm run dev          # dev server (Turbopack)
 npm run lint         # ESLint
-npm test             # unit tests (Node's built-in runner, in-memory database)
+npm test             # full suite, including Playwright browser tests
+npm run test:e2e     # Chromium chat tests only
 npm run regression   # regression scripts
 npm run build        # production build
 ```
+
+Browser tests run an isolated Next.js instance under `.tmp-tests/` with a temporary database, fictional conversations and a local mock model. On Windows, create the dedicated browser data directory `E:\AI-Browser\Shared` and leave it idle before running the tests. Other platforms and GitHub Actions use a temporary profile in the test directory. The tests never connect to your regular browser.
 
 Run the full sequence before committing; it matches CI:
 

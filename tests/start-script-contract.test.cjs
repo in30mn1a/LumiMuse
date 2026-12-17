@@ -23,7 +23,7 @@ test('npm test uses a cross-platform runner instead of shell globs', () => {
   assert.match(runner, /readdirSync/);
   assert.match(runner, /endsWith\('\.test\.cjs'\)/);
   assert.match(runner, /endsWith\('-smoke\.cjs'\)/);
-  assert.match(runner, /\['--test', \.\.\.files\]/);
+  assert.match(runner, /'--require', '\.\/tests\/helpers\/preload-ts-cache\.cjs', '--test', \.\.\.files\]/);
   // package.json 不得再把 shell glob 直接交给 node --test
   assert.doesNotMatch(pkg.scripts.test, /\*/);
 });

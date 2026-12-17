@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 // 2026-10-13 外部审计的聊天前端缺陷回归（行为测试）：
 // F14 消息/总结编辑保存失败丢草稿、F15 附件读取/上传异常未捕获、F16 重置提取弹窗加载失败后卡在 loading。
@@ -110,11 +111,10 @@ test.afterEach(() => {
   require('../src/lib/chat-runtime-store.ts').chatRuntimeStore.reset();
   require('../src/lib/chat-message-cache.ts').clearCachedMessages();
 });
-test.after(() => {
+test.after(async () => {
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 // ── F14：消息 / 总结编辑要等保存结果 ──────────────────────────────────────────

@@ -29,7 +29,7 @@ if (files.length === 0) {
 
 const result = spawnSync(
   process.execPath,
-  ['--test', ...files],
+  ['--require', './tests/helpers/preload-ts-cache.cjs', '--test', ...files],
   {
     cwd: root,
     stdio: 'inherit',

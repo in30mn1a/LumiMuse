@@ -39,14 +39,10 @@ require.extensions['.ts'] = function loadTs(module, filename) {
   module._compile(output.outputText, filename);
 };
 
-const dbModulePath = require.resolve(path.join(root, 'src', 'lib', 'db.ts'));
-const presetModulePath = require.resolve(path.join(root, 'src', 'lib', 'prompt-presets.ts'));
-const assemblerModulePath = require.resolve(path.join(root, 'src', 'lib', 'prompt-preset-assembler.ts'));
-
-let db;
-let lib;
-let assembler;
-let DEFAULT_SETTINGS;
+const dbMod = require('@/lib/db');
+const lib = require('@/lib/prompt-presets');
+const assembler = require('@/lib/prompt-preset-assembler');
+const { DEFAULT_SETTINGS } = require('@/types');
 
 function makeCharacter(overrides = {}) {
   return {
@@ -83,26 +79,15 @@ function makeMessage(seq, role, content) {
 }
 
 test.beforeEach(() => {
-  const keysBefore = Object.keys(require.cache).filter(k => k.startsWith(root + path.sep + 'src' + path.sep + 'lib'));
-  for (const k of keysBefore) delete require.cache[k];
-
-  const dbMod = require(dbModulePath);
-  dbMod.__resetDbForTests();
-
-  db = new Database(':memory:');
+  // 只隔离每个用例的数据库，避免反复加载模块和初始化同一份分词词表。
+  const db = new Database(':memory:');
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   dbMod.__migrateForTests(db);
   dbMod.__setDbForTests(db);
-
-  lib = require(presetModulePath);
-  assembler = require(assemblerModulePath);
-  DEFAULT_SETTINGS = require(path.join(root, 'src', 'types', 'index.ts')).DEFAULT_SETTINGS;
 });
 
-test.afterEach(() => {
-  try { db && db.close(); } catch {}
-});
+test.afterEach(() => dbMod.__resetDbForTests());
 
 test('预设组装在两种风格和位置传递生图其他要求，空值不改变请求或原始消息', async () => {
   const preset = lib.createPreset({ name: 'image-other-requirements' });
@@ -796,20 +781,21 @@ test('in-chat 使用离散超大 depth，不按 0..maxDepth 扫描且不丢内�
   )));
 });
 
+// 保持输入远超窗口，用标点分隔短句，避免分词器对数千个连续汉字反复做合并扫描。
 test('预设固定上下文计入 context budget，裁剪旧历史但始终保留当前 user', async () => {
   const preset = lib.createPreset({ name: 'budget-aware' });
   lib.upsertEntry({
     preset_id: preset.id,
     name: 'Large system',
     role: 'system',
-    content: '固定设定'.repeat(500),
+    content: '固定设定。'.repeat(500),
     sort_order: 10,
   });
   const result = await assembler.assemblePresetPrompt(
     makeCharacter(),
     [
-      makeMessage(1, 'user', `旧历史${'很长'.repeat(500)}`),
-      makeMessage(2, 'assistant', `旧回答${'很长'.repeat(500)}`),
+      makeMessage(1, 'user', `旧历史${'很长。'.repeat(500)}`),
+      makeMessage(2, 'assistant', `旧回答${'很长。'.repeat(500)}`),
       makeMessage(3, 'user', '当前问题必须保留'),
     ],
     { ...DEFAULT_SETTINGS, show_timestamps: false, context_window: 300, max_tokens: 100 },
@@ -829,7 +815,7 @@ test('in-chat 与隐藏行为指令也计入 context budget', async () => {
     preset_id: preset.id,
     name: 'Large injection',
     role: 'system',
-    content: '注入设定'.repeat(500),
+    content: '注入设定。'.repeat(500),
     sort_order: 10,
     injection_position: 1,
     injection_depth: 0,

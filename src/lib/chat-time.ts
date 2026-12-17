@@ -4,6 +4,17 @@ export interface ChatTimeContext {
   utcOffsetMinutes?: number;
 }
 
+/** 与实际格式化时间戳使用同一套时区规则。空串表示未设置，由调用方单独处理。 */
+export function isValidClientTimezone(timeZone: string): boolean {
+  if (!timeZone || timeZone.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveCurrentTimeContext(
   baseContext: ChatTimeContext | undefined,
   messageCreatedAt?: string,

@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db';
+import { isValidClientTimezone } from '@/lib/chat-time';
 import {
   CHARACTER_TASK_PROMPTS_GLOBAL_KEY,
   RETIRED_BACKGROUND_SETTING_KEYS,
@@ -89,13 +90,7 @@ function normalizeMemoryRetrievalMode(settings: MemoryEngineSettings): void {
 export function recordClientTimezone(timeZone: unknown, current: string): void {
   if (typeof timeZone !== 'string') return;
   const trimmed = timeZone.trim();
-  if (!trimmed || trimmed === current || trimmed.length > 64) return;
-
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
-  } catch {
-    return;
-  }
+  if (trimmed === current || !isValidClientTimezone(trimmed)) return;
 
   try {
     getDb().prepare(
@@ -155,6 +150,9 @@ export function loadSettings(db = getDb()): Settings {
 
   const merged = { ...DEFAULT_SETTINGS, ...map } as Settings;
   normalizeBooleanSettings(merged as unknown as Record<string, unknown>, BOOLEAN_SETTING_KEYS);
+  // 旧版设置接口允许未校验的时区入库，避免脏值阻断整份设置回存。
+  const zone = typeof map.client_timezone === 'string' ? map.client_timezone.trim() : '';
+  merged.client_timezone = isValidClientTimezone(zone) ? zone : DEFAULT_SETTINGS.client_timezone;
 
   // 对嵌套对象做深合并，避免部分保存导致默认值丢失
   if (map.image_gen && typeof map.image_gen === 'object') {

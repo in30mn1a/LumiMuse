@@ -15,10 +15,12 @@ import {
   MEMORY_CHAT_INJECTION_MODES,
   MEMORY_KINDS,
   MEMORY_STATUSES,
+  type Settings,
   WEB_SEARCH_PROVIDER_IDS,
   WORK_STATUSES,
   WORK_TYPES,
 } from '@/types';
+import { isValidClientTimezone } from '@/lib/chat-time';
 import { isUsableWorkTitle, WORK_FIELD_LIMITS } from '@/lib/works-catalog';
 
 // --------- 通用尺寸常量 ---------
@@ -172,6 +174,7 @@ export const settingsUpdateSchema = z.looseObject({
   theme: z.enum(['light', 'dark']).optional(),
   show_timestamps: z.boolean().optional(),
   render_markdown: z.boolean().optional(),
+  client_timezone: z.string().trim().refine(zone => zone === '' || isValidClientTimezone(zone)).optional(),
   limit_inject: z.boolean().optional(),
   language: z.enum(['zh', 'en']).optional(),
   font_style: z.enum(['wenkai', 'system', 'serif']).optional(),
@@ -197,7 +200,7 @@ export const settingsUpdateSchema = z.looseObject({
     summary_target_chars: settingPositiveIntegerSchema.optional(),
     max_rounds: settingPositiveIntegerSchema.optional(),
   }).optional(),
-});
+} satisfies Record<keyof Settings, z.ZodType>);
 export type SettingsUpdate = z.infer<typeof settingsUpdateSchema>;
 
 // --------- /api/summarize ---------

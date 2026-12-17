@@ -163,6 +163,37 @@ async function assertInvalidSettingsPut(body) {
   assert.deepEqual(harness.writes, []);
 }
 
+test('every top-level default has an explicit update validator and survives validation', () => {
+  const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
+  const { settingsUpdateSchema } = require('../src/lib/schemas.ts');
+  assert.deepEqual(Object.keys(settingsUpdateSchema.shape).sort(), Object.keys(DEFAULT_SETTINGS).sort());
+  assert.deepEqual(settingsUpdateSchema.parse(DEFAULT_SETTINGS), DEFAULT_SETTINGS);
+});
+
+test('/api/settings PUT rejects invalid time zones without writing any part of the update', async () => {
+  for (const client_timezone of [17, null, 'Not/AZone', 'x'.repeat(65)]) {
+    await assertInvalidSettingsPut({ client_timezone, temperature: 0.5 });
+  }
+});
+
+test('/api/settings PUT accepts a browser time zone and allows clearing it', async () => {
+  const { route, settingsState } = createSettingsHarness();
+  for (const client_timezone of [' Asia/Tokyo ', 'UTC', '']) {
+    const response = await route.PUT(jsonRequest({ client_timezone }));
+    assert.equal(response.status, 200);
+    assert.equal(settingsState.client_timezone, client_timezone.trim());
+  }
+});
+
+test('invalid stored time zones fall back to the default so settings can still be saved', () => {
+  const { settingsUpdateSchema } = require('../src/lib/schemas.ts');
+  for (const value of [17, null, 'Not/AZone']) {
+    const settings = loadSettingsFromRows([{ key: 'client_timezone', value: JSON.stringify(value) }]);
+    assert.equal(settings.client_timezone, '');
+    assert.equal(settingsUpdateSchema.safeParse(settings).success, true);
+  }
+});
+
 test('loadSettings normalizes legacy numeric booleans into a saveable settings payload', () => {
   const { settingsUpdateSchema, formatZodFieldErrors } = require('../src/lib/schemas.ts');
   const settings = loadSettingsFromRows([

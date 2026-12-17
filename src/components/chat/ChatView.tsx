@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { BehaviorPill, Character, Message, ReasoningEffort, Settings } from '@/types';
+import { Message, ReasoningEffort, Settings } from '@/types';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -14,28 +14,18 @@ import MessageBubble from './MessageBubble';
 import ChatInput from './ChatInput';
 import ChatHeader from './ChatHeader';
 import ChatToolbar from './ChatToolbar';
-import ChatMessageList, { type SearchHighlight } from './ChatMessageList';
+import ChatMessageList from './ChatMessageList';
 import ChatModals from './ChatModals';
 import MessageSelectionBar from './MessageSelectionBar';
 import type { DuplicateMode } from './DuplicateConvModal';
 import type { TokenBreakdownItem, RealUsage, MemoryInjectionInfo, WorksCatalogInjectionInfo } from './TokenBreakdownModal';
 import { ConversationDrawer } from './ConversationListPanels';
 import { useTranslation } from '@/lib/i18n-context';
-import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
-import { useChatStreaming } from '@/hooks/chat/useChatStreaming';
-import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
-import { useChatScrollController } from '@/hooks/chat/useChatScrollController';
-import { useMemoryTaskPolling } from '@/hooks/chat/useMemoryTaskPolling';
-import { useChatImageGeneration } from '@/hooks/chat/useChatImageGeneration';
-import { useChatMessageActions } from '@/hooks/chat/useChatMessageActions';
-import { useChatConversationActions } from '@/hooks/chat/useChatConversationActions';
+import { useChatSession, type ChatSessionOptions } from '@/hooks/chat/useChatSession';
 import { useWebSearchToggle } from '@/hooks/chat/useWebSearchToggle';
-import { armPill, behaviorPillKey, moveArmedPill, useBehaviorPill } from '@/hooks/chat/useBehaviorPill';
-import { useNewChat } from '@/hooks/chat/useNewChat';
 import { formatTemplate } from '@/lib/i18n';
 import { estimateClientTokens } from '@/lib/token-counter-client';
 import { countSummaryContextTokens } from '@/lib/summary-context-tokens';
-import type { TextHighlightRange } from '@/lib/text-highlight';
 import { getVersionInfo } from '@/lib/chat-view-utils';
 import {
   pruneSelectedIds,
@@ -46,19 +36,13 @@ import {
 import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
-import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
-import { updateCharacterMemories } from '@/lib/character-context-cache';
-import { chatRuntimeStore, IDLE_CHAR_FLAGS, IDLE_CONV_RUNTIME } from '@/lib/chat-runtime-store';
 import { loadCharacterImageList } from '@/lib/character-image-list-cache';
 import { MenuIcon } from '@/components/ui/icons';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import { useToast } from '@/components/ui/Toast';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import ConfirmModal from '@/components/ui/ConfirmModal';
-
-const PAGE_SIZE = 60; // 每次从后端加载的消息数
-const noopSubscribe = () => () => {};
 
 const ResetExtractionModal = dynamic(() => import('./ResetExtractionModal'));
 const ImageManagerModal = dynamic(() => import('./ImageManagerModal'));
@@ -77,21 +61,7 @@ type ScopedModal =
   | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string; searchId: string | null }
   | null;
 
-interface Props {
-  character: Character | null;
-  conversationId: string | null;
-  targetMessageId?: string | null;
-  /** 目标消息里要居中的那张图；不传则居中整条消息 */
-  targetImageId?: string | null;
-  /** 区分同一消息的多次搜索跳转 */
-  targetRequestId?: number | null;
-  /** 搜索结果快照给出的精确原文命中区间 */
-  searchHighlightRanges?: readonly TextHighlightRange[];
-  onSearchTargetConsumed?: (requestId: number) => void;
-  /** 用户直接切换或新建会话时，通知首页废弃仍在等待的旧导航。 */
-  onManualConversationNavigation?: () => void;
-  /** 包含尚在等待加载角色的导航意图。 */
-  getNavigationGeneration?: () => number;
+interface Props extends ChatSessionOptions {
   onOpenSidebar?: () => void;
   onOpenSearch?: () => void;
   /** 从图片管理跳到图片所在的消息（可能属于同角色的另一段对话） */
@@ -101,20 +71,13 @@ interface Props {
 }
 
 export default function ChatView({
-  character,
-  conversationId,
-  targetMessageId,
-  targetImageId,
-  targetRequestId,
-  searchHighlightRanges,
-  onSearchTargetConsumed,
-  onManualConversationNavigation,
-  getNavigationGeneration,
   onOpenSidebar,
   onOpenSearch,
   onJumpToImage,
   onSidebarChatChange,
+  ...sessionOptions
 }: Props) {
+  const { character } = sessionOptions;
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -148,7 +111,6 @@ export default function ChatView({
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
 
   const characterId = character?.id ?? null;
-  const hasCharacter = Boolean(character);
 
   // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache
   useEffect(() => {
@@ -159,135 +121,14 @@ export default function ChatView({
     void prefetchImageManagerModal();
   }, [characterId]);
 
+  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
+  const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
+  const { visibleMessages, streamingText, isStreamingHere } = messageList;
   const {
-    conversations,
-    memories,
-    activeConvId,
-    selectActiveConvId,
-    activeConversation,
-    loadingThread,
-    conversationLoadError,
-    finishConversationListUpdate,
-    refreshConversationState,
-    touchConversation,
-    reorderConversations,
-    reorderingConversations,
-  } = useConversationLoader({
-    character,
-    conversationId,
-    targetRequestId,
-  });
-
-  // 订阅当前角色/对话的瞬态运行标志（duplicating / summarizing）
-  const subscribeCharFlags = useCallback(
-    (listener: () => void) => (characterId ? chatRuntimeStore.subscribeCharFlags(characterId, listener) : noopSubscribe()),
-    [characterId],
-  );
-  const getCharFlags = useCallback(
-    () => (characterId ? chatRuntimeStore.getCharFlags(characterId) : IDLE_CHAR_FLAGS),
-    [characterId],
-  );
-  const { duplicating } = useSyncExternalStore(
-    subscribeCharFlags,
-    getCharFlags,
-    chatRuntimeStore.getServerCharFlags,
-  );
-
-  const subscribeConvRuntime = useCallback(
-    (listener: () => void) => (activeConvId ? chatRuntimeStore.subscribeConv(activeConvId, listener) : noopSubscribe()),
-    [activeConvId],
-  );
-  const getConvRuntime = useCallback(
-    () => (activeConvId ? chatRuntimeStore.getConvSnapshot(activeConvId) : IDLE_CONV_RUNTIME),
-    [activeConvId],
-  );
-  const { summarizing } = useSyncExternalStore(
-    subscribeConvRuntime,
-    getConvRuntime,
-    chatRuntimeStore.getServerConvSnapshot,
-  );
-
-  // 行为药丸：挂在当前对话上，只管下一条回复
-  const pillKey = behaviorPillKey(activeConvId, characterId ?? undefined);
-  const { armed: armedPill, lastUsed: lastUsedPill } = useBehaviorPill(pillKey);
-
-  const selectUserConversation = useCallback((id: string | null) => {
-    if (id === chatRuntimeStore.getActiveContext().convId) return;
-    selectActiveConvId(id, { manual: true });
-    if (targetRequestId !== null && targetRequestId !== undefined) {
-      onSearchTargetConsumed?.(targetRequestId);
-    }
-  }, [onSearchTargetConsumed, selectActiveConvId, targetRequestId]);
-
-  const requestConversationSelection = useCallback((id: string) => {
-    onManualConversationNavigation?.();
-    selectUserConversation(id);
-  }, [onManualConversationNavigation, selectUserConversation]);
-
-  const {
-    streamingText,
-    hiddenMessageId,
-    streamingTargetId,
-    streamingInsertAfterUserId,
-    isLoading,
-    isStreamingHere,
-    webSearchingHere,
-    streamingUsage,
-    streamingConvId,
-    handleStop,
-  } = useChatStreaming({ activeConvId });
-
-  const {
-    messages,
-    visibleMessages,
-    hasOlderMessages,
-    loadingOlderMessages,
-    initialMessagesLoading,
-    initialMessagesError,
-    serverUnextractedCount,
-    serverTotalTokens,
-    scrollSignal,
-    updateMessagesForConversation,
-    refreshMessages,
-    refreshMessagesForConversation,
-    refreshMessageCountsForConversation,
-    loadOlderMessages,
-    cancelConversationPaging,
-  } = useMessagePaging({
-    activeConvId,
-    targetConversationId: conversationId,
-    targetMessageId,
-    targetImageId,
-    targetRequestId,
-    pageSize: PAGE_SIZE,
-    onError: message => showToast(`${t('chat.messageLoadFailed')}: ${message}`, 'error'),
-  });
-
-  const selectNewConversation = useCallback((id: string | null) => {
-    // 还没有对话时挂的药丸只跟到新建的对话；选已有对话、删除失败回滚走 selectUserConversation，不带过去
-    if (id && chatRuntimeStore.getActiveContext().convId === null) {
-      moveArmedPill(behaviorPillKey(null, characterId ?? undefined), id);
-    }
-    selectUserConversation(id);
-  }, [characterId, selectUserConversation]);
-
-  const { creating, handleNewChat } = useNewChat({
-    character,
-    getNavigationGeneration,
-    onManualConversationNavigation,
-    selectActiveConvId: selectNewConversation,
-    finishConversationListUpdate,
-    refreshConversationState,
-    showToast,
-    t,
-  });
-
-  // 侧栏回调必须引用稳定，避免上报 → 父级重渲染 → 再上报成环
-  const handleNewChatRef = useRef(handleNewChat);
-  useEffect(() => {
-    handleNewChatRef.current = handleNewChat;
-  });
-  const requestNewChat = useCallback(() => { void handleNewChatRef.current(); }, []);
+    conversationLoadError, initialMessagesError, memories, memoryExtractStatus,
+    serverUnextractedCount, serverTotalTokens, streamingUsage,
+  } = status;
+  const { getActiveContext, isMessageListNearBottom, scrollToBottom } = actions;
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
 
   useEffect(() => {
@@ -300,113 +141,6 @@ export default function ChatView({
       onShowAll: openConvDrawer,
     } : null);
   }, [activeConvId, characterId, conversations, onSidebarChatChange, openConvDrawer, requestConversationSelection, requestNewChat]);
-
-  const {
-    highlightedId,
-    activeScrollTargetId,
-    messagesEndRef,
-    topSentinelRef,
-    scrollContainerRef,
-    loadOlderFromScroll,
-    markSkipNextScroll,
-    requestScrollToBottom,
-    isMessageListNearBottom,
-    scrollToBottom,
-  } = useChatScrollController({
-    visibleMessages,
-    messages,
-    activeConvId,
-    streamingText,
-    streamingTargetId,
-    streamingInsertAfterUserId,
-    streamingConvId,
-    hasOlderMessages,
-    scrollSignal,
-    loadOlderMessages,
-  });
-
-  // 搜索高亮只属于发起跳转时指定的对话；ChatView 内部切换期间不得串到别的会话。
-  const searchHighlight = useMemo<SearchHighlight | null>(
-    () => (
-      activeConvId === conversationId && targetMessageId && searchHighlightRanges?.length
-        ? { messageId: targetMessageId, ranges: searchHighlightRanges }
-        : null
-    ),
-    [activeConvId, conversationId, searchHighlightRanges, targetMessageId],
-  );
-
-  const { memoryExtractStatus, pollMemoryTask, cancelMemoryPoll } = useMemoryTaskPolling({
-    activeConvId,
-    showToast,
-    t,
-    refreshMessageCountsForConversation,
-  });
-
-  const {
-    handleGenerateImage,
-    generatingImageMessageIds,
-    generatingImageIdsByMessage,
-    maybeAutoGenerateImageFromMessages,
-    handleDeleteImage,
-    handleEditImagePrompt,
-    handleSetPrimaryImage,
-    abortImageRequestsForConversation,
-  } = useChatImageGeneration({
-    activeConvId,
-    updateMessagesForConversation,
-    markSkipNextScroll,
-    showToast,
-    t,
-  });
-
-  const {
-    sendChatStream,
-    handleEditMessage,
-    handleDeleteMessage,
-    handleDeleteMessages,
-    handleRegenerate,
-    handleRegenerateFromHere,
-    handleSwitchVersion,
-    handleDeleteWebSearch,
-  } = useChatMessageActions({
-    pollMemoryTask,
-    refreshMessagesForConversation,
-    refreshMessageCountsForConversation,
-    touchConversation,
-    updateMessagesForConversation,
-    markSkipNextScroll,
-    showToast,
-    t,
-    maybeAutoGenerateImageFromMessages,
-  });
-
-  const {
-    handleRenameConv,
-    handleDeleteConv,
-    handleSummarize,
-    handleDuplicateConv,
-    handleResetExtraction,
-    handleToggleIgnoreMemory,
-    handleManualExtract,
-    handleSend,
-  } = useChatConversationActions({
-    character,
-    getNavigationGeneration,
-    selectUserConversation,
-    refreshConversationState,
-    refreshMessagesForConversation,
-    updateMessagesForConversation,
-    sendChatStream,
-    abortImageRequestsForConversation,
-    cancelMemoryPoll,
-    cancelConversationPaging,
-    pollMemoryTask,
-    memoryExtractStatus,
-    requestScrollToBottom,
-    scrollToBottom,
-    showToast,
-    t,
-  });
 
   // 切角色或切对话时，发起自旧上下文的操作确认框立即失效关闭，避免误删/误改新对话
   if (scopedModal !== null && (scopedModal.characterId !== characterId || scopedModal.convId !== activeConvId)) {
@@ -427,10 +161,10 @@ export default function ChatView({
   }, [visibleMessages]);
 
   const requestDeleteMessage = useCallback((id: string) => {
-    const { characterId: currentCharId, convId: currentConvId } = chatRuntimeStore.getActiveContext();
+    const { characterId: currentCharId, convId: currentConvId } = getActiveContext();
     if (!currentCharId || !currentConvId) return;
     setScopedModal({ kind: 'delete-message', characterId: currentCharId, convId: currentConvId, messageId: id });
-  }, []);
+  }, [getActiveContext]);
 
   const pendingDeleteMessageModal = activeScopedModal?.kind === 'delete-message' ? activeScopedModal : null;
   const pendingDeleteVersionInfo = pendingDeleteMessageModal
@@ -442,7 +176,7 @@ export default function ChatView({
     const { convId, messageId } = pendingDeleteMessageModal;
     setDeletingMessage(true);
     try {
-      await handleDeleteMessage(messageId, convId);
+      await actions.handleDeleteMessage(messageId, convId);
     } finally {
       setDeletingMessage(false);
       setScopedModal(prev => (
@@ -452,10 +186,10 @@ export default function ChatView({
   };
 
   const requestDeleteWebSearch = useCallback((id: string, searchId: string | null) => {
-    const { characterId: currentCharId, convId: currentConvId } = chatRuntimeStore.getActiveContext();
+    const { characterId: currentCharId, convId: currentConvId } = getActiveContext();
     if (!currentCharId || !currentConvId) return;
     setScopedModal({ kind: 'delete-web-search', characterId: currentCharId, convId: currentConvId, messageId: id, searchId });
-  }, []);
+  }, [getActiveContext]);
 
   const pendingWebSearchDeleteModal = activeScopedModal?.kind === 'delete-web-search' ? activeScopedModal : null;
 
@@ -464,7 +198,7 @@ export default function ChatView({
     const { convId, messageId, searchId } = pendingWebSearchDeleteModal;
     setDeletingWebSearch(true);
     try {
-      await handleDeleteWebSearch(messageId, searchId, convId);
+      await actions.handleDeleteWebSearch(messageId, searchId, convId);
     } finally {
       setDeletingWebSearch(false);
       setScopedModal(prev => prev === pendingWebSearchDeleteModal ? null : prev);
@@ -488,10 +222,10 @@ export default function ChatView({
   const selectedHasVersions = selectedMessageIds.some(id => (versionInfoByMessageId.get(id)?.total ?? 1) > 1);
 
   const startMessageSelection = useCallback(() => {
-    const currentConvId = chatRuntimeStore.getActiveContext().convId;
+    const currentConvId = getActiveContext().convId;
     if (!currentConvId) return;
     setMessageSelection({ conversationId: currentConvId, ids: new Set(), anchorId: null });
-  }, []);
+  }, [getActiveContext]);
 
   const exitMessageSelection = useCallback(() => {
     const followBottom = isMessageListNearBottom();
@@ -517,7 +251,7 @@ export default function ChatView({
     const targetConvId = messageSelection.conversationId;
     setBatchDeletingMessages(true);
     try {
-      const deletedCount = await handleDeleteMessages(selectedMessageIds, targetConvId);
+      const deletedCount = await actions.handleDeleteMessages(selectedMessageIds, targetConvId);
       if (deletedCount === null) return;
       exitMessageSelection();
       showToast(formatTemplate(t('message.batchDeleted'), { count: deletedCount }), 'success');
@@ -592,8 +326,8 @@ export default function ChatView({
   ], [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memories.length, t]);
 
   const lastRealUsage = useMemo(
-    () => extractLastRealUsage(streamingUsage, activeConvId, visibleMessages),
-    [streamingUsage, activeConvId, visibleMessages],
+    () => streamingUsage ?? extractLastRealUsage(visibleMessages),
+    [streamingUsage, visibleMessages],
   );
   const lastMemoryInjection = useMemo(
     () => extractLastMemoryInjection(visibleMessages),
@@ -729,28 +463,7 @@ export default function ChatView({
     });
   };
 
-  // 关闭记忆弹窗：弹窗内可能增删改过记忆，重拉一次并写入缓存以同步顶栏记忆数与 token 估算
-  const handleCloseMemories = () => {
-    setMemoriesOpen(false);
-    const targetCharId = chatRuntimeStore.getActiveContext().characterId;
-    if (!targetCharId) return;
-    void (async () => {
-      try {
-        const list = await fetchCharacterMemoryList(targetCharId);
-        updateCharacterMemories(targetCharId, list);
-      } catch {
-        // 静默：仅影响顶栏计数，下次提取完成或切换角色时会重新加载
-      }
-    })();
-  };
-
-  const handleArmPill = (pill: BehaviorPill | null) => {
-    const followBottom = pill !== null && armedPill === null && activeScrollTargetId === null && isMessageListNearBottom();
-    armPill(pillKey, pill);
-    if (followBottom) requestAnimationFrame(() => scrollToBottom('instant'));
-  };
-
-  if (!hasCharacter) {
+  if (!character) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center px-4 py-4">
         {/* 移动/平板竖屏侧边栏入口（lg 以下） */}
@@ -780,13 +493,11 @@ export default function ChatView({
     );
   }
 
-  const activeCharacter = character as Character;
-  const isActiveStream = isLoading && streamingConvId === activeConvId;
   const streamingMessage: Message = {
     id: 'streaming',
     conversation_id: '',
     role: 'assistant',
-    content: isActiveStream ? stripInlinePrompt(streamingText) : '',
+    content: isStreamingHere ? stripInlinePrompt(streamingText) : '',
     token_count: 0,
     created_at: new Date().toISOString(),
     metadata: {},
@@ -795,13 +506,13 @@ export default function ChatView({
     <div className="mb-4">
       <MessageBubble
         message={streamingMessage}
-        characterName={activeCharacter.name}
-        avatarUrl={activeCharacter.avatar_url}
+        characterName={character.name}
+        avatarUrl={character.avatar_url}
         showTimestamps={false}
         renderMarkdown={renderMarkdown}
         isStreaming
-        isLoading={isActiveStream ? !streamingText : true}
-        loadingLabel={webSearchingHere ? t('chat.webSearching') : undefined}
+        isLoading={isStreamingHere ? !streamingText : true}
+        loadingLabel={status.webSearching ? t('chat.webSearching') : undefined}
       />
     </div>
   );
@@ -809,13 +520,13 @@ export default function ChatView({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <ChatHeader
-        character={activeCharacter}
+        character={character}
         activeConversation={activeConversation}
         memoryCount={memoryCount}
         isStreamingHere={isStreamingHere}
-        creating={creating}
-        summarizing={summarizing}
-        duplicating={duplicating}
+        creating={status.creating}
+        summarizing={status.summarizing}
+        duplicating={status.duplicating}
         canSelectMessages={Boolean(activeConversation) && !isStreamingHere && selectableIds.length > 0}
         status={(
           <ChatToolbar
@@ -835,7 +546,7 @@ export default function ChatView({
         onNewChat={requestNewChat}
         onRename={() => openRename()}
         onSummarize={() => {
-          if (activeConvId) void handleSummarize(activeConvId);
+          if (activeConvId) void actions.handleSummarize(activeConvId);
         }}
         onDuplicate={() => openScopedConvModal('duplicate-conv')}
         onSelectMessages={startMessageSelection}
@@ -858,39 +569,13 @@ export default function ChatView({
 
           <ErrorBoundary>
             <ChatMessageList
-              visibleMessages={visibleMessages}
-              hiddenMessageId={hiddenMessageId}
-              streamingTargetId={streamingTargetId}
-              streamingInsertAfterUserId={streamingInsertAfterUserId}
-              highlightedId={highlightedId}
-              activeScrollTargetId={activeScrollTargetId}
-              searchHighlight={searchHighlight}
-              isStreamingHere={isStreamingHere}
-              hasOlderMessages={hasOlderMessages}
-              loadingOlderMessages={loadingOlderMessages}
+              {...messageList}
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
-              loadingThread={loadingThread || initialMessagesLoading || creating}
-              loadFailed={Boolean(conversationLoadError || initialMessagesError)}
-              streamingText={streamingText}
-              character={activeCharacter}
+              character={character}
               streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
-              messagesEndRef={messagesEndRef}
-              topSentinelRef={topSentinelRef}
-              scrollContainerRef={scrollContainerRef}
-              onLoadOlder={loadOlderFromScroll}
-              onEdit={handleEditMessage}
               onDelete={requestDeleteMessage}
-              onRegenerate={handleRegenerate}
-              onRegenerateFromHere={handleRegenerateFromHere}
-              onSwitchVersion={handleSwitchVersion}
-              onGenerateImage={handleGenerateImage}
-              generatingImageMessageIds={generatingImageMessageIds}
-              generatingImageIdsByMessage={generatingImageIdsByMessage}
-              onDeleteImage={handleDeleteImage}
-              onEditImagePrompt={handleEditImagePrompt}
-              onSetPrimaryImage={handleSetPrimaryImage}
               onDeleteWebSearch={requestDeleteWebSearch}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
@@ -912,15 +597,15 @@ export default function ChatView({
           {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
           <div className={selectingMessages ? 'hidden' : 'contents'}>
             <ChatInput
-              onSend={handleSend}
-              onStop={handleStop}
+              onSend={actions.handleSend}
+              onStop={actions.handleStop}
               disabled={isStreamingHere}
               isGenerating={isStreamingHere}
               webSearchEnabled={webSearchEnabled}
               onWebSearchChange={webSearchAvailable ? setWebSearchEnabled : undefined}
-              armedPill={armedPill}
+              armedPill={pill.armed}
               onOpenPills={() => setPillsOpen(true)}
-              onRemovePill={() => armPill(pillKey, null)}
+              onRemovePill={() => pill.onArm(null)}
               currentModel={currentModel}
               onModelChange={(model: string) => {
                 if (model === currentModel) return;
@@ -1005,7 +690,7 @@ export default function ChatView({
           const targetConvId = activeScopedModal?.kind === 'rename-conv' ? activeScopedModal.convId : activeConvId;
           if (!targetCharId || !targetConvId) return;
           setScopedModal({ kind: 'rename-conv', characterId: targetCharId, convId: targetConvId, title: newTitle });
-          const ok = await handleRenameConv(targetCharId, targetConvId, newTitle);
+          const ok = await actions.handleRenameConv(targetCharId, targetConvId, newTitle);
           if (ok) {
             setScopedModal(prev => (
               prev?.kind === 'rename-conv' && prev.convId === targetConvId ? null : prev
@@ -1019,7 +704,7 @@ export default function ChatView({
           const targetConvId = activeScopedModal?.kind === 'delete-conv' ? activeScopedModal.convId : activeConvId;
           if (!targetCharId || !targetConvId) return;
           setScopedModal(null);
-          await handleDeleteConv(targetCharId, targetConvId, {
+          await actions.handleDeleteConv(targetCharId, targetConvId, {
             onRollbackReopen: () => setScopedModal({ kind: 'delete-conv', characterId: targetCharId, convId: targetConvId }),
           });
         }}
@@ -1030,7 +715,7 @@ export default function ChatView({
           const targetConvId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.convId : activeConvId;
           if (!targetCharId || !targetConvId) return;
           setScopedModal(null);
-          await handleDuplicateConv(targetCharId, targetConvId, mode);
+          await actions.handleDuplicateConv(targetCharId, targetConvId, mode);
         }}
         resetExtractionOpen={activeScopedModal?.kind === 'reset-extraction'}
         activeConvId={activeConvId}
@@ -1041,7 +726,7 @@ export default function ChatView({
         onSubmitResetExtraction={async (messageIds, action) => {
           const targetConvId = activeScopedModal?.kind === 'reset-extraction' ? activeScopedModal.convId : activeConvId;
           if (!targetConvId) return;
-          const ok = await handleResetExtraction(targetConvId, messageIds, action);
+          const ok = await actions.handleResetExtraction(targetConvId, messageIds, action);
           if (ok) {
             setScopedModal(prev => (
               prev?.kind === 'reset-extraction' && prev.convId === targetConvId ? null : prev
@@ -1050,11 +735,11 @@ export default function ChatView({
         }}
         onToggleIgnore={async () => {
           if (!characterId || !activeConvId) return;
-          await handleToggleIgnoreMemory(characterId, activeConvId, Boolean(activeConversation?.ignore_memory));
+          await actions.handleToggleIgnoreMemory(characterId, activeConvId, Boolean(activeConversation?.ignore_memory));
         }}
         onManualExtract={async () => {
           if (!characterId || !activeConvId) return;
-          await handleManualExtract(characterId, activeConvId);
+          await actions.handleManualExtract(characterId, activeConvId);
         }}
         loadExtractionStatus={fetchExtractionStatus}
         ResetExtractionModalComponent={ResetExtractionModal}
@@ -1062,16 +747,7 @@ export default function ChatView({
         {/* 对话切换抽屉（全断点：<lg 底部抽屉，lg+ 居中弹窗） */}
         <ConversationDrawer
           open={convDrawerOpen}
-          conversations={conversations}
-          activeConvId={activeConvId}
-          onSelect={requestConversationSelection}
-          onNewChat={requestNewChat}
-          reorderPending={reorderingConversations}
-          onReorder={(orderedIds, previousIds) => {
-            reorderConversations(orderedIds, previousIds).catch(() => {
-              showToast(t('common.operationFailed'), 'error');
-            });
-          }}
+          {...navigation}
           onClose={() => setConvDrawerOpen(false)}
         />
 
@@ -1087,7 +763,7 @@ export default function ChatView({
               onJumpToImage(target.conversationId, target.messageId, target.imageId);
             })}
             onAfterBatchDelete={async () => {
-              if (activeConvId) await refreshMessages();
+              if (activeConvId) await actions.refreshMessages();
             }}
             showToast={showToast}
           />
@@ -1096,18 +772,19 @@ export default function ChatView({
         {/* 当前角色记忆弹窗 */}
         {memoriesOpen && (
           <CharacterMemoriesModal
-            characterId={activeCharacter.id}
-            characterName={activeCharacter.name}
-            onClose={handleCloseMemories}
+            characterId={character.id}
+            characterName={character.name}
+            onClose={() => {
+              setMemoriesOpen(false);
+              void actions.refreshMemories();
+            }}
           />
         )}
 
         {/* 行为药丸面板 */}
         {pillsOpen && (
           <BehaviorPillModal
-            armed={armedPill}
-            lastUsed={lastUsedPill}
-            onArm={handleArmPill}
+            {...pill}
             onClose={() => setPillsOpen(false)}
           />
         )}
@@ -1168,16 +845,9 @@ function extractLastWorksCatalogInjection(messages: Message[]): WorksCatalogInje
 }
 
 /**
- * 从 streamingUsage 或最近 assistant 消息 metadata.last_usage 派生真实 usage。
+ * 从最近 assistant 消息 metadata.last_usage 派生真实用量。
  */
-function extractLastRealUsage(
-  streamingUsage: { convId: string; usage: RealUsage } | null,
-  activeConvId: string | null,
-  messages: Message[],
-): RealUsage | null {
-  if (streamingUsage && streamingUsage.convId === activeConvId) {
-    return streamingUsage.usage;
-  }
+function extractLastRealUsage(messages: Message[]): RealUsage | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (msg.role !== 'assistant') continue;

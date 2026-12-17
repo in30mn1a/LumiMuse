@@ -12,10 +12,6 @@ const messageActionsSource = fs.readFileSync(
   path.join(root, 'src/hooks/chat/useChatMessageActions.ts'),
   'utf8',
 );
-const chatViewSource = fs.readFileSync(
-  path.join(root, 'src/components/chat/ChatView.tsx'),
-  'utf8',
-);
 const chatEngineSource = fs.readFileSync(
   path.join(root, 'src/lib/chat-engine.ts'),
   'utf8',
@@ -66,8 +62,6 @@ test('sendChatStream targets auto image by explicit assistant id for all modes w
   assert.doesNotMatch(messageActionsSource, /clearStreamAutoImageHandled/);
   assert.doesNotMatch(hookSource, /streamAutoImageHandledConvIdsRef/);
   assert.doesNotMatch(hookSource, /markStreamAutoImageHandled/);
-  assert.doesNotMatch(chatViewSource, /streamAutoImageHandledConvIdsRef/);
-  assert.doesNotMatch(chatViewSource, /prevActiveStreamsRef/);
   // 无目标 id 时不猜末尾气泡
   assert.match(hookSource, /if \(!options\?\.assistantMessageId\) return;/);
   assert.doesNotMatch(

@@ -25,31 +25,8 @@ function firstResponseValidationIndex(block) {
   return [expectIndex, parseIndex].filter(index => index !== -1).sort((a, b) => a - b)[0] ?? -1;
 }
 
-test('useMessagePaging exposes message load failures instead of swallowing /api/messages errors', () => {
-  const hook = readProjectFile('src/hooks/chat/useMessagePaging.ts');
-
-  assert.match(hook, /onError\?: \(message: string\) => void;/);
-  assert.match(hook, /const \[messagePagingError, setMessagePagingError\] = useState<string \| null>\(null\);/);
-  assert.match(hook, /const reportMessagePagingError = useCallback/);
-  assert.match(hook, /messagePagingError,/);
-
-  assert.ok(
-    !hook.includes('.catch(() => {});'),
-    'message fetch failures should update hook state or notify the caller, not be swallowed',
-  );
-  assert.match(
-    hook,
-    /if \(isAbortError\(error\)\) return;\s*reportMessagePagingError\(error\);/,
-    'aborted requests may stay quiet, but real failures should be reported',
-  );
-});
-
-test('ChatView surfaces /api/messages and /api/settings failures to users', () => {
+test('chat settings and auto-image settings surface failed requests to users', () => {
   const source = readProjectFile('src/components/chat/ChatView.tsx');
-
-  const pagingCall = sliceBetween(source, 'useMessagePaging({', '  const selectNewConversation');
-  assert.match(pagingCall, /onError: message => showToast\(`\$\{t\('chat\.messageLoadFailed'\)\}: \$\{message\}`, 'error'\),/);
-
   const initialSettingsEffect = sliceBetween(source, "fetch('/api/settings', { signal: controller.signal })", '  }, [showToast, t]);');
   assert.match(initialSettingsEffect, /parseJsonResponse<Partial<Settings>>/);
   assert.match(initialSettingsEffect, /showToast\(`\$\{t\('settings.loadFailed'\)\}: \$\{[^}]+\}`, 'error'\)/);
@@ -59,8 +36,6 @@ test('ChatView surfaces /api/messages and /api/settings failures to users', () =
   assert.match(autoImageBlock, /parseJsonResponse<Partial<Settings>>/);
   assert.match(autoImageBlock, /showToast\(`\$\{t\('chat.autoImageGenFailed'\)\}: \$\{[^}]+\}`, 'error'\)/);
   assert.ok(!autoImageBlock.includes('catch {\r\n      // 自动生图失败不影响主流程\r\n    }'));
-  assert.match(source, /useChatImageGeneration\(/);
-  assert.match(source, /maybeAutoGenerateImageFromMessages/);
 });
 
 test('ChatView write handlers validate failed responses before local mutation or refresh', () => {
@@ -138,7 +113,6 @@ test('successful deletion and maintenance operations isolate cache invalidation 
 
 test('automatic image generation records inline failure state without blocking chat flow', () => {
   const source = readProjectFile('src/hooks/chat/useChatImageGeneration.ts');
-  const chatView = readProjectFile('src/components/chat/ChatView.tsx');
   const generateBlock = sliceBetween(source, 'const handleGenerateImage = useCallback', '  useEffect(() => {');
 
   assert.match(generateBlock, /status: 'failed'/);
@@ -149,8 +123,6 @@ test('automatic image generation records inline failure state without blocking c
     /catch \(persistErr\) \{\s*console\.warn\('\[image-gen\] 写入失败状态失败：', persistErr\);\s*showToast\(`\$\{t\('chat\.autoImageGenFailed'\)\}: \$\{message\}`, 'error'\);\s*\}/,
     'even when the inline placeholder cannot be persisted, the image error should still be visible',
   );
-  assert.match(chatView, /handleGenerateImage/);
-  assert.match(chatView, /onGenerateImage=\{handleGenerateImage\}/);
 });
 
 test('maintenance preview and cleanup failures show inline errors and do not report success', () => {

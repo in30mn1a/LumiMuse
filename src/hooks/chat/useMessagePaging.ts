@@ -13,7 +13,7 @@ import {
   updateCachedMessageCounts,
   updateCachedMessages,
 } from '@/lib/chat-message-cache';
-import { chatRuntimeStore, IDLE_CONV_RUNTIME } from '@/lib/chat-runtime-store';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 
 export type ScrollIntent = {
   seq: number;
@@ -67,23 +67,8 @@ export function useMessagePaging({
     () => null,
   );
 
-  const subscribeRuntime = useCallback(
-    (listener: () => void) => (activeConvId ? chatRuntimeStore.subscribeConv(activeConvId, listener) : noopSubscribe()),
-    [activeConvId],
-  );
-  const getRuntimeSnapshot = useCallback(
-    () => (activeConvId ? chatRuntimeStore.getConvSnapshot(activeConvId) : IDLE_CONV_RUNTIME),
-    [activeConvId],
-  );
-  const convRuntime = useSyncExternalStore(
-    subscribeRuntime,
-    getRuntimeSnapshot,
-    chatRuntimeStore.getServerConvSnapshot,
-  );
-
   const messages = cachedSnapshot?.messages ?? EMPTY_MESSAGES;
   const hasOlderMessages = cachedSnapshot?.hasMore ?? false;
-  const loadingOlderMessages = convRuntime.loadingOlder;
   const serverUnextractedCount = cachedSnapshot?.unextractedCount ?? 0;
   const snapshotTotalTokens = cachedSnapshot?.totalTokens;
   const serverTotalTokens = useMemo(
@@ -93,7 +78,6 @@ export function useMessagePaging({
     [activeConvId, snapshotTotalTokens],
   );
 
-  const [messagePagingError, setMessagePagingError] = useState<string | null>(null);
   // 首屏消息已落定（缓存/网络已应用，或网络失败）的对话；与 activeConvId 不一致即仍在加载。
   const [initialLoad, setInitialLoad] = useState<{ convId: string; error: string | null } | null>(null);
   const [scrollSignal, setScrollSignal] = useState<ScrollIntent | null>(null);
@@ -175,7 +159,6 @@ export function useMessagePaging({
     const accepted = acceptCounts(conversationId, response, seq);
     if (Object.keys(accepted).length === 0) return;
     updateCachedMessageCounts(conversationId, accepted);
-    if (activeConvIdRef.current === conversationId) setMessagePagingError(null);
   }, [acceptCounts]);
 
   const updateMessagesForConversation = useCallback((
@@ -219,7 +202,6 @@ export function useMessagePaging({
 
   const reportMessagePagingError = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    setMessagePagingError(message);
     onErrorRef.current?.(message);
     return message;
   }, []);
@@ -336,7 +318,6 @@ export function useMessagePaging({
         }
 
         networkApplied = true;
-        setMessagePagingError(null);
         const applied = applyMessagesResponse(loadingConvId, finalResponse, {
           countSeq,
           preserveEarlierBeforeSeq,
@@ -447,7 +428,6 @@ export function useMessagePaging({
       if (controller.signal.aborted || (refreshSeqByConvRef.current.get(conversationIdToRefresh) ?? 0) !== requestSeq) {
         return response;
       }
-      setMessagePagingError(null);
       applyMessagesResponse(conversationIdToRefresh, response, {
         countSeq,
         preserveEarlierBeforeSeq: requestedFromSeq,
@@ -499,7 +479,6 @@ export function useMessagePaging({
       const latest = getCachedMessagesSnapshot(loadingConvId);
       // 搜索跳转会改变起点。刷新也可能确认更早历史已删除，令游标保持原值但翻页失效。
       if (!latest?.hasMore || latest.oldestSeq !== expectedOldestSeq) return;
-      setMessagePagingError(null);
       updateCachedMessages(
         loadingConvId,
         currentMessages => uniqueMessagesById([...olderMessages, ...currentMessages]),
@@ -519,14 +498,11 @@ export function useMessagePaging({
     messages,
     visibleMessages,
     hasOlderMessages,
-    loadingOlderMessages,
     initialMessagesLoading,
     initialMessagesError,
-    messagePagingError,
     serverUnextractedCount,
     serverTotalTokens,
     scrollSignal,
-    applyMessagesResponse,
     updateMessagesForConversation,
     refreshMessages,
     refreshMessagesForConversation,

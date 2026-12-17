@@ -1,5 +1,4 @@
 import type { RealUsage } from '@/components/chat/TokenBreakdownModal';
-import { canBeginChatSend } from '@/hooks/chat/chat-send-guard';
 
 export type StreamAbortReason = 'user' | 'deleted';
 
@@ -65,8 +64,6 @@ export const IDLE_CHAR_FLAGS: CharRuntimeFlags = Object.freeze({
   reordering: false,
 });
 
-const EMPTY_ACTIVE_STREAMS: ReadonlySet<string> = Object.freeze(new Set<string>());
-
 function createDefaultScheduler(): ChatRuntimeScheduler {
   return {
     raf(callback) {
@@ -113,9 +110,6 @@ export type ChatRuntimeStore = {
   getServerConvSnapshot(): ConvRuntimeSnapshot;
   subscribeConv(convId: string | null, listener: () => void): () => void;
 
-  getActiveStreamsSnapshot(): ReadonlySet<string>;
-  getServerActiveStreamsSnapshot(): ReadonlySet<string>;
-  subscribeActiveStreams(listener: () => void): () => void;
   isStreaming(convId: string | null): boolean;
   canBeginSend(convId: string | null, characterId: string | null): boolean;
 
@@ -126,7 +120,6 @@ export type ChatRuntimeStore = {
 
   beginStream(convId: string, options?: BeginStreamOptions): { controller: AbortController; token: number };
   scheduleStreamingText(convId: string, text: string, token?: number): void;
-  clearStreamingText(convId?: string | null): void;
   setWebSearching(convId: string, searching: boolean, token?: number): void;
   setStreamingUsage(convId: string, usage: RealUsage | null, token?: number): void;
   clearStreamingUsage(convId: string): void;
@@ -151,7 +144,6 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
   let activeContext: ActiveChatContext = IDLE_ACTIVE_CONTEXT;
   const convEntries = new Map<string, ConvRuntimeSnapshot>();
   const charEntries = new Map<string, CharRuntimeFlags>();
-  let activeStreamsSnapshot: ReadonlySet<string> = EMPTY_ACTIVE_STREAMS;
   const abortControllers = new Map<string, { controller: AbortController; token: number }>();
   const abortReasons = new Map<string, StreamAbortReason>();
   const pendingTextByConv = new Map<string, { token: number; text: string }>();
@@ -159,7 +151,6 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
   let nextStreamToken = 1;
 
   const activeListeners = new Set<() => void>();
-  const activeStreamListeners = new Set<() => void>();
   const convListeners = new Map<string, Set<() => void>>();
   const charListeners = new Map<string, Set<() => void>>();
 
@@ -190,19 +181,6 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
     }
   };
 
-  const rebuildActiveStreamsSnapshot = () => {
-    const next = new Set<string>();
-    for (const [convId, entry] of convEntries) {
-      if (entry.streaming) next.add(convId);
-    }
-    const prev = activeStreamsSnapshot;
-    if (next.size === prev.size && [...next].every(id => prev.has(id))) {
-      return;
-    }
-    activeStreamsSnapshot = next.size === 0 ? EMPTY_ACTIVE_STREAMS : next;
-    emitSet(activeStreamListeners);
-  };
-
   const writeConvEntry = (convId: string, next: ConvRuntimeSnapshot) => {
     const prev = convEntries.get(convId) ?? IDLE_CONV_RUNTIME;
     if (
@@ -224,9 +202,6 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
     } else {
       convEntries.set(convId, next);
     }
-    if (prev.streaming !== next.streaming) {
-      rebuildActiveStreamsSnapshot();
-    }
     emitConv(convId);
   };
 
@@ -234,6 +209,8 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
     const prev = convEntries.get(convId) ?? IDLE_CONV_RUNTIME;
     writeConvEntry(convId, { ...prev, ...patch });
   };
+
+  const isStreaming = (convId: string | null) => Boolean(convId && convEntries.get(convId)?.streaming);
 
   const matchesStreamToken = (convId: string, token?: number): boolean => {
     const current = convEntries.get(convId);
@@ -313,29 +290,12 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       };
     },
 
-    getActiveStreamsSnapshot() {
-      return activeStreamsSnapshot;
-    },
-
-    getServerActiveStreamsSnapshot() {
-      return EMPTY_ACTIVE_STREAMS;
-    },
-
-    subscribeActiveStreams(listener) {
-      activeStreamListeners.add(listener);
-      return () => {
-        activeStreamListeners.delete(listener);
-      };
-    },
-
-    isStreaming(convId) {
-      if (!convId) return false;
-      return activeStreamsSnapshot.has(convId);
-    },
+    isStreaming,
 
     canBeginSend(convId, characterId) {
-      const creating = characterId ? (charEntries.get(characterId)?.creating ?? false) : false;
-      return canBeginChatSend(convId, creating, activeStreamsSnapshot);
+      // 同一帧内的重复点击也必须读到刚开始的流。角色创建锁只阻止重复建会话。
+      if (convId) return !isStreaming(convId);
+      return !characterId || !charEntries.get(characterId)?.creating;
     },
 
     getCharFlags(characterId) {
@@ -407,15 +367,6 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       if (rafHandle === null) {
         rafHandle = scheduler.raf(flushPendingText);
       }
-    },
-
-    clearStreamingText(convId) {
-      const target = convId === undefined ? activeContext.convId : convId;
-      if (!target) return;
-      cancelPendingTextForConv(target);
-      const current = convEntries.get(target);
-      if (!current || current.streamingText === '') return;
-      writeConvEntry(target, { ...current, streamingText: '' });
     },
 
     setWebSearching(convId, searching, token) {
@@ -510,13 +461,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         abortReasons.delete(abortReasonKey(convId, tracked.token));
         abortControllers.delete(convId);
       }
-      const prev = convEntries.get(convId);
-      if (!prev) return;
-      convEntries.delete(convId);
-      if (prev.streaming) {
-        rebuildActiveStreamsSnapshot();
-      }
-      emitConv(convId);
+      if (convEntries.delete(convId)) emitConv(convId);
     },
 
     reset() {
@@ -533,13 +478,10 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       const prevConvIds = [...convEntries.keys()];
       const prevCharIds = [...charEntries.keys()];
       const hadActive = activeContext !== IDLE_ACTIVE_CONTEXT;
-      const hadStreams = activeStreamsSnapshot.size > 0;
       convEntries.clear();
       charEntries.clear();
       activeContext = IDLE_ACTIVE_CONTEXT;
-      activeStreamsSnapshot = EMPTY_ACTIVE_STREAMS;
       if (hadActive) emitSet(activeListeners);
-      if (hadStreams) emitSet(activeStreamListeners);
       for (const convId of prevConvIds) emitConv(convId);
       for (const charId of prevCharIds) emitChar(charId);
     },

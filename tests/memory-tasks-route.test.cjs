@@ -1472,7 +1472,6 @@ test('memory-queue keeps legacy task rows usable when diagnostic columns are abs
 
 test('memory task polling surfaces failed diagnostics in toast text', () => {
   const source = fs.readFileSync(path.join(root, 'src/hooks/chat/useMemoryTaskPolling.ts'), 'utf8');
-  const chatView = fs.readFileSync(path.join(root, 'src/components/chat/ChatView.tsx'), 'utf8');
   const i18n = fs.readFileSync(path.join(root, 'src/lib/i18n.ts'), 'utf8');
 
   assert.match(source, /errorMessage\??:/);
@@ -1481,7 +1480,5 @@ test('memory task polling surfaces failed diagnostics in toast text', () => {
   assert.match(source, /retryCount > 0/);
   assert.match(source, /formatTemplate\(t\('chat\.memoryExtractFailedDetail'\)/);
   assert.match(source, /showToast\([^;]*memoryExtractFailedDetail[^;]*'error'\);/s);
-  assert.match(chatView, /useMemoryTaskPolling\(/);
-  assert.match(chatView, /pollMemoryTask/);
   assert.match(i18n, /'chat\.memoryExtractFailedDetail'/);
 });

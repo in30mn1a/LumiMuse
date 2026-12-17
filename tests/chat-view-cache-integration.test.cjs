@@ -42,7 +42,8 @@ require.extensions['.ts'] = loadTypeScript;
 require.extensions['.tsx'] = loadTypeScript;
 
 const noop = () => {};
-const translate = key => key;
+const translations = require('../src/lib/i18n.ts').default.zh;
+const translate = key => key === 'chat.memoryExtractFailedDetail' ? translations[key] : key;
 const toasts = [];
 const showToast = (message, type) => toasts.push({ message, type });
 
@@ -55,6 +56,7 @@ let latestSidebar = null;
 let latestSearch = null;
 let latestDrawer = null;
 const abortedImageConvs = [];
+const imageActions = { handleGenerateImage: noop, maybeAutoGenerateImageFromMessages: noop };
 
 const scrollControllerStub = {
   highlightedId: null,
@@ -95,9 +97,8 @@ const mocks = {
   '@/hooks/chat/useChatScrollController': { useChatScrollController: () => scrollControllerStub },
   '@/hooks/chat/useChatImageGeneration': {
     useChatImageGeneration: () => ({
-      handleGenerateImage: noop,
+      ...imageActions,
       generatingImageMessageIds: new Set(),
-      maybeAutoGenerateImageFromMessages: noop,
       handleDeleteImage: noop,
       handleEditImagePrompt: noop,
       handleSetPrimaryImage: noop,
@@ -426,12 +427,14 @@ for (const operation of ['new chat', 'linked branch']) {
   }
 }
 
-test('concurrent streams isolate webSearching indicator across conversations in ChatView', async () => {
+test('并发回复按对话隔离文本、用量、联网状态和停止操作，同一轮不重复发送或重载', async () => {
   const charA = makeCharacter('char-ws');
   const convA = makeConversation('char-ws', 'conv-a');
   const convB = makeConversation('char-ws', 'conv-b');
   const streamA = createControllableSseResponse();
   const streamB = createControllableSseResponse();
+  const sends = [];
+  const messageGets = [];
   let sidebarChat = null;
 
   global.fetch = async (url, init = {}) => {
@@ -440,10 +443,12 @@ test('concurrent streams isolate webSearching indicator across conversations in 
     if (u.pathname === '/api/conversations') return json([convA, convB], 200, { 'X-Has-More': 'false' });
     if (u.pathname === '/api/memories') return json([]);
     if (u.pathname === '/api/messages') {
+      messageGets.push(u.searchParams.get('conversation_id'));
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
     }
     if (u.pathname === '/api/chat') {
       const body = JSON.parse(init.body);
+      sends.push({ id: body.conversation_id, signal: init.signal });
       return body.conversation_id === 'conv-a' ? streamA.response : streamB.response;
     }
     throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
@@ -459,33 +464,49 @@ test('concurrent streams isolate webSearching indicator across conversations in 
 
   let sendA;
   let sendB;
-  act(() => { sendA = latestInput.onSend('hello a'); });
-  await waitFor(() => assert.equal(chatRuntimeStore.isStreaming('conv-a'), true));
+  act(() => {
+    sendA = latestInput.onSend('hello a');
+    void latestInput.onSend('duplicate');
+  });
+  assert.deepEqual(sends.map(s => s.id), ['conv-a']);
 
   act(() => {
     streamA.push('event: search\ndata: {"status":"searching"}\n\n');
   });
-  await waitFor(() => assert.equal(chatRuntimeStore.getConvSnapshot('conv-a').webSearching, true));
+  await waitFor(() => assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, 'chat.webSearching'));
 
-  // Switch to conv-b, start concurrent search + finish conv-b
   act(() => { sidebarChat.onSelectConversation('conv-b'); });
   await waitFor(() => assert.equal(sidebarChat.activeConversationId, 'conv-b'));
-  assert.equal(chatRuntimeStore.getConvSnapshot('conv-b').webSearching, false);
+  assert.equal(latestInput.isGenerating, false);
+  assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, undefined);
 
   act(() => { sendB = latestInput.onSend('hello b'); });
-  await waitFor(() => assert.equal(chatRuntimeStore.isStreaming('conv-b'), true));
+  assert.deepEqual(sends.map(s => s.id), ['conv-a', 'conv-b']);
   act(() => {
     streamB.push('event: search\ndata: {"status":"searching"}\n\n');
     streamB.push('event: search\ndata: {"status":"done"}\n\n');
     streamB.push('event: chunk\ndata: {"text":"reply b"}\n\n');
-    streamB.close();
+    streamB.push('event: usage\ndata: {"prompt_tokens":202,"completion_tokens":2}\n\n');
   });
-  await act(async () => { await sendB; });
+  await waitFor(() => assert.equal(latestList.streamingText, 'reply b'));
+  act(() => {
+    streamA.push('event: chunk\ndata: {"text":"late a"}\n\n');
+    streamA.push('event: usage\ndata: {"prompt_tokens":101,"completion_tokens":1}\n\n');
+  });
+  await waitFor(() => assert.equal(chatRuntimeStore.getConvSnapshot('conv-a').streamingText, 'late a'));
+  assert.equal(latestList.streamingText, 'reply b');
+  assert.equal(latestHeader.status.props.tokenCount, 202);
+  assert.deepEqual(messageGets, ['conv-a', 'conv-b']);
 
-  // Conv A must STILL show webSearching=true even after Conv B searched & finished
-  assert.equal(chatRuntimeStore.getConvSnapshot('conv-a').webSearching, true);
+  act(() => { latestInput.onStop(); });
+  assert.deepEqual(sends.map(s => s.signal.aborted), [false, true]);
   act(() => { sidebarChat.onSelectConversation('conv-a'); });
   await waitFor(() => assert.equal(sidebarChat.activeConversationId, 'conv-a'));
+  // 模拟 B 在切回 A 后才结束，不能清空 A 的流式气泡。
+  await act(async () => { streamB.close(); await sendB; });
+  assert.equal(latestInput.isGenerating, true);
+  assert.equal(latestList.streamingText, 'late a');
+  assert.equal(latestHeader.status.props.tokenCount, 101);
   assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, 'chat.webSearching');
 
   act(() => {
@@ -493,7 +514,106 @@ test('concurrent streams isolate webSearching indicator across conversations in 
     streamA.close();
   });
   await act(async () => { await sendA; });
-  assert.equal(chatRuntimeStore.getConvSnapshot('conv-a').webSearching, false);
+  assert.equal(latestInput.isGenerating, false);
+  assert.equal(latestList.streamingText, '');
+  assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, undefined);
+  assert.equal(latestHeader.status.props.tokenCount, 101);
+});
+
+function renderSingleConversation(routes) {
+  const character = makeCharacter('char');
+  const conversation = makeConversation(character.id, 'conv');
+  global.fetch = async (url, init) => {
+    const u = new URL(url, 'http://localhost');
+    if (routes[u.pathname]) return routes[u.pathname](u, init);
+    if (u.pathname === '/api/settings') return json({ model: 'm' });
+    if (u.pathname === '/api/conversations') return json([conversation]);
+    if (u.pathname === '/api/memories' || u.pathname === '/api/messages') return json([]);
+    throw new Error(`Unexpected fetch ${url}`);
+  };
+  return render(React.createElement(ChatView, { character, conversationId: conversation.id }));
+}
+
+test('消息首屏加载失败时显示错误和提示，不能当成空对话', async () => {
+  const gate = deferred();
+  const view = renderSingleConversation({ '/api/messages': () => gate.promise });
+  assert.equal(latestList.loadingThread, true);
+  await act(async () => gate.resolve(json({ error: 'message offline' }, 503)));
+  assert.match((await view.findByRole('alert')).textContent, /chat\.messageLoadFailed: message offline/);
+  await waitFor(() => assert.equal(latestList.loadingThread, false));
+  assert.equal(latestList.loadFailed, true);
+  assert.deepEqual(toasts, [{ type: 'error', message: 'chat.messageLoadFailed: message offline' }]);
+});
+
+test('对话与消息后台刷新失败时保留缓存内容并报告错误', async () => {
+  const conv = makeConversation('char', 'conv', { title: 'cached' });
+  writeCharacterContext('char', { conversations: [conv], memories: [] });
+  writeCachedMessages('conv', { messages: [makeMessage('conv', 'cached', 1)], hasMore: false, oldestSeq: 1 });
+  const view = renderSingleConversation({
+    '/api/conversations': () => json({ error: 'list offline' }, 503),
+    '/api/messages': () => json({ error: 'refresh offline' }, 503),
+  });
+  assert.match((await view.findByRole('alert')).textContent, /chat\.conversationLoadFailed: list offline/);
+  await waitFor(() => assert.deepEqual(toasts, [{ type: 'error', message: 'chat.messageLoadFailed: refresh offline' }]));
+  assert.equal(latestHeader.activeConversation.title, 'cached');
+  assert.deepEqual(latestList.visibleMessages.map(m => m.id), ['cached']);
+  assert.equal(latestList.loadFailed, true);
+});
+
+test('回到聊天页时只提示真实的计数刷新失败，取消请求不报错', async () => {
+  let refreshes = 0;
+  renderSingleConversation({
+    '/api/messages': url => {
+      if (url.searchParams.get('limit') !== '1') return json([makeMessage('conv', 'saved', 1)]);
+      if (++refreshes === 1) throw new DOMException('Aborted', 'AbortError');
+      return json({ error: 'count offline' }, 503);
+    },
+  });
+  await waitFor(() => assert.equal(latestList.visibleMessages[0]?.id, 'saved'));
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  assert.deepEqual(toasts, []);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  assert.deepEqual(toasts, [{ type: 'error', message: 'chat.messageLoadFailed: count offline' }]);
+  assert.equal(latestList.visibleMessages[0].id, 'saved');
+});
+
+test('流式回复触发的记忆提取失败会显示原因和重试次数', async () => {
+  const stream = createControllableSseResponse();
+  renderSingleConversation({
+    '/api/chat': () => stream.response,
+    '/api/memory-tasks': () => json({ status: 'failed', errorMessage: '  invalid model  ', retryCount: 3 }),
+  });
+  await waitFor(() => assert.equal(latestHeader.activeConversation?.id, 'conv'));
+  stream.push('event: memory\ndata: {"status":"extracting"}\n\n');
+  stream.close();
+  await act(async () => latestInput.onSend('hello'));
+  await waitFor(() => assert.equal(latestHeader.status.props.memoryExtractStatus, 'failed'));
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].type, 'error');
+  assert.match(toasts[0].message, /invalid model.*重试 3 次/);
+});
+
+test('发送完成后自动生图使用刷新后的助手回复，手动生图保留指定消息和参数', async t => {
+  const auto = t.mock.method(imageActions, 'maybeAutoGenerateImageFromMessages');
+  const manual = t.mock.method(imageActions, 'handleGenerateImage');
+  const messages = [makeMessage('conv', 'previous', 1, 'assistant')];
+  renderSingleConversation({
+    '/api/messages': () => json(messages),
+    '/api/chat': () => {
+      messages.push(makeMessage('conv', 'question', 2), makeMessage('conv', 'answer', 3, 'assistant'));
+      return new Response('event: chunk\ndata: {"text":"msg-answer"}\n\n');
+    },
+  });
+  await waitFor(() => assert.equal(latestList.visibleMessages[0]?.id, 'previous'));
+  assert.equal(auto.mock.callCount(), 0);
+  await act(async () => latestInput.onSend('hello'));
+  assert.equal(auto.mock.callCount(), 1);
+  const [id, fresh, options] = auto.mock.calls[0].arguments;
+  assert.equal(id, 'conv');
+  assert.deepEqual(fresh.map(m => m.id), ['previous', 'question', 'answer']);
+  assert.deepEqual(options, { assistantMessageId: 'answer', retry: false });
+  latestList.onGenerateImage('previous', 'prompt', 'image');
+  assert.deepEqual(manual.mock.calls[0].arguments, ['previous', 'prompt', 'image']);
 });
 
 test('deleting an auto-created streaming conversation aborts stream/image/polling without 404 refresh or send deadlock', async () => {
@@ -622,17 +742,17 @@ test('new chat greeting write is fenced from initial empty GET /api/messages ove
   }));
   await waitFor(() => assert.equal(sidebarChat?.characterId, 'char-greet'));
 
-  let creating;
-  act(() => { creating = latestHeader.onNewChat(); });
+  act(() => { latestHeader.onNewChat(); });
   await waitFor(() => assert.equal(sidebarChat.activeConversationId, 'conv-greet-1'));
+  assert.equal(latestHeader.creating, true);
+  assert.equal(latestList.loadingThread, true, '开场白尚未落库时应保持加载态');
   // While greeting POST is still pending, useMessagePaging must skip redundant empty GET
-  await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(emptyGetCallsForNewConv, 0, 'initial empty GET must be suppressed while seedingGreeting is active');
 
-  greetingGate.resolve();
-  await act(async () => { await creating; });
+  await act(async () => greetingGate.resolve());
 
   await waitFor(() => assert.deepEqual(latestList.visibleMessages.map(m => m.id), ['msg-greet']));
+  assert.equal(latestList.loadingThread, false);
   assert.deepEqual(readCachedMessages('conv-greet-1')?.messages.map(m => m.id), ['msg-greet']);
 });
 
@@ -1245,11 +1365,8 @@ test('user-driven conversation switch consumes search target and resists late re
   assert.deepEqual(consumedIds, [7]);
 
   // Late revalidate resolves after manual switch while parent prop still holds conversationId='conv-n1'
-  await act(async () => {
-    convListGate.resolve();
-    await waitFor(() => assert.equal(convFetchResolved, true));
-    await new Promise(resolve => setTimeout(resolve, 10));
-  });
+  await act(async () => { convListGate.resolve(); });
+  assert.equal(convFetchResolved, true);
   assert.equal(sidebarChat.activeConversationId, 'conv-n2', 'late revalidate must keep the user manual conversation switch');
 });
 
@@ -1330,6 +1447,7 @@ test('auto-created first stream releases creating flag immediately so New Chat s
   let deletedConv = false;
   let refreshAborted = false;
   let postStreamRefreshStarted = false;
+  let refreshPending = false;
   let sidebarChat = null;
 
   global.fetch = async (url, init = {}) => {
@@ -1349,6 +1467,7 @@ test('auto-created first stream releases creating flag immediately so New Chat s
     if (u.pathname === '/api/messages') {
       // Initial GET returns empty; post-stream refresh (after stream closes) is held by refreshGate
       if (postStreamRefreshStarted) {
+        refreshPending = true;
         return new Promise((resolve, reject) => {
           init.signal?.addEventListener('abort', () => {
             refreshAborted = true;
@@ -1391,7 +1510,7 @@ test('auto-created first stream releases creating flag immediately so New Chat s
     firstStream.push('event: chunk\ndata: {"text":"done"}\n\n');
     firstStream.close();
   });
-  await new Promise(resolve => setTimeout(resolve, 15));
+  await waitFor(() => assert.equal(refreshPending, true));
 
   // Delete conversation while post-stream refresh is still in flight
   act(() => { latestHeader.onRequestDelete(); });

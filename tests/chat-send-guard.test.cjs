@@ -4,12 +4,20 @@ const path = require('node:path');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader();
-const { canBeginChatSend } = require(path.resolve(__dirname, '../src/hooks/chat/chat-send-guard.ts'));
+const { createChatRuntimeStore } = require(path.resolve(__dirname, '../src/lib/chat-runtime-store.ts'));
 
 test('chat send guard synchronously blocks duplicate new and existing conversation sends', () => {
-  assert.equal(canBeginChatSend(null, false, new Set()), true);
-  assert.equal(canBeginChatSend(null, true, new Set()), false);
-  assert.equal(canBeginChatSend('conv-a', false, new Set()), true);
-  assert.equal(canBeginChatSend('conv-a', false, new Set(['conv-a'])), false);
-  assert.equal(canBeginChatSend('conv-a', true, new Set(['conv-b'])), true);
+  const store = createChatRuntimeStore();
+  assert.equal(store.canBeginSend(null, 'char'), true);
+  store.setCharFlag('char', 'creating', true);
+  assert.equal(store.canBeginSend(null, 'char'), false);
+  store.beginStream('conv-b');
+  assert.equal(store.canBeginSend('conv-a', 'char'), true);
+  store.setCharFlag('char', 'creating', false);
+  assert.equal(store.canBeginSend('conv-a', 'char'), true);
+  const { token } = store.beginStream('conv-a');
+  assert.equal(store.canBeginSend('conv-a', 'char'), false);
+  store.finishStream('conv-a', { token });
+  assert.equal(store.canBeginSend('conv-a', 'char'), true);
+  assert.equal(store.canBeginSend('conv-b', 'char'), false);
 });

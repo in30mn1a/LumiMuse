@@ -76,11 +76,9 @@ test('message metadata schema accepts valid generated images and rejects malform
 test('chat generated image read paths use the shared metadata sanitizer', () => {
   const messageBubble = fs.readFileSync(path.resolve(__dirname, '../src/components/chat/MessageBubble.tsx'), 'utf8');
   const imageGenerationHook = fs.readFileSync(path.resolve(__dirname, '../src/hooks/chat/useChatImageGeneration.ts'), 'utf8');
-  const chatView = fs.readFileSync(path.resolve(__dirname, '../src/components/chat/ChatView.tsx'), 'utf8');
 
   assert.match(messageBubble, /sanitizeGeneratedImages\(meta\.generatedImages\)/);
   assert.match(imageGenerationHook, /sanitizeGeneratedImages\([^)]*generatedImages\)/);
-  assert.match(chatView, /useChatImageGeneration\(/);
   assert.doesNotMatch(messageBubble, /generatedImages as Array<GeneratedImage>/);
   assert.doesNotMatch(imageGenerationHook, /generatedImages as Array</);
 });

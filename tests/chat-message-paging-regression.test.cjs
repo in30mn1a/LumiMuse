@@ -921,7 +921,8 @@ for (const olderPageFirst of [false, true]) {
       }
       assert.deepEqual(runtime.current.visibleMessages.map(message => message.id), [retained.id]);
       assert.equal(runtime.current.hasOlderMessages, false);
-      assert.equal(runtime.current.loadingOlderMessages, false);
+      const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+      assert.equal(chatRuntimeStore.getConvSnapshot(conversationId).loadingOlder, false);
     } finally {
       runtime.cleanup();
       scrollIdle.resolve();

@@ -76,7 +76,10 @@ test('concurrent streams isolate webSearching, usage, text buffers, and AbortCon
   assert.deepEqual(snapA.streamingUsage, { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
 
   assert.equal(snapB, IDLE_CONV_RUNTIME);
-  assert.deepEqual([...store.getActiveStreamsSnapshot()], ['conv-a']);
+  assert.equal(store.isStreaming('conv-a'), true);
+  assert.equal(store.isStreaming('conv-b'), false);
+  assert.equal(store.canBeginSend('conv-a', 'char-1'), false);
+  assert.equal(store.canBeginSend('conv-b', 'char-1'), true);
   assert.equal(streamA.controller.signal.aborted, false);
 });
 
@@ -185,8 +188,14 @@ test('snapshots maintain referential stability for useSyncExternalStore and scop
   assert.equal(store.getConvSnapshot('conv-2').loadingOlder, false);
   assert.equal(store.getConvSnapshot('conv-2').seedingGreeting, false);
 
+  store.beginStream('conv-1');
+  store.beginStream('conv-2');
+  store.clearConversationRuntime('conv-1');
+  assert.equal(store.canBeginSend('conv-1', 'char-1'), true);
+  assert.equal(store.canBeginSend('conv-2', 'char-1'), false);
   unsubActive();
   store.reset();
+  assert.equal(store.canBeginSend('conv-2', 'char-1'), true);
   assert.equal(store.getActiveContext(), IDLE_ACTIVE_CONTEXT);
   assert.equal(store.getConvSnapshot('conv-1'), IDLE_CONV_RUNTIME);
   assert.equal(store.getCharFlags('char-1'), IDLE_CHAR_FLAGS);

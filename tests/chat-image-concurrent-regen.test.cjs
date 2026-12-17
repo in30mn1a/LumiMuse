@@ -162,7 +162,8 @@ function createImagePutFixture(t, generatedImages, metadata = {}) {
   return { readMessage, put, attemptedDeletes };
 }
 
-test.afterEach(() => cleanup());
+const { chatRuntimeStore, seedChat, cachedMessages, updateCachedMessages, resetChat } = require('./helpers/chat-session-fixture.cjs');
+test.afterEach(() => { cleanup(); resetChat(); });
 test.after(() => {
   delete global.IS_REACT_ACT_ENVIRONMENT;
   restoreDom();
@@ -235,22 +236,20 @@ test('useChatImageGeneration regenerates multiple images on the same message con
   const originalFetch = global.fetch;
   const imgGenDeferreds = new Map();
   const putBodies = [];
-  const messagesRef = {
-    current: [{
-      id: 'msg-a',
-      conversation_id: 'conv-a',
-      role: 'assistant',
-      content: 'reply',
-      token_count: 1,
-      created_at: '2026-06-07T00:00:00.000Z',
-      metadata: {
-        generatedImages: [
-          { id: 'img-1', url: '/api/files/generated/1a.png', prompt: 'p1 old', status: 'ready' },
-          { id: 'img-2', url: '/api/files/generated/2a.png', prompt: 'p2 old', status: 'ready' },
-        ],
-      },
-    }],
-  };
+  seedChat('char-a', 'conv-a', [{
+    id: 'msg-a',
+    conversation_id: 'conv-a',
+    role: 'assistant',
+    content: 'reply',
+    token_count: 1,
+    created_at: '2026-06-07T00:00:00.000Z',
+    metadata: {
+      generatedImages: [
+        { id: 'img-1', url: '/api/files/generated/1a.png', prompt: 'p1 old', status: 'ready' },
+        { id: 'img-2', url: '/api/files/generated/2a.png', prompt: 'p2 old', status: 'ready' },
+      ],
+    },
+  }]);
 
   let inFlightPuts = 0;
   let maxConcurrentPuts = 0;
@@ -279,12 +278,7 @@ test('useChatImageGeneration regenerates multiple images on the same message con
     const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
     const { result } = renderHook(() => useChatImageGeneration({
       activeConvId: 'conv-a',
-      activeConvIdRef: { current: 'conv-a' },
-      characterRef: { current: { id: 'char-a', name: 'Alice' } },
-      messagesRef,
-      updateMessagesForConversation: (_cid, updater) => {
-        messagesRef.current = updater(messagesRef.current);
-      },
+      updateMessagesForConversation: updateCachedMessages,
       markSkipNextScroll: () => {},
       showToast: () => {},
       t: key => key,
@@ -334,7 +328,7 @@ test('useChatImageGeneration regenerates multiple images on the same message con
     assert.equal(result.current.generatingImageMessageIds.size, 0);
     assert.equal(result.current.generatingImageIdsByMessage.size, 0);
 
-    const finalImages = messagesRef.current[0].metadata.generatedImages;
+    const finalImages = cachedMessages('conv-a')[0].metadata.generatedImages;
     assert.equal(finalImages.length, 3);
     const final1 = finalImages.find(img => img.id === 'img-1');
     const final2 = finalImages.find(img => img.id === 'img-2');
@@ -377,22 +371,20 @@ test('concurrent regenerations on the same message keep independent failure-rest
 
   const imgGenDeferreds = new Map();
   const cancellationBodies = [];
-  const messagesRef = {
-    current: [{
-      id: 'msg-a',
-      conversation_id: 'conv-a',
-      role: 'assistant',
-      content: 'reply',
-      token_count: 1,
-      created_at: '2026-06-07T00:00:00.000Z',
-      metadata: {
-        generatedImages: [
-          { id: 'img-1', url: '/api/files/generated/1a.png', prompt: 'p1', status: 'ready' },
-          { id: 'img-2', url: '/api/files/generated/2a.png', prompt: 'p2', status: 'ready' },
-        ],
-      },
-    }],
-  };
+  seedChat('char-a', 'conv-a', [{
+    id: 'msg-a',
+    conversation_id: 'conv-a',
+    role: 'assistant',
+    content: 'reply',
+    token_count: 1,
+    created_at: '2026-06-07T00:00:00.000Z',
+    metadata: {
+      generatedImages: [
+        { id: 'img-1', url: '/api/files/generated/1a.png', prompt: 'p1', status: 'ready' },
+        { id: 'img-2', url: '/api/files/generated/2a.png', prompt: 'p2', status: 'ready' },
+      ],
+    },
+  }]);
 
   global.fetch = async (url, init = {}) => {
     const parsedUrl = new URL(String(url), 'http://localhost');
@@ -400,7 +392,7 @@ test('concurrent regenerations on the same message keep independent failure-rest
       const body = JSON.parse(String(init.body));
       if (body.imageCancellation) {
         cancellationBodies.push(body.imageCancellation);
-        const updatedImages = messagesRef.current[0].metadata.generatedImages.map(image => (
+        const updatedImages = cachedMessages('conv-a')[0].metadata.generatedImages.map(image => (
           image.id === body.imageCancellation.imageId && image.requestToken === body.imageCancellation.requestToken
             ? { ...image, status: 'ready', error: undefined }
             : image
@@ -420,15 +412,9 @@ test('concurrent regenerations on the same message keep independent failure-rest
 
   try {
     const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
-    const activeConvIdRef = { current: 'conv-a' };
     const { result, rerender } = renderHook(({ cid }) => useChatImageGeneration({
       activeConvId: cid,
-      activeConvIdRef,
-      characterRef: { current: { id: 'char-a', name: 'Alice' } },
-      messagesRef,
-      updateMessagesForConversation: (_cid, updater) => {
-        messagesRef.current = updater(messagesRef.current);
-      },
+      updateMessagesForConversation: updateCachedMessages,
       markSkipNextScroll: () => {},
       showToast: () => {},
       t: key => key,
@@ -458,7 +444,7 @@ test('concurrent regenerations on the same message keep independent failure-rest
     assert.equal(cancellationBodies[0].imageId, 'img-1');
     assert.equal(cancellationBodies[0].restoreFailed, true);
     assert.equal(
-      messagesRef.current[0].metadata.generatedImages.find(img => img.id === 'img-1').status,
+      cachedMessages('conv-a')[0].metadata.generatedImages.find(img => img.id === 'img-1').status,
       'ready',
     );
 
@@ -467,7 +453,7 @@ test('concurrent regenerations on the same message keep independent failure-rest
       await gen2;
     });
     assert.equal(
-      messagesRef.current[0].metadata.generatedImages.find(img => img.id === 'img-2').url,
+      cachedMessages('conv-a')[0].metadata.generatedImages.find(img => img.id === 'img-2').url,
       '/api/files/generated/2b.png',
     );
 
@@ -482,7 +468,7 @@ test('concurrent regenerations on the same message keep independent failure-rest
     });
     await waitFor(() => assert.equal(imgGenDeferreds.size, 2));
 
-    activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     rerender({ cid: 'conv-b' });
 
     await act(async () => {
@@ -687,7 +673,7 @@ test('deleting a sibling during the five-second failure restore keeps database a
   const first = readyImage('img-1');
   const second = readyImage('img-2');
   const { readMessage, put, attemptedDeletes } = createImagePutFixture(t, [first, second]);
-  const messagesRef = { current: [readMessage()] };
+  seedChat('char-a', 'conv-a', [readMessage()]);
   const releaseDelete = deferred();
   let deleteStarted = false;
   let restoreTimer;
@@ -716,12 +702,7 @@ test('deleting a sibling during the five-second failure restore keeps database a
   const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
   const { result } = renderHook(() => useChatImageGeneration({
     activeConvId: 'conv-a',
-    activeConvIdRef: { current: 'conv-a' },
-    characterRef: { current: { id: 'char-a', name: 'Alice' } },
-    messagesRef,
-    updateMessagesForConversation: (_cid, updater) => {
-      messagesRef.current = updater(messagesRef.current);
-    },
+    updateMessagesForConversation: updateCachedMessages,
     markSkipNextScroll: () => {},
     showToast: () => {},
     t: key => key,
@@ -751,7 +732,7 @@ test('deleting a sibling during the five-second failure restore keeps database a
   const remaining = imageStates([first]);
   assert.deepEqual({
     stored: imageStates(readMessage().metadata.generatedImages),
-    rendered: imageStates(messagesRef.current[0].metadata.generatedImages),
+    rendered: imageStates(cachedMessages('conv-a')[0].metadata.generatedImages),
     attemptedDeletes,
   }, {
     stored: remaining,

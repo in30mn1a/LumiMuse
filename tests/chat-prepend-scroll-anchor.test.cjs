@@ -87,6 +87,7 @@ try {
   Module._load = originalLoad;
 }
 const { _resetIOSDetectionForTests } = require('@tanstack/react-virtual');
+const { useConversationRuntime } = require('../src/hooks/chat/useConversationRuntime.ts');
 const { useMessagePaging } = require('../src/hooks/chat/useMessagePaging.ts');
 const { cacheMessagesResponse, getCachedMessagesSnapshot } = require('../src/lib/chat-message-cache.ts');
 
@@ -263,6 +264,7 @@ function createChatListHarness({ initialMessages, hasOlderMessages = true, pagin
   }
 
   function PagedWrapper() {
+    const { loadingOlder } = useConversationRuntime(pagingConversationId);
     const paging = useMessagePaging({ activeConvId: pagingConversationId, pageSize: 60 });
     const controller = useChatScrollController({
       activeConvId: pagingConversationId,
@@ -277,7 +279,7 @@ function createChatListHarness({ initialMessages, hasOlderMessages = true, pagin
     return React.createElement(Wrapper, {
       messages: paging.visibleMessages,
       hasOlder: paging.hasOlderMessages,
-      loadingOlderMessages: paging.loadingOlderMessages,
+      loadingOlderMessages: loadingOlder,
       controller,
     });
   }
@@ -880,6 +882,7 @@ for (const { releaseEvent, startOffset, atOldest, cancel } of [
 
       await act(async () => { fireEvent.click(scroller.querySelector('button')); });
       assert.ok(pageSignal, 'pagination is requested before the gesture ends');
+      assert.equal(scroller.querySelector('button').disabled, true);
       assert.equal(getCachedMessagesSnapshot(convId).oldestSeq, 61, 'the returned page must wait while touched');
       assert.equal(getRowVisualTop(scroller, 'm-61'), before);
 

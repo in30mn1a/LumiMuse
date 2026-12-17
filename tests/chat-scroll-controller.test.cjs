@@ -69,19 +69,6 @@ test('auto-follow only fires when a new message is appended at the tail', () => 
   assert.equal(hasAppendedTailMessage(base, []), false);
 });
 
-test('ChatView delegates scroll, memory polling, and image generation responsibilities to focused hooks', () => {
-  const source = readProjectFile('src/components/chat/ChatView.tsx');
-
-  assert.match(source, /useChatScrollController\(/);
-  assert.match(source, /useMemoryTaskPolling\(/);
-  assert.match(source, /useChatImageGeneration\(/);
-  assert.ok(!source.includes('const pollMemoryTask = useCallback'), 'memory task polling should live outside ChatView');
-  assert.ok(!source.includes('const handleGenerateImage = useCallback'), 'generated image metadata updates should live outside ChatView');
-  assert.ok(!source.includes('autoImagedMsgIdsRef'), 'automatic image dedupe should live outside ChatView');
-  assert.ok(!source.includes('messagesEndRef.current?.parentElement'), 'ChatView should not infer the scroll container from the end sentinel parent');
-  assert.ok(!source.includes('messagesEndRef.current.parentElement'), 'ChatView should not infer the scroll container from the end sentinel parent');
-});
-
 test('useChatScrollController owns target jump, initial bottom, ResizeObserver, and top sentinel behavior', () => {
   const hook = readProjectFile('src/hooks/chat/useChatScrollController.ts');
 

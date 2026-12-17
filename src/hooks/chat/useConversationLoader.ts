@@ -11,7 +11,7 @@ import {
   touchCharacterContext,
   writeCharacterContext,
 } from '@/lib/character-context-cache';
-import { chatRuntimeStore, IDLE_CHAR_FLAGS } from '@/lib/chat-runtime-store';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 
 const EMPTY_CONVERSATIONS: Conversation[] = [];
@@ -89,23 +89,14 @@ export function useConversationLoader({
     () => null,
   );
 
-  const subscribeCharFlags = useCallback(
-    (listener: () => void) => (characterId ? chatRuntimeStore.subscribeCharFlags(characterId, listener) : noopSubscribe()),
-    [characterId],
-  );
-  const getCharFlags = useCallback(
-    () => (characterId ? chatRuntimeStore.getCharFlags(characterId) : IDLE_CHAR_FLAGS),
-    [characterId],
-  );
-  const charFlags = useSyncExternalStore(
-    subscribeCharFlags,
-    getCharFlags,
+  const { creating, duplicating, reordering } = useSyncExternalStore(
+    useCallback((listener: () => void) => chatRuntimeStore.subscribeCharFlags(characterId, listener), [characterId]),
+    useCallback(() => chatRuntimeStore.getCharFlags(characterId), [characterId]),
     chatRuntimeStore.getServerCharFlags,
   );
 
   const conversations = contextSnapshot?.conversations ?? EMPTY_CONVERSATIONS;
   const memories = contextSnapshot?.memories ?? EMPTY_MEMORIES;
-  const reorderingConversations = charFlags.reordering;
 
   const [activeConvState, setActiveConvState] = useState<{ characterId: string | null; convId: string | null }>(() => ({
     characterId,
@@ -439,7 +430,9 @@ export function useConversationLoader({
   return {
     conversations,
     reorderConversations,
-    reorderingConversations,
+    reorderingConversations: reordering,
+    creating,
+    duplicating,
     memories,
     activeConvId,
     selectActiveConvId,

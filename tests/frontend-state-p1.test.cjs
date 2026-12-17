@@ -36,6 +36,10 @@ function loadTypeScript(module, filename) {
 require.extensions['.ts'] = loadTypeScript;
 require.extensions['.tsx'] = loadTypeScript;
 
+const { chatRuntimeStore, seedChat, cachedMessages, updateCachedMessages, resetChat } = require('./helpers/chat-session-fixture.cjs');
+const { writeCharacterContext, getCharacterContextSnapshot } = require('../src/lib/character-context-cache.ts');
+test.afterEach(resetChat);
+
 function readProjectFile(relativePath) {
   return fs.readFileSync(path.join(root, relativePath), 'utf8');
 }
@@ -205,80 +209,6 @@ function createHookRuntime(hookFactory, optionsFactory) {
   };
 }
 
-function createDelayedStateHookRuntime(hookFactory, optionsFactory) {
-  const stateValues = [];
-  const refValues = [];
-  const queuedStateUpdates = [];
-  let stateCursor = 0;
-  let refCursor = 0;
-  let effectCursor = 0;
-  let currentResult;
-
-  const reactMock = {
-    useCallback: callback => callback,
-    useEffect: (callback) => {
-      const index = effectCursor;
-      effectCursor += 1;
-      if (!queuedStateUpdates.some(update => update.type === 'effect' && update.index === index)) {
-        queuedStateUpdates.push({ type: 'effect', index, callback });
-      }
-    },
-    useLayoutEffect: callback => {
-      callback();
-    },
-    useMemo: factory => factory(),
-    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-    useRef: initialValue => {
-      const index = refCursor;
-      refCursor += 1;
-      if (!refValues[index]) {
-        refValues[index] = { current: initialValue };
-      }
-      return refValues[index];
-    },
-    useState: initialValue => {
-      const index = stateCursor;
-      stateCursor += 1;
-      if (stateValues.length <= index) {
-        stateValues[index] = typeof initialValue === 'function' ? initialValue() : initialValue;
-      }
-      const setState = nextValue => {
-        queuedStateUpdates.push({ type: 'state', index, nextValue });
-      };
-      return [stateValues[index], setState];
-    },
-  };
-
-  const hook = hookFactory(reactMock);
-
-  function render() {
-    stateCursor = 0;
-    refCursor = 0;
-    effectCursor = 0;
-    currentResult = hook(optionsFactory());
-    return currentResult;
-  }
-
-  function flushStateUpdates() {
-    while (queuedStateUpdates.length > 0) {
-      const update = queuedStateUpdates.shift();
-      if (update.type !== 'state') continue;
-      stateValues[update.index] = typeof update.nextValue === 'function'
-        ? update.nextValue(stateValues[update.index])
-        : update.nextValue;
-    }
-    render();
-  }
-
-  return {
-    get current() {
-      return currentResult;
-    },
-    flushStateUpdates,
-    render,
-  };
-}
-
 function jsonResponse(body, init = {}) {
   return new Response(JSON.stringify(body), {
     status: init.status ?? 200,
@@ -366,8 +296,6 @@ test('conversation loader exposes refresh errors while preserving current state'
 
   try {
     const character = { id: 'char-a', name: 'Alice' };
-    const clearMessagesRef = { current: () => {} };
-    const clearStreamingTextRef = { current: () => {} };
     const runtime = createHookRuntime(
       reactMock => {
         const { useConversationLoader } = requireFreshWithMocks('../src/hooks/chat/useConversationLoader.ts', {
@@ -378,13 +306,9 @@ test('conversation loader exposes refresh errors while preserving current state'
       () => ({
         character,
         conversationId: 'conv-a',
-        clearMessagesRef,
-        clearStreamingTextRef,
       }),
     );
 
-    const { clearCharacterContext, writeCharacterContext } = require('../src/lib/character-context-cache.ts');
-    clearCharacterContext();
     writeCharacterContext('char-a', {
       conversations: [{ id: 'conv-a', character_id: 'char-a', title: 'current' }],
       memories: [{ id: 'mem-a', character_id: 'char-a', category: 'preference', content: 'keep me' }],
@@ -397,7 +321,6 @@ test('conversation loader exposes refresh errors while preserving current state'
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-a']);
     assert.deepEqual(runtime.current.memories.map(item => item.id), ['mem-a']);
     runtime.unmount();
-    clearCharacterContext();
   } finally {
     global.fetch = originalFetch;
   }
@@ -420,8 +343,6 @@ test('conversation loader rejects a failed memories response without replacing u
 
   try {
     const character = { id: 'char-a', name: 'Alice' };
-    const clearMessagesRef = { current: () => {} };
-    const clearStreamingTextRef = { current: () => {} };
     const runtime = createHookRuntime(
       reactMock => {
         const { useConversationLoader } = requireFreshWithMocks('../src/hooks/chat/useConversationLoader.ts', {
@@ -432,13 +353,9 @@ test('conversation loader rejects a failed memories response without replacing u
       () => ({
         character,
         conversationId: 'conv-old',
-        clearMessagesRef,
-        clearStreamingTextRef,
       }),
     );
 
-    const { clearCharacterContext, writeCharacterContext } = require('../src/lib/character-context-cache.ts');
-    clearCharacterContext();
     writeCharacterContext('char-a', {
       conversations: [{ id: 'conv-old', character_id: 'char-a', title: 'current' }],
       memories: [{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }],
@@ -451,7 +368,6 @@ test('conversation loader rejects a failed memories response without replacing u
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-old']);
     assert.deepEqual(runtime.current.memories.map(item => item.id), ['mem-old']);
     runtime.unmount();
-    clearCharacterContext();
   } finally {
     global.fetch = originalFetch;
   }
@@ -460,7 +376,11 @@ test('conversation loader rejects a failed memories response without replacing u
 test('memory task polling keeps old memories and reports a failed refresh', async () => {
   const originalFetch = global.fetch;
   const toasts = [];
-  let memories = [{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }];
+  chatRuntimeStore.setActiveContext('char-a', 'conv-a');
+  writeCharacterContext('char-a', {
+    conversations: [],
+    memories: [{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }],
+  });
 
   global.fetch = async input => {
     const url = new URL(String(input), 'http://test.local');
@@ -482,11 +402,7 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
         return useMemoryTaskPolling;
       },
       () => ({
-        activeConvIdRef: { current: 'conv-a' },
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        setMemories: next => {
-          memories = typeof next === 'function' ? next(memories) : next;
-        },
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
         showToast: (message, type) => toasts.push({ message, type }),
         t: key => key,
         refreshMessageCountsForConversation: async () => {},
@@ -496,7 +412,7 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
     runtime.render();
     await runtime.current.pollMemoryTask('conv-a');
 
-    assert.deepEqual(memories.map(item => item.id), ['mem-old']);
+    assert.deepEqual(getCharacterContextSnapshot('char-a').memories.map(item => item.id), ['mem-old']);
     assert.deepEqual(toasts, [{ message: 'common.loadFailed: memory refresh failed', type: 'error' }]);
     runtime.unmount();
   } finally {
@@ -507,7 +423,7 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
 test('memory task polling owns abort controllers per conversation and cleans them all up', async () => {
   const originalFetch = global.fetch;
   const requests = [];
-  const activeConvIdRef = { current: 'conv-a' };
+  chatRuntimeStore.setActiveContext('char-a', 'conv-a');
 
   global.fetch = (input, init = {}) => {
     const url = new URL(String(input), 'http://test.local');
@@ -534,9 +450,7 @@ test('memory task polling owns abort controllers per conversation and cleans the
         return useMemoryTaskPolling;
       },
       () => ({
-        activeConvIdRef,
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        setMemories: () => {},
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
         showToast: () => {},
         t: key => key,
         refreshMessageCountsForConversation: async () => {},
@@ -572,10 +486,11 @@ test('memory task polling owns abort controllers per conversation and cleans the
 test('memory task polling keeps extract status per conversation so switching away never leaves it stuck', async () => {
   const originalFetch = global.fetch;
   const pending = new Map();
-  const activeConvIdRef = { current: 'conv-a' };
+  chatRuntimeStore.setActiveContext('char-a', 'conv-a');
 
   global.fetch = input => {
     const url = new URL(String(input), 'http://test.local');
+    if (url.pathname === '/api/memories') return Promise.resolve(jsonResponse([]));
     assert.equal(url.pathname, '/api/memory-tasks', `unexpected fetch: ${input}`);
     const deferred = createDeferred();
     pending.set(url.searchParams.get('conversation_id'), deferred);
@@ -591,10 +506,7 @@ test('memory task polling keeps extract status per conversation so switching awa
         return useMemoryTaskPolling;
       },
       () => ({
-        activeConvId: activeConvIdRef.current,
-        activeConvIdRef,
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        setMemories: () => {},
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
         showToast: () => {},
         t: key => key,
         refreshMessageCountsForConversation: async () => {},
@@ -606,7 +518,7 @@ test('memory task polling keeps extract status per conversation so switching awa
     assert.equal(runtime.current.memoryExtractStatus, 'extracting');
 
     // 切到 B：A 的提取中状态不得带过来，否则 B 的手动提取按钮会被禁用
-    activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     runtime.render();
     assert.equal(runtime.current.memoryExtractStatus, 'idle');
 
@@ -617,13 +529,13 @@ test('memory task polling keeps extract status per conversation so switching awa
     pending.get('conv-a').resolve(jsonResponse({ status: 'done', mergeCount: 0, updatedAt: '2026-11-29T00:00:00.000Z' }));
     await pollA;
     assert.equal(runtime.current.memoryExtractStatus, 'extracting');
-    activeConvIdRef.current = 'conv-a';
+    chatRuntimeStore.setActiveConvId('conv-a');
     runtime.render();
     assert.equal(runtime.current.memoryExtractStatus, 'done');
 
     pending.get('conv-b').resolve(jsonResponse({ status: 'done', mergeCount: 0, updatedAt: '2026-11-29T00:00:01.000Z' }));
     await pollB;
-    activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     runtime.render();
     assert.equal(runtime.current.memoryExtractStatus, 'done');
     runtime.unmount();
@@ -635,9 +547,9 @@ test('memory task polling keeps extract status per conversation so switching awa
 test('memory task polling consumes non-abort failures and exposes an error toast', async () => {
   const originalFetch = global.fetch;
   const toasts = [];
-  const activeConvIdRef = { current: 'conv-a' };
+  chatRuntimeStore.setActiveContext('char-a', 'conv-a');
   global.fetch = async () => {
-    activeConvIdRef.current = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     throw new Error('poll transport failed');
   };
 
@@ -650,9 +562,7 @@ test('memory task polling consumes non-abort failures and exposes an error toast
         return useMemoryTaskPolling;
       },
       () => ({
-        activeConvIdRef,
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        setMemories: () => {},
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
         showToast: (message, type) => toasts.push({ message, type }),
         t: key => key,
         refreshMessageCountsForConversation: async () => {},
@@ -666,14 +576,6 @@ test('memory task polling consumes non-abort failures and exposes an error toast
   } finally {
     global.fetch = originalFetch;
   }
-});
-
-test('ChatView renders conversation loader errors inline without clearing usable chat state', () => {
-  const source = readProjectFile('src/components/chat/ChatView.tsx');
-
-  assert.match(source, /conversationLoadError/);
-  assert.match(source, /chat\.conversationLoadFailed/);
-  assert.match(source, /conversationLoadError &&/);
 });
 
 // 架构契约测试：确认高风险子树确实挂在局部边界下；
@@ -705,156 +607,6 @@ test('SettingsPage extracts the image generation section into a focused settings
   assert.match(imageSection, /export function ImageGenSettingsSection\(/);
   assert.match(imageSection, /DEFAULT_IMAGE_GEN_SETTINGS/);
   assert.match(imageSection, /ArtistString/);
-});
-
-test('chat streaming marks an active stream synchronously in the runtime store before React applies state updaters', () => {
-  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
-  chatRuntimeStore.reset();
-  try {
-    const runtime = createDelayedStateHookRuntime(
-      reactMock => {
-        const { useChatStreaming } = requireFreshWithMocks('../src/hooks/chat/useChatStreaming.ts', {
-          react: reactMock,
-        });
-        return useChatStreaming;
-      },
-      () => ({ activeConvId: 'conv-a' }),
-    );
-
-    runtime.render();
-    const { controller } = runtime.current.beginStream('conv-a');
-
-    assert.equal(controller.signal.aborted, false);
-    assert.equal(
-      chatRuntimeStore.isStreaming('conv-a'),
-      true,
-      'duplicate-send guards read synchronous store state immediately after beginStream',
-    );
-
-    runtime.flushStateUpdates();
-    assert.equal(runtime.current.activeStreams.has('conv-a'), true);
-  } finally {
-    chatRuntimeStore.reset();
-  }
-});
-
-test('chat streaming restores the active conversation and ignores another stream finishing in the background', () => {
-  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
-  chatRuntimeStore.reset();
-  let activeConvId = 'conv-a';
-  let frameCallback = null;
-  const originalRequestAnimationFrame = global.requestAnimationFrame;
-  const originalCancelAnimationFrame = global.cancelAnimationFrame;
-  global.requestAnimationFrame = callback => {
-    frameCallback = callback;
-    return 1;
-  };
-  global.cancelAnimationFrame = () => {
-    frameCallback = null;
-  };
-
-  try {
-    const runtime = createHookRuntime(
-      reactMock => {
-        const { useChatStreaming } = requireFreshWithMocks('../src/hooks/chat/useChatStreaming.ts', {
-          react: reactMock,
-        });
-        return useChatStreaming;
-      },
-      () => ({ activeConvId }),
-    );
-
-    runtime.render();
-    runtime.current.beginStream('conv-a');
-    const scheduleFromAStart = runtime.current.scheduleStreamingText;
-    const finishFromAStart = runtime.current.finishStream;
-    scheduleFromAStart('conv-a', 'partial A');
-    frameCallback();
-    assert.equal(runtime.current.streamingText, 'partial A');
-
-    activeConvId = 'conv-b';
-    runtime.render();
-    runtime.current.beginStream('conv-b');
-    runtime.current.scheduleStreamingText('conv-b', 'partial B');
-    frameCallback();
-    assert.equal(runtime.current.streamingText, 'partial B');
-
-    scheduleFromAStart('conv-a', 'continued A from old callback');
-    frameCallback?.();
-    assert.equal(runtime.current.streamingText, 'partial B', 'an old A callback must not overwrite visible B text');
-
-    activeConvId = 'conv-a';
-    runtime.render();
-    assert.equal(runtime.current.streamingText, 'continued A from old callback');
-
-    runtime.current.scheduleStreamingText('conv-a', 'continued A');
-    frameCallback();
-    assert.equal(runtime.current.streamingText, 'continued A');
-
-    runtime.current.finishStream('conv-b');
-    assert.equal(runtime.current.streamingText, 'continued A');
-    assert.equal(runtime.current.isLoading, true);
-    assert.equal(runtime.current.activeStreams.has('conv-a'), true);
-
-    finishFromAStart('conv-a');
-    assert.equal(runtime.current.streamingText, '');
-
-    runtime.current.beginStream('conv-a');
-    assert.equal(runtime.current.streamingText, '', 'finished streams must not retain their old buffer');
-    runtime.unmount();
-  } finally {
-    chatRuntimeStore.reset();
-    global.requestAnimationFrame = originalRequestAnimationFrame;
-    global.cancelAnimationFrame = originalCancelAnimationFrame;
-  }
-});
-
-test('chat streaming old finish callback cannot clear the newly active conversation', () => {
-  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
-  chatRuntimeStore.reset();
-  let activeConvId = 'conv-a';
-  let frameCallback = null;
-  const originalRequestAnimationFrame = global.requestAnimationFrame;
-  const originalCancelAnimationFrame = global.cancelAnimationFrame;
-  global.requestAnimationFrame = callback => {
-    frameCallback = callback;
-    return 1;
-  };
-  global.cancelAnimationFrame = () => {
-    frameCallback = null;
-  };
-
-  try {
-    const runtime = createHookRuntime(
-      reactMock => {
-        const { useChatStreaming } = requireFreshWithMocks('../src/hooks/chat/useChatStreaming.ts', {
-          react: reactMock,
-        });
-        return useChatStreaming;
-      },
-      () => ({ activeConvId }),
-    );
-
-    runtime.render();
-    runtime.current.beginStream('conv-a');
-    const finishFromAStart = runtime.current.finishStream;
-
-    activeConvId = 'conv-b';
-    runtime.render();
-    runtime.current.beginStream('conv-b');
-    runtime.current.scheduleStreamingText('conv-b', 'visible B');
-    frameCallback();
-
-    finishFromAStart('conv-a');
-    assert.equal(runtime.current.streamingText, 'visible B');
-    assert.equal(runtime.current.isLoading, true);
-    assert.equal(runtime.current.activeStreams.has('conv-b'), true);
-    runtime.unmount();
-  } finally {
-    chatRuntimeStore.reset();
-    global.requestAnimationFrame = originalRequestAnimationFrame;
-    global.cancelAnimationFrame = originalCancelAnimationFrame;
-  }
 });
 
 test('scroll controller observes a top sentinel that appears after the first effect pass', () => {
@@ -925,8 +677,7 @@ test('chat image generation aborts on active conversation change and skips stale
     created_at: '2026-06-07T00:00:00.000Z',
     metadata: {},
   }];
-  const activeConvIdRef = { current: 'conv-a' };
-  let activeConvId = 'conv-a';
+  seedChat('char-a', 'conv-a', messages);
   let capturedSignal = null;
   const messageWrites = [];
   const localWrites = [];
@@ -960,13 +711,9 @@ test('chat image generation aborts on active conversation change and skips stale
         return useChatImageGeneration;
       },
       () => ({
-        activeConvId,
-        activeConvIdRef,
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef: { current: messages },
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
         updateMessagesForConversation: (conversationIdToUpdate, updater) => {
-          const nextMessages = updater(messages);
-          messages.splice(0, messages.length, ...nextMessages);
+          const nextMessages = updateCachedMessages(conversationIdToUpdate, updater).messages;
           localWrites.push({ conversationIdToUpdate, nextMessages });
         },
         markSkipNextScroll: () => {},
@@ -982,8 +729,7 @@ test('chat image generation aborts on active conversation change and skips stale
     assert.ok(capturedSignal, 'image prompt fetch should receive an abort signal');
     assert.equal(capturedSignal.aborted, false);
 
-    activeConvIdRef.current = 'conv-b';
-    activeConvId = 'conv-b';
+    chatRuntimeStore.setActiveConvId('conv-b');
     runtime.render();
 
     assert.equal(capturedSignal.aborted, true, 'switching conversations should abort the in-flight image request');
@@ -1022,10 +768,7 @@ test('chat auto image generation drops a settings-delayed stale inline callback 
     created_at: '2026-06-07T00:01:00.000Z',
     metadata: {},
   };
-  const activeConvIdRef = { current: 'conv-a' };
-  const characterRef = { current: { id: 'char-a', name: 'Alice' } };
-  const messagesRef = { current: [messageA] };
-  let activeConvId = 'conv-a';
+  seedChat('char-a', 'conv-a', [messageA]);
   const imageRequestBodies = [];
   const messageWrites = [];
 
@@ -1055,13 +798,8 @@ test('chat auto image generation drops a settings-delayed stale inline callback 
         return useChatImageGeneration;
       },
       () => ({
-        activeConvId,
-        activeConvIdRef,
-        characterRef,
-        messagesRef,
-        updateMessagesForConversation: (_conversationIdToUpdate, updater) => {
-          messagesRef.current = updater(messagesRef.current);
-        },
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
+        updateMessagesForConversation: updateCachedMessages,
         markSkipNextScroll: () => {},
         showToast: () => {},
         t: key => key,
@@ -1076,10 +814,7 @@ test('chat auto image generation drops a settings-delayed stale inline callback 
     );
     await new Promise(resolve => setImmediate(resolve));
 
-    activeConvIdRef.current = 'conv-b';
-    activeConvId = 'conv-b';
-    characterRef.current = { id: 'char-b', name: 'Bob' };
-    messagesRef.current = [messageB];
+    seedChat('char-b', 'conv-b', [messageB]);
     runtime.render();
 
     settingsRequest.resolve(jsonResponse({
@@ -1111,9 +846,7 @@ test('chat image generation rechecks inline prompt freshness after a delayed pla
     created_at: '2026-06-07T00:00:00.000Z',
     metadata: { inlineImagePrompt: 'alice inline prompt' },
   };
-  const activeConvIdRef = { current: 'conv-a' };
-  const characterRef = { current: { id: 'char-a', name: 'Alice' } };
-  let activeConvId = 'conv-a';
+  seedChat('char-a', 'conv-a', [messageA]);
   const imageRequestBodies = [];
 
   const originalFetch = global.fetch;
@@ -1140,11 +873,8 @@ test('chat image generation rechecks inline prompt freshness after a delayed pla
         return useChatImageGeneration;
       },
       () => ({
-        activeConvId,
-        activeConvIdRef,
-        characterRef,
-        messagesRef: { current: [messageA] },
-        updateMessagesForConversation: () => {},
+        activeConvId: chatRuntimeStore.getActiveContext().convId,
+        updateMessagesForConversation: updateCachedMessages,
         markSkipNextScroll: () => {},
         showToast: () => {},
         t: key => key,
@@ -1155,9 +885,7 @@ test('chat image generation rechecks inline prompt freshness after a delayed pla
     const generation = runtime.current.handleGenerateImage('msg-a');
     await new Promise(resolve => setImmediate(resolve));
 
-    activeConvIdRef.current = 'conv-b';
-    activeConvId = 'conv-b';
-    characterRef.current = { id: 'char-b', name: 'Bob' };
+    chatRuntimeStore.setActiveContext('char-b', 'conv-b');
     runtime.render();
 
     placeholderWrite.resolve(jsonResponse({ ok: true }));
@@ -1171,7 +899,7 @@ test('chat image generation rechecks inline prompt freshness after a delayed pla
 
 test('chat image deletion waits for invalidating server-confirmed URLs before local mutation', async () => {
   const forgetRequest = createDeferred();
-  const messagesRef = { current: [{
+  seedChat('char-a', 'conv-a', [{
     id: 'msg-a',
     conversation_id: 'conv-a',
     role: 'assistant',
@@ -1185,7 +913,7 @@ test('chat image deletion waits for invalidating server-confirmed URLs before lo
         prompt: 'prompt',
       }],
     },
-  }] };
+  }]);
   const invalidations = [];
   const localWrites = [];
   const originalFetch = global.fetch;
@@ -1212,11 +940,8 @@ test('chat image deletion waits for invalidating server-confirmed URLs before lo
       },
       () => ({
         activeConvId: 'conv-a',
-        activeConvIdRef: { current: 'conv-a' },
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef,
         updateMessagesForConversation: (conversationId, updater) => {
-          localWrites.push({ conversationId, messages: updater(messagesRef.current) });
+          localWrites.push({ conversationId, messages: updateCachedMessages(conversationId, updater).messages });
         },
         markSkipNextScroll: () => {},
         showToast: () => {},
@@ -1243,7 +968,7 @@ test('chat image deletion waits for invalidating server-confirmed URLs before lo
 
 test('chat image edits send only the image keys and merge the server result into the latest state', async () => {
   const image = { id: 'img-a', url: '/api/files/generated/a.png', prompt: 'old prompt' };
-  const messagesRef = { current: [{
+  seedChat('char-a', 'conv-a', [{
     id: 'msg-a',
     conversation_id: 'conv-a',
     role: 'assistant',
@@ -1251,15 +976,17 @@ test('chat image edits send only the image keys and merge the server result into
     token_count: 0,
     created_at: '2026-06-07T00:00:00.000Z',
     metadata: { generatedImages: [image], last_usage: 'stale' },
-  }] };
+  }]);
   // 请求期间别处写入的状态：服务端多了一张图，本地 metadata 的其它键也变了
   const serverImages = [{ ...image, prompt: 'new prompt' }, { id: 'img-b', url: '/api/files/generated/b.png', prompt: 'other' }];
-  const latestLocal = [{ ...messagesRef.current[0], metadata: { generatedImages: [image], last_usage: 'fresh' } }];
   const requestBodies = [];
   const localWrites = [];
   const originalFetch = global.fetch;
   global.fetch = async (_url, init) => {
     requestBodies.push(JSON.parse(init.body));
+    updateCachedMessages('conv-a', messages => messages.map(message => ({
+      ...message, metadata: { ...message.metadata, last_usage: 'fresh' },
+    })));
     return jsonResponse({ id: 'msg-a', conversation_id: 'conv-a', metadata: { generatedImages: serverImages, last_usage: 'server' } });
   };
 
@@ -1268,10 +995,9 @@ test('chat image edits send only the image keys and merge the server result into
       reactMock => requireFreshWithMocks('../src/hooks/chat/useChatImageGeneration.ts', { react: reactMock }).useChatImageGeneration,
       () => ({
         activeConvId: 'conv-a',
-        activeConvIdRef: { current: 'conv-a' },
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef,
-        updateMessagesForConversation: (_conversationId, updater) => { localWrites.push(updater(latestLocal)); },
+        updateMessagesForConversation: (convId, updater) => {
+          localWrites.push(updateCachedMessages(convId, updater).messages);
+        },
         markSkipNextScroll: () => {},
         showToast: message => { throw new Error(`unexpected toast: ${message}`); },
         t: key => key,
@@ -1303,7 +1029,7 @@ test('chat image generation writes only its own image keys over the latest state
     created_at: '2026-06-07T00:00:00.000Z',
     metadata: { generatedImages: [keptImage, deletedImage, lateDeletedImage], versions: [{ content: 'reply v1' }], activeVersion: 0 },
   };
-  const messagesRef = { current: [startMessage] };
+  seedChat('char-a', 'conv-a', [startMessage]);
   const messageBodies = [];
   const imageRequest = createDeferred();
   const originalFetch = global.fetch;
@@ -1313,13 +1039,13 @@ test('chat image generation writes only its own image keys over the latest state
       messageBodies.push(JSON.parse(String(init.body)));
       if (messageBodies.length === 2) {
         // 终态写入的 PUT 往返期间，主人又删了一张图（本地已应用删除）
-        messagesRef.current = messagesRef.current.map(message => ({
+        updateCachedMessages('conv-a', messages => messages.map(message => ({
           ...message,
           metadata: {
             ...message.metadata,
             generatedImages: message.metadata.generatedImages.filter(image => image.id !== lateDeletedImage.id),
           },
-        }));
+        })));
       }
       return jsonResponse({ ok: true });
     }
@@ -1332,12 +1058,7 @@ test('chat image generation writes only its own image keys over the latest state
       reactMock => requireFreshWithMocks('../src/hooks/chat/useChatImageGeneration.ts', { react: reactMock }).useChatImageGeneration,
       () => ({
         activeConvId: 'conv-a',
-        activeConvIdRef: { current: 'conv-a' },
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef,
-        updateMessagesForConversation: (_conversationId, updater) => {
-          messagesRef.current = updater(messagesRef.current);
-        },
+        updateMessagesForConversation: updateCachedMessages,
         markSkipNextScroll: () => {},
         showToast: () => {},
         t: key => key,
@@ -1350,7 +1071,7 @@ test('chat image generation writes only its own image keys over the latest state
     assert.equal(messageBodies.length, 1, 'placeholder write happens before the image request');
 
     // 出图期间：主人删掉了另一张图，并重新生成了这条回复（versions/activeVersion 已在服务端与本地更新）
-    messagesRef.current = messagesRef.current.map(message => ({
+    updateCachedMessages('conv-a', messages => messages.map(message => ({
       ...message,
       content: 'reply v2',
       metadata: {
@@ -1359,7 +1080,7 @@ test('chat image generation writes only its own image keys over the latest state
         versions: [{ content: 'reply v1' }, { content: 'reply v2' }],
         activeVersion: 1,
       },
-    }));
+    })));
 
     imageRequest.resolve(jsonResponse({ url: '/api/files/generated/new.png' }));
     assert.equal(await pending, true);
@@ -1376,7 +1097,7 @@ test('chat image generation writes only its own image keys over the latest state
     assert.deepEqual(messageBodies.at(-1).imageUpdateIds, [finalImages[0].id]);
     assert.ok(finalImages.some(image => image.url === '/api/files/generated/new.png' && image.status === 'ready'));
 
-    const localMeta = messagesRef.current[0].metadata;
+    const localMeta = cachedMessages('conv-a')[0].metadata;
     assert.equal(localMeta.activeVersion, 1, 'local metadata written elsewhere during generation must survive');
     assert.equal(localMeta.versions.length, 2);
     assert.ok(localMeta.generatedImages.some(image => image.id === keptImage.id));
@@ -1392,7 +1113,7 @@ test('chat image generation writes only its own image keys over the latest state
 });
 
 test('chat image deletion still applies the server-confirmed mutation when cache invalidation rejects', async () => {
-  const messagesRef = { current: [{
+  seedChat('char-a', 'conv-a', [{
     id: 'msg-a',
     conversation_id: 'conv-a',
     role: 'assistant',
@@ -1406,7 +1127,7 @@ test('chat image deletion still applies the server-confirmed mutation when cache
         prompt: 'prompt',
       }],
     },
-  }] };
+  }]);
   const localWrites = [];
   const toasts = [];
   const warnings = [];
@@ -1433,11 +1154,8 @@ test('chat image deletion still applies the server-confirmed mutation when cache
       },
       () => ({
         activeConvId: 'conv-a',
-        activeConvIdRef: { current: 'conv-a' },
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef,
         updateMessagesForConversation: (conversationId, updater) => {
-          localWrites.push({ conversationId, messages: updater(messagesRef.current) });
+          localWrites.push({ conversationId, messages: updateCachedMessages(conversationId, updater).messages });
         },
         markSkipNextScroll: () => {},
         showToast: (message, type) => toasts.push({ message, type }),
@@ -1470,7 +1188,7 @@ test('chat image generation serializes the same message, keeps other messages co
     created_at: `2026-06-07T00:0${index}:00.000Z`,
     metadata: {},
   }));
-  const currentMessagesRef = { current: messages };
+  seedChat('char-a', 'conv-a', messages);
   const messageWrites = [];
 
   const originalFetch = global.fetch;
@@ -1499,12 +1217,7 @@ test('chat image generation serializes the same message, keeps other messages co
       },
       () => ({
         activeConvId: 'conv-a',
-        activeConvIdRef: { current: 'conv-a' },
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef: currentMessagesRef,
-        updateMessagesForConversation: (_conversationIdToUpdate, updater) => {
-          currentMessagesRef.current = updater(currentMessagesRef.current);
-        },
+        updateMessagesForConversation: updateCachedMessages,
         markSkipNextScroll: () => {},
         showToast: () => {},
         t: key => key,
@@ -1562,8 +1275,7 @@ test('chat image generation restores an existing image after replacement failure
       }],
     },
   }];
-  const currentMessagesRef = { current: messages };
-  const activeConvIdRef = { current: 'conv-a' };
+  seedChat('char-a', 'conv-a', messages);
   let restoreTimer = null;
   let restoreDelay = null;
   const messageWrites = [];
@@ -1603,12 +1315,8 @@ test('chat image generation restores an existing image after replacement failure
       },
       () => ({
         activeConvId: 'conv-a',
-        activeConvIdRef,
-        characterRef: { current: { id: 'char-a', name: 'Alice' } },
-        messagesRef: currentMessagesRef,
         updateMessagesForConversation: (conversationIdToUpdate, updater) => {
-          const nextMessages = updater(messages);
-          messages.splice(0, messages.length, ...nextMessages);
+          const nextMessages = updateCachedMessages(conversationIdToUpdate, updater).messages;
           localWrites.push({ conversationIdToUpdate, nextMessages });
         },
         markSkipNextScroll: () => {},
@@ -1620,13 +1328,12 @@ test('chat image generation restores an existing image after replacement failure
     runtime.render();
     await runtime.current.handleGenerateImage('msg-a', 'new prompt', 'img-1');
 
-    const failedImage = messages[0].metadata.generatedImages.find(image => image.id === 'img-1');
+    const failedImage = cachedMessages('conv-a')[0].metadata.generatedImages.find(image => image.id === 'img-1');
     assert.equal(failedImage.status, 'failed');
     assert.equal(restoreDelay, 5000);
     assert.equal(typeof restoreTimer, 'function');
 
-    activeConvIdRef.current = 'conv-b';
-    currentMessagesRef.current = [{
+    seedChat('char-a', 'conv-b', [{
       id: 'msg-b',
       conversation_id: 'conv-b',
       role: 'assistant',
@@ -1634,14 +1341,16 @@ test('chat image generation restores an existing image after replacement failure
       token_count: 0,
       created_at: '2026-06-07T00:01:00.000Z',
       metadata: {},
-    }];
+    }]);
 
     const writesBeforeRestore = messageWrites.length;
     await restoreTimer();
 
-    const restoredImage = messages[0].metadata.generatedImages.find(image => image.id === 'img-1');
+    const restoredImage = cachedMessages('conv-a')[0].metadata.generatedImages.find(image => image.id === 'img-1');
     assert.ok(messageWrites.length > writesBeforeRestore);
     assert.ok(localWrites.length > 0);
+    assert.equal(localWrites.at(-1).conversationIdToUpdate, 'conv-a');
+    assert.deepEqual(cachedMessages('conv-b')[0].metadata, {});
     assert.equal(restoredImage.status, 'ready');
     assert.equal(restoredImage.error, undefined);
     assert.equal(restoredImage.url, '/generated/old.png');

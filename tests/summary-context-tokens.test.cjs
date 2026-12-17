@@ -37,22 +37,11 @@ function allMessages() {
   return serializeTypedMessages(db.prepare('SELECT * FROM messages ORDER BY seq').all());
 }
 
-// 实际渲染 ChatView，只有它的加载 Hook 和子视图被隔离；统计 useMemo 与传给工具栏的值保持真实。
+// 实际渲染 ChatView，只替换会话数据和子视图；统计 useMemo 与传给工具栏的值保持真实。
 function renderTokenCount(messages, serverTotalTokens = null) {
   const originalLoad = Module._load;
   const noop = () => {};
   const Empty = () => null;
-  const hooks = {
-    useConversationLoader: () => ({ conversations: [], memories: [], activeConvId: 'conv',
-      activeConvIdRef: { current: 'conv' }, characterRef: { current: { id: 'char' } } }),
-    useChatStreaming: () => ({ activeStreams: new Set(), activeStreamsRef: { current: new Set() } }),
-    useMessagePaging: () => ({ messages, visibleMessages: messages, messagesRef: { current: messages }, serverTotalTokens }),
-    useNewChat: () => ({}),
-    useChatScrollController: () => ({}),
-    useMemoryTaskPolling: () => ({}),
-    useChatImageGeneration: () => ({}),
-    useChatMessageActions: () => ({}),
-  };
   Module._load = function(request, parent, isMain) {
     if (request === 'next/dynamic') return { __esModule: true, default: () => Empty };
     if (request === '@/lib/i18n-context') return { useTranslation: () => ({ t: key => key }) };
@@ -61,9 +50,14 @@ function renderTokenCount(messages, serverTotalTokens = null) {
       default: props => React.createElement('output', null, props.tokenCount) };
     // 状态条经 ChatHeader 的 status 插槽渲染
     if (request === './ChatHeader') return { __esModule: true, default: props => props.status ?? null };
-    if (request.startsWith('@/hooks/chat/')) {
-      const name = request.split('/').at(-1);
-      if (hooks[name]) return { [name]: hooks[name] };
+    if (request === '@/hooks/chat/useChatSession') {
+      return { useChatSession: () => ({
+        navigation: { activeConvId: 'conv', conversations: [] },
+        status: { memories: [], serverTotalTokens },
+        messageList: { visibleMessages: messages },
+        pill: {},
+        actions: {},
+      }) };
     }
     if (parent?.filename.endsWith('ChatView.tsx') && request.startsWith('./')) {
       return { __esModule: true, default: Empty, ConversationDrawer: Empty };

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
-import type { Character, Message, Settings } from '@/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Message, Settings } from '@/types';
 import { sanitizeGeneratedImages, type GeneratedImage } from '@/lib/generated-image-assets';
 import { expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
@@ -13,11 +13,6 @@ type UpdateMessagesForConversation = (
 
 type UseChatImageGenerationOptions = {
   activeConvId: string | null;
-  /** 兼容测试注入；未传时直接读取 chatRuntimeStore.getActiveContext() */
-  activeConvIdRef?: MutableRefObject<string | null>;
-  characterRef?: MutableRefObject<Character | null>;
-  /** 兼容测试注入；未传时直接从 chatMessageStore 按对话读取最新消息 */
-  messagesRef?: MutableRefObject<Message[]>;
   updateMessagesForConversation: UpdateMessagesForConversation;
   markSkipNextScroll: (conversationId?: string) => void;
   showToast: (message: string, type?: 'info' | 'error') => void;
@@ -45,11 +40,12 @@ const isAbortError = (error: unknown) => error instanceof DOMException && error.
 const newImageSlotKey = (messageId: string) => `${messageId}\0__new__`;
 const imageSlotKey = (messageId: string, imageId: string) => `${messageId}\0${imageId}`;
 
+function getMessagesForConv(conversationId: string | null): Message[] {
+  return conversationId ? getCachedMessagesSnapshot(conversationId)?.messages ?? [] : [];
+}
+
 export function useChatImageGeneration({
   activeConvId,
-  activeConvIdRef,
-  characterRef,
-  messagesRef,
   updateMessagesForConversation,
   markSkipNextScroll,
   showToast,
@@ -96,20 +92,6 @@ export function useChatImageGeneration({
     });
     return run;
   }, []);
-
-  const getCurrentActiveConvId = useCallback(
-    () => (activeConvIdRef ? activeConvIdRef.current : chatRuntimeStore.getActiveContext().convId),
-    [activeConvIdRef],
-  );
-  const getCurrentCharacterId = useCallback(
-    () => (characterRef ? (characterRef.current?.id ?? null) : chatRuntimeStore.getActiveContext().characterId),
-    [characterRef],
-  );
-  const getMessagesForConv = useCallback((conversationId: string | null): Message[] => {
-    if (messagesRef) return messagesRef.current;
-    if (!conversationId) return [];
-    return getCachedMessagesSnapshot(conversationId)?.messages ?? [];
-  }, [messagesRef]);
 
   /** 严格按指定对话 ID 中止在途生图请求，绝不因空值误杀其他对话。 */
   const abortImageRequestsForConversation = useCallback((
@@ -160,12 +142,13 @@ export function useChatImageGeneration({
     controller: AbortController,
   ) => {
     const request = activeImageRequestsRef.current.get(requestId);
+    const active = chatRuntimeStore.getActiveContext();
     return request?.controller === controller
       && request.conversationId === conversationId
-      && getCurrentActiveConvId() === conversationId
-      && request.characterId === getCurrentCharacterId()
+      && active.convId === conversationId
+      && request.characterId === active.characterId
       && !controller.signal.aborted;
-  }, [getCurrentActiveConvId, getCurrentCharacterId]);
+  }, []);
 
   const handleGenerateImage = useCallback<GenerateImageFn>(async (
     messageId,
@@ -175,10 +158,11 @@ export function useChatImageGeneration({
     messageSnapshot,
     characterIdSnapshot,
   ) => {
-    const targetConversationId = conversationIdOverride || getCurrentActiveConvId();
+    const active = chatRuntimeStore.getActiveContext();
+    const targetConversationId = conversationIdOverride || active.convId;
     if (!targetConversationId) return false;
     const targetCharacterId = characterIdSnapshot === undefined
-      ? getCurrentCharacterId()
+      ? active.characterId
       : characterIdSnapshot;
 
     const currentMessages = getMessagesForConv(targetConversationId);
@@ -473,9 +457,6 @@ export function useChatImageGeneration({
     }
   }, [
     enqueueMessageWrite,
-    getCurrentActiveConvId,
-    getCurrentCharacterId,
-    getMessagesForConv,
     isCurrentImageRequest,
     markSkipNextScroll,
     showToast,
@@ -493,16 +474,14 @@ export function useChatImageGeneration({
     options?: { assistantMessageId?: string; retry?: boolean },
   ) => {
     try {
-      if (getCurrentActiveConvId() !== cid) return;
-      const targetCharacterId = getCurrentCharacterId();
+      const { convId, characterId: targetCharacterId } = chatRuntimeStore.getActiveContext();
+      if (convId !== cid) return;
       const settingsRes = await fetch('/api/settings');
       const s = await parseJsonResponse<Partial<Settings>>(settingsRes);
       const imgCfg = s.image_gen;
       if (!imgCfg?.enabled) return;
-      if (
-        getCurrentActiveConvId() !== cid
-        || getCurrentCharacterId() !== targetCharacterId
-      ) return;
+      const active = chatRuntimeStore.getActiveContext();
+      if (active.convId !== cid || active.characterId !== targetCharacterId) return;
 
       // 发送链路统一传入显式 assistantMessageId；无目标时不猜末尾气泡，避免 mid-insert 误打
       if (!options?.assistantMessageId) return;
@@ -549,7 +528,7 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(`${t('chat.autoImageGenFailed')}: ${getErrorMessage(err)}`, 'error');
     }
-  }, [getCurrentActiveConvId, getCurrentCharacterId, showToast, t]);
+  }, [showToast, t]);
 
   // 本地只合并服务端确认的图片字段，保留请求期间的其他消息改动。
   const saveImageMetadata = useCallback(async (
@@ -574,7 +553,7 @@ export function useChatImageGeneration({
   }, [markSkipNextScroll, updateMessagesForConversation]);
 
   const handleDeleteImage = useCallback(async (messageId: string, imgId: string, versionId?: string) => {
-    const targetConvId = getCurrentActiveConvId();
+    const targetConvId = chatRuntimeStore.getActiveContext().convId;
     try {
       await enqueueMessageWrite(messageId, async () => {
         const targetMsg = getMessagesForConv(targetConvId).find(m => m.id === messageId);
@@ -594,10 +573,10 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('message.deleteFailed'), 'error');
     }
-  }, [enqueueMessageWrite, getCurrentActiveConvId, getMessagesForConv, saveImageMetadata, showToast, t]);
+  }, [enqueueMessageWrite, saveImageMetadata, showToast, t]);
 
   const handleEditImagePrompt = useCallback(async (messageId: string, imgId: string, newPrompt: string) => {
-    const targetConvId = getCurrentActiveConvId();
+    const targetConvId = chatRuntimeStore.getActiveContext().convId;
     try {
       await enqueueMessageWrite(messageId, async () => {
         const targetMsg = getMessagesForConv(targetConvId).find(m => m.id === messageId);
@@ -622,10 +601,10 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
     }
-  }, [enqueueMessageWrite, getCurrentActiveConvId, getMessagesForConv, saveImageMetadata, showToast, t]);
+  }, [enqueueMessageWrite, saveImageMetadata, showToast, t]);
 
   const handleSetPrimaryImage = useCallback(async (messageId: string, imgId: string, versionId: string) => {
-    const targetConvId = getCurrentActiveConvId();
+    const targetConvId = chatRuntimeStore.getActiveContext().convId;
     try {
       await enqueueMessageWrite(messageId, async () => {
         const targetMsg = getMessagesForConv(targetConvId).find(m => m.id === messageId);
@@ -644,7 +623,7 @@ export function useChatImageGeneration({
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.operationFailed'), 'error');
     }
-  }, [enqueueMessageWrite, getCurrentActiveConvId, getMessagesForConv, saveImageMetadata, showToast, t]);
+  }, [enqueueMessageWrite, saveImageMetadata, showToast, t]);
 
   return {
     handleGenerateImage,

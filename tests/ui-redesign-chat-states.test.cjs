@@ -1,7 +1,5 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const Module = require('node:module');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
@@ -86,11 +84,4 @@ test('a stream in an empty conversation never displays an empty-state hint', () 
   const view = render(React.createElement(ChatMessageList, props({ isStreamingHere: true, streamingText: 'Starting reply' })));
   assert.equal(view.queryByText('chat.emptyConversation'), null);
   assert.equal(view.queryByRole('status'), null);
-});
-
-test('chat view treats pending message loads and new-chat creation as loading, not as an empty conversation', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'src/components/chat/ChatView.tsx'), 'utf8');
-  assert.match(source, /loadingThread=\{loadingThread \|\| initialMessagesLoading \|\| creating\}/);
-  assert.match(source, /loadFailed=\{Boolean\(conversationLoadError \|\| initialMessagesError\)\}/);
-  assert.match(source, /initialMessagesError && \(\s*<div role="alert"/);
 });

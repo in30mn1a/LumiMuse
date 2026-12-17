@@ -371,7 +371,7 @@ export function useChatConversationActions({
         showToast(getErrorMessage(error) || t('chat.errorGeneral'));
         return;
       } finally {
-        // 对话建好并选中后立刻释放 creating 锁，无缝交由下文 sendChatStream 同步写入的 activeStreams 守卫，
+        // 对话建好并选中后立刻释放 creating 锁，后续由 sendChatStream 同步标记该对话正在生成，
         // 避免首条流式回复期间阻塞顶栏「新建对话」按钮，也彻底消除删除并重建时的锁竞态。
         if (isCurrentCreation()) {
           chatRuntimeStore.setCharFlag(originCharacterId, 'creating', false);

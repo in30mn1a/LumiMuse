@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { Character, Conversation, Message } from '@/types';
 import { writeCachedMessages } from '@/lib/chat-message-cache';
 import {
@@ -6,7 +6,7 @@ import {
   prependCharacterConversation,
   writeCharacterContext,
 } from '@/lib/character-context-cache';
-import { chatRuntimeStore, IDLE_CHAR_FLAGS } from '@/lib/chat-runtime-store';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import type { UseConversationLoaderResult } from './useConversationLoader';
 
@@ -20,8 +20,6 @@ type UseNewChatOptions = {
   showToast: (message: string, type?: 'error' | 'info') => void;
   t: (key: string) => string;
 };
-
-const noopSubscribe = () => () => {};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -76,20 +74,6 @@ export function useNewChat({
   t,
 }: UseNewChatOptions) {
   const characterId = character?.id ?? null;
-  const subscribeFlags = useCallback(
-    (listener: () => void) => (characterId ? chatRuntimeStore.subscribeCharFlags(characterId, listener) : noopSubscribe()),
-    [characterId],
-  );
-  const getFlags = useCallback(
-    () => (characterId ? chatRuntimeStore.getCharFlags(characterId) : IDLE_CHAR_FLAGS),
-    [characterId],
-  );
-  const { creating } = useSyncExternalStore(
-    subscribeFlags,
-    getFlags,
-    chatRuntimeStore.getServerCharFlags,
-  );
-
   const scopeRef = useRef(0);
   useLayoutEffect(() => {
     scopeRef.current += 1;
@@ -198,5 +182,5 @@ export function useNewChat({
     t,
   ]);
 
-  return { creating, handleNewChat };
+  return { handleNewChat };
 }

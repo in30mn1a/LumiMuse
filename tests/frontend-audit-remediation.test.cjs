@@ -29,7 +29,8 @@ require.extensions['.tsx'] = loadTs;
 const t = key => key;
 const json = value => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-test.afterEach(() => { cleanup(); delete global.fetch; });
+const { chatRuntimeStore, seedChat, cachedMessages, updateCachedMessages, resetChat } = require('./helpers/chat-session-fixture.cjs');
+test.afterEach(() => { cleanup(); resetChat(); delete global.fetch; });
 test.after(() => { restoreDom(); delete global.IS_REACT_ACT_ENVIRONMENT; });
 const conversation = { id: 'created-a', character_id: 'a', title: 'new', ignore_memory: 0, created_at: '', updated_at: '' };
 
@@ -39,8 +40,7 @@ test('new chat rejects a late A response after A → B → A and leaves a newer 
   const { useNewChat } = require('../src/hooks/chat/useNewChat.ts');
   const selected = [], refreshed = [];
   const { result, rerender } = renderHook(({ id }) => useNewChat({
-    character: { id }, setConversations() {}, selectActiveConvId: id => selected.push(id),
-    applyMessagesResponse() {}, clearMessages() {}, clearStreamingText() {},
+    character: { id }, selectActiveConvId: id => selected.push(id),
     refreshConversationState: async id => refreshed.push(id), showToast() {}, t,
   }), { initialProps: { id: 'a' } });
   let old, next;
@@ -49,7 +49,7 @@ test('new chat rejects a late A response after A → B → A and leaves a newer 
   act(() => { next = result.current.handleNewChat(); });
   await act(async () => { requests[0].resolve(json(conversation)); await old; });
   assert.deepEqual(selected, []);
-  assert.equal(result.current.creating, true);
+  assert.equal(chatRuntimeStore.getCharFlags('a').creating, true);
   await act(async () => { requests[1].resolve(json({ ...conversation, id: 'latest' })); await next; });
   assert.deepEqual(selected, ['latest']); assert.deepEqual(refreshed, ['latest']);
 });
@@ -154,10 +154,10 @@ test('image generation works with the getRandomValues-only crypto available over
       return json({ metadata: persisted });
     };
     const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
-    const messagesRef = { current: [{ id: 'm', conversation_id: 'a', metadata: {} }] };
+    seedChat('char', 'a', [{ id: 'm', conversation_id: 'a', metadata: {} }]);
     const { result } = renderHook(() => useChatImageGeneration({
-      activeConvId: 'a', activeConvIdRef: { current: 'a' }, characterRef: { current: { id: 'char' } }, messagesRef,
-      updateMessagesForConversation: (_, updater) => { messagesRef.current = updater(messagesRef.current); },
+      activeConvId: 'a',
+      updateMessagesForConversation: updateCachedMessages,
       markSkipNextScroll() {}, showToast() {}, t,
     }));
     let generating, failure;
@@ -195,10 +195,9 @@ test('random token initialization failure shows an error and permits an image ge
       return url === '/api/image-gen' ? json({ url: '/generated.png' }) : json({ metadata: JSON.parse(init.body).metadata });
     };
     const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
+    seedChat('char', 'a', [{ id: 'm', conversation_id: 'a', metadata: {} }]);
     const { result } = renderHook(() => useChatImageGeneration({
-      activeConvId: 'a', activeConvIdRef: { current: 'a' }, characterRef: { current: { id: 'char' } },
-      messagesRef: { current: [{ id: 'm', conversation_id: 'a', metadata: {} }] },
-      updateMessagesForConversation() {}, markSkipNextScroll() {}, showToast: (...args) => toasts.push(args), t,
+      activeConvId: 'a', updateMessagesForConversation: updateCachedMessages, markSkipNextScroll() {}, showToast: (...args) => toasts.push(args), t,
     }));
     await act(async () => { assert.equal(await result.current.handleGenerateImage('m', 'prompt'), false); });
     assert.equal(result.current.generatingImageMessageIds.size, 0);
@@ -224,14 +223,13 @@ test('cancel during a delayed placeholder write persists its terminal state with
     return json({ metadata: persisted });
   };
   const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
-  const activeConvIdRef = { current: 'a' }, characterRef = { current: { id: 'char' } };
-  const messagesRef = { current: [{ id: 'm', conversation_id: 'a', metadata: {} }] };
+  seedChat('char', 'a', [{ id: 'm', conversation_id: 'a', metadata: {} }]);
   const { result, rerender } = renderHook(({ id }) => useChatImageGeneration({
-    activeConvId: id, activeConvIdRef, characterRef, messagesRef, updateMessagesForConversation() {}, markSkipNextScroll() {}, showToast() {}, t,
+    activeConvId: id, updateMessagesForConversation: updateCachedMessages, markSkipNextScroll() {}, showToast() {}, t,
   }), { initialProps: { id: 'a' } });
   let generating;
   act(() => { generating = result.current.handleGenerateImage('m', 'prompt'); });
-  activeConvIdRef.current = 'b'; rerender({ id: 'b' });
+  chatRuntimeStore.setActiveConvId('b'); rerender({ id: 'b' });
   await act(async () => { firstPut.resolve(); await generating; });
   assert.equal(writes, 2);
   assert.equal(persisted.generatedImages[0].status, 'failed');
@@ -400,28 +398,28 @@ test('message image cancellation CAS preserves newer tasks and other metadata in
 test('a cancellation response delayed across remount cannot replace a new generation token in the cache', async () => {
   const oldImage = deferred(), newImage = deferred(), cancellation = deferred();
   let imageCalls = 0, cancelledSnapshot;
-  const messagesRef = { current: [{ id: 'm', conversation_id: 'a', metadata: {} }] };
+  seedChat('char', 'a', [{ id: 'm', conversation_id: 'a', metadata: {} }]);
   global.fetch = async (url, init) => {
     if (url === '/api/image-gen') return (++imageCalls === 1 ? oldImage : newImage).promise;
     const body = JSON.parse(init.body);
     if (body.imageCancellation) {
-      cancelledSnapshot = { ...messagesRef.current[0].metadata, generatedImages: messagesRef.current[0].metadata.generatedImages.map(image => ({ ...image, status: 'failed' })) };
+      cancelledSnapshot = { ...cachedMessages('a')[0].metadata, generatedImages: cachedMessages('a')[0].metadata.generatedImages.map(image => ({ ...image, status: 'failed' })) };
       return cancellation.promise;
     }
     return json({ metadata: body.metadata });
   };
   const { useChatImageGeneration } = require('../src/hooks/chat/useChatImageGeneration.ts');
   const options = {
-    activeConvId: 'a', activeConvIdRef: { current: 'a' }, characterRef: { current: { id: 'char' } }, messagesRef,
-    updateMessagesForConversation: (_, updater) => { messagesRef.current = updater(messagesRef.current); },
+    activeConvId: 'a',
+    updateMessagesForConversation: updateCachedMessages,
     markSkipNextScroll() {}, showToast() {}, t,
   };
   const first = renderHook(() => useChatImageGeneration(options));
   let oldGeneration;
   act(() => { oldGeneration = first.result.current.handleGenerateImage('m', 'old'); });
   await waitFor(() => assert.equal(imageCalls, 1));
-  const imageId = messagesRef.current[0].metadata.generatedImages[0].id;
-  const oldToken = messagesRef.current[0].metadata.generatedImages[0].requestToken;
+  const imageId = cachedMessages('a')[0].metadata.generatedImages[0].id;
+  const oldToken = cachedMessages('a')[0].metadata.generatedImages[0].requestToken;
   first.unmount();
   await act(async () => { oldImage.resolve(json({ url: '/old.png' })); });
   await waitFor(() => assert.ok(cancelledSnapshot));
@@ -429,13 +427,13 @@ test('a cancellation response delayed across remount cannot replace a new genera
   let newGeneration;
   act(() => { newGeneration = second.result.current.handleGenerateImage('m', 'new', imageId); });
   await waitFor(() => assert.equal(imageCalls, 2));
-  const newToken = messagesRef.current[0].metadata.generatedImages[0].requestToken;
+  const newToken = cachedMessages('a')[0].metadata.generatedImages[0].requestToken;
   assert.notEqual(newToken, oldToken);
   await act(async () => { cancellation.resolve(json({ metadata: cancelledSnapshot })); await oldGeneration; });
-  assert.equal(messagesRef.current[0].metadata.generatedImages[0].requestToken, newToken);
-  assert.equal(messagesRef.current[0].metadata.generatedImages[0].status, 'pending_image');
+  assert.equal(cachedMessages('a')[0].metadata.generatedImages[0].requestToken, newToken);
+  assert.equal(cachedMessages('a')[0].metadata.generatedImages[0].status, 'pending_image');
   await act(async () => { newImage.resolve(json({ url: '/new.png' })); await newGeneration; });
-  assert.equal(messagesRef.current[0].metadata.generatedImages[0].url, '/new.png');
+  assert.equal(cachedMessages('a')[0].metadata.generatedImages[0].url, '/new.png');
 });
 
 test('a late memory add preserves B count, editing state and its newer add operation', async () => {

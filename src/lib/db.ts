@@ -855,6 +855,9 @@ function migrate(db: Database.Database): void {
   if (!charCols.some(c => c.name === 'image_prompt_other_requirements')) {
     db.exec(`ALTER TABLE characters ADD COLUMN image_prompt_other_requirements TEXT NOT NULL DEFAULT ''`);
   }
+  if (!charCols.some(c => c.name === 'reply_suggestions_enabled')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN reply_suggestions_enabled INTEGER NOT NULL DEFAULT 0 CHECK(reply_suggestions_enabled IN (0, 1))`);
+  }
   if (!charCols.some(c => c.name === 'background_model')) {
     db.exec(`ALTER TABLE characters ADD COLUMN background_model TEXT NOT NULL DEFAULT ''`);
   }

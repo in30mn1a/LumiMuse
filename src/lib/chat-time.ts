@@ -214,8 +214,20 @@ function zonedWallClockToUtc(
   return resolved + ms;
 }
 
+/** 从前一天的偏移开始，午夜重复时选第一次，午夜跳过时选跳时后的第一个时刻。 */
+function zonedDayStart(utcMidnight: number, timeZone: string): number {
+  const previousOffset = zoneOffsetMs(utcMidnight - 86400000, timeZone);
+  const candidate = utcMidnight - previousOffset;
+  const offset = zoneOffsetMs(candidate, timeZone);
+  if (offset === previousOffset) return candidate;
+
+  const corrected = utcMidnight - offset;
+  // 如果修正后又回到了旧偏移，说明本地零点不存在。
+  return zoneOffsetMs(corrected, timeZone) === offset ? corrected : Math.max(candidate, corrected);
+}
+
 /**
- * 把「某时区的某个日历日」转成 UTC 时间范围 [当天 00:00:00.000, 当天 23:59:59.999]。
+ * 把「某时区的某个日历日」转成 UTC 时间范围 [当日起点, 次日起点前 1ms]。
  *
  * 用于按日期搜索消息：消息的 created_at 存的是 UTC，而用户说的「3月30日」
  * 指的是他本地的那一天。服务器时区（容器默认 UTC）与用户时区不同时，
@@ -234,8 +246,8 @@ export function zonedDayRangeToUtc(
 
   if (timeZone) {
     try {
-      const start = zonedWallClockToUtc(year, month, day, 0, 0, 0, 0, timeZone);
-      const end = zonedWallClockToUtc(year, month, day, 23, 59, 59, 999, timeZone);
+      const start = zonedDayStart(Date.UTC(year, month - 1, day), timeZone);
+      const end = zonedDayStart(Date.UTC(year, month - 1, day + 1), timeZone) - 1;
       return [new Date(start).toISOString(), new Date(end).toISOString()];
     } catch {
       // 非法时区回退服务器本地时区，不让搜索直接失败
@@ -243,7 +255,7 @@ export function zonedDayRangeToUtc(
   }
 
   const start = new Date(year, month - 1, day, 0, 0, 0, 0);
-  const end = new Date(year, month - 1, day, 23, 59, 59, 999);
+  const end = new Date(new Date(year, month - 1, day + 1).getTime() - 1);
   return [start.toISOString(), end.toISOString()];
 }
 

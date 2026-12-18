@@ -101,6 +101,21 @@ test('finishStream cancels queued RAF so stale streaming text cannot resurrect a
   assert.equal(store.getConvSnapshot('conv-a').streaming, false);
 });
 
+test('快捷回复按对话隔离，下一轮开始即清空，迟到的上一轮结果不会恢复建议', () => {
+  const store = createChatRuntimeStore(createManualScheduler());
+  const first = store.beginStream('conv-a');
+  const replySuggestions = { messageId: 'm1', version: 0, sourceContent: '晚安', items: ['好梦', '明天见', '再聊会儿'] };
+  store.finishStream('conv-a', { token: first.token, replySuggestions });
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, replySuggestions);
+  assert.equal(store.getConvSnapshot('conv-b').replySuggestions, null);
+  const second = store.beginStream('conv-a');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
+  store.finishStream('conv-a', { token: first.token, replySuggestions });
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
+  store.finishStream('conv-a', { token: second.token });
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
+});
+
 test('stale token from a previous stream cannot mutate or finish a newer stream on the same conversation', () => {
   const scheduler = createManualScheduler();
   const store = createChatRuntimeStore(scheduler);

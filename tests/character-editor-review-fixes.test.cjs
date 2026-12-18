@@ -98,6 +98,35 @@ test.beforeEach(async () => {
 test.afterEach(() => { cleanup(); require('../src/lib/db.ts').__resetDbForTests(); delete global.fetch; });
 test.after(() => { delete global.sessionStorage; restoreDom(); Module._resolveFilename = originalResolve; });
 
+test('existing characters keep suggestions off after migration and new characters can opt in', async () => {
+  const { __migrateForTests } = require('../src/lib/db.ts');
+  db.exec('ALTER TABLE characters DROP COLUMN reply_suggestions_enabled');
+  __migrateForTests(db);
+  const create = require('../src/app/api/characters/route.ts');
+  const other = await (await create.POST(new Request('http://localhost/api/characters', {
+    method: 'POST', body: JSON.stringify({ name: 'Other', reply_suggestions_enabled: true }),
+  }))).json();
+  __migrateForTests(db);
+  const rows = await (await create.GET()).json();
+  assert.equal(rows.find(row => row.id === character.id).reply_suggestions_enabled, false);
+  assert.equal(rows.find(row => row.id === other.id).reply_suggestions_enabled, true);
+});
+test('reply suggestions are opt-in per character and survive editing and partial updates', async () => {
+  assert.equal(character.reply_suggestions_enabled, false);
+  const view = await mount();
+  fireEvent.click(view.getByText('editor.tabPrompt'));
+  const toggle = view.getByRole('switch', { name: 'editor.replySuggestions' });
+  assert.equal(toggle.checked, false);
+  fireEvent.click(toggle);
+  fireEvent.click(view.getByText('editor.save'));
+  await waitFor(() => assert.equal(pushes.length, 1));
+  const url = '/api/characters/' + character.id;
+  const update = body => fetch(url, { method: 'PUT', body: JSON.stringify(body) });
+  assert.equal((await (await fetch(url)).json()).reply_suggestions_enabled, true);
+  assert.equal((await (await update({ name: 'Renamed' })).json()).reply_suggestions_enabled, true);
+  assert.equal((await update({ reply_suggestions_enabled: 'false' })).status, 400);
+  assert.equal((await (await update({ reply_suggestions_enabled: false })).json()).reply_suggestions_enabled, false);
+});
 test('conditional cleanup preserves a stale marker with conversation and message history', async () => {
   db.prepare('INSERT INTO conversations (id, character_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('conversation', character.id, 'History', character.created_at, character.created_at);
   db.prepare('INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)').run('message', 'conversation', 'user', 'Keep me', character.created_at);

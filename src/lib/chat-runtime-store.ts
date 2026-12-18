@@ -1,4 +1,5 @@
 import type { RealUsage } from '@/components/chat/TokenBreakdownModal';
+import type { ReplySuggestions } from '@/lib/reply-suggestions';
 
 export type StreamAbortReason = 'user' | 'deleted';
 
@@ -15,6 +16,7 @@ export type ConvRuntimeSnapshot = {
   readonly insertAfterUserId: string | null;
   readonly webSearching: boolean;
   readonly streamingUsage: RealUsage | null;
+  readonly replySuggestions: (ReplySuggestions & { sourceContent: string }) | null;
   readonly summarizing: boolean;
   readonly seedingGreeting: boolean;
   readonly loadingOlder: boolean;
@@ -33,6 +35,7 @@ export type BeginStreamOptions = {
 
 export type FinishStreamOptions = {
   clearRegenerationState?: boolean;
+  replySuggestions?: ConvRuntimeSnapshot['replySuggestions'];
 };
 
 export type ChatRuntimeScheduler = {
@@ -53,6 +56,7 @@ export const IDLE_CONV_RUNTIME: ConvRuntimeSnapshot = Object.freeze({
   insertAfterUserId: null,
   webSearching: false,
   streamingUsage: null,
+  replySuggestions: null,
   summarizing: false,
   seedingGreeting: false,
   loadingOlder: false,
@@ -90,6 +94,7 @@ function isIdleConvRuntime(entry: ConvRuntimeSnapshot): boolean {
     && entry.insertAfterUserId === null
     && !entry.webSearching
     && entry.streamingUsage === null
+    && entry.replySuggestions === null
     && !entry.summarizing
     && !entry.seedingGreeting
     && !entry.loadingOlder;
@@ -191,6 +196,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       && prev.insertAfterUserId === next.insertAfterUserId
       && prev.webSearching === next.webSearching
       && prev.streamingUsage === next.streamingUsage
+      && prev.replySuggestions === next.replySuggestions
       && prev.summarizing === next.summarizing
       && prev.seedingGreeting === next.seedingGreeting
       && prev.loadingOlder === next.loadingOlder
@@ -352,6 +358,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         streamingText: '',
         webSearching: false,
         streamingUsage: null,
+        replySuggestions: null,
         regenerateAssistantId: targetId,
         insertAfterUserId: insertAfterId,
       });
@@ -414,6 +421,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         streamToken: 0,
         streamingText: '',
         webSearching: false,
+        replySuggestions: options?.replySuggestions ?? null,
         ...(options?.clearRegenerationState
           ? { regenerateAssistantId: null, insertAfterUserId: null }
           : {}),

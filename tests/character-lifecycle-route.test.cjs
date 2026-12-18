@@ -97,7 +97,7 @@ function createCharacterDb() {
     sourceCreatedAt,
     sourceUpdatedAt,
   );
-  db.prepare('UPDATE characters SET image_prompt_other_requirements = ? WHERE id = ?')
+  db.prepare('UPDATE characters SET image_prompt_other_requirements = ?, reply_suggestions_enabled = 1 WHERE id = ?')
     .run('使用柔和逆光。\n背景保留雨夜氛围。', 'char-source');
 
   db.prepare(`
@@ -424,6 +424,7 @@ test('/api/characters/[id]/duplicate copies committed memory authority and remap
     assert.equal(payload.name, '艾莉丝（副本）');
     assert.equal(payload.active_preset_id, 'preset-source');
     assert.equal(payload.memory_chat_injection_mode, 'vector');
+    assert.equal(payload.reply_suggestions_enabled, true);
     assert.deepEqual(payload.model_preset_bindings, [
       { model: 'claude-sonnet-4', preset_id: 'preset-model' },
     ]);

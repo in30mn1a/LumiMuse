@@ -27,6 +27,7 @@ async function seed(baseUrl, modelUrl) {
   assert.equal(settings.status, 200, settings.raw);
   const history = Array.from({ length: 62 }, (_, i) => ({
     id: 'm' + i, seq: i + 1, role: i < 60 ? 'assistant' : 'user', content: '分页记录 ' + (i + 1),
+    created_at: new Date(2021, 5, 10, 12, 0, i).toISOString(),
   }));
   const picture = {
     role: 'assistant', content: '图片记录',
@@ -38,7 +39,7 @@ async function seed(baseUrl, modelUrl) {
   const result = await requestJson(baseUrl, '/api/import', {
     method: 'POST',
     body: {
-      version: 4, character: { id: 'fiction', name: '浏览器测试角色' },
+      version: 4, character: { id: 'fiction', name: '浏览器测试角色', reply_suggestions_enabled: true },
       conversations: [
         { id: 'history', character_id: 'fiction', title: '长对话', sort_order: 0, messages: history },
         { id: 'photos', character_id: 'fiction', title: '相册对话', sort_order: 1, messages: [picture] },
@@ -83,12 +84,14 @@ async function checkChat(page) {
   await button(original, '重新生成').click();
   const updated = row(page, '模拟回复 2');
   await expect(updated).toBeVisible();
+  await expect(button(page, '继续说说 2')).toBeVisible();
   await expect(original).toHaveCount(0);
   await button(updated, '编辑消息').click();
   const editing = page.locator('[data-virtual-index]').filter({ has: page.locator('textarea') });
   await editing.locator('textarea').fill('手动修改的回复');
   await button(editing, '保存').click();
   const edited = row(page, '手动修改的回复');
+  await expect(button(page, '继续说说 2')).toHaveCount(0);
   // 第一次只删编辑后的版本，恢复原回复。再删一次才应移除整条消息。
   const dialog = page.getByRole('dialog');
   for (const reply of [edited, original]) {
@@ -100,6 +103,34 @@ async function checkChat(page) {
   }
   await expect(row(page, '模拟回复')).toHaveCount(0);
   await expect(row(page, '测试提问')).toHaveCount(1);
+}
+
+async function checkQuickReplies(page) {
+  const input = page.locator('textarea.textarea-rich:visible');
+  await input.fill('接下来呢？');
+  await button(page, '发送').tap();
+  const replies = page.getByRole('group', { name: '快捷回复' });
+  await expect(replies.getByRole('button')).toHaveCount(3);
+  await input.fill('还没写完的草稿');
+  await button(replies, '继续说说 3').tap();
+  await expect(row(page, '继续说说 3')).toHaveCount(1);
+  await expect(input).toHaveValue('还没写完的草稿');
+  await expect(button(replies, '继续说说 4')).toBeInViewport();
+  await expect(button(replies, '换个话题 3')).toHaveCount(0);
+  await expect(row(page, 'REPLIES')).toHaveCount(0);
+}
+
+async function checkDateJump(page) {
+  await button(page, '搜索').tap();
+  const dialog = page.getByRole('dialog');
+  await button(dialog, '按日期跳转').tap();
+  await dialog.getByLabel('年份').fill('2021');
+  await dialog.getByLabel('月份').selectOption('6');
+  await dialog.getByText('10', { exact: true }).tap();
+  await button(dialog, '跳转').tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('分页记录 1', { exact: true })).toBeInViewport();
+  await expect(page.getByRole('group', { name: '快捷回复' })).toHaveCount(0);
 }
 
 async function checkMobile(page) {
@@ -155,11 +186,15 @@ async function checkGallery(page) {
 test('Playwright · 真实聊天页面', async t => {
   // 只替换上游模型，保留真实的 /api/chat、流式解析、SQLite 和刷新链路。
   let replies = 0;
-  const model = http.createServer((req, res) => {
-    req.resume();
+  const model = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
     if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const delta = { content: '模拟回复 ' + (++replies) };
+    if (body.includes('[REPLIES]')) {
+      delta.content += `\n[REPLIES]\n继续说说 ${replies}\n换个话题 ${replies}\n让我想想 ${replies}\n[/REPLIES]`;
+    }
     res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\ndata: [DONE]\n\n');
   });
   model.listen(0, '127.0.0.1');
@@ -184,6 +219,8 @@ test('Playwright · 真实聊天页面', async t => {
       await t.test('发送、重新生成、编辑和删除消息', () => checkChat(page));
       await t.test('触屏输入换行和附件移除', () => checkMobile(page));
       await t.test('灯箱切换图片，放大后点击不翻页', () => checkGallery(page));
+      await t.test('点选快捷回复只发送选中项并保留草稿', () => checkQuickReplies(page));
+      await t.test('从搜索日历跨对话跳转到当日首条消息', () => checkDateJump(page));
     });
   }, { env: { ALLOW_LOCAL_NETWORK: '1' } });
 });

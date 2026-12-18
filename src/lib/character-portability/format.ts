@@ -77,6 +77,7 @@ export type CharacterDraft = Pick<Character,
   'image_prompt_other_requirements' |
   'model_preset_bindings' |
   'memory_chat_injection_mode' |
+  'reply_suggestions_enabled' |
   'background_provider_id' |
   'background_model' |
   'image_prompt_model' |
@@ -86,6 +87,11 @@ export type CharacterDraft = Pick<Character,
 
 function firstText(...values: unknown[]): string {
   return values.map(value => asString(value)).find(value => value.trim()) ?? '';
+}
+
+/** 备份沿用 SQLite 的 0/1，角色编辑器使用布尔值。 */
+export function readReplySuggestionsEnabled(value: unknown): boolean {
+  return value === true || value === 1;
 }
 
 function tagsToText(value: unknown): string {
@@ -122,6 +128,7 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
       image_tags: asString(lumimuseCharacter.image_tags),
       user_image_tags: asString(lumimuseCharacter.user_image_tags),
       image_prompt_other_requirements: asString(lumimuseCharacter.image_prompt_other_requirements),
+      reply_suggestions_enabled: readReplySuggestionsEnabled(lumimuseCharacter.reply_suggestions_enabled),
       memory_chat_injection_mode: normalizeCharacterMemoryChatInjectionMode(
         lumimuseCharacter.memory_chat_injection_mode,
       ),
@@ -152,6 +159,7 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
     user_image_tags: '',
     image_prompt_other_requirements: '',
     memory_chat_injection_mode: 'full',
+    reply_suggestions_enabled: false,
     ...EMPTY_CHARACTER_STORED_TASK_MODELS,
   };
 }

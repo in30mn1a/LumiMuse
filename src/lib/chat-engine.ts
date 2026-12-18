@@ -15,6 +15,7 @@ import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
+import { extractReplySuggestions, hideReplySuggestionTail, type ReplySuggestions } from '@/lib/reply-suggestions';
 import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
 import {
   createMessageTokenCount,
@@ -62,13 +63,17 @@ export function finalizeAssistantResponse(
     stripTags: string[];
     characterImageTags: string;
     userImageTags?: string;
+    replySuggestionsEnabled?: boolean;
   },
-): { fullText: string; inlinePrompt: string } {
+): { fullText: string; inlinePrompt: string; suggestions?: string[] } {
   const withoutTimestamp = stripTimestampPrefix(rawText);
   const withoutDropped = options.storyPlotStrip
     ? collapseDropBlocks(withoutTimestamp, options.stripTags)
     : withoutTimestamp;
-  const rawInlinePrompt = extractInlinePrompt(withoutDropped);
+  const { body, items } = options.replySuggestionsEnabled
+    ? extractReplySuggestions(withoutDropped)
+    : { body: withoutDropped, items: undefined };
+  const rawInlinePrompt = extractInlinePrompt(body);
   const inlinePrompt = rawInlinePrompt
     ? stripGeneratedUndesiredContent(restoreSensitiveImageTagsToPrompt(
         rawInlinePrompt,
@@ -77,19 +82,19 @@ export function finalizeAssistantResponse(
       ))
     : '';
   // 未闭合或空的 IMG 块也要清理；无标记时保留正文原有的尾部空白。
-  const withoutInlinePrompt = /\[IMG\b/i.test(withoutDropped)
-    ? stripInlinePrompt(withoutDropped)
-    : withoutDropped;
+  const withoutInlinePrompt = /\[IMG\b/i.test(body)
+    ? stripInlinePrompt(body)
+    : body;
   const fullText = options.storyPlotStrip && options.stripTags.length > 0
     ? stripByPresetRules(withoutInlinePrompt, options.stripTags)
     : withoutInlinePrompt;
 
-  return { fullText, inlinePrompt };
+  return { fullText, inlinePrompt, ...(items && { suggestions: items }) };
 }
 
 export interface ChatEngineCallbacks {
   onChunk: (text: string) => void;
-  onDone: (fullText: string, tokenCount: number) => Promise<void> | void;
+  onDone: (fullText: string, tokenCount: number, suggestions?: ReplySuggestions) => Promise<void> | void;
   onError: (error: Error) => void;
   /**
    * 上游返回真实 usage 时触发（流式在最后一个 chunk，非流式在响应 body）。
@@ -457,9 +462,10 @@ export async function runChat(
   let capturedUsage: LlmUsage | undefined;
 
   const saveAssistantMessage = async (rawText: string, failed = false) => {
-    const { fullText, inlinePrompt } = finalizeAssistantResponse(rawText, {
+    const { fullText, inlinePrompt, suggestions } = finalizeAssistantResponse(rawText, {
       storyPlotStrip,
       stripTags,
+      replySuggestionsEnabled: character.reply_suggestions_enabled,
       characterImageTags: character.image_tags,
       userImageTags: character.user_image_tags,
     });
@@ -471,6 +477,8 @@ export async function runChat(
     const tokenCount = tokenResult.tokenCount;
     const asstNow = new Date().toISOString();
     const wasStopped = options?.signal?.aborted === true;
+    const asstId = options?.regenerateAssistantId || crypto.randomUUID().slice(0, 12);
+    let version = 0;
 
     // 上报真实 usage 给上层（chat/route.ts 会通过 SSE 传给前端）
     if (capturedUsage && callbacks.onUsage) {
@@ -503,7 +511,8 @@ export async function runChat(
 
       versions.push({ content: fullText, token_count: tokenCount });
       meta.versions = versions;
-      meta.activeVersion = versions.length - 1;
+      version = versions.length - 1;
+      meta.activeVersion = version;
       if (inlinePrompt) {
         meta.inlineImagePrompt = inlinePrompt;
       } else {
@@ -552,7 +561,6 @@ export async function runChat(
         db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(asstNow, conversationId);
       })();
     } else {
-      const asstId = crypto.randomUUID().slice(0, 12);
       const meta: Record<string, unknown> = {
         versions: [{ content: fullText, token_count: tokenCount }],
         activeVersion: 0,
@@ -619,7 +627,9 @@ export async function runChat(
       }
     }
     if (!failed) {
-      await callbacks.onDone(fullText, tokenCount);
+      await callbacks.onDone(fullText, tokenCount, suggestions && !wasStopped
+        ? { messageId: asstId, version, items: suggestions }
+        : undefined);
       if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
     }
   };
@@ -630,19 +640,20 @@ export async function runChat(
     // 同步发给前端的 chunk 是干净正文，避免 UI 出现包装标签闪烁。
     // 最终 saveAssistantMessage 仍会跑完整 stripByPresetRules（处理闭合 tag 末尾残留）。
     const isStoryStrip = storyPlotStrip && stripTags.length > 0;
+    const emit = character.reply_suggestions_enabled ? hideReplySuggestionTail(callbacks.onChunk) : callbacks.onChunk;
     let streamBuffer = '';
     let streamBufferFlushedLen = 0;
     const streamCallbacks = {
       onChunk: (text: string) => {
         if (!isStoryStrip) {
-          callbacks.onChunk(text);
+          emit(text);
           return;
         }
         streamBuffer += text;
         // 当前已剥离的内容应是 buffer 的安全前缀
         const stripped = stripByPresetRulesForStreamingChunk(streamBuffer, stripTags);
         if (stripped.length > streamBufferFlushedLen) {
-          callbacks.onChunk(stripped.slice(streamBufferFlushedLen));
+          emit(stripped.slice(streamBufferFlushedLen));
           streamBufferFlushedLen = stripped.length;
         }
       },
@@ -657,7 +668,7 @@ export async function runChat(
             && finalStripped.startsWith(streamedPrefix)
             && finalStripped.length > streamBufferFlushedLen
           ) {
-            callbacks.onChunk(finalStripped.slice(streamBufferFlushedLen));
+            emit(finalStripped.slice(streamBufferFlushedLen));
             streamBufferFlushedLen = finalStripped.length;
           }
         }

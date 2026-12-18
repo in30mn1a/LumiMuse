@@ -369,6 +369,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
         image_prompt_other_requirements: original.image_prompt_other_requirements || '',
         active_preset_id: original.active_preset_id ?? null,
         memory_chat_injection_mode: original.memory_chat_injection_mode,
+        reply_suggestions_enabled: original.reply_suggestions_enabled ? 1 : 0,
         background_model: original.background_model || '',
         image_prompt_model: original.image_prompt_model || '',
         background_provider_id: original.background_provider_id || '',

@@ -104,10 +104,14 @@ async function runStreamingStripProbe(rawText, chunkSizes, options = {}) {
     VALUES ('preset-stream-strip', 'stream strip', 1, ?)
   `).run(JSON.stringify(options.stripTags ?? ['content', 'scene', '#think']));
   probe.database.prepare("UPDATE characters SET active_preset_id = 'preset-stream-strip' WHERE id = 'char-a'").run();
+  if (options.suggestions) probe.database.prepare('UPDATE characters SET reply_suggestions_enabled = 1').run();
 
   await runChat('conv-a', '', { ...settings(), streaming: true }, {
     onChunk(text) { capture.emitted += text; },
-    onDone(text) { capture.doneText = text; },
+    onDone(text, _tokens, suggestions) {
+      capture.doneText = text;
+      if (suggestions) capture.suggestions = suggestions;
+    },
     onError(error) { capture.errors.push(error); },
   }, { skipUserInsert: true, signal: abortController.signal }, {
     async chatCompletionStream(_settings, _messages, callbacks) {
@@ -138,6 +142,84 @@ function readLatestAssistant(database) {
     "SELECT content, metadata FROM messages WHERE conversation_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1",
   ).get('conv-a');
 }
+
+test('预设流式回复逐字拆分时不泄漏建议，保留生图提示词，停止后不下发建议', async () => {
+  const raw = '<think>示例 [REPLIES]</think><content>今晚去[海边]吧。</content>\n'
+    + '[REPLIES]\n我带相机。\n一起等日出？\n还是明天吧。\n[/REPLIES]\n[IMG]ocean, moon[/IMG]';
+  for (const abort of [false, true]) {
+    const result = await runStreamingStripProbe(raw, [1], { suggestions: true, abort });
+    assert.equal(result.emitted.trim(), '今晚去[海边]吧。');
+    assert.equal(result.storedText, '今晚去[海边]吧。');
+    assert.equal(result.storedMetadata.inlineImagePrompt, 'ocean, moon');
+    assert.doesNotMatch(JSON.stringify(result.storedMetadata), /REPLIES|相机|日出/);
+    assert.deepEqual(result.suggestions?.items, abort ? undefined : ['我带相机。', '一起等日出？', '还是明天吧。']);
+  }
+});
+
+test('生图标记出现在建议内、重复开头或丢失闭合时，建议都不能写入正文或生图提示词', () => {
+  const options = { storyPlotStrip: false, stripTags: [], characterImageTags: '', replySuggestionsEnabled: true };
+  for (const block of [
+    '[REPLIES]\n这里的 [IMG] 是什么？\n选项二\n选项三\n[/REPLIES]',
+    '[REPLIES]\n第一句\n[REPLIES]\n第二句\n第三句\n[/REPLIES]',
+    '[REPLIES]\n未完成的建议',
+  ]) {
+    const result = finalizeAssistantResponse('正文\n' + block + '\n[IMG]sky[/IMG]', options);
+    assert.equal(result.fullText, '正文');
+    assert.equal(result.inlinePrompt, 'sky');
+    if (block.includes('第一句')) assert.equal(result.suggestions, undefined);
+  }
+  const literal = '我会写 [REPLIES] 这种标记来区分。\n之后这是正文。';
+  assert.equal(finalizeAssistantResponse(literal, options).fullText, literal);
+  const withBlock = literal + '\n[REPLIES]\n一\n二\n三\n[/REPLIES]';
+  assert.equal(finalizeAssistantResponse(withBlock, options).fullText, literal);
+});
+
+test('逐字输出带空格的建议标记不会在气泡或数据库中显示', async () => {
+  const result = await runStreamingStripProbe('正文\n[REPLIES ]\n一\n二\n三\n[/REPLIES ]', [1], { suggestions: true });
+  assert.equal(result.emitted.trim(), '正文');
+  assert.equal(result.storedText, '正文');
+  assert.deepEqual(result.suggestions.items, ['一', '二', '三']);
+});
+
+test('非流式对话与重生成各只调用一次，建议仅随完成事件下发，历史与版本中均无建议', async () => {
+  const { database } = createDbProbe();
+  database.prepare('UPDATE characters SET reply_suggestions_enabled = 1').run();
+  const requests = [];
+  const completions = [];
+  const callbacks = {
+    onChunk() {},
+    onDone(_text, _tokens, suggestions) { completions.push(suggestions); },
+    onError(error) { throw error; },
+  };
+  const llm = {
+    async chatCompletion(_settings, messages) {
+      requests.push(JSON.stringify(messages));
+      return '看电影吗？\n[replies]\n1. 看喜剧吧\n2. 有什么推荐\n3. 想散步\n[/replies]';
+    },
+  };
+  await runChat('conv-a', '周末做什么？', settings(), callbacks, {}, llm);
+  const id = database.prepare("SELECT id FROM messages WHERE role='assistant'").get().id;
+  await runChat('conv-a', '周末做什么？', settings(), callbacks, { regenerateAssistantId: id }, llm);
+  await runChat('conv-a', '有新片吗？', settings(), callbacks, {}, llm);
+  assert.equal(requests.length, 3);
+  for (const request of requests) {
+    assert.match(request, /\[REPLIES\]/);
+    assert.doesNotMatch(request, /看喜剧吧/);
+  }
+  assert.deepEqual(completions.slice(0, 2), [0, 1].map(version => ({
+    messageId: id, version, items: ['看喜剧吧', '有什么推荐', '想散步'],
+  })));
+  assert.doesNotMatch(JSON.stringify(database.prepare('SELECT * FROM messages').all()), /REPLIES|看喜剧吧/i);
+});
+
+test('回复建议缺失、重复或被截断时只保留正文，关闭开关则不解释标记', () => {
+  const options = { storyPlotStrip: false, stripTags: [], characterImageTags: '', replySuggestionsEnabled: true };
+  for (const tail of ['', '\n[REPLI', '\n[REPLIES]一\n二', '\n[REPLIES]一\n二[/REPLIES]', '\n[REPLIES]一\n二\n一[/REPLIES]']) {
+    assert.deepEqual(finalizeAssistantResponse('正文' + tail, options), { fullText: '正文', inlinePrompt: '' });
+  }
+  const literal = '示例 [REPLIES]abc[/REPLIES]';
+  assert.equal(finalizeAssistantResponse(literal, { ...options, replySuggestionsEnabled: false }).fullText, literal);
+});
 
 test('runChat persists optional usage metadata from the non-streaming path', async () => {
   const probe = createDbProbe();

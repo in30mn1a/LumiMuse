@@ -80,9 +80,10 @@ export function normalizeCharacterTaskModels(row: unknown): CharacterTaskModelFi
   };
 }
 
-export function presentCharacter<T extends Record<string, unknown>>(row: T): T & CharacterStoredTaskModelFields {
+export function presentCharacter<T extends Record<string, unknown>>(row: T) {
   return {
     ...row,
+    reply_suggestions_enabled: Boolean(row.reply_suggestions_enabled),
     ...normalizeCharacterStoredTaskModels(row),
   };
 }

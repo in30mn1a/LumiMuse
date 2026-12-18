@@ -291,6 +291,7 @@ test('/api/import accepts a real SillyTavern v2 character card fixture', async (
   assert.equal(imported.image_tags, 'librarian, moonlight');
   assert.equal(imported.image_prompt_other_requirements, '');
   assert.equal(imported.memory_chat_injection_mode, 'full');
+  assert.equal(imported.reply_suggestions_enabled, 0);
   assert.match(imported.basic_info, /【角色描述】\n来自月光图书馆的记录员。/);
   assert.match(imported.basic_info, /【创作者】\nfixture-author/);
   assert.match(imported.other_info, /【历史后置指令】\n不要跳出角色。/);
@@ -331,6 +332,7 @@ test('/api/import exposes the normalized character memory mode in target overlay
       character: {
         name: '覆盖草稿',
         memory_chat_injection_mode: 'hybrid',
+        reply_suggestions_enabled: 1,
       },
     },
     'target_character_id=target-char',
@@ -339,6 +341,7 @@ test('/api/import exposes the normalized character memory mode in target overlay
 
   assert.equal(response.status, 200, body.error);
   assert.equal(body.characterDraft.memory_chat_injection_mode, 'hybrid');
+  assert.equal(body.characterDraft.reply_suggestions_enabled, true);
   assert.equal(
     db.prepare('SELECT memory_chat_injection_mode FROM characters WHERE id = ?').get('target-char')
       .memory_chat_injection_mode,
@@ -1678,7 +1681,7 @@ test('/api/export response imports unchanged into a second database with stable 
     '2026-07-02T00:00:00.000Z',
   );
   const imagePromptRequirements = '使用柔和逆光。\n背景保留雨夜氛围。';
-  sourceDb.prepare('UPDATE characters SET image_prompt_other_requirements = ? WHERE id = ?')
+  sourceDb.prepare('UPDATE characters SET image_prompt_other_requirements = ?, reply_suggestions_enabled = 1 WHERE id = ?')
     .run(imagePromptRequirements, sourceCharacterId);
   sourceDb.prepare(`
     INSERT INTO conversations (id, character_id, title, ignore_memory, created_at, updated_at)
@@ -1818,6 +1821,7 @@ test('/api/export response imports unchanged into a second database with stable 
   );
   assert.equal(exportedPayload.character.name, '串联测试角色');
   assert.equal(exportedPayload.character.memory_chat_injection_mode, 'vector');
+  assert.equal(exportedPayload.character.reply_suggestions_enabled, 1);
   assert.equal(exportedPayload.character.image_prompt_other_requirements, imagePromptRequirements);
   assert.equal(Object.hasOwn(exportedPayload.memory_profile, 'rollback_revision'), false);
   assert.deepEqual(exportedPayload.memory_profile.source_msg_ids, [sourceUserMessageId, sourceAssistantMessageId]);
@@ -1851,6 +1855,7 @@ test('/api/export response imports unchanged into a second database with stable 
   assert.equal(importedCharacter.image_tags, 'cat_ears, blue_hair');
   assert.equal(importedCharacter.image_prompt_other_requirements, imagePromptRequirements);
   assert.equal(importedCharacter.memory_chat_injection_mode, 'vector');
+  assert.equal(importedCharacter.reply_suggestions_enabled, 1);
   assert.equal(importedCharacter.created_at, '2026-07-01T00:00:00.000Z');
 
   const importedConversation = targetDb.prepare(

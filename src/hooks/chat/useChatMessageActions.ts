@@ -5,7 +5,8 @@ import type { MessageAttachment as AttachmentItem } from '@/types';
 import { HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import { getCachedMessagesSnapshot } from '@/lib/chat-message-cache';
-import { chatRuntimeStore } from '@/lib/chat-runtime-store';
+import { chatRuntimeStore, type FinishStreamOptions } from '@/lib/chat-runtime-store';
+import type { ReplySuggestions } from '@/lib/reply-suggestions';
 import {
   buildClientTimePayload,
   readChatSseStream,
@@ -211,11 +212,12 @@ export function useChatMessageActions({
 
     // 收尾只允许生效一次；同时携带 stream token，旧流迟到收尾绝不会影响新流。
     let streamSettled = false;
-    const settleStream = () => {
+    const settleStream = (replySuggestions?: FinishStreamOptions['replySuggestions']) => {
       if (streamSettled) return;
       streamSettled = true;
       chatRuntimeStore.finishStream(streamConversationId, {
         clearRegenerationState: mode !== 'new',
+        replySuggestions,
         token,
       });
     };
@@ -272,7 +274,9 @@ export function useChatMessageActions({
       }
 
       let fullText = '';
+      let suggestions: ReplySuggestions | undefined;
       await readChatSseStream(response.body, {
+        onSuggestions: value => { suggestions = value; },
         onChunk: text => {
           fullText += text;
           chatRuntimeStore.scheduleStreamingText(streamConversationId, fullText, token);
@@ -309,7 +313,10 @@ export function useChatMessageActions({
       }
 
       // 真实消息已入列，立即收掉流式气泡，避免下方自动出图往返期间出现双气泡。
-      settleStream();
+      const last = suggestions && refreshed.messages.findLast(message => message.role !== 'system');
+      settleStream(!controller.signal.aborted && suggestions && last?.id === suggestions.messageId
+        ? { ...suggestions, sourceContent: last.content }
+        : undefined);
 
       // 仅局部 bump 当前对话摘要，携带 originCharacterId 保证切角色后仍写入原角色缓存
       touchConversation(streamConversationId, undefined, originCharacterId);

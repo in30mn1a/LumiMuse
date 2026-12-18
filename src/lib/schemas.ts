@@ -393,6 +393,7 @@ export const characterCreateSchema = z.object({
   active_preset_id: z.string().max(64).nullable().optional(),
   // 角色级聊天记忆注入模式；创建未传时服务端默认 full。
   memory_chat_injection_mode: z.enum(MEMORY_CHAT_INJECTION_MODES).optional(),
+  reply_suggestions_enabled: z.boolean().optional(),
   background_provider_id: z.string().trim().max(64).optional(),
   background_model: z.string().trim().max(MAX_MODEL_NAME).optional(),
   image_prompt_model: z.string().trim().max(MAX_MODEL_NAME).optional(),

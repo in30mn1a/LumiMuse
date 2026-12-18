@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
-import { SearchIcon, ClockIcon } from '@/components/ui/icons';
+import { CalendarIcon, SearchIcon, ClockIcon } from '@/components/ui/icons';
 import { useMessageSearch } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import Modal from '@/components/ui/Modal';
+import DateJump from './DateJump';
 
 interface SearchResult {
   id: string;
@@ -28,6 +29,8 @@ interface Props {
 export default function GlobalSearch({ open, onClose, characterId = null, onConversationSelect }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
+  const [dateOpen, setDateOpen] = useState(false);
+  const dateButtonRef = useRef<HTMLButtonElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -43,29 +46,34 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
     })), [messageResults]);
   const safeActiveIndex = results.length > 0 ? Math.min(activeIndex, results.length - 1) : 0;
 
+  const closeCalendar = () => {
+    setDateOpen(false);
+    dateButtonRef.current?.focus();
+  };
+
   useEffect(() => {
-    if (!open || results.length === 0) return;
+    if (!open || dateOpen || results.length === 0) return;
     resultRefs.current[safeActiveIndex]?.scrollIntoView?.({ block: 'nearest' });
-  }, [open, results.length, safeActiveIndex]);
+  }, [open, dateOpen, results.length, safeActiveIndex]);
 
   // 打开时重置搜索；Modal 统一负责初始焦点、焦点陷阱与焦点恢复。
   useEffect(() => {
     if (open) {
       queueMicrotask(() => {
         setQuery('');
+        setDateOpen(false);
         clearSearch();
         setActiveIndex(0);
       });
     }
   }, [clearSearch, open]);
 
-  const handleSelect = (result: SearchResult) => {
+  const handleSelect = (result: Pick<SearchResult, 'characterId' | 'conversationId' | 'messageId' | 'highlightRanges'>) => {
     onConversationSelect?.(result.characterId, result.conversationId, result.messageId, result.highlightRanges);
     onClose();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') { onClose(); return; }
     // 输入法组合期间的 Enter / 方向键是在操作候选词，不能当成结果导航。
     // Safari 先派发 compositionend 再派发 keydown，此时 isComposing 已为 false，只剩 keyCode 229。
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -79,30 +87,50 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={dateOpen ? closeCalendar : onClose}
       ariaLabel={t('search.placeholder') || t('search.dialogLabel')}
       padded={false}
       dialogClassName="surface-panel w-full max-w-xl overflow-hidden outline-none"
       overlayClassName="fixed inset-0 z-[70] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-sm"
     >
-      <div
-        onKeyDown={handleKeyDown}
-      >
+      <div>
         {/* 搜索输入框 */}
         <div className="flex items-center gap-3 border-b border-border-light px-4 py-3">
           <SearchIcon className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             ref={inputRef}
             value={query}
+            onFocus={() => setDateOpen(false)}
+            onKeyDown={handleKeyDown}
             onChange={e => setQuery(e.target.value)}
             placeholder={t('search.placeholder')}
-            className="flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-muted"
+            className="min-w-0 flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-muted"
           />
+          {characterId && (
+            <button
+              ref={dateButtonRef}
+              type="button"
+              aria-expanded={dateOpen}
+              onClick={() => setDateOpen(value => !value)}
+              className={`-my-1.5 flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-accent-dark transition-colors hover:bg-accent/10 ${dateOpen ? 'bg-accent/10' : ''}`}
+            >
+              <CalendarIcon className="h-4 w-4" />
+              {t('search.byDate')}
+            </button>
+          )}
           <kbd className="hidden rounded border border-border-light px-1.5 py-0.5 text-xs text-text-muted sm:block">Esc</kbd>
         </div>
 
+        {dateOpen && characterId && (
+          <DateJump
+            key={characterId}
+            characterId={characterId}
+            onSelect={handleSelect}
+            onCancel={closeCalendar}
+          />
+        )}
         {/* 结果列表 */}
-        <div className="max-h-[50vh] overflow-y-auto">
+        <div hidden={dateOpen} className="max-h-[50vh] overflow-y-auto">
           {loading && (
             <div className="px-4 py-6 text-center text-sm text-text-muted">{t('common.loading')}</div>
           )}

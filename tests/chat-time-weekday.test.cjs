@@ -183,6 +183,17 @@ test('day range spans 23h and 25h across DST transitions', () => {
   assert.equal(span(2026, 4, 5, 'Australia/Lord_Howe'), 24.5, '半小时 DST 偏移');
 });
 
+test('日期跳转在午夜切换夏令时时不跨入前一天，也不漏掉回拨的最后一小时', () => {
+  const zone = 'America/Santiago';
+  assert.deepEqual(zonedDayRangeToUtc(2026, 9, 6, zone), [
+    '2026-09-06T04:00:00.000Z', '2026-09-07T02:59:59.999Z',
+  ]);
+  assert.deepEqual(zonedDayRangeToUtc(2026, 4, 4, zone), [
+    '2026-04-04T03:00:00.000Z', '2026-04-05T03:59:59.999Z',
+  ]);
+  assert.equal(zonedDayRangeToUtc(2026, 11, 1, 'America/Havana')[0], '2026-11-01T04:00:00.000Z');
+});
+
 test('day range rejects dates that do not exist', () => {
   assert.equal(zonedDayRangeToUtc(2026, 2, 30, 'Asia/Tokyo'), null);
   assert.equal(zonedDayRangeToUtc(2026, 2, 29, 'Asia/Tokyo'), null, '2026 不是闰年');

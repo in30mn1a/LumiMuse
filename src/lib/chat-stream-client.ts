@@ -1,4 +1,5 @@
 import type { ExtractionStatusItem, Message } from '@/types';
+import type { ReplySuggestions } from '@/lib/reply-suggestions';
 import { parseJsonArrayResponse, parseJsonResponse } from './http';
 
 export type MessagesResponse = {
@@ -12,6 +13,7 @@ export type MessagesResponse = {
 
 export type ChatSseHandlers = {
   onChunk: (text: string) => void;
+  onSuggestions?: (suggestions: ReplySuggestions) => void;
   onMemoryExtracting: () => void;
   getErrorMessage: () => string;
   /**
@@ -109,7 +111,7 @@ export function parseChatSsePart(part: string): { eventType: string; eventData: 
 export function handleChatSseEvent(eventType: string, eventData: string, handlers: ChatSseHandlers): void {
   if (!eventData) return;
 
-  let parsed: { text?: unknown; status?: unknown; message?: unknown; prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown };
+  let parsed: { text?: unknown; status?: unknown; message?: unknown; prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown; suggestions?: ReplySuggestions };
   try {
     parsed = JSON.parse(eventData) as typeof parsed;
   } catch (parseErr) {
@@ -121,6 +123,12 @@ export function handleChatSseEvent(eventType: string, eventData: string, handler
 
   if ((eventType === 'chunk' || eventType === '') && typeof parsed.text === 'string' && parsed.text) {
     handlers.onChunk(parsed.text);
+  } else if (eventType === 'done' && parsed.suggestions) {
+    const { messageId, version, items } = parsed.suggestions;
+    if (typeof messageId === 'string' && Number.isInteger(version)
+      && Array.isArray(items) && items.length === 3 && items.every(item => typeof item === 'string' && item.trim())) {
+      handlers.onSuggestions?.({ messageId, version, items });
+    }
   } else if (eventType === 'memory' && parsed.status === 'extracting') {
     handlers.onMemoryExtracting();
   } else if (eventType === 'search') {

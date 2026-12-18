@@ -527,7 +527,7 @@ export default function CharacterEditor({ params }: Props) {
       setTimeout(() => setImportMsg(null), 5000);
     }
   };
-  const update = (field: keyof Character, value: string) => {
+  const update = <K extends keyof Character,>(field: K, value: Character[K]) => {
     if (!character) return;
     // 任意字段被修改即标记为 dirty，触发未保存提示
     setDirty(true);
@@ -814,6 +814,22 @@ export default function CharacterEditor({ params }: Props) {
               className="textarea-rich font-mono"
             />
           </div>
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
+            <span>
+              <span id="editor-reply-suggestions" className="block text-sm font-medium text-text-secondary">{t('editor.replySuggestions')}</span>
+              <span id="editor-reply-suggestions-hint" className="mt-1 block text-xs leading-relaxed text-text-muted">{t('editor.replySuggestionsHint')}</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-labelledby="editor-reply-suggestions"
+              aria-describedby="editor-reply-suggestions-hint"
+              checked={character.reply_suggestions_enabled ?? false}
+              onChange={event => update('reply_suggestions_enabled', event.target.checked)}
+              className="peer sr-only"
+            />
+            <span aria-hidden="true" className="h-6 w-11 shrink-0 rounded-full bg-text-muted/50 p-1 transition-colors after:block after:size-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-accent-solid peer-checked:after:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+          </label>
           <div className="grid gap-5 sm:grid-cols-2 sm:items-start">
             <PresetSelectField
               value={character.active_preset_id ?? null}

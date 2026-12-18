@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { loadSettings } from '@/lib/settings';
 import { searchMessages } from '@/lib/message-search';
+import { isValidClientTimezone } from '@/lib/chat-time';
 
 /**
  * GET /api/messages/search?q=关键词&limit=10&characterId=xxx
@@ -18,12 +19,13 @@ export async function GET(request: NextRequest) {
   if (!q) return NextResponse.json([]);
 
   const db = getDb();
-  // 按用户上报时区解析日期搜索，否则容器 UTC 会让日边界整体偏移
+  // 日期跳转以打开日历的设备为准，避免另一台设备上报的时区改变日边界。
+  const timeZone = request.nextUrl.searchParams.get('timeZone') || '';
   return NextResponse.json(searchMessages(db, {
     q,
     characterId,
     limit,
     offset,
-    timeZone: loadSettings().client_timezone,
+    timeZone: isValidClientTimezone(timeZone) ? timeZone : loadSettings().client_timezone,
   }));
 }

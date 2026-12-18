@@ -10,7 +10,7 @@ const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cj
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
-const { act, cleanup, render, waitFor, within } = require('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = require('@testing-library/react');
 const userEvent = require('@testing-library/user-event').default;
 
 const root = path.resolve(__dirname, '..');
@@ -62,6 +62,7 @@ const staleResult = {
 };
 
 function loadComponent(modulePath) {
+  const clearSearch = () => {};
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === '@/hooks/use-message-search') {
       return {
@@ -72,7 +73,7 @@ function loadComponent(modulePath) {
           hasMore: false,
           error: null,
           loadMore: () => {},
-          clearSearch: () => {},
+          clearSearch,
         }),
       };
     }
@@ -129,6 +130,69 @@ test('GlobalSearch selects an old result with the query snapshot that produced i
     'message-old',
     [{ start: 0, end: 3, text: 'old' }],
   ]);
+});
+
+test('date jump keeps the character scope and ignores stale keyword results, including Enter', async t => {
+  const user = userEvent.setup({ document });
+  const GlobalSearch = loadComponent('../src/components/search/GlobalSearch.tsx');
+  const result = { ...staleResult, characterId: 'char-a', messageId: 'first', highlightRanges: [] };
+  const requests = [];
+  t.mock.method(global, 'fetch', async url => {
+    requests.push(new URL(url, 'http://localhost').searchParams);
+    return Response.json({ results: requests.length === 1 ? [] : [result] });
+  });
+  const selections = [];
+  let closed = false;
+  render(React.createElement(GlobalSearch, {
+    open: true,
+    characterId: 'char-a',
+    onClose: () => { closed = true; },
+    onConversationSelect: (...args) => selections.push(args),
+  }));
+  const dialog = within(document.body);
+  await user.click(dialog.getByRole('button', { name: 'search.byDate' }));
+  fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '2024' } });
+  await user.selectOptions(dialog.getByRole('combobox'), '2');
+  assert.equal(dialog.getAllByRole('radio').length, 29);
+  await user.click(dialog.getByText('29'));
+  await user.click(dialog.getByRole('button', { name: 'search.jump' }));
+  await dialog.findByText('search.noMessagesOnDate');
+  assert.equal(closed, false);
+  assert.deepEqual(selections, []);
+  assert.equal(requests[0].get('q'), '2024-02-29');
+  assert.equal(requests[0].get('characterId'), 'char-a');
+  assert.equal(requests[0].get('limit'), '1');
+  assert.equal(requests[0].get('timeZone'), Intl.DateTimeFormat().resolvedOptions().timeZone);
+  await user.click(dialog.getByText('28'));
+  await user.keyboard('{Enter}');
+  await waitFor(() => assert.equal(closed, true));
+  assert.equal(requests[1].get('q'), '2024-02-28');
+  assert.deepEqual(selections, [['char-a', result.conversationId, 'first', []]]);
+});
+
+test('closing the calendar cancels an in-flight date jump and restores keyword search', async t => {
+  const user = userEvent.setup({ document });
+  const GlobalSearch = loadComponent('../src/components/search/GlobalSearch.tsx');
+  let resolveRequest;
+  const fetch = t.mock.method(global, 'fetch', () => new Promise(resolve => { resolveRequest = resolve; }));
+  const select = t.mock.fn();
+  render(React.createElement(GlobalSearch, {
+    open: true,
+    characterId: 'char-a',
+    onClose: () => {},
+    onConversationSelect: select,
+  }));
+  const dialog = within(document.body);
+  const input = dialog.getByRole('textbox');
+  await user.type(input, 'original');
+  await user.click(dialog.getByRole('button', { name: 'search.byDate' }));
+  await user.click(dialog.getByRole('button', { name: 'search.jump' }));
+  await user.keyboard('{Escape}');
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true);
+  await act(async () => resolveRequest(Response.json({ results: [staleResult] })));
+  assert.equal(select.mock.callCount(), 0);
+  assert.equal(input.value, 'original');
+  assert.equal(dialog.queryByRole('combobox'), null);
 });
 
 test('Sidebar selects an old result with the query snapshot that produced it', async () => {

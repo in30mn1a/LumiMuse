@@ -7,6 +7,7 @@ import { buildMessageTokenCountContent, resolveMessageTokenCount } from '@/lib/m
 import { MEMORY_CONTEXT_TITLE, MEMORY_USAGE_PRINCIPLES } from '@/lib/memory-prompt-contract';
 import { buildInlinePromptInstruction, INLINE_PROMPT_SYSTEM_REMINDER } from '@/lib/inline-image-prompt';
 import { resolveImagePromptStyle } from '@/lib/nai-image';
+import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { prepareImageTagsForLlm } from '@/lib/image-prompt-sensitive-tags';
 import { mergeConsecutiveRoles } from '@/lib/merge-messages';
 import { estimateTokens } from '@/lib/token-counter';
@@ -164,6 +165,7 @@ export function buildPromptInstructions(
   const system = [
     `## 行为要求\n${BEHAVIOR_INSTRUCTION}`,
     timeInstruction && `## Current Time\n${timeInstruction}`,
+    character.reply_suggestions_enabled && replySuggestionInstruction(Boolean(image)),
     userImage ? INLINE_PROMPT_SYSTEM_REMINDER : image,
   ].filter(Boolean).join('\n\n');
   const tailTokens = (userImage ? estimateTokens(userImage) : 0)

@@ -905,6 +905,28 @@ test('/api/messages/search marks date-only results as having no body highlight r
   assert.ok(payload.results.every(result => Array.isArray(result.highlightRanges) && result.highlightRanges.length === 0));
 });
 
+test('/api/messages/search jumps to the first local message across the character’s chats', async t => {
+  const db = createSearchDb();
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO characters (id, name) VALUES ('char-b', 'Other');
+    INSERT INTO conversations (id, character_id, title)
+      VALUES ('conv-b', 'char-b', 'Other'), ('conv-c', 'char-a', 'Earlier');
+    INSERT INTO messages (id, conversation_id, role, content, created_at, seq) VALUES
+      ('other', 'conv-b', 'user', 'other', '2026-06-06T16:00:00.000Z', 1),
+      ('text', 'conv-a', 'user', '2026-06-07', '2026-06-06T15:59:59.999Z', 0),
+      ('later', 'conv-c', 'assistant', 'later', '2026-06-06T16:00:01.000Z', 2),
+      ('first', 'conv-c', 'user', 'first', '2026-06-06T16:00:01.000Z', 1);
+  `);
+  const route = loadRoute('../src/app/api/messages/search/route.ts', db);
+  const response = await route.GET(requestFor(
+    'http://test.local/api/messages/search?q=2026-06-07&limit=1&characterId=char-a&timeZone=Asia%2FShanghai',
+  ));
+  const payload = await response.json();
+  assert.equal(payload.hasMore, true);
+  assert.deepEqual(payload.results.map(item => [item.conversationId, item.messageId]), [['conv-c', 'first']]);
+});
+
 test('/api/messages/search keeps 1-2 code point Chinese queries on LIKE', async () => {
   const db = createSearchDb();
   const preparedSql = [];

@@ -14,7 +14,7 @@ import { sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { formatTemplate } from '@/lib/i18n';
-import { CheckIcon, MemoryIcon } from '@/components/ui/icons';
+import { CheckIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
 
@@ -31,6 +31,8 @@ export interface SearchHighlight {
 
 interface Props {
   visibleMessages: Message[];
+  quickReplies?: readonly string[];
+  onQuickReply: (text: string) => void;
   hiddenMessageId: string | null;
   streamingTargetId: string | null;
   streamingInsertAfterUserId: string | null;
@@ -188,6 +190,8 @@ function restoreDeletionAnchor(
 function ChatMessageList(
   {
     visibleMessages,
+    quickReplies,
+    onQuickReply,
     hiddenMessageId,
     streamingTargetId,
     streamingInsertAfterUserId,
@@ -547,6 +551,23 @@ function ChatMessageList(
 
       {/* 正在生成时显示占位气泡（仅当没有对应已存在的目标消息时；否则气泡由列表内的 streamingTarget 行渲染） */}
       {isStreamingHere && !streamingTargetId && !streamingInsertAfterUserId && streamingBubble}
+
+      {quickReplies && !selectMode && (
+        <div role="group" aria-label={t('chat.quickReplies')} className="mb-4 flex flex-wrap justify-end gap-2">
+          {quickReplies.map(text => (
+            <button
+              key={text}
+              type="button"
+              title={t('chat.sendSuggestion')}
+              onClick={() => onQuickReply(text)}
+              className="flex min-h-10 max-w-full items-center gap-2 rounded-2xl border border-accent/25 bg-accent/5 px-3.5 py-2 text-left text-sm leading-snug text-accent-dark transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <span className="[overflow-wrap:anywhere]">{text}</span>
+              <SendIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* 底部锚点：由 useChatScrollController 控制滚动到底部。 */}
       <div ref={messagesEndRef} />

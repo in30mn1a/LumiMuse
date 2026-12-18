@@ -33,6 +33,8 @@ export interface Character {
    * 新建角色默认 `full`，不继承全局聊天模式。
    */
   memory_chat_injection_mode: MemoryChatInjectionMode;
+  /** 随角色回复生成临时的用户回复建议，默认关闭。 */
+  reply_suggestions_enabled?: boolean;
   /**
    * 该角色后台任务和生图提示词共用的供应商。空字符串表示使用主聊天接口。
    */

@@ -155,7 +155,7 @@ export function searchMessages(db: Database.Database, options: MessageSearchOpti
   }>;
 
   if (dateRange) {
-    // 日期搜索：按 created_at 范围 + 内容关键词（OR 逻辑）
+    // 日期搜索只看发送时间。同毫秒的消息按对话顺序排列，保证跳转与分页稳定。
     rows = db.prepare(`
       SELECT
         m.id        AS message_id,
@@ -172,7 +172,7 @@ export function searchMessages(db: Database.Database, options: MessageSearchOpti
       JOIN conversations c  ON m.conversation_id = c.id
       JOIN characters   ch ON c.character_id     = ch.id
       WHERE (m.created_at >= ? AND m.created_at <= ?) AND m.role IN ('user', 'assistant') ${charClause}
-      ORDER BY m.created_at ASC
+      ORDER BY m.created_at ASC, m.seq ASC, m.id ASC
       LIMIT ? OFFSET ?
     `).all(dateRange[0], dateRange[1], ...charParams, pageSize, offset) as typeof rows;
   } else {

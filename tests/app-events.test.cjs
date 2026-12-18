@@ -285,6 +285,27 @@ for (const [status, category] of [[401, 'auth'], [429, 'rate_limit'], [500, 'ups
   });
 }
 
+test('建议仅在完成事件成功入队后记录已发送，断开时单独记录且不落库', async t => {
+  const db = setupChat(t);
+  const suggestions = { messageId: 'a1', version: 0, items: [SECRET_MARKER, '二', '三'] };
+  for (const disconnected of [false, true]) {
+    const controller = new AbortController();
+    const { POST } = loadChatRoute(db, async (_id, _text, _settings, callbacks) => {
+      if (disconnected) controller.abort();
+      await callbacks.onDone('正文', 2, suggestions);
+    });
+    const response = await POST(chatRequest(controller.signal));
+    if (disconnected) await response.body.cancel();
+    else assert.match(await response.text(), /"suggestions"/);
+    const records = console.info.mock.calls.map(call => JSON.parse(call.arguments[0]));
+    assert.doesNotMatch(JSON.stringify(records), /SECRET-MARKER|正文/);
+    assert.equal(records.find(record => record.event === 'chat.reply_suggestions.delivery')?.status,
+      disconnected ? 'disconnected' : 'enqueued');
+    assert.deepEqual(events(db), []);
+    console.info.mock.resetCalls();
+  }
+});
+
 test('chat route catch branch records the failure with the same SSE text', async t => {
   const db = setupChat(t);
   const { POST } = loadChatRoute(db, async () => {

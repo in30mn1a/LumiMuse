@@ -12,6 +12,11 @@ export function replySuggestionInstruction(withImage: boolean): string {
 
 const OPEN = /\[REPLIES[ \t]*\]/i;
 
+/** 诊断也识别截断的开头，避免把不完整的建议块误报为完全漏写。 */
+export function hasReplySuggestionMarker(text: string): boolean {
+  return OPEN.test(text) || partialMarker(text).length >= '[REPL'.length || /\[\/REPLIES[ \t]*\]/i.test(text);
+}
+
 function partialMarker(text: string) {
   const bracket = text.lastIndexOf('[');
   if (bracket < 0) return '';

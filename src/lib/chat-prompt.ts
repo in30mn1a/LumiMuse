@@ -2,6 +2,7 @@ import type { Character, Message, Settings } from '@/types';
 import type { ChatMessage } from '@/lib/api-client';
 import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, type ChatTimeContext } from '@/lib/chat-time';
 import { renderBehaviorPill } from '@/lib/behavior-pill';
+import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
 import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeMemoryContextText } from '@/lib/prompt-messages';
 import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
@@ -42,12 +43,16 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
 
   const entries = loadEnabledEntries(preset.id);
   const memoryText = resolveMemoryText(input.memories, settings);
-  const assemble = (ignoreRequestProcessor: boolean) => assemblePresetPrompt(
+  const useRuntime = hasSpresetRuntime(parseSpresetConfig(preset.extensions));
+  const replyInstruction = useRuntime && character.reply_suggestions_enabled
+    ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
+    : '';
+  const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
     character, messages, settings, memoryText, timeContext, preset, entries,
-    { generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText },
+    { generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction },
   );
   const assembled = await assemble(false);
-  if (!hasSpresetRuntime(parseSpresetConfig(preset.extensions))) {
+  if (!useRuntime) {
     return { ...strip, messages: assembled, runPlugin: null };
   }
 
@@ -56,7 +61,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
   if (input.signal?.aborted) return null;
   const runtime = createPresetRuntime(preset, entries);
-  if (!runtime) return { ...strip, messages: assembled, runPlugin: null };
+  if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null };
   try {
     const result = runtime.buildRequest(assembled, settings);
     let request = result.request;
@@ -66,8 +71,8 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
       request = restoreDroppedImages({ ...request, messages: await assemble(true) }, assembled);
     }
     // 含协议控制符的中间消息不暴露给回合层，只交付一次性工具循环。
-    const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete'>) =>
-      runPresetChat({ runtime, request, ...params });
+    const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete' | 'onRawReply'>) =>
+      runPresetChat({ runtime, request, replyInstruction, ...params });
     return { ...strip, runPlugin };
   } catch (error) {
     // 正常返回后由工具循环负责释放；组装中断时仍由这里持有沙箱。

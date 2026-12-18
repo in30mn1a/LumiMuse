@@ -15,7 +15,7 @@ import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
-import { extractReplySuggestions, hideReplySuggestionTail, type ReplySuggestions } from '@/lib/reply-suggestions';
+import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestions } from '@/lib/reply-suggestions';
 import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
 import {
   createMessageTokenCount,
@@ -460,6 +460,29 @@ export async function runChat(
   });
   if (!prompt) return;
   const { storyPlotStrip, stripTags, runPlugin } = prompt;
+  let upstreamMarker = false;
+  const logSuggestions = (status: string, messageId?: string) => {
+    structuredLog('info', 'chat.reply_suggestions', {
+      conversationId, messageId, status,
+      operation: options?.regenerateAssistantId ? 'regenerate' : 'normal',
+      engine: runPlugin ? 'spreset' : 'chat',
+    });
+  };
+  const checkUpstreamMarker = (text: string) => {
+    if (upstreamMarker || !hasReplySuggestionMarker(text)) return;
+    upstreamMarker = true;
+    // 输出脚本可能丢弃整段模型回复，导致后续根本不会进入保存流程。
+    logSuggestions('upstream_marker');
+  };
+  const missingSuggestionStatus = (text: string) => {
+    if (!hasReplySuggestionMarker(text)) return upstreamMarker ? 'filtered' : 'missing_marker';
+    // 预设还可以通过丢弃区块剥离标记。只在解析失败时复核，正常回复不重复扫描。
+    if (storyPlotStrip && !hasReplySuggestionMarker(collapseDropBlocks(stripTimestampPrefix(text), stripTags))) {
+      return 'filtered';
+    }
+    return 'invalid_format';
+  };
+  if (requestSuggestions) logSuggestions('requested');
 
   // 捕获上游返回的真实 usage（流式在最后一个 chunk，非流式在响应 body）。
   // abort 场景下可能未捕获到（usage 在流末尾），此时 metadata 不写入 last_usage。
@@ -475,6 +498,7 @@ export async function runChat(
     });
     if (!fullText.trim()) {
       if (failed || options?.signal?.aborted) return;
+      if (requestSuggestions) logSuggestions(suggestions ? 'suggestions_without_body' : missingSuggestionStatus(rawText));
       throw new Error('API 未返回有效正文');
     }
     const tokenResult = createMessageTokenCount(fullText, 'assistant');
@@ -630,6 +654,10 @@ export async function runChat(
         })();
       }
     }
+    if (requestSuggestions) {
+      const status = failed ? 'partial' : wasStopped ? 'stopped' : suggestions ? 'parsed' : missingSuggestionStatus(rawText);
+      logSuggestions(status, asstId);
+    }
     if (!failed) {
       await callbacks.onDone(fullText, tokenCount, requestSuggestions && suggestions && !wasStopped
         ? { messageId: asstId, version, items: suggestions }
@@ -684,7 +712,10 @@ export async function runChat(
       signal: options?.signal,
     };
     if (runPlugin) {
-      await runPlugin({ settings, callbacks: streamCallbacks, complete: llm.completeRequest });
+      await runPlugin({
+        settings, callbacks: streamCallbacks, complete: llm.completeRequest,
+        onRawReply: requestSuggestions ? checkUpstreamMarker : undefined,
+      });
     } else {
       await llm.chatCompletionStream(settings, prompt.messages, streamCallbacks);
     }

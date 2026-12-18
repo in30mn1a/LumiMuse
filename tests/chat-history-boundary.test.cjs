@@ -139,7 +139,7 @@ async function runStreamingStripProbe(rawText, chunkSizes, options = {}) {
 
 function readLatestAssistant(database) {
   return database.prepare(
-    "SELECT content, metadata FROM messages WHERE conversation_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1",
+    "SELECT id, content, metadata FROM messages WHERE conversation_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1",
   ).get('conv-a');
 }
 
@@ -296,6 +296,133 @@ test('runChat persists optional usage metadata from the streaming path', async (
   const stored = readLatestAssistant(probe.database);
   assert.equal(stored.content, 'generated response');
   assert.deepEqual(JSON.parse(stored.metadata).last_usage, usage);
+});
+
+test('SPreset 搬移用户原话并重写工具消息后，仅在普通发送和末条重生成的最终请求追加一次建议指令', async () => {
+  const { database } = createDbProbe();
+  const extensions = { SPreset: { FinalRequestProcessing: {
+    enabled: true,
+    script: `({ request }) => {
+      const system = request.messages.filter(m => m.role === 'system').map(m => m.content).join(' ');
+      const question = system.includes('本轮:当前问题') ? '当前问题' : system.includes('本轮:旧问题') ? '旧问题' : '';
+      const early = JSON.stringify(request.messages).includes('[REPLIES]');
+      request.messages = [
+        { role: 'user', content: early ? '建议指令提前进入脚本' : question },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'ctx', type: 'function', function: { name: 'context', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'ctx', content: '预设提供的上下文' },
+      ];
+      return request;
+    }`,
+  } } };
+  database.prepare("INSERT INTO prompt_presets(id, name, extensions) VALUES('p', 'SPreset', ?)").run(JSON.stringify(extensions));
+  database.prepare(`
+    INSERT INTO prompt_preset_entries(id, preset_id, name, role, content)
+    VALUES('e', 'p', 'instruction', 'system', '本轮:{{lastUserMessage}}')
+  `).run();
+  database.prepare("UPDATE characters SET active_preset_id = 'p', reply_suggestions_enabled = 1").run();
+  insertMessage(database, { id: 'u1', role: 'user', content: '旧问题', seq: 1 });
+  insertMessage(database, { id: 'a1', role: 'assistant', content: '旧回复', seq: 2 });
+  const config = { ...settings(), image_gen: { enabled: true, inline_prompt: true, inline_prompt_position: 'system' } };
+  async function send(regenerateAssistantId, expectSuggestions) {
+    const requests = [];
+    let items;
+    await runChat('conv-a', regenerateAssistantId ? '' : '当前问题', config, {
+      onChunk() {}, onDone(_text, _tokens, suggestions) { items = suggestions?.items; }, onError(error) { throw error; },
+    }, { regenerateAssistantId, skipUserInsert: Boolean(regenerateAssistantId) }, {
+      async completeRequest(_settings, request, { onText }) {
+        requests.push(request.messages);
+        if (expectSuggestions && requests.length === 1) {
+          return { text: '', toolCalls: [{ id: 'next', name: 'context', arguments: '{}' }] };
+        }
+        const text = request.messages.at(-1).content.includes('[REPLIES]')
+          ? '新回复\n[REPLIES]\n好呀\n下次吧\n再想想\n[/REPLIES]\n[IMG]ocean[/IMG]'
+          : '新回复';
+        onText(text);
+        return { text, toolCalls: [] };
+      },
+    });
+    assert.equal(requests.length, expectSuggestions ? 2 : 1);
+    assert.deepEqual(items, expectSuggestions ? ['好呀', '下次吧', '再想想'] : undefined);
+    const [messages] = requests;
+    assert.equal(messages[0].content, regenerateAssistantId === 'a1' ? '旧问题' : '当前问题');
+    assert.deepEqual(messages[2], { role: 'tool', tool_call_id: 'ctx', content: '预设提供的上下文' });
+    assert.equal(messages.length, expectSuggestions ? 4 : 3);
+    if (expectSuggestions) {
+      assert.equal(messages[3].role, 'system');
+      assert.match(messages[3].content, /\[IMG\] 块之前/);
+      assert.match(messages[3].content, /\[REPLIES\][\s\S]*\[\/REPLIES\]/);
+      assert.equal(requests[1].at(-2).tool_call_id, 'next');
+      assert.deepEqual(requests[1].at(-1), messages[3]);
+      assert.equal(JSON.stringify(requests[1]).match(/\[REPLIES\]/g).length, 1);
+    }
+    assert.equal(JSON.stringify(messages).match(/\[REPLIES\]/g)?.length ?? 0, expectSuggestions ? 1 : 0);
+  }
+  await send(undefined, true);
+  const tail = database.prepare("SELECT id FROM messages WHERE role = 'assistant' ORDER BY seq DESC LIMIT 1").get();
+  await send(tail.id, true);
+  await send('a1', false);
+  database.prepare('UPDATE characters SET reply_suggestions_enabled = 0').run();
+  await send(undefined, false);
+});
+
+test('建议诊断区分漏写、格式错误、预设过滤、解析成功，不记录正文或建议', async t => {
+  const { database } = createDbProbe();
+  const log = t.mock.method(console, 'info', () => {});
+  const extensions = { SPreset: { OutputPreprocessing: {
+    enabled: true,
+    script: '({ buffer }) => ({ output: buffer.split("[REPLIES]")[0], hold: "", state: {} })',
+  } } };
+  database.prepare("INSERT INTO prompt_presets(id, name, extensions) VALUES('p', 'SPreset', ?)").run(JSON.stringify(extensions));
+  const valid = '[REPLIES]\n私密建议一\n私密建议二\n私密建议三\n[/REPLIES]';
+  for (const [status, tail] of [
+    ['missing_marker', ''], ['invalid_format', '[REPLIES]\n私密建议一\n[/REPLIES]'], ['invalid_format', '[REPLI'],
+    ['parsed', valid], ['filtered', valid],
+  ]) {
+    database.prepare('UPDATE characters SET reply_suggestions_enabled = 1, active_preset_id = ?').run(status === 'filtered' ? 'p' : null);
+    const text = '私密正文\n' + tail;
+    await runChat('conv-a', '私密提问', settings(), {
+      onChunk() {}, onDone() {}, onError(error) { throw error; },
+    }, {}, {
+      async chatCompletion() { return text; },
+      async completeRequest(_settings, _request, { onText }) {
+        onText(text);
+        return { text, toolCalls: [] };
+      },
+    });
+    const lines = log.mock.calls.map(call => call.arguments[0]);
+    assert.doesNotMatch(JSON.stringify(lines), /私密|REPLIES/);
+    const records = lines.map(line => JSON.parse(line)).filter(item => item.event === 'chat.reply_suggestions');
+    assert.deepEqual(records.map(item => item.status), status === 'filtered'
+      ? ['requested', 'upstream_marker', 'filtered'] : ['requested', status]);
+    const record = records.at(-1);
+    assert.ok(record, status);
+    assert.equal(record.messageId, readLatestAssistant(database).id);
+    log.mock.resetCalls();
+  }
+});
+
+test('模型只返回建议时记录缺少正文，仍拒绝保存和下发', async t => {
+  const { database } = createDbProbe();
+  database.prepare('UPDATE characters SET reply_suggestions_enabled = 1').run();
+  const log = t.mock.method(console, 'info', () => {});
+  let failure;
+  await runChat('conv-a', '提问', settings(), {
+    onChunk() {}, onDone() { assert.fail('空正文不应下发'); }, onError(error) { failure = error; },
+  }, {}, {
+    async chatCompletion() { return '[REPLIES]\n私密建议一\n私密建议二\n私密建议三\n[/REPLIES]'; },
+  });
+  assert.match(failure.message, /未返回有效正文/);
+  assert.equal(readLatestAssistant(database), undefined);
+  const lines = log.mock.calls.map(call => call.arguments[0]);
+  assert.doesNotMatch(JSON.stringify(lines), /私密建议/);
+  assert.equal(JSON.parse(lines.at(-1)).status, 'suggestions_without_body');
+});
+
+test('建议标记仅在预设丢弃的区块中出现时记录为已过滤', async t => {
+  const log = t.mock.method(console, 'info', () => {});
+  const result = await runStreamingStripProbe('正文\n<think>[REPLIES]\n一\n二\n三\n[/REPLIES]</think>', [7], { suggestions: true });
+  assert.equal(result.suggestions, undefined);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).status, 'filtered');
 });
 
 test('runChat 在 SPreset 请求脚本失败后重装原始对话，不再压缩或丢失图片', async (t) => {

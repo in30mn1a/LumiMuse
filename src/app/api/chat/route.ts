@@ -135,7 +135,15 @@ export async function POST(request: NextRequest) {
           onSearch: (event) => send('search', JSON.stringify(event.status === 'failed'
             ? { status: 'failed', message: publicErrorMessage(event.error, UNKNOWN_ERROR_LABEL) }
             : event)),
-          onDone: (_fullText, tokenCount, suggestions) => send('done', JSON.stringify({ token_count: tokenCount, suggestions })),
+          onDone: (_fullText, tokenCount, suggestions) => {
+            send('done', JSON.stringify({ token_count: tokenCount, suggestions }));
+            if (suggestions) {
+              structuredLog('info', 'chat.reply_suggestions.delivery', {
+                conversationId: conversation_id, messageId: suggestions.messageId,
+                status: closed ? 'disconnected' : 'enqueued',
+              });
+            }
+          },
           onMemory: () => send('memory', EXTRACTING_SIGNAL),
           onError: (error) => {
             // 上游 LLM 错误在 api-client 抛出前已过 sanitizeUpstreamError 脱敏，

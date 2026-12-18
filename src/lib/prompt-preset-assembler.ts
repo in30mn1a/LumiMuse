@@ -265,6 +265,8 @@ export interface AssemblePresetPromptOptions {
   worksCatalogText?: string;
   /** 已渲染的行为药丸，只进本轮请求副本；不挂时为空。 */
   behaviorPillText?: string;
+  /** 预设脚本执行后才附加的建议指令，这里只计入上下文用量。 */
+  deferredReplyInstruction?: string;
 }
 
 function hasAttachments(messages: Message[]): boolean {
@@ -432,12 +434,13 @@ export async function assemblePresetPrompt(
     },
   );
   const instructions = buildPromptInstructions(
-    character,
+    options?.deferredReplyInstruction ? { ...character, reply_suggestions_enabled: false } : character,
     settings,
     timeContext ? buildCurrentTimeInstruction(timeContext) : '',
     behaviorPillText,
   );
   let baseTokens = estimateTokens(instructions.system) + instructions.tailTokens;
+  if (options?.deferredReplyInstruction) baseTokens += estimateTokens(options.deferredReplyInstruction);
   for (const segment of segments) {
     if (segment.kind === 'messages') {
       baseTokens += segment.messages.reduce(

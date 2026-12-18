@@ -294,6 +294,9 @@ export interface RunPresetChatParams {
   request: Record<string, unknown>;
   settings: Settings;
   callbacks: StreamCallbacks;
+  replyInstruction?: string;
+  /** 只用于判断输出脚本处理前是否有建议标记。 */
+  onRawReply?: (text: string) => void;
   /** 注入点：测试可换成假的模型；生产走 api-client。 */
   complete: (
     settings: Settings,
@@ -330,7 +333,11 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
       let request = params.request;
       while (rounds <= maxRounds && !callbacks.signal?.aborted) {
         rounds += 1;
-        const result = await complete(settings, request, {
+        // 脚本可能把 system 压进早期工具消息。仅在发出时追加，工具回灌不携带上一轮指令。
+        const outgoing = params.replyInstruction && Array.isArray(request.messages)
+          ? { ...request, messages: [...request.messages, { role: 'system', content: params.replyInstruction }] }
+          : request;
+        const result = await complete(settings, outgoing, {
           signal: callbacks.signal,
           onText: emitText,
           onUsage: callbacks.onUsage,
@@ -339,7 +346,9 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
 
         // 回复工具：参数就是正文，交给预设的 formatter 还原成 <game> 等分区。
         const replyCalls = result.toolCalls.filter(call => runtime.replyToolNames.has(call.name));
+        params.onRawReply?.(result.text);
         if (replyCalls.length > 0) {
+          for (const call of replyCalls) params.onRawReply?.(call.arguments);
           const formatted = runtime.formatReply(replyCalls);
           if (formatted.trim()) {
             emitText(`${hasText ? '\n' : ''}${formatted}`);

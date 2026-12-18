@@ -72,6 +72,7 @@ type UseChatMessageActionsOptions = {
   touchConversation: (conversationId: string, updatedAt?: string, originCharacterId?: string | null) => void;
   updateMessagesForConversation: UpdateMessagesForConversation;
   markSkipNextScroll: (conversationId?: string) => void;
+  watchRegeneratedReplies?: (messageId: string) => void;
   showToast: (message: string, type?: ToastType) => void;
   t: (key: string) => string;
   maybeAutoGenerateImageFromMessages: (
@@ -88,6 +89,7 @@ export function useChatMessageActions({
   touchConversation,
   updateMessagesForConversation,
   markSkipNextScroll,
+  watchRegeneratedReplies,
   showToast,
   t,
   maybeAutoGenerateImageFromMessages,
@@ -204,6 +206,7 @@ export function useChatMessageActions({
     const onFailureCleanup = mode === 'new' ? opts.onFailureCleanup : undefined;
     const originCharacterId = chatRuntimeStore.getActiveContext().characterId;
 
+    if (regenerateAssistantId) watchRegeneratedReplies?.(regenerateAssistantId);
     const { controller, token } = chatRuntimeStore.beginStream(convId, {
       regenerateAssistantId,
       insertAfterUserMessageId,
@@ -359,6 +362,7 @@ export function useChatMessageActions({
     }
   }, [
     markSkipNextScroll,
+    watchRegeneratedReplies,
     maybeAutoGenerateImageFromMessages,
     pollMemoryTask,
     refreshMessagesForConversation,

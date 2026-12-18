@@ -553,8 +553,8 @@ function ChatMessageList(
       {isStreamingHere && !streamingTargetId && !streamingInsertAfterUserId && streamingBubble}
 
       {quickReplies && !selectMode && (
-        <div role="group" aria-label={t('chat.quickReplies')} className="mb-4 flex flex-wrap justify-end gap-2">
-          {quickReplies.map(text => (
+        <div role="group" aria-label={t('chat.quickReplies')} className="mb-4 flex flex-col items-end gap-2">
+          {[...quickReplies].sort((a, b) => Array.from(a).length - Array.from(b).length).map(text => (
             <button
               key={text}
               type="button"
@@ -562,7 +562,7 @@ function ChatMessageList(
               onClick={() => onQuickReply(text)}
               className="flex min-h-10 max-w-full items-center gap-2 rounded-2xl border border-accent/25 bg-accent/5 px-3.5 py-2 text-left text-sm leading-snug text-accent-dark transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
-              <span className="[overflow-wrap:anywhere]">{text}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
               <SendIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
             </button>
           ))}

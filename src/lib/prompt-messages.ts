@@ -162,6 +162,10 @@ export function buildPromptInstructions(
       )
     : '';
   const userImage = settings.image_gen?.inline_prompt_position === 'system' ? '' : image;
+  // 与内联生图放在同一轮提醒，避免重生成时模型沿用历史正文的格式，省略建议。
+  const replyReminder = character.reply_suggestions_enabled
+    ? `（本轮输出格式）角色正文后必须另起一行输出 [REPLIES]，接着写三条不同的用户回复建议，每行一句，另起一行以 [/REPLIES] 结束${image ? '，最后再输出 [IMG] 生图块' : ''}。`
+    : '';
   const system = [
     `## 行为要求\n${BEHAVIOR_INSTRUCTION}`,
     timeInstruction && `## Current Time\n${timeInstruction}`,
@@ -169,8 +173,9 @@ export function buildPromptInstructions(
     userImage ? INLINE_PROMPT_SYSTEM_REMINDER : image,
   ].filter(Boolean).join('\n\n');
   const tailTokens = (userImage ? estimateTokens(userImage) : 0)
+    + (replyReminder ? estimateTokens(replyReminder) : 0)
     + (behaviorPillText ? estimateTokens(behaviorPillText) : 0);
-  return { system, behaviorPillText, userImage, tailTokens };
+  return { system, behaviorPillText, replyReminder, userImage, tailTokens };
 }
 
 function attachText(
@@ -208,7 +213,7 @@ function attachText(
 
 export function finishPrompt(
   messages: ChatMessage[],
-  { behaviorPillText, userImage }: ReturnType<typeof buildPromptInstructions>,
+  { behaviorPillText, replyReminder, userImage }: ReturnType<typeof buildPromptInstructions>,
   layout: { kind: 'standard'; tailBlock: string } | { kind: 'preset'; lastUserIsStale: boolean },
 ): ChatMessage[] {
   const merged = mergeConsecutiveRoles(messages);
@@ -217,6 +222,10 @@ export function finishPrompt(
     merged.push({ role: 'user', content: behaviorPillText });
   } else {
     attachText(merged, behaviorPillText, 'after');
+  }
+  // 原话被预设移到 system 时不能把提醒挂在旧消息上，仍保留系统指令。
+  if (layout.kind === 'standard' || !layout.lastUserIsStale || behaviorPillText) {
+    attachText(merged, replyReminder, layout.kind === 'preset' ? 'preset-image' : 'after');
   }
   attachText(merged, userImage, layout.kind === 'preset' ? 'preset-image' : 'after');
   return merged;

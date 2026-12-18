@@ -927,6 +927,61 @@ test('/api/messages/search jumps to the first local message across the character
   assert.deepEqual(payload.results.map(item => [item.conversationId, item.messageId]), [['conv-c', 'first']]);
 });
 
+test('/api/messages/search 月历只列出当前角色按设备时区有可跳转消息的日期', async t => {
+  const db = createSearchDb();
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO characters (id, name) VALUES ('char-b', 'Other');
+    INSERT INTO conversations (id, character_id, title)
+      VALUES ('conv-b', 'char-b', 'Other'), ('conv-c', 'char-a', 'Second');
+    INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES
+      ('outside', 'conv-a', 'user', '上月', '2024-01-31T15:59:59.999Z'),
+      ('first', 'conv-c', 'assistant', '月初', '2024-01-31T16:00:00.000Z'),
+      ('same', 'conv-a', 'user', '同一天', '2024-02-01T01:00:00.000Z'),
+      ('note', 'conv-c', 'system', '备注', '2024-02-02T01:00:00.000Z'),
+      ('other', 'conv-b', 'user', '其他角色', '2024-02-03T00:00:00.000Z'),
+      ('last', 'conv-a', 'user', '闰日', '2024-02-29T15:59:59.999Z'),
+      ('after', 'conv-a', 'assistant', '下月', '2024-02-29T16:00:00.000Z');
+  `);
+  const route = loadRoute('../src/app/api/messages/search/route.ts', db);
+  const url = 'http://test.local/api/messages/search?characterId=char-a&timeZone=Asia%2FShanghai&month=';
+  const response = await route.GET(requestFor(url + '2024-02'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { days: [1, 29] });
+  assert.deepEqual(await (await route.GET(requestFor(url + '2024-04'))).json(), { days: [] });
+});
+
+test('/api/messages/search 月历与跳转按实际发送时间处理导入的时区偏移和 SQLite 时间戳', async t => {
+  const db = createSearchDb();
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO messages (id, conversation_id, role, content, created_at, seq) VALUES
+      ('west', 'conv-a', 'user', '上月跨日', '2024-01-31T19:00:00-05:00', 1),
+      ('east', 'conv-a', 'assistant', '次日跨日', '2024-02-02T00:05:00.000+08:00', 2),
+      ('utc', 'conv-a', 'user', '同一时刻', '2024-02-01T16:05:00.000Z', 3),
+      ('last', 'conv-a', 'assistant', '当天最后', '2024-02-01T23:59:59.999Z', 4),
+      ('sqlite', 'conv-a', 'user', '旧时间格式', '2024-02-03 00:05:00', 5);
+  `);
+  const route = loadRoute('../src/app/api/messages/search/route.ts', db);
+  const url = 'http://test.local/api/messages/search?characterId=char-a&timeZone=UTC&';
+  const month = await route.GET(requestFor(url + 'month=2024-02'));
+  assert.deepEqual(await month.json(), { days: [1, 3] });
+  const day = await route.GET(requestFor(url + 'q=2024-02-01'));
+  assert.deepEqual((await day.json()).results.map(item => item.messageId), ['west', 'east', 'utc', 'last']);
+  const legacy = await route.GET(requestFor(url + 'q=2024-02-03'));
+  assert.deepEqual((await legacy.json()).results.map(item => item.messageId), ['sqlite']);
+});
+
+test('/api/messages/search 月历拒绝缺失角色或无效的年月', async t => {
+  const db = createSearchDb();
+  t.after(() => db.close());
+  const route = loadRoute('../src/app/api/messages/search/route.ts', db);
+  for (const query of ['month=2024-02', 'month=&characterId=a', 'month=2024-13&characterId=a', 'month=2024-00&characterId=a']) {
+    const response = await route.GET(requestFor('http://test.local/api/messages/search?' + query));
+    assert.equal(response.status, 400);
+  }
+});
+
 test('/api/messages/search keeps 1-2 code point Chinese queries on LIKE', async () => {
   const db = createSearchDb();
   const preparedSql = [];

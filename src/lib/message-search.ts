@@ -123,6 +123,36 @@ export function parseDateRange(input: string, timeZone?: string): [string, strin
   return zonedDayRangeToUtc(year, month, day, timeZone);
 }
 
+// 导入记录可能带时区偏移或使用 SQLite 的空格分隔格式。先用原列索引多取前后各一天，
+// 再按实际时刻精确筛选。start 和 end 只传固定 SQL 表达式或参数占位符。
+function messageDayFilter(start: string, end: string): string {
+  return `m.created_at >= date(${start}, '-1 day')
+      AND m.created_at < date(${end}, '+2 days')
+      AND julianday(m.created_at) BETWEEN julianday(${start}) AND julianday(${end})`;
+}
+
+/** 与日期跳转共用本地日边界，一次查询按时间索引判断每天是否存在可跳转消息。 */
+export function listMessageDays(
+  db: Database.Database,
+  characterId: string,
+  year: number,
+  month: number,
+  timeZone?: string,
+): number[] {
+  const count = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const ranges = Array.from({ length: count }, (_, i) => zonedDayRangeToUtc(year, month, i + 1, timeZone));
+  return db.prepare(`
+    SELECT d.key + 1 FROM json_each(?) AS d
+    WHERE EXISTS (
+      SELECT 1 FROM conversations c
+      JOIN messages m ON m.conversation_id = c.id
+      WHERE c.character_id = ? AND m.role IN ('user', 'assistant')
+        AND ${messageDayFilter("json_extract(d.value, '$[0]')", "json_extract(d.value, '$[1]')")}
+    )
+    ORDER BY d.key
+  `).pluck().all(JSON.stringify(ranges), characterId) as number[];
+}
+
 /**
  * 按消息内容关键词搜索，支持日期搜索；带 characterId 时只搜该角色的对话
  */
@@ -171,10 +201,10 @@ export function searchMessages(db: Database.Database, options: MessageSearchOpti
       FROM messages m
       JOIN conversations c  ON m.conversation_id = c.id
       JOIN characters   ch ON c.character_id     = ch.id
-      WHERE (m.created_at >= ? AND m.created_at <= ?) AND m.role IN ('user', 'assistant') ${charClause}
-      ORDER BY m.created_at ASC, m.seq ASC, m.id ASC
+      WHERE ${messageDayFilter('?', '?')} AND m.role IN ('user', 'assistant') ${charClause}
+      ORDER BY julianday(m.created_at) ASC, m.seq ASC, m.id ASC
       LIMIT ? OFFSET ?
-    `).all(dateRange[0], dateRange[1], ...charParams, pageSize, offset) as typeof rows;
+    `).all(...dateRange, ...dateRange, ...charParams, pageSize, offset) as typeof rows;
   } else {
     // 普通关键词搜索
     const normalized = q.replace(/"/g, '""');

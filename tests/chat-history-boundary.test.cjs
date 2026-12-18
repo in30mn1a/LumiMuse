@@ -212,6 +212,37 @@ test('非流式对话与重生成各只调用一次，建议仅随完成事件�
   assert.doesNotMatch(JSON.stringify(database.prepare('SELECT * FROM messages').all()), /REPLIES|看喜剧吧/i);
 });
 
+test('末条重生成会在本轮用户消息里提醒建议格式，历史重生成和中间插入不请求建议', async () => {
+  const { database } = createDbProbe();
+  database.prepare('UPDATE characters SET reply_suggestions_enabled = 1').run();
+  insertMessage(database, { id: 'u1', role: 'user', content: '原来的问题', seq: 1 });
+  insertMessage(database, { id: 'a1', role: 'assistant', content: '过去', seq: 2 });
+  insertMessage(database, { id: 'u2', role: 'user', content: '现在的问题', seq: 3 });
+  insertMessage(database, { id: 'a2', role: 'assistant', content: '现在', seq: 4 });
+  insertMessage(database, { id: 's', role: 'system', content: '后台备注', seq: 5 });
+  const config = { ...settings(), streaming: true, image_gen: { enabled: true, inline_prompt: true } };
+  const requests = [];
+  const completions = [];
+  const llm = {
+    async chatCompletionStream(_settings, messages, callbacks) {
+      requests.push(messages);
+      await callbacks.onDone('新回复\n[REPLIES]\n好啊\n去哪里\n晚点吧\n[/REPLIES]\n[IMG]sky[/IMG]');
+    },
+  };
+  for (const target of [{ regenerateAssistantId: 'a2' }, { regenerateAssistantId: 'a1' }, { insertAssistantAfterUserId: 'u1' }]) {
+    await runChat('conv-a', '', config, {
+      onChunk() {},
+      onDone(_text, _tokens, suggestions) { completions.push(suggestions); },
+      onError(error) { throw error; },
+    }, { ...target, skipUserInsert: true }, llm);
+  }
+  assert.match(requests[0].findLast(m => m.role === 'user').content, /现在的问题[\s\S]*\[REPLIES\][\s\S]*\[IMG\]/);
+  assert.deepEqual(completions[0], { messageId: 'a2', version: 1, items: ['好啊', '去哪里', '晚点吧'] });
+  assert.doesNotMatch(JSON.stringify(requests.slice(1)), /REPLIES/);
+  assert.deepEqual(completions.slice(1), [undefined, undefined]);
+  assert.doesNotMatch(JSON.stringify(database.prepare('SELECT * FROM messages').all()), /REPLIES|晚点吧/);
+});
+
 test('回复建议缺失、重复或被截断时只保留正文，关闭开关则不解释标记', () => {
   const options = { storyPlotStrip: false, stripTags: [], characterImageTags: '', replySuggestionsEnabled: true };
   for (const tail of ['', '\n[REPLI', '\n[REPLIES]一\n二', '\n[REPLIES]一\n二[/REPLIES]', '\n[REPLIES]一\n二\n一[/REPLIES]']) {

@@ -75,16 +75,28 @@ async function checkCounts(page) {
   }
 }
 
+async function checkReplyLayout(page, turn) {
+  const replies = page.getByRole('group', { name: '快捷回复' }).getByRole('button');
+  await expect(replies).toHaveText([`好呀 ${turn}`, `继续说说 ${turn}`, `换个话题吧，我想聊聊周末要不要一起去海边看日落 ${turn}`]);
+  const boxes = await replies.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  for (const [i, box] of boxes.entries()) {
+    if (i) assert.ok(box.top > boxes[i - 1].bottom);
+    assert.ok(Math.abs(box.right - boxes[0].right) < 1);
+    assert.ok(box.left >= 0 && box.right <= page.viewportSize().width);
+  }
+}
+
 async function checkChat(page) {
   const input = page.locator('textarea.textarea-rich:visible');
   await input.fill('测试提问');
   await button(page, '发送').click();
   const original = row(page, '模拟回复 1');
   await expect(original).toBeVisible();
+  await checkReplyLayout(page, 1);
   await button(original, '重新生成').click();
   const updated = row(page, '模拟回复 2');
   await expect(updated).toBeVisible();
-  await expect(button(page, '继续说说 2')).toBeVisible();
+  await expect(button(page, '继续说说 2')).toBeInViewport({ timeout: 5000 });
   await expect(original).toHaveCount(0);
   await button(updated, '编辑消息').click();
   const editing = page.locator('[data-virtual-index]').filter({ has: page.locator('textarea') });
@@ -110,13 +122,13 @@ async function checkQuickReplies(page) {
   await input.fill('接下来呢？');
   await button(page, '发送').tap();
   const replies = page.getByRole('group', { name: '快捷回复' });
-  await expect(replies.getByRole('button')).toHaveCount(3);
+  await checkReplyLayout(page, 3);
   await input.fill('还没写完的草稿');
   await button(replies, '继续说说 3').tap();
   await expect(row(page, '继续说说 3')).toHaveCount(1);
   await expect(input).toHaveValue('还没写完的草稿');
   await expect(button(replies, '继续说说 4')).toBeInViewport();
-  await expect(button(replies, '换个话题 3')).toHaveCount(0);
+  await expect(button(replies, '好呀 3')).toHaveCount(0);
   await expect(row(page, 'REPLIES')).toHaveCount(0);
 }
 
@@ -126,6 +138,10 @@ async function checkDateJump(page) {
   await button(dialog, '按日期跳转').tap();
   await dialog.getByLabel('年份').fill('2021');
   await dialog.getByLabel('月份').selectOption('6');
+  await expect(dialog.getByRole('radio', { name: '2021年6月10日' })).toBeEnabled();
+  await expect(dialog.getByRole('radio', { name: '2021年6月9日' })).toBeDisabled();
+  await expect(dialog.getByText('9', { exact: true })).toHaveCSS('opacity', '0.5');
+  await expect(button(dialog, '跳转')).toBeDisabled();
   await dialog.getByText('10', { exact: true }).tap();
   await button(dialog, '跳转').tap();
   await expect(dialog).toHaveCount(0);
@@ -192,8 +208,9 @@ test('Playwright · 真实聊天页面', async t => {
     if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const delta = { content: '模拟回复 ' + (++replies) };
+    if (replies === 2) delta.content += '\n' + '重新生成的回复比原来更长。\n'.repeat(32);
     if (body.includes('[REPLIES]')) {
-      delta.content += `\n[REPLIES]\n继续说说 ${replies}\n换个话题 ${replies}\n让我想想 ${replies}\n[/REPLIES]`;
+      delta.content += `\n[REPLIES]\n继续说说 ${replies}\n换个话题吧，我想聊聊周末要不要一起去海边看日落 ${replies}\n好呀 ${replies}\n[/REPLIES]`;
     }
     res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\ndata: [DONE]\n\n');
   });

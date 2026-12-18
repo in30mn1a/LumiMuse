@@ -442,8 +442,12 @@ export async function runChat(
   // memory_inject 关闭时没有 lastMemoryInjection，记忆包为空，走哪条都一样。
   const memoryIsStable = !lastMemoryInjection || lastMemoryInjection.mode === 'full';
 
+  // 与分页列表一样按对话链的 seq 判断末条。系统备注不算后续发言。
+  const requestSuggestions = Boolean(character.reply_suggestions_enabled) && (!historicalMessage
+    || !db.prepare(`SELECT 1 FROM messages WHERE ${scope.sql} AND seq > ? AND role IN ('user', 'assistant') LIMIT 1`)
+      .get(...scope.params, historicalMessage.seq));
   const prompt = await assembleChatPrompt({
-    character,
+    character: { ...character, reply_suggestions_enabled: requestSuggestions },
     messages: contextMessages,
     settings: chatSettings,
     memories: memoryContents,
@@ -627,7 +631,7 @@ export async function runChat(
       }
     }
     if (!failed) {
-      await callbacks.onDone(fullText, tokenCount, suggestions && !wasStopped
+      await callbacks.onDone(fullText, tokenCount, requestSuggestions && suggestions && !wasStopped
         ? { messageId: asstId, version, items: suggestions }
         : undefined);
       if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);

@@ -512,7 +512,7 @@ export async function assemblePresetPrompt(
   // 承载原话的宏条目或更早的历史，它就不属于本轮，药丸不能挂上去（否则会变成对旧消息的要求）。
   // 这里按渲染期精确追踪的消息对象判断，不用子串 includes：否则主人发「好」「继续」等短词时，
   // 后续无关的 system/assistant 条目恰好包含该字会被误判。
-  const lastUserIsStale = Boolean(behaviorPillText) && usesLastUserMessageMacro
+  const lastUserIsStale = Boolean(behaviorPillText || instructions.replyReminder) && usesLastUserMessageMacro
     && result.findLastIndex(message => message.role === 'user') < result.findLastIndex(message => (
       history.includes(message) || macroUserCarriers.has(message)
     ));

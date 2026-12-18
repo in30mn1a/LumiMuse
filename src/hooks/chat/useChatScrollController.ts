@@ -28,6 +28,7 @@ type UseChatScrollControllerOptions = {
   streamingTargetId: string | null;
   streamingInsertAfterUserId?: string | null;
   streamingConvId: string | null;
+  quickReplyMessageId?: string | null;
   hasOlderMessages?: boolean;
   scrollSignal?: ScrollIntent | null;
   loadOlderMessages: (waitForScrollIdle?: WaitForScrollIdle) => void | Promise<void>;
@@ -361,6 +362,7 @@ export function useChatScrollController({
   streamingTargetId,
   streamingInsertAfterUserId = null,
   streamingConvId,
+  quickReplyMessageId = null,
   hasOlderMessages = false,
   scrollSignal = null,
   loadOlderMessages,
@@ -379,6 +381,7 @@ export function useChatScrollController({
   const scrollToBottomOnLoadRef = useRef(false);
   const skipScrollRef = useRef(false);
   const forceScrollToBottomRef = useRef(false);
+  const followRepliesRef = useRef<string | null>(null);
   const previousMessagesRef = useRef(messages);
   const previousMessagesConvIdRef = useRef(activeConvId);
   const loadOlderMessagesRef = useRef(loadOlderMessages);
@@ -424,6 +427,21 @@ export function useChatScrollController({
     messagesEndRef.current?.scrollIntoView({ behavior });
   }, []);
 
+  // 开始重生成前记录位置。换成短占位气泡之后再判断，会把正在翻历史的人误判为贴底。
+  const watchRegeneratedReplies = useCallback((messageId: string) => {
+    followRepliesRef.current = !pendingScrollRef.current && isMessageListNearBottom() ? messageId : null;
+  }, [isMessageListNearBottom]);
+
+  useEffect(() => {
+    if (!quickReplyMessageId || followRepliesRef.current !== quickReplyMessageId) return;
+    const frame = requestAnimationFrame(() => {
+      if (followRepliesRef.current !== quickReplyMessageId || pendingScrollRef.current) return;
+      followRepliesRef.current = null;
+      scrollToBottom('instant');
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [quickReplyMessageId, scrollToBottom]);
+
   const markSkipNextScroll = useCallback((conversationId?: string) => {
     // 传入对话 id 时严格校验归属，防止后台对话操作把 skip 标记串台泄漏给当前活跃对话
     if (conversationId && activeConvIdRef.current !== conversationId) return;
@@ -443,6 +461,7 @@ export function useChatScrollController({
   useLayoutEffect(() => {
     if (activeConvIdRef.current === activeConvId) return;
     activeConvIdRef.current = activeConvId;
+    followRepliesRef.current = null;
     scrollTargetRequestIdRef.current += 1;
     pendingScrollRef.current = null;
     // 旧会话尚未完成的滚底/跳过标记同样失效；新会话加载完成后会重新显式发出滚动意图。
@@ -455,6 +474,7 @@ export function useChatScrollController({
   }, [activeConvId, clearHighlightTimer]);
 
   const markTargetForScroll = useCallback((messageId: string, imageId: string | null = null) => {
+    followRepliesRef.current = null;
     clearHighlightTimer();
     const requestId = scrollTargetRequestIdRef.current + 1;
     scrollTargetRequestIdRef.current = requestId;
@@ -698,9 +718,15 @@ export function useChatScrollController({
       scroller.scrollTop = previousContentHeight;
     };
     const onUserInteract = () => {
+      followRepliesRef.current = null;
       stopResizeFollow();
       previousHeight = scroller.clientHeight;
       previousContentHeight = scroller.scrollHeight;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.shiftKey && event.key === ' ')) {
+        onUserInteract();
+      }
     };
     const onScroll = () => {
       const { clientHeight, scrollHeight, scrollTop } = scroller;
@@ -719,6 +745,9 @@ export function useChatScrollController({
       const heightChanged = clientHeight !== previousHeight;
       const shouldPin = clientHeight > 0 && clientHeight < previousHeight
         && scrollTop >= previousBottom - 2 && canFollow();
+      // 自动生图可能在建议显示后才撑高末条消息，只在原先贴底时跟随。
+      const followReplies = quickReplyMessageId && scrollHeight > previousContentHeight
+        && scrollTop >= previousBottom - 2 && canFollow();
       previousHeight = clientHeight;
       previousContentHeight = scrollHeight;
 
@@ -736,11 +765,14 @@ export function useChatScrollController({
         });
       } else if (resizeFollowFrame !== null) {
         pinResizeBottom();
+      } else if (followReplies) {
+        scroller.scrollTop = scrollHeight;
       }
     });
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
     scroller.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('keydown', onKeyDown);
     scroller.addEventListener('wheel', onUserInteract, { passive: true });
     scroller.addEventListener('pointerdown', onUserInteract, { passive: true });
     scroller.addEventListener('touchstart', onUserInteract, { passive: true });
@@ -748,11 +780,12 @@ export function useChatScrollController({
       stopResizeFollow();
       observer.disconnect();
       scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('keydown', onKeyDown);
       scroller.removeEventListener('wheel', onUserInteract);
       scroller.removeEventListener('pointerdown', onUserInteract);
       scroller.removeEventListener('touchstart', onUserInteract);
     };
-  }, [activeConvId, topSentinelElement]);
+  }, [activeConvId, topSentinelElement, quickReplyMessageId]);
 
   useEffect(() => {
     const previousMessages = previousMessagesRef.current;
@@ -815,6 +848,7 @@ export function useChatScrollController({
     scrollToBottomOnLoadRef,
     setHighlightedId,
     markSkipNextScroll,
+    watchRegeneratedReplies,
     requestScrollToBottom,
     markTargetForScroll,
     markScrollToBottomOnLoad,

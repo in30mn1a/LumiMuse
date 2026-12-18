@@ -108,7 +108,14 @@ export function useChatSession({
     onError: message => showToast(`${t('chat.messageLoadFailed')}: ${message}`, 'error'),
   });
 
+  // 编辑、切换版本或删除末条后，旧建议不能用来续写当前对话。
+  const suggestions = character?.reply_suggestions_enabled && runtime.replySuggestions;
+  const last = suggestions && paging.visibleMessages.findLast(message => message.role !== 'system');
+  const quickReplies = suggestions && last && last.id === suggestions.messageId && last.content === suggestions.sourceContent
+    && (last.metadata.activeVersion ?? 0) === suggestions.version ? suggestions.items : undefined;
+
   const scroll = useChatScrollController({
+    quickReplyMessageId: quickReplies && last ? last.id : null,
     activeConvId,
     messages: paging.messages,
     visibleMessages: paging.visibleMessages,
@@ -145,6 +152,7 @@ export function useChatSession({
     t,
   });
   const messages = useChatMessageActions({
+    watchRegeneratedReplies: character?.reply_suggestions_enabled ? scroll.watchRegeneratedReplies : undefined,
     pollMemoryTask: memory.pollMemoryTask,
     refreshMessagesForConversation: paging.refreshMessagesForConversation,
     refreshMessageCountsForConversation: paging.refreshMessageCountsForConversation,
@@ -184,12 +192,6 @@ export function useChatSession({
     armPill(pillKey, next);
     if (followBottom) requestAnimationFrame(() => scroll.scrollToBottom('instant'));
   };
-
-  // 编辑、切换版本或删除末条后，旧建议不能用来续写当前对话。
-  const suggestions = character?.reply_suggestions_enabled && runtime.replySuggestions;
-  const last = suggestions && paging.visibleMessages.findLast(message => message.role !== 'system');
-  const quickReplies = suggestions && last && last.id === suggestions.messageId && last.content === suggestions.sourceContent
-    && (last.metadata.activeVersion ?? 0) === suggestions.version ? suggestions.items : undefined;
 
   return {
     activeConversation: loader.activeConversation,

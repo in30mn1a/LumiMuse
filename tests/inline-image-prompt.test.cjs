@@ -13,7 +13,7 @@ test('all inline image styles use the same POV policy', () => {
   for (const style of ['danbooru', 'nai-v5']) {
     const instruction = buildInlinePromptInstruction('silver hair', 'black hair', style);
     assert.equal(instruction.split(IMAGE_PROMPT_POV_POLICY).length - 1, 1);
-    assert.doesNotMatch(instruction, /可以在亲密互动时适当使用\s*POV/);
+    assert.doesNotMatch(instruction, /默认第三人称|普通互动.*可以使用 POV|只有用户实际参与|一律使用第三人称|可以在亲密互动时适当使用\s*POV/);
   }
 });
 

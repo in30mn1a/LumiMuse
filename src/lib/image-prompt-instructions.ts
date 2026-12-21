@@ -1,7 +1,7 @@
 import type { ImagePromptStyle } from '@/lib/nai-image';
 
 export const IMAGE_PROMPT_POV_POLICY =
-  '默认第三人称视角；普通互动（对视、递东西、牵手、拥抱、亲吻等）可以使用 POV；涉及性行为时，只有用户实际参与才允许使用 POV，用户仅旁观、用户未参与的角色自慰或其他角色之间的性行为一律使用第三人称；任何 POV 都必须是用户本人的第一人称，镜头就是用户的眼睛，只画用户亲眼看见的内容，禁止任何其他角色或叙述者的第一人称视角';
+  '使用 POV 时，必须是用户本人的第一人称，镜头就是用户的眼睛，只画用户亲眼看见的内容，禁止任何其他角色或叙述者的第一人称视角';
 
 /**
  * 气泡 / 专用生图提示词的 LLM 指令。
@@ -25,7 +25,7 @@ export const DANBOORU_PROMPT_GENERATION_SYSTEM = `# 核心功能
 
 ### 构图
 - 画幅区域：full body / upper body / lower body / bust shot
-- 视角：front view / from above / from below / from behind；用户视角可用 pov / first-person view / viewer perspective，使用范围遵守「生成限制」
+- 视角：front view / from above / from below / from behind；用户视角可用 pov / first-person view / viewer perspective
 - 角度：cinematic angle / dutch angle / dynamic angle
 - 焦点：face focus / ass focus / chest focus
 - 其他：depth of field / bokeh / wide-angle

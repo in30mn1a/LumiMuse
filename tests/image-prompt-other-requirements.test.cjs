@@ -134,13 +134,12 @@ test('standalone generation keeps the existing request identical when character 
   }
 });
 
-test('standalone generation permits ordinary user POV and requires user participation for sexual POV', async () => {
+test('standalone generation keeps POV guidance without prescribing when to use POV', async () => {
   for (const style of ['danbooru', 'nai-v5']) {
     const messages = await capturePromptRequest(style);
     const system = messages.find(message => message.role === 'system').content;
     assert.equal(system.split(IMAGE_PROMPT_POV_POLICY).length - 1, 1);
-    assert.match(IMAGE_PROMPT_POV_POLICY, /普通互动（对视、递东西、牵手、拥抱、亲吻等）可以使用 POV/);
-    assert.match(IMAGE_PROMPT_POV_POLICY, /只有用户实际参与才允许使用 POV/);
+    assert.doesNotMatch(system, /默认第三人称|普通互动.*可以使用 POV|只有用户实际参与|一律使用第三人称/);
     assert.match(IMAGE_PROMPT_POV_POLICY, /镜头就是用户的眼睛，只画用户亲眼看见的内容/);
     assert.match(IMAGE_PROMPT_POV_POLICY, /禁止任何其他角色或叙述者的第一人称视角/);
     if (style === 'nai-v5') {

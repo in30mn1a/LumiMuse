@@ -20,7 +20,7 @@ import { rememberImageAspectRatio } from '@/lib/image-aspect-cache';
 
 type Entry = {
   objectUrl: string;
-  bytes: number;
+  blob: Blob;
 };
 
 type PersistItem = {
@@ -477,7 +477,7 @@ async function persistDelete(url: string): Promise<void> {
 
 function putMemory(url: string, blob: Blob): string {
   const objectUrl = URL.createObjectURL(blob);
-  cache.set(url, { objectUrl, bytes: blob.size });
+  cache.set(url, { objectUrl, blob });
   totalBytes += blob.size;
   evictIfNeeded();
   failedAt.delete(url);
@@ -524,7 +524,7 @@ function dropEntry(url: string): void {
   const entry = cache.get(url);
   if (!entry) return;
   cache.delete(url);
-  totalBytes -= entry.bytes;
+  totalBytes -= entry.blob.size;
   revokeLater(entry.objectUrl);
 }
 
@@ -544,13 +544,22 @@ function isRecentlyFailed(url: string): boolean {
   return false;
 }
 
-export function peekImageBlobUrl(url: string | null | undefined): string | undefined {
-  if (!url || isInMemoryImageSrc(url)) return url || undefined;
+function peekEntry(url: string): Entry | undefined {
   const entry = cache.get(url);
   if (!entry) return undefined;
   touch(url, entry);
   schedulePersistTouch(url);
-  return entry.objectUrl;
+  return entry;
+}
+
+export function peekImageBlobUrl(url: string | null | undefined): string | undefined {
+  if (!url || isInMemoryImageSrc(url)) return url || undefined;
+  return peekEntry(url)?.objectUrl;
+}
+
+/** 打包时直接读取原始数据，避免对预览用的 blob: 地址发起受 CSP 限制的 fetch。 */
+export function peekImageBlob(url: string): Blob | undefined {
+  return peekEntry(url)?.blob;
 }
 
 /**
@@ -563,12 +572,8 @@ export function warmImageBlob(url: string): Promise<string | null> {
   if (!isBrowser()) return Promise.resolve(null);
   if (isRecentlyFailed(url)) return Promise.resolve(null);
 
-  const hit = cache.get(url);
-  if (hit) {
-    touch(url, hit);
-    schedulePersistTouch(url);
-    return Promise.resolve(hit.objectUrl);
-  }
+  const hit = peekEntry(url);
+  if (hit) return Promise.resolve(hit.objectUrl);
 
   const existing = inflight.get(url);
   if (existing) return existing;

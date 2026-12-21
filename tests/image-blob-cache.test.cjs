@@ -36,6 +36,7 @@ require.extensions['.ts'] = function loadTs(module, filename) {
 
 const {
   isInMemoryImageSrc,
+  peekImageBlob,
   peekImageBlobUrl,
   resetImageBlobCache,
   resetImageBlobMemoryCacheForTests,
@@ -201,8 +202,16 @@ test('image-blob-cache: caches success, merges inflight, evicts LRU by count', a
       await warmImageBlob('/img/c.png');
       assert.equal(getImageBlobCacheSizeForTests(), 2);
       assert.equal(peekImageBlobUrl('/img/a.png'), undefined);
+      assert.equal(peekImageBlob('/img/a.png'), undefined);
       assert.ok(peekImageBlobUrl('/img/b.png'));
       assert.ok(peekImageBlobUrl('/img/c.png'));
+
+      // 打包读取和预览共用同一份缓存，读取后也要更新淘汰顺序。
+      const blob = peekImageBlob('/img/b.png');
+      assert.equal(blob.size, 10);
+      await warmImageBlob('/img/d.png');
+      assert.equal(peekImageBlob('/img/b.png'), blob);
+      assert.equal(peekImageBlob('/img/c.png'), undefined);
     });
   } finally {
     __setImageBlobCacheLimitsForTests();
@@ -358,6 +367,7 @@ test('image-blob-cache: forgetImageBlobs drops persist so next warm refetches', 
     await forgetImageBlobs(['/img/gone.png']);
     await flushImageBlobPersistForTests();
     assert.equal(peekImageBlobUrl('/img/gone.png'), undefined, 'forget must drop the memory entry immediately');
+    assert.equal(peekImageBlob('/img/gone.png'), undefined);
     resetImageBlobMemoryCacheForTests();
 
     fetchCalls = 0;

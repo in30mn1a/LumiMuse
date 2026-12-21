@@ -10,7 +10,7 @@ import {
   setCharacterImageListCache,
   subscribeCharacterImageList,
 } from '@/lib/character-image-list-cache';
-import { forgetImageBlobs, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
+import { forgetImageBlobs, peekImageBlob, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
 import { ChatIcon, ImageIcon, TrashIcon } from '@/components/ui/icons';
 import { ModalPagination } from '@/components/ui/PagePicker';
 import { useTranslation } from '@/lib/i18n-context';
@@ -135,8 +135,9 @@ async function fetchImagesWithConcurrency(images: CharacterImage[]): Promise<Arr
     const batch = images.slice(i, i + DOWNLOAD_CONCURRENCY);
     const blobs = await Promise.all(
       batch.map(async img => {
-        const cached = peekImageBlobUrl(img.url);
-        const res = await fetch(cached || img.url);
+        const cached = peekImageBlob(img.url);
+        if (cached) return { blob: cached, url: img.url };
+        const res = await fetch(img.url);
         if (!res.ok) throw new Error(`Failed to load ${img.url}`);
         return { blob: await res.blob(), url: img.url };
       }),

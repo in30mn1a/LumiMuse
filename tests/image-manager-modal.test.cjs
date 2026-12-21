@@ -153,6 +153,43 @@ test('gallery falls back to the raw URL when warming produces no blob', async ()
   });
 });
 
+test('gallery downloads ten images without fetching blob URLs and only requests cache misses', async t => {
+  const cache = require('../src/lib/image-blob-cache.ts');
+  const { resolveObjectURL } = require('node:buffer');
+  const JSZip = require('jszip');
+  const images = Array.from({ length: 10 }, (_, i) => ({
+    ...image, url: `/api/files/generated/${i}.png`,
+  }));
+  t.after(() => {
+    cache.__setImageBlobCacheLimitsForTests();
+    cache.resetImageBlobCache();
+  });
+  // 模拟跨页选择时第一张已被淘汰，其余九张仍在内存。
+  cache.__setImageBlobCacheLimitsForTests(9);
+  const requests = [];
+  t.mock.method(global, 'fetch', async url => {
+    requests.push(url);
+    if (url.startsWith('blob:')) throw new TypeError('Failed to fetch');
+    return new Response(url, { headers: { 'Content-Type': 'image/png' } });
+  });
+  let archive;
+  t.mock.method(window.HTMLAnchorElement.prototype, 'click', function () {
+    archive = resolveObjectURL(this.href);
+  });
+  const view = renderModal(cache, { images });
+  await waitFor(() => assert.equal(view.container.querySelectorAll('img').length, 10));
+  requests.length = 0;
+  fireEvent.click(view.getByText('chat.imageSelectAll'));
+  fireEvent.click(view.getByText('chat.imageDownloadSelected'));
+  await view.findByText('chat.imageDownloadSelected');
+  assert.deepEqual(requests, [images[0].url]);
+  const zip = await JSZip.loadAsync(await archive.arrayBuffer());
+  assert.equal(Object.keys(zip.files).length, images.length);
+  for (const { url } of images) {
+    assert.equal(await zip.file(path.basename(url)).async('string'), url);
+  }
+});
+
 test('gallery preview is the only active dialog and Escape closes only the preview', async () => {
   const user = userEvent.setup({ document });
   let closeCalls = 0;

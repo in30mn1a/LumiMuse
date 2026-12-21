@@ -17,6 +17,7 @@
  * 每一步失败都退回该步之前的形态，绝不整轮失败。
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import {
   buildChatRequestBody,
   ChatMessage,
@@ -216,6 +217,51 @@ export function restoreDroppedImages(
   };
 }
 
+function isJsonContainer(text: string): boolean {
+  if (!/^\s*[[{]/.test(text)) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 脚本可能把对话合成其他角色。只改现有消息的正文，不在预填或工具结果后新增消息。 */
+function withReplyInstruction({ request, replyInstruction: instruction, staleUser }: RunPresetChatParams) {
+  if (!instruction || !Array.isArray(request.messages)) return request;
+  const messages = [...request.messages] as RawMessage[];
+  const writable = (m: RawMessage) => typeof m?.content === 'string' || Array.isArray(m?.content);
+  let index = messages.findLastIndex(m => m?.role === 'user' && writable(m));
+  // 脚本可能重建出与旧发言同文的本轮 user。仅在仍有指令消息可用时避开它。
+  if (index < 0 || (staleUser && isDeepStrictEqual(messages[index].content, staleUser.content))) {
+    const system = messages.findLastIndex(m => (m?.role === 'system' || m?.role === 'developer') && writable(m));
+    if (system >= 0) index = system;
+  }
+  // 工具调用与返回值可能有严格的 JSON 格式，不作为正文使用。
+  if (index < 0) index = messages.findLastIndex(m => m?.role === 'assistant' && !m.tool_calls && !m.function_call && writable(m));
+  if (index < 0) return request;
+
+  const message = messages[index];
+  // 仅剩 assistant 时保留末尾预填，模型仍从预设指定的位置续写。
+  const prepend = message.role === 'assistant';
+  const parts = Array.isArray(message.content) ? [...message.content] : [{ type: 'text', text: message.content }];
+  const i = parts.findLastIndex(part => part?.type === 'text' && typeof part.text === 'string');
+  if (i >= 0 && !isJsonContainer(parts[i].text)) {
+    const text = parts[i].text;
+    const combined = prepend ? [instruction, text] : [text, instruction];
+    parts[i] = { ...parts[i], text: combined.filter(Boolean).join('\n\n') };
+  } else {
+    // 纯图片或脚本序列化的 JSON 保持原样，建议单独占一个文本段。
+    const note = { type: 'text', text: instruction };
+    if (prepend) parts.unshift(note);
+    else parts.push(note);
+  }
+  const content = typeof message.content === 'string' && parts.length === 1 ? parts[0].text : parts;
+  messages[index] = { ...message, content };
+  return { ...request, messages };
+}
+
 /** 把工具调用 + 结果回灌进请求体，供下一轮模型调用。 */
 function appendToolRound(
   messages: RawMessage[],
@@ -295,6 +341,7 @@ export interface RunPresetChatParams {
   settings: Settings;
   callbacks: StreamCallbacks;
   replyInstruction?: string;
+  staleUser?: ChatMessage;
   /** 只用于判断输出脚本处理前是否有建议标记。 */
   onRawReply?: (text: string) => void;
   /** 注入点：测试可换成假的模型；生产走 api-client。 */
@@ -330,14 +377,10 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
     let finalText: string;
     try {
       if (callbacks.signal?.aborted) return;
-      let request = params.request;
+      let request = withReplyInstruction(params);
       while (rounds <= maxRounds && !callbacks.signal?.aborted) {
         rounds += 1;
-        // 脚本可能把 system 压进早期工具消息。仅在发出时追加，工具回灌不携带上一轮指令。
-        const outgoing = params.replyInstruction && Array.isArray(request.messages)
-          ? { ...request, messages: [...request.messages, { role: 'system', content: params.replyInstruction }] }
-          : request;
-        const result = await complete(settings, outgoing, {
+        const result = await complete(settings, request, {
           signal: callbacks.signal,
           onText: emitText,
           onUsage: callbacks.onUsage,

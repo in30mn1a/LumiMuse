@@ -729,6 +729,80 @@ test('运行时：图片仍在请求里时不重复追加', async () => {
   runtime.dispose();
 });
 
+const replyInstruction = '请输出 [REPLIES]';
+
+async function sendWithSuggestions(messages, staleUser) {
+  const request = { messages };
+  const original = structuredClone(request);
+  let sent;
+  await runtimeLib.runPresetChat({
+    runtime: makeRuntime(), request, settings: DEFAULT_SETTINGS, replyInstruction, staleUser,
+    callbacks: { onChunk() {}, onDone() {}, onError(error) { throw error; } },
+    async complete(_settings, body, { onText }) {
+      sent = body;
+      onText('正文');
+      return { text: '正文', toolCalls: [] };
+    },
+  });
+  assert.deepEqual(request, original);
+  return sent.messages;
+}
+
+test('运行时：建议只附在最后一条 user 的文本内，保留图片、预填和原请求', async () => {
+  const messages = [
+    { role: 'user', content: '旧问题' },
+    { role: 'assistant', content: '旧回答' },
+    { ...IMAGE_MESSAGES[1], name: 'player' },
+    { role: 'assistant', content: '好的，' },
+  ];
+  const expected = structuredClone(messages);
+  expected[2].content[0].text += '\n\n' + replyInstruction;
+  assert.deepEqual(await sendWithSuggestions(messages), expected);
+
+  const image = IMAGE_MESSAGES[1].content[1];
+  assert.deepEqual(await sendWithSuggestions([{ role: 'user', content: [image] }]), [
+    { role: 'user', content: [image, { type: 'text', text: replyInstruction }] },
+  ]);
+});
+
+test('运行时：脚本生成的 JSON 原文仍可单独解析，建议放在同一条消息的独立文本段', async () => {
+  const payload = JSON.stringify({ assistantReplies: [{ content: '上轮回复' }] });
+  const original = { type: 'text', text: payload };
+  const expected = [{ role: 'user', content: [original, { type: 'text', text: replyInstruction }] }];
+  for (const content of [payload, [original]]) {
+    assert.deepEqual(await sendWithSuggestions([{ role: 'user', content }]), expected);
+  }
+});
+
+test('运行时：脚本只保留一条与旧发言同文的 user 时仍请求建议', async () => {
+  const user = { role: 'user', content: '继续' };
+  assert.deepEqual(await sendWithSuggestions([user], { ...user }), [
+    { role: 'user', content: '继续\n\n' + replyInstruction },
+  ]);
+});
+
+test('运行时：没有 user 时复用已有指令消息，不增加角色或改动工具调用和预填', async () => {
+  const context = { role: 'system', content: '合并后的对话' };
+  const tail = [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'ctx', type: 'function', function: { name: 'context', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'ctx', content: '{"ok":true}' },
+    { role: 'assistant', content: '好的，' },
+  ];
+  assert.deepEqual(await sendWithSuggestions([context, ...tail]), [
+    { ...context, content: context.content + '\n\n' + replyInstruction }, ...tail,
+  ]);
+  const toolsOnly = tail.slice(0, 2);
+  assert.deepEqual(await sendWithSuggestions(toolsOnly), toolsOnly);
+});
+
+test('运行时：只有合并的上下文时也传递建议要求，不凭空创建消息', async () => {
+  const context = { role: 'assistant', content: '预设合并后的对话' };
+  assert.deepEqual(await sendWithSuggestions([context]), [
+    { ...context, content: replyInstruction + '\n\n' + context.content },
+  ]);
+  assert.deepEqual(await sendWithSuggestions([]), []);
+});
+
 test('运行时：超时的过滤器每轮只阻塞一次', async () => {
   const runtime = makeRuntime({
     ...NO_REQUEST_REWRITE,

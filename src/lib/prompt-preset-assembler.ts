@@ -267,6 +267,8 @@ export interface AssemblePresetPromptOptions {
   behaviorPillText?: string;
   /** 预设脚本执行后才附加的建议指令，这里只计入上下文用量。 */
   deferredReplyInstruction?: string;
+  /** 把宏搬移后留下的旧 user 交给请求层辨认，不向脚本传入内部标记。 */
+  onStaleUser?: (user: ChatMessage | undefined) => void;
 }
 
 function hasAttachments(messages: Message[]): boolean {
@@ -515,11 +517,15 @@ export async function assemblePresetPrompt(
   // 承载原话的宏条目或更早的历史，它就不属于本轮，药丸不能挂上去（否则会变成对旧消息的要求）。
   // 这里按渲染期精确追踪的消息对象判断，不用子串 includes：否则主人发「好」「继续」等短词时，
   // 后续无关的 system/assistant 条目恰好包含该字会被误判。
-  const lastUserIsStale = Boolean(behaviorPillText || instructions.replyReminder) && usesLastUserMessageMacro
+  const lastUserIsStale = Boolean(behaviorPillText || instructions.replyReminder || options?.deferredReplyInstruction)
+    && usesLastUserMessageMacro
     && result.findLastIndex(message => message.role === 'user') < result.findLastIndex(message => (
       history.includes(message) || macroUserCarriers.has(message)
     ));
 
   result.push({ role: 'system', content: instructions.system });
-  return finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
+  const assembled = finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
+  // 行为药丸在这种布局下已生成本轮 user。脚本失败重装时也要刷新判断。
+  options?.onStaleUser?.(lastUserIsStale && !behaviorPillText ? assembled.findLast(m => m.role === 'user') : undefined);
+  return assembled;
 }

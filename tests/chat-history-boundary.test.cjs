@@ -298,7 +298,7 @@ test('runChat persists optional usage metadata from the streaming path', async (
   assert.deepEqual(JSON.parse(stored.metadata).last_usage, usage);
 });
 
-test('SPreset 搬移用户原话并重写工具消息后，仅在普通发送和末条重生成的最终请求追加一次建议指令', async () => {
+test('SPreset 重写请求后，普通发送和末条重生成只在最终 user 内附加一次建议指令，保留工具顺序', async () => {
   const { database } = createDbProbe();
   const extensions = { SPreset: { FinalRequestProcessing: {
     enabled: true,
@@ -334,7 +334,7 @@ test('SPreset 搬移用户原话并重写工具消息后，仅在普通发送和
         if (expectSuggestions && requests.length === 1) {
           return { text: '', toolCalls: [{ id: 'next', name: 'context', arguments: '{}' }] };
         }
-        const text = request.messages.at(-1).content.includes('[REPLIES]')
+        const text = request.messages.findLast(m => m.role === 'user').content.includes('[REPLIES]')
           ? '新回复\n[REPLIES]\n好呀\n下次吧\n再想想\n[/REPLIES]\n[IMG]ocean[/IMG]'
           : '新回复';
         onText(text);
@@ -344,16 +344,18 @@ test('SPreset 搬移用户原话并重写工具消息后，仅在普通发送和
     assert.equal(requests.length, expectSuggestions ? 2 : 1);
     assert.deepEqual(items, expectSuggestions ? ['好呀', '下次吧', '再想想'] : undefined);
     const [messages] = requests;
-    assert.equal(messages[0].content, regenerateAssistantId === 'a1' ? '旧问题' : '当前问题');
+    assert.deepEqual(messages.map(m => m.role), ['user', 'assistant', 'tool']);
+    const question = regenerateAssistantId === 'a1' ? '旧问题' : '当前问题';
+    assert.equal(messages[0].content.split('\n\n')[0], question);
     assert.deepEqual(messages[2], { role: 'tool', tool_call_id: 'ctx', content: '预设提供的上下文' });
-    assert.equal(messages.length, expectSuggestions ? 4 : 3);
     if (expectSuggestions) {
-      assert.equal(messages[3].role, 'system');
-      assert.match(messages[3].content, /\[IMG\] 块之前/);
-      assert.match(messages[3].content, /\[REPLIES\][\s\S]*\[\/REPLIES\]/);
-      assert.equal(requests[1].at(-2).tool_call_id, 'next');
-      assert.deepEqual(requests[1].at(-1), messages[3]);
+      assert.match(messages[0].content, /\[IMG\] 块之前/);
+      assert.match(messages[0].content, /\[REPLIES\][\s\S]*\[\/REPLIES\]/);
+      assert.deepEqual(requests[1].slice(0, -2), messages);
+      assert.equal(requests[1].at(-1).tool_call_id, 'next');
       assert.equal(JSON.stringify(requests[1]).match(/\[REPLIES\]/g).length, 1);
+    } else {
+      assert.equal(messages[0].content, question);
     }
     assert.equal(JSON.stringify(messages).match(/\[REPLIES\]/g)?.length ?? 0, expectSuggestions ? 1 : 0);
   }
@@ -363,6 +365,36 @@ test('SPreset 搬移用户原话并重写工具消息后，仅在普通发送和
   await send('a1', false);
   database.prepare('UPDATE characters SET reply_suggestions_enabled = 0').run();
   await send(undefined, false);
+  assert.doesNotMatch(JSON.stringify(database.prepare('SELECT content FROM messages').all()), /REPLIES/);
+});
+
+test('SPreset 宏把本轮原话移进 system 时，建议不改写上一轮 user', async () => {
+  const { database } = createDbProbe();
+  const extensions = { SPreset: { OutputPreprocessing: { enabled: true } } };
+  database.prepare("INSERT INTO prompt_presets(id, name, extensions) VALUES('p', 'SPreset', ?)").run(JSON.stringify(extensions));
+  database.prepare(`
+    INSERT INTO prompt_preset_entries(id, preset_id, name, role, content, marker_key, sort_order)
+    VALUES('h', 'p', 'history', 'system', '', 'chatHistory', 1),
+          ('e', 'p', 'input', 'system', '本轮:{{lastUserMessage}}', NULL, 2)
+  `).run();
+  database.prepare("UPDATE characters SET active_preset_id = 'p', reply_suggestions_enabled = 1").run();
+  insertMessage(database, { id: 'u1', role: 'user', content: '旧问题', seq: 1 });
+  insertMessage(database, { id: 'a1', role: 'assistant', content: '旧回复', seq: 2 });
+  let sent;
+  await runChat('conv-a', '当前问题', settings(), {
+    onChunk() {}, onDone() {}, onError(error) { throw error; },
+  }, {}, {
+    async completeRequest(_settings, request, { onText }) {
+      sent = request.messages;
+      onText('正文');
+      return { text: '正文', toolCalls: [] };
+    },
+  });
+  assert.deepEqual(sent.map(m => m.role), ['user', 'assistant', 'system', 'system']);
+  assert.equal(sent[0].content, '旧问题');
+  assert.equal(sent[1].content, '旧回复');
+  assert.match(sent[2].content, /本轮:当前问题/);
+  assert.match(sent[3].content, /\[REPLIES\]/);
 });
 
 test('建议诊断区分漏写、格式错误、预设过滤、解析成功，不记录正文或建议', async t => {

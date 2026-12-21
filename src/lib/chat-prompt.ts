@@ -47,9 +47,13 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const replyInstruction = useRuntime && character.reply_suggestions_enabled
     ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
     : '';
+  let staleUser: ChatMessage | undefined;
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
     character, messages, settings, memoryText, timeContext, preset, entries,
-    { generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction },
+    {
+      generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
+      onStaleUser: user => { staleUser = user; },
+    },
   );
   const assembled = await assemble(false);
   if (!useRuntime) {
@@ -72,7 +76,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     }
     // 含协议控制符的中间消息不暴露给回合层，只交付一次性工具循环。
     const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete' | 'onRawReply'>) =>
-      runPresetChat({ runtime, request, replyInstruction, ...params });
+      runPresetChat({ runtime, request, replyInstruction, staleUser, ...params });
     return { ...strip, runPlugin };
   } catch (error) {
     // 正常返回后由工具循环负责释放；组装中断时仍由这里持有沙箱。

@@ -204,8 +204,12 @@ test('非流式对话与重生成各只调用一次，建议仅随完成事件�
   assert.equal(requests.length, 3);
   for (const request of requests) {
     assert.match(request, /\[REPLIES\]/);
+    assert.match(request, /用户本人最近的发言/);
+    assert.match(request, /括号.*旁白/);
+    assert.doesNotMatch(request, /自然短句|每行一句/);
     assert.doesNotMatch(request, /看喜剧吧/);
   }
+  assert.match(requests[2], /周末做什么？/);
   assert.deepEqual(completions.slice(0, 2), [0, 1].map(version => ({
     messageId: id, version, items: ['看喜剧吧', '有什么推荐', '想散步'],
   })));
@@ -351,6 +355,8 @@ test('SPreset 重写请求后，普通发送和末条重生成只在最终 user 
     if (expectSuggestions) {
       assert.match(messages[0].content, /\[IMG\] 块之前/);
       assert.match(messages[0].content, /\[REPLIES\][\s\S]*\[\/REPLIES\]/);
+      assert.match(messages[0].content, /用户本人最近的发言/);
+      assert.match(messages[0].content, /用户.*知情范围/);
       assert.deepEqual(requests[1].slice(0, -2), messages);
       assert.equal(requests[1].at(-1).tool_call_id, 'next');
       assert.equal(JSON.stringify(requests[1]).match(/\[REPLIES\]/g).length, 1);
@@ -897,6 +903,29 @@ test('finalizeAssistantResponse 清理带星期的残留时间戳前缀（含不
   // 时间戳不在开头、或格式不对（星期超 3 字母）→ 不误伤正文
   assert.equal(strip('前缀 [2026-08-02 Sun 14:30] 我记住了'), '前缀 [2026-08-02 Sun 14:30] 我记住了');
   assert.equal(strip('[2026-08-02 Sunday 14:30] 我记住了'), '[2026-08-02 Sunday 14:30] 我记住了');
+});
+
+test('runChat 跨分片清理预设包装内外的时间戳，保留正文里的时间和普通方括号', async () => {
+  const stamp = '[2026-12-22 Tue 14:31]';
+  const body = '（我翻开日记。）\n[2026-12-22 Tue 14:31] 晴';
+  const entry = '[2026-12-21 Mon 11:02] 晴';
+  for (const [raw, stripTags, expected] of [
+    ['  ' + stamp + '  ' + body, [], body],
+    [stamp + ' ' + entry, ['content'], entry],
+    [stamp + '<content>' + entry + '</content>', ['content'], entry],
+    ['<think>草稿</think><content>\n' + stamp + ' ' + body + '</content>', ['#think', 'content'], body],
+    [stamp + '<story_plot><story_body>' + body + '</story_body></story_plot>', ['story_plot'], body],
+    ['<story_plot><story_body>' + stamp + ' ' + body + '</story_body></story_plot>', ['story_plot'], body],
+    ['  [2026年] 记事', [], '  [2026年] 记事'],
+    ['[2026-12', ['content'], '[2026-12'],
+  ]) {
+    const result = await runStreamingStripProbe(raw, [1], { stripTags });
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.emitted, expected);
+    assert.equal(result.doneText, expected);
+    assert.equal(result.storedText, expected);
+    assert.equal(result.storedMetadata.versions[0].content, expected);
+  }
 });
 
 test('finalizeAssistantResponse 先提取 IMG 再剥 story XML，保留正文和生图提示词', () => {

@@ -462,7 +462,7 @@ test('window-probing SPreset runtime strips think comment and game tags cleanly 
     const importedPreset = h.presets.getPreset(report.preset_id);
     assert.deepEqual(importedPreset.strip_tags, ['game', '#think_nya']);
 
-    // 第 1 轮：流式与落库正文均不含 <think_nya>、<!--</think>--> 或 <game>
+    // 第 1 轮：流式与落库正文均不含思考、包装标签或工具正文开头的时间戳。
     await h.chat('第一轮输入');
     assert.equal(h.chunks.join(''), longTurn1Body);
     assert.deepEqual(assistantRows(h).map(row => row.content), [longTurn1Body]);
@@ -482,7 +482,7 @@ test('window-probing SPreset runtime strips think comment and game tags cleanly 
     const turn = body.messages[0].content.includes(longTurn1Body) ? 2 : 1;
     const args = JSON.stringify({
       think_nya: `第${turn}轮软萌思考喵`,
-      game_content: turn === 1 ? longTurn1Body : '第二轮正文',
+      game_content: turn === 1 ? `[2026-12-22 Tue 14:31] ${longTurn1Body}` : '第二轮正文',
     });
     const chunk = { choices: [{ delta: { tool_calls: [{
       index: 0, id: `call-${turn}`, function: { name: 'soliumbra_reply', arguments: args },

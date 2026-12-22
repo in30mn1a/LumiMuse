@@ -39,11 +39,20 @@ import {
 } from '@/lib/story-plot-strip';
 
 /** 清理 AI 回复中可能残留的时间戳前缀 */
-function stripTimestampPrefix(text: string): string {
+function stripTimestampPrefix(text: string, streaming = false): string {
+  // 分片可能停在左括号、日期或时间中间。只暂存疑似前缀，结束时按完整格式判断。
+  if (streaming && /^\s*(?:\[(?:\d{0,4}|\d{4}[-/][\d/:\sA-Za-z-]*))?$/.test(text)) return '';
   // 匹配开头的 [2026-05-13 14:30] 或 [2026/05/13 14:30] 等格式。
   // 日期后可带可选的英文星期缩写（[2026-08-02 Sun 14:30]）——消息时间戳已含星期，
   // 模型照历史消息的样子误输出时，只匹配不带星期会漏掉。
   return text.replace(/^\s*\[\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+[A-Za-z]{3})?\s+\d{1,2}:\d{2}(?::\d{2})?\]\s*/, '');
+}
+
+/** 工具可能把时间戳放进 <game>。外层已清理过时，保留正文自己的日期。 */
+function unwrapPresetBody(text: string, tags: string[], hadOuterTimestamp: boolean, streaming = false): string {
+  const strip = streaming ? stripByPresetRulesForStreamingChunk : stripByPresetRules;
+  const body = strip(text, tags);
+  return hadOuterTimestamp ? body : stripTimestampPrefix(body, streaming);
 }
 
 /**
@@ -86,7 +95,7 @@ export function finalizeAssistantResponse(
     ? stripInlinePrompt(body)
     : body;
   const fullText = options.storyPlotStrip && options.stripTags.length > 0
-    ? stripByPresetRules(withoutInlinePrompt, options.stripTags)
+    ? unwrapPresetBody(withoutInlinePrompt, options.stripTags, withoutTimestamp !== rawText)
     : withoutInlinePrompt;
 
   return { fullText, inlinePrompt, ...(items && { suggestions: items }) };
@@ -673,28 +682,34 @@ export async function runChat(
     // 最终 saveAssistantMessage 仍会跑完整 stripByPresetRules（处理闭合 tag 末尾残留）。
     const isStoryStrip = storyPlotStrip && stripTags.length > 0;
     const emit = character.reply_suggestions_enabled ? hideReplySuggestionTail(callbacks.onChunk) : callbacks.onChunk;
+    const visibleText = (raw: string, streaming: boolean) => {
+      // 旧 story_plot 只认原文开头，先去掉外层时间戳。
+      const text = stripTimestampPrefix(raw, streaming);
+      return isStoryStrip ? unwrapPresetBody(text, stripTags, text !== raw, streaming) : text;
+    };
     let streamBuffer = '';
     let streamBufferFlushedLen = 0;
     const streamCallbacks = {
       onChunk: (text: string) => {
-        if (!isStoryStrip) {
+        if (!isStoryStrip && streamBufferFlushedLen > 0) {
           emit(text);
           return;
         }
         streamBuffer += text;
         // 当前已剥离的内容应是 buffer 的安全前缀
-        const stripped = stripByPresetRulesForStreamingChunk(streamBuffer, stripTags);
+        const stripped = visibleText(streamBuffer, true);
         if (stripped.length > streamBufferFlushedLen) {
           emit(stripped.slice(streamBufferFlushedLen));
           streamBufferFlushedLen = stripped.length;
+          if (!isStoryStrip) streamBuffer = '';
         }
       },
       onDone: async (rawText: string) => {
-        if (isStoryStrip) {
+        if (streamBuffer) {
           // 流式扫描器会暂存尾部空白或可能跨 chunk 的协议前缀；EOF/abort 时用最终
           // 剥离结果补发仍未发送的安全后缀，保证前端累积文本与最终落库内容一致。
-          const streamedPrefix = stripByPresetRulesForStreamingChunk(streamBuffer, stripTags);
-          const finalStripped = stripByPresetRules(rawText, stripTags);
+          const streamedPrefix = visibleText(streamBuffer, true);
+          const finalStripped = visibleText(rawText, false);
           if (
             streamedPrefix.length === streamBufferFlushedLen
             && finalStripped.startsWith(streamedPrefix)

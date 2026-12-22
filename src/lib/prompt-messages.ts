@@ -164,7 +164,7 @@ export function buildPromptInstructions(
   const userImage = settings.image_gen?.inline_prompt_position === 'system' ? '' : image;
   // 与内联生图放在同一轮提醒，避免重生成时模型沿用历史正文的格式，省略建议。
   const replyReminder = character.reply_suggestions_enabled
-    ? `（本轮输出格式）角色正文后必须另起一行输出 [REPLIES]，接着写三条不同的用户回复建议，每行一句，另起一行以 [/REPLIES] 结束${image ? '，最后再输出 [IMG] 生图块' : ''}。`
+    ? `（本轮输出格式）角色正文后必须另起一行输出 [REPLIES]，参照用户之前的原话、叙述方式和视角写三条不同的回复建议，每条独占一行，另起一行以 [/REPLIES] 结束${image ? '，最后再输出 [IMG] 生图块' : ''}。`
     : '';
   const system = [
     `## 行为要求\n${BEHAVIOR_INSTRUCTION}`,

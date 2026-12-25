@@ -6,6 +6,7 @@ import { renderWebSearchBlock } from '@/lib/search/web-search-context';
 import { buildMessageTokenCountContent, resolveMessageTokenCount } from '@/lib/message-token-provenance';
 import { MEMORY_CONTEXT_TITLE, MEMORY_USAGE_PRINCIPLES } from '@/lib/memory-prompt-contract';
 import { buildInlinePromptInstruction, INLINE_PROMPT_SYSTEM_REMINDER } from '@/lib/inline-image-prompt';
+import { naiTagRuleSuffix } from '@/lib/image-prompt-instructions';
 import { resolveImagePromptStyle } from '@/lib/nai-image';
 import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { prepareImageTagsForLlm } from '@/lib/image-prompt-sensitive-tags';
@@ -159,7 +160,7 @@ export function buildPromptInstructions(
         prepareImageTagsForLlm(character.user_image_tags).tagsForLlm,
         resolveImagePromptStyle(settings.image_gen),
         character.image_prompt_other_requirements,
-      )
+      ) + naiTagRuleSuffix(settings.image_gen.engine)
     : '';
   const userImage = settings.image_gen?.inline_prompt_position === 'system' ? '' : image;
   // 与内联生图放在同一轮提醒，避免重生成时模型沿用历史正文的格式，省略建议。

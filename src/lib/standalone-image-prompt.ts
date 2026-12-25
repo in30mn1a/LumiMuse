@@ -15,6 +15,7 @@ import {
 } from '@/lib/nai-image';
 import {
   appearanceTagsContextLabel,
+  naiTagRuleSuffix,
   promptGenerationSystemForStyle,
   promptGenerationUserFooterForStyle,
 } from '@/lib/image-prompt-instructions';
@@ -82,7 +83,7 @@ export function prepareStandaloneImagePrompt({ imageGen, character, messages, us
 
   return {
     messages: [
-      { role: 'system', content: promptGenerationSystemForStyle(style) },
+      { role: 'system', content: promptGenerationSystemForStyle(style) + naiTagRuleSuffix(imageGen?.engine) },
       { role: 'user', content: stripKnownSensitiveImageTags(context, originalImageTags) },
     ] satisfies ChatMessage[],
     parse(result: string): string {

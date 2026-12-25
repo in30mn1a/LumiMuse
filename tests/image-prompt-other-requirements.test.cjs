@@ -9,6 +9,24 @@ registerTsLoader();
 const { IMAGE_PROMPT_POV_POLICY } = require('../src/lib/image-prompt-instructions.ts');
 const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
 const { prepareStandaloneImagePrompt } = require('../src/lib/standalone-image-prompt.ts');
+const { buildPromptInstructions } = require('../src/lib/prompt-messages.ts');
+
+test('only NAI instructs both standalone and inline prompts to use no shoes for bare feet', () => {
+  for (const engine of ['nai', 'nai_custom', 'sd', 'comfyui', 'custom']) {
+    for (const nai_model of ['nai-diffusion-3', 'nai-diffusion-4-full', 'nai-diffusion-5-full']) {
+      const imageGen = { enabled: true, engine, nai_model, inline_prompt: true };
+      const standalone = prepareStandaloneImagePrompt({ imageGen, messages: [] });
+      const inline = buildPromptInstructions({}, { image_gen: imageGen }, '', '');
+      for (const instruction of [standalone.messages[0].content, inline.userImage]) {
+        if (engine === 'nai' || engine === 'nai_custom') {
+          assert.match(instruction, /光脚一律使用 no shoes，禁止使用 barefoot tag/);
+        } else {
+          assert.doesNotMatch(instruction, /no shoes|barefoot/);
+        }
+      }
+    }
+  }
+});
 
 test('standalone prompt keeps the last legacy positive line and discards generated negative fields', () => {
   for (const engine of ['sd', 'nai', 'nai_custom']) {

@@ -1,7 +1,12 @@
-import type { ImagePromptStyle } from '@/lib/nai-image';
+import type { ImageGenEngine } from '@/types';
+import { isNaiEngine, type ImagePromptStyle } from '@/lib/nai-image';
 
 export const IMAGE_PROMPT_POV_POLICY =
   '使用 POV 时，必须是用户本人的第一人称，镜头就是用户的眼睛，只画用户亲眼看见的内容，禁止任何其他角色或叙述者的第一人称视角';
+
+export function naiTagRuleSuffix(engine?: ImageGenEngine): string {
+  return isNaiEngine(engine) ? '\n【生图标签规则】光脚一律使用 no shoes，禁止使用 barefoot tag。' : '';
+}
 
 /**
  * 气泡 / 专用生图提示词的 LLM 指令。

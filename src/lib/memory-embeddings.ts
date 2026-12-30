@@ -211,7 +211,75 @@ export function blobToEmbedding(blob: Buffer | Uint8Array): Float32Array {
   return vector;
 }
 
+export interface DecodedEmbeddingRow<T> {
+  row: T;
+  embedding: Float32Array;
+}
+
+interface RankedHeapItem<T> {
+  row: T;
+  similarity: number;
+  index: number;
+}
+
+function resolveRankingLimit(limit: number): number {
+  if (Number.isFinite(limit)) {
+    return Math.floor(limit);
+  }
+  return limit === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : 0;
+}
+
+function isWorseRankedItem<T>(a: RankedHeapItem<T>, b: RankedHeapItem<T>): boolean {
+  return a.similarity < b.similarity || (a.similarity === b.similarity && a.index > b.index);
+}
+
+function siftUpMinHeap<T>(heap: RankedHeapItem<T>[], index: number): void {
+  let current = index;
+  while (current > 0) {
+    const parent = (current - 1) >> 1;
+    if (!isWorseRankedItem(heap[current], heap[parent])) break;
+    const tmp = heap[parent];
+    heap[parent] = heap[current];
+    heap[current] = tmp;
+    current = parent;
+  }
+}
+
+function siftDownMinHeap<T>(heap: RankedHeapItem<T>[], index: number): void {
+  const length = heap.length;
+  let current = index;
+  while (true) {
+    const left = (current << 1) + 1;
+    if (left >= length) break;
+    const right = left + 1;
+    let worst = left;
+    if (right < length && isWorseRankedItem(heap[right], heap[left])) {
+      worst = right;
+    }
+    if (!isWorseRankedItem(heap[worst], heap[current])) break;
+    const tmp = heap[current];
+    heap[current] = heap[worst];
+    heap[worst] = tmp;
+    current = worst;
+  }
+}
+
+function dotProductFloat32(a: Float32Array, b: Float32Array): number {
+  const len = a.length;
+  if (b.length !== len) {
+    throw new Error(`embedding dimension mismatch: ${len} vs ${b.length}`);
+  }
+  let total = 0;
+  for (let i = 0; i < len; i += 1) {
+    total += a[i] * b[i];
+  }
+  return total;
+}
+
 export function dotProduct(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  if (a instanceof Float32Array && b instanceof Float32Array) {
+    return dotProductFloat32(a, b);
+  }
   if (a.length !== b.length) {
     throw new Error(`embedding dimension mismatch: ${a.length} vs ${b.length}`);
   }
@@ -223,28 +291,86 @@ export function dotProduct(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return total;
 }
 
-export function rankEmbeddingRows<T extends { embedding_blob: Buffer | Uint8Array }>(
-  queryEmbedding: ArrayLike<number>,
-  rows: T[],
-  limit: number,
-): Array<{ row: T; similarity: number }> {
-  const normalizedQuery = normalizeEmbedding(queryEmbedding);
-  const scored: Array<{ row: T; similarity: number }> = [];
-
+export function decodeEmbeddingRows<T extends { embedding_blob: Buffer | Uint8Array }>(
+  rows: readonly T[],
+): Array<DecodedEmbeddingRow<T>> {
+  const decoded: Array<DecodedEmbeddingRow<T>> = [];
   for (const row of rows) {
     try {
-      const embedding = blobToEmbedding(row.embedding_blob);
-      if (embedding.length !== normalizedQuery.length) continue;
-      const similarity = dotProduct(normalizedQuery, embedding);
-      if (!Number.isFinite(similarity)) continue;
-      scored.push({ row, similarity });
+      decoded.push({ row, embedding: blobToEmbedding(row.embedding_blob) });
     } catch {
       continue;
     }
   }
+  return decoded;
+}
 
-  scored.sort((a, b) => b.similarity - a.similarity);
-  return scored.slice(0, Math.max(0, limit));
+function rankDecodedEmbeddingRowsWithNormalizedQuery<T>(
+  normalizedQuery: Float32Array,
+  decodedRows: readonly DecodedEmbeddingRow<T>[],
+  effectiveLimit: number,
+): Array<{ row: T; similarity: number }> {
+  if (effectiveLimit >= decodedRows.length) {
+    const scored: Array<{ row: T; similarity: number }> = [];
+    for (let i = 0; i < decodedRows.length; i += 1) {
+      const { row, embedding } = decodedRows[i];
+      if (embedding.length !== normalizedQuery.length) continue;
+      const similarity = dotProductFloat32(normalizedQuery, embedding);
+      if (!Number.isFinite(similarity)) continue;
+      scored.push({ row, similarity });
+    }
+    scored.sort((a, b) => b.similarity - a.similarity);
+    return scored;
+  }
+
+  const heap: RankedHeapItem<T>[] = [];
+  for (let i = 0; i < decodedRows.length; i += 1) {
+    const { row, embedding } = decodedRows[i];
+    if (embedding.length !== normalizedQuery.length) continue;
+    const similarity = dotProductFloat32(normalizedQuery, embedding);
+    if (!Number.isFinite(similarity)) continue;
+
+    if (heap.length < effectiveLimit) {
+      heap.push({ row, similarity, index: i });
+      siftUpMinHeap(heap, heap.length - 1);
+    } else if (similarity > heap[0].similarity) {
+      heap[0] = { row, similarity, index: i };
+      siftDownMinHeap(heap, 0);
+    }
+  }
+
+  heap.sort((a, b) => (b.similarity - a.similarity) || (a.index - b.index));
+  return heap.map(({ row, similarity }) => ({ row, similarity }));
+}
+
+export function rankDecodedEmbeddingRows<T>(
+  queryEmbedding: ArrayLike<number>,
+  decodedRows: readonly DecodedEmbeddingRow<T>[],
+  limit: number,
+): Array<{ row: T; similarity: number }> {
+  const normalizedQuery = normalizeEmbedding(queryEmbedding);
+  const effectiveLimit = resolveRankingLimit(limit);
+  if (effectiveLimit <= 0 || decodedRows.length === 0) {
+    return [];
+  }
+  return rankDecodedEmbeddingRowsWithNormalizedQuery(normalizedQuery, decodedRows, effectiveLimit);
+}
+
+export function rankEmbeddingRows<T extends { embedding_blob: Buffer | Uint8Array }>(
+  queryEmbedding: ArrayLike<number>,
+  rows: readonly T[],
+  limit: number,
+): Array<{ row: T; similarity: number }> {
+  const normalizedQuery = normalizeEmbedding(queryEmbedding);
+  const effectiveLimit = resolveRankingLimit(limit);
+  if (effectiveLimit <= 0 || rows.length === 0) {
+    return [];
+  }
+  return rankDecodedEmbeddingRowsWithNormalizedQuery(
+    normalizedQuery,
+    decodeEmbeddingRows(rows),
+    effectiveLimit,
+  );
 }
 
 export function buildMemoryEmbeddingText(memory: Memory): string {

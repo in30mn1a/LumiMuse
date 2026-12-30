@@ -170,3 +170,56 @@ test('recallMemoriesByVector falls back to loading active memories from the data
   });
   assert.deepEqual(result.memories.map(memory => memory.id), ['active-one']);
 });
+
+test('recallMemoriesByVector returns empty early when embedTexts returns no vectors', async () => {
+  let loadRowsCalled = false;
+  let loadByIdsCalled = false;
+  const result = await recallMemoriesByVector('char-1', [], VECTOR_CONFIG, {
+    embedTexts: async () => [],
+    loadEmbeddingRows: () => {
+      loadRowsCalled = true;
+      return [];
+    },
+    loadMemoriesByIds: () => {
+      loadByIdsCalled = true;
+      return [];
+    },
+  });
+  assert.deepEqual(result, { memories: [] });
+  assert.equal(loadRowsCalled, false);
+  assert.equal(loadByIdsCalled, false);
+});
+
+test('recallMemoriesByVector decodes each embedding_blob once across multiple query vectors', async () => {
+  const blobReadCounts = new Map();
+  const makeTrackedRow = (id, vec) => {
+    const blob = embeddingToBlob(vec);
+    blobReadCounts.set(id, 0);
+    return {
+      memory_id: id,
+      get embedding_blob() {
+        blobReadCounts.set(id, blobReadCounts.get(id) + 1);
+        return blob;
+      },
+    };
+  };
+
+  const rows = [
+    makeTrackedRow('m-a', [1, 0]),
+    makeTrackedRow('m-b', [0, 1]),
+    makeTrackedRow('m-c', [Math.SQRT1_2, Math.SQRT1_2]),
+    { memory_id: 'bad-blob', embedding_blob: Buffer.alloc(3) },
+  ];
+
+  const result = await recallMemoriesByVector('char-1', ['q1', 'q2', 'q3'], VECTOR_CONFIG, {
+    embedTexts: async () => [[1, 0], [0, 1], [1, 0]],
+    loadEmbeddingRows: () => rows,
+    loadMemoriesByIds: ids => ids.map(id => ({ id })),
+  });
+
+  assert.equal(result.failure, undefined);
+  assert.deepEqual(result.memories.map(m => m.id), ['m-a', 'm-b', 'm-c']);
+  assert.equal(blobReadCounts.get('m-a'), 1);
+  assert.equal(blobReadCounts.get('m-b'), 1);
+  assert.equal(blobReadCounts.get('m-c'), 1);
+});

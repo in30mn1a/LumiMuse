@@ -126,6 +126,7 @@ const {
   blobToEmbedding,
   clearMemoryIndex,
   clearOtherTargetMemoryEmbeddings,
+  decodeEmbeddingRows,
   dotProduct,
   embeddingToBlob,
   enqueueRebuildMemoryEmbeddings,
@@ -134,6 +135,7 @@ const {
   loadReadyMemoryEmbeddings,
   normalizeEmbedding,
   processMemoryEmbeddingTasks,
+  rankDecodedEmbeddingRows,
   rankEmbeddingRows,
   retryFailedMemoryEmbeddings,
   stopCurrentMemoryIndexTasks,
@@ -4651,6 +4653,102 @@ test('embedding BLOB 仅对齐且小端时零拷贝，坏值与维度错误不�
   ], 10);
 
   assert.deepEqual(ranked.map(item => item.row.memory_id), ['valid-high', 'valid-low']);
+});
+
+test('dotProduct supports Float32Array fast path, ArrayLike fallback, and dimension mismatch error', () => {
+  const f1 = new Float32Array([0.5, -1.25, 2]);
+  const f2 = new Float32Array([2, 4, -0.5]);
+  assert.equal(dotProduct(f1, f2), 0.5 * 2 + (-1.25) * 4 + 2 * (-0.5));
+  assert.equal(dotProduct([0.5, -1.25, 2], f2), dotProduct(f1, f2));
+  assert.equal(dotProduct(f1, [2, 4, -0.5]), dotProduct(f1, f2));
+  assert.equal(dotProduct({ 0: '1.5', 1: '2', length: 2 }, [2, 3]), 9);
+  assert.throws(
+    () => dotProduct(new Float32Array([1, 2]), new Float32Array([1])),
+    /embedding dimension mismatch: 2 vs 1/,
+  );
+});
+
+test('rankDecodedEmbeddingRows and rankEmbeddingRows match full sort with tie-break stability and edge cases', () => {
+  const query = normalizeEmbedding([1, 0]);
+  const rows = [
+    { memory_id: 'tie-0', embedding_blob: embeddingToBlob([0.5, 0]) },
+    { memory_id: 'bad-blob', embedding_blob: Buffer.alloc(3) },
+    { memory_id: 'high-0', embedding_blob: embeddingToBlob([0.9, 0]) },
+    { memory_id: 'tie-1', embedding_blob: embeddingToBlob([0.5, 0]) },
+    { memory_id: 'wrong-dim', embedding_blob: embeddingToBlob([1, 0, 0]) },
+    { memory_id: 'nan-val', embedding_blob: embeddingToBlob([Number.NaN, 0]) },
+    { memory_id: 'inf-val', embedding_blob: embeddingToBlob([Number.POSITIVE_INFINITY, 0]) },
+    { memory_id: 'high-1', embedding_blob: embeddingToBlob([0.9, 0]) },
+    { memory_id: 'tie-2', embedding_blob: embeddingToBlob([0.5, 0]) },
+    { memory_id: 'top', embedding_blob: embeddingToBlob([1, 0]) },
+    { memory_id: 'tie-3', embedding_blob: embeddingToBlob([0.5, 0]) },
+    { memory_id: 'low', embedding_blob: embeddingToBlob([-0.2, 0]) },
+  ];
+
+  const decoded = decodeEmbeddingRows(rows);
+  assert.equal(decoded.length, rows.length - 1);
+
+  const referenceFullSort = (q, sourceRows, limit) => {
+    const normalized = normalizeEmbedding(q);
+    const scored = [];
+    for (const row of sourceRows) {
+      try {
+        const emb = blobToEmbedding(row.embedding_blob);
+        if (emb.length !== normalized.length) continue;
+        const similarity = dotProduct(normalized, emb);
+        if (!Number.isFinite(similarity)) continue;
+        scored.push({ row, similarity });
+      } catch {
+        continue;
+      }
+    }
+    scored.sort((a, b) => b.similarity - a.similarity);
+    return scored.slice(0, Math.max(0, limit));
+  };
+
+  for (const limit of [-5, 0, 0.5, 1, 2, 3, 4, 5, 6, 8, 20, Number.POSITIVE_INFINITY, Number.NaN]) {
+    const expected = referenceFullSort(query, rows, limit).map(item => [item.row.memory_id, item.similarity]);
+    const actualRaw = rankEmbeddingRows(query, rows, limit).map(item => [item.row.memory_id, item.similarity]);
+    const actualDecoded = rankDecodedEmbeddingRows(query, decoded, limit).map(item => [item.row.memory_id, item.similarity]);
+    assert.deepEqual(actualRaw, expected, `rankEmbeddingRows mismatch for limit=${limit}`);
+    assert.deepEqual(actualDecoded, expected, `rankDecodedEmbeddingRows mismatch for limit=${limit}`);
+  }
+
+  // Non-finite query must still throw even when limit <= 0 or rows is empty
+  assert.throws(() => rankEmbeddingRows([Number.NaN, 0], rows, 0), /non-finite/);
+  assert.throws(() => rankEmbeddingRows([Number.POSITIVE_INFINITY, 0], [], 5), /non-finite/);
+  assert.throws(() => rankDecodedEmbeddingRows([Number.NaN, 0], decoded, 0), /non-finite/);
+  assert.throws(() => rankDecodedEmbeddingRows([Number.NEGATIVE_INFINITY, 0], [], 5), /non-finite/);
+
+  // Randomized larger parity check against full sort (including ties)
+  const dim = 16;
+  let state = 1337;
+  const nextRand = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const largeRows = [];
+  for (let i = 0; i < 120; i += 1) {
+    const bucket = i % 15;
+    const vec = new Float32Array(dim);
+    for (let d = 0; d < dim; d += 1) {
+      vec[d] = Math.sin(bucket * 7 + d) + (i % 5 === 0 ? 0 : nextRand() * 0.05);
+    }
+    largeRows.push({
+      memory_id: `m-${i}`,
+      embedding_blob: embeddingToBlob(normalizeEmbedding(vec)),
+    });
+  }
+  const largeDecoded = decodeEmbeddingRows(largeRows);
+  const largeQuery = normalizeEmbedding(Array.from({ length: dim }, (_, d) => Math.cos(d + 1)));
+  for (const k of [1, 5, 12, 30, 120, Number.POSITIVE_INFINITY]) {
+    const expected = referenceFullSort(largeQuery, largeRows, k).map(item => [item.row.memory_id, item.similarity]);
+    assert.deepEqual(
+      rankDecodedEmbeddingRows(largeQuery, largeDecoded, k).map(item => [item.row.memory_id, item.similarity]),
+      expected,
+      `large parity mismatch for k=${k}`,
+    );
+  }
 });
 
 test('后续超预算的高优先级记忆也会截断注入', async () => {

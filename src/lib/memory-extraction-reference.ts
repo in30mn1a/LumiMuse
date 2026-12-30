@@ -5,9 +5,10 @@ import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { readMemoryProfile, renderMemoryProfile } from '@/lib/memory-profile';
 import { resolveMemoryEngineConfig } from '@/lib/memory-retrieval';
 import {
+  decodeEmbeddingRows,
   embedTexts,
   loadReadyMemoryEmbeddings,
-  rankEmbeddingRows,
+  rankDecodedEmbeddingRows,
 } from '@/lib/memory-embeddings';
 
 /**
@@ -160,6 +161,7 @@ export async function recallMemoriesByVector(
       timeout_ms: config.embedding_timeout_ms,
       provider: 'openai-compatible',
     });
+    if (vectors.length === 0) return { memories: [] };
 
     const rows = loadRows(characterId, {
       provider: 'openai-compatible',
@@ -170,10 +172,11 @@ export async function recallMemoriesByVector(
     });
     if (rows.length === 0) return { memories: [] };
 
+    const decodedRows = decodeEmbeddingRows(rows);
     // 每个锚点各召回一批，按相似度归并去重：同一条旧记忆被多个锚点命中时取最高分。
     const bestScore = new Map<string, number>();
     for (const vector of vectors) {
-      for (const item of rankEmbeddingRows(vector, rows, PER_CANDIDATE_RECALL_LIMIT)) {
+      for (const item of rankDecodedEmbeddingRows(vector, decodedRows, PER_CANDIDATE_RECALL_LIMIT)) {
         const id = item.row.memory_id;
         const score = (item.similarity + 1) / 2;
         const prev = bestScore.get(id);

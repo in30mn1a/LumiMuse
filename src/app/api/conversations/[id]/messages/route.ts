@@ -3,7 +3,8 @@ import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { Message, MessageAttachment } from '@/types';
 import { serializeMessage, serializeTypedMessages } from '@/lib/messages';
-import { conversationMessageCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { conversationMessageCreateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import {
   ascendingMessageOrderSqlForChain,
@@ -33,19 +34,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = conversationMessageCreateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, conversationMessageCreateSchema);
+  if (!parsed.ok) return parsed.response;
   const { role, content, metadata } = parsed.data;
   const db = getDb();
   const conversation = db.prepare('SELECT id FROM conversations WHERE id = ?').get(id);

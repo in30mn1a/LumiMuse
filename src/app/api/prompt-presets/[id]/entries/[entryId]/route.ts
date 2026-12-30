@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { deleteEntry, getEntry, upsertEntry } from '@/lib/prompt-presets';
-import { formatZodFieldErrors, promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 
 /** GET /api/prompt-presets/[id]/entries/[entryId] */
 export async function GET(
@@ -26,21 +27,9 @@ export async function PATCH(
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
   // PATCH 允许部分字段：对 upsertSchema 做 partial
-  const partialSchema = promptPresetEntryUpsertSchema.partial();
-  const parsed = partialSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema.partial());
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
 
   const updated = upsertEntry({

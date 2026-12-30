@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPreset, listEntries, upsertEntry } from '@/lib/prompt-presets';
-import { formatZodFieldErrors, promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 
 /** GET /api/prompt-presets/[id]/entries — 列出条目（按 sort_order 升序） */
 export async function GET(
@@ -22,19 +23,8 @@ export async function POST(
   const preset = getPreset(id);
   if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = promptPresetEntryUpsertSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
 
   // 自动计算 sort_order：取现有 max(sort_order) + 10

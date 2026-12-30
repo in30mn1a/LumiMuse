@@ -3,7 +3,8 @@ import { getDb } from '@/lib/db';
 import { parseMessageMetadata, serializeMessage } from '@/lib/messages';
 import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { removeMessageImageVersion, sanitizeGeneratedImages } from '@/lib/generated-image-assets';
-import { messageUpdateSchema, formatZodFieldErrors, MAX_MESSAGE_GENERATED_IMAGES } from '@/lib/schemas';
+import { messageUpdateSchema, MAX_MESSAGE_GENERATED_IMAGES } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import type { MessageAttachment, MessageMetadata } from '@/types';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import { applyMessageEdit } from '@/lib/message-mutations';
@@ -30,19 +31,8 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = messageUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, messageUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();
 

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { FontSize, FontStyle, Settings } from '@/types';
 import { applyFontSize as defaultApplyFontSize, applyFontStyle as defaultApplyFontStyle } from '@/lib/font-stacks';
 
@@ -16,6 +17,11 @@ export function DisplaySettingsSection({
   applyFontStyle = defaultApplyFontStyle,
   applyFontSize = defaultApplyFontSize,
 }: DisplaySettingsSectionProps) {
+  const fontStyleLabelId = useId();
+  const fontSizeLabelId = useId();
+  const activeFontStyle = settings.font_style || 'wenkai';
+  const activeFontSize = settings.font_size || 'medium';
+
   return (
     <section className="surface-panel p-5">
       <div className="mb-4">
@@ -48,77 +54,85 @@ export function DisplaySettingsSection({
         </label>
 
         <div className="rounded-2xl border border-border-light bg-surface/70 px-4 py-4 text-sm text-text-secondary md:col-span-2">
-          <span className="mb-2 block">{t('settings.font')}</span>
-          <div className="grid grid-cols-3 gap-2">
-            {(['wenkai', 'system', 'serif'] as const).map((f: FontStyle) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => {
-                  update('font_style', f);
-                  applyFontStyle(f);
-                }}
-                className={`rounded-xl border px-3 py-2.5 text-center text-sm transition-colors ${
-                  (settings.font_style || 'wenkai') === f
-                    ? 'border-accent bg-accent/10 text-accent-dark font-medium'
-                    : 'border-border-light bg-surface/50 text-text-secondary hover:border-accent/40 hover:bg-accent/5'
-                }`}
-              >
-                <span
-                  className="block text-base leading-snug"
-                  style={{
-                    fontFamily:
-                      f === 'wenkai'
-                        ? "'LXGW WenKai Screen', 'PingFang SC', sans-serif"
-                        : f === 'system'
-                        ? "'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif"
-                        : "'Noto Serif SC', 'SimSun', Georgia, serif",
+          <span id={fontStyleLabelId} className="mb-2 block">{t('settings.font')}</span>
+          <div role="group" aria-labelledby={fontStyleLabelId} className="grid grid-cols-3 gap-2">
+            {(['wenkai', 'system', 'serif'] as const).map((f: FontStyle) => {
+              const isSelected = activeFontStyle === f;
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    update('font_style', f);
+                    applyFontStyle(f);
                   }}
+                  className={`rounded-xl border px-3 py-2.5 text-center text-sm transition-colors ${
+                    isSelected
+                      ? 'border-accent bg-accent/10 text-accent-dark font-medium'
+                      : 'border-border-light bg-surface/50 text-text-secondary hover:border-accent/40 hover:bg-accent/5'
+                  }`}
                 >
-                  {f === 'wenkai'
-                    ? t('settings.fontNameWenkai')
-                    : f === 'system'
-                    ? t('settings.fontNameSystem')
-                    : t('settings.fontNameSerif')}
-                </span>
-                <span className="mt-0.5 block text-xs text-text-muted">
-                  {t(`settings.font${f.charAt(0).toUpperCase() + f.slice(1)}`)}
-                </span>
-              </button>
-            ))}
+                  <span
+                    className="block text-base leading-snug"
+                    style={{
+                      fontFamily:
+                        f === 'wenkai'
+                          ? "'LXGW WenKai Screen', 'PingFang SC', sans-serif"
+                          : f === 'system'
+                          ? "'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif"
+                          : "'Noto Serif SC', 'SimSun', Georgia, serif",
+                    }}
+                  >
+                    {f === 'wenkai'
+                      ? t('settings.fontNameWenkai')
+                      : f === 'system'
+                      ? t('settings.fontNameSystem')
+                      : t('settings.fontNameSerif')}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-text-muted">
+                    {t(`settings.font${f.charAt(0).toUpperCase() + f.slice(1)}`)}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
         <div className="rounded-2xl border border-border-light bg-surface/70 px-4 py-4 text-sm text-text-secondary md:col-span-2">
-          <span className="mb-2 block">{t('settings.fontSize')}</span>
-          <div className="grid grid-cols-3 gap-2">
+          <span id={fontSizeLabelId} className="mb-2 block">{t('settings.fontSize')}</span>
+          <div role="group" aria-labelledby={fontSizeLabelId} className="grid grid-cols-3 gap-2">
             {([
               { id: 'small' as const, labelKey: 'settings.fontSizeSmall', sample: '14' },
               { id: 'medium' as const, labelKey: 'settings.fontSizeMedium', sample: '16' },
               { id: 'large' as const, labelKey: 'settings.fontSizeLarge', sample: '18' },
-            ] satisfies ReadonlyArray<{ id: FontSize; labelKey: string; sample: string }>).map(option => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => {
-                  update('font_size', option.id);
-                  applyFontSize(option.id);
-                }}
-                className={`rounded-xl border px-3 py-2.5 text-center text-sm transition-colors ${
-                  (settings.font_size || 'medium') === option.id
-                    ? 'border-accent bg-accent/10 text-accent-dark font-medium'
-                    : 'border-border-light bg-surface/50 text-text-secondary hover:border-accent/40 hover:bg-accent/5'
-                }`}
-              >
-                <span
-                  className="block leading-snug"
-                  style={{ fontSize: option.id === 'small' ? '0.875rem' : option.id === 'large' ? '1.125rem' : '1rem' }}
+            ] satisfies ReadonlyArray<{ id: FontSize; labelKey: string; sample: string }>).map(option => {
+              const isSelected = activeFontSize === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    update('font_size', option.id);
+                    applyFontSize(option.id);
+                  }}
+                  className={`rounded-xl border px-3 py-2.5 text-center text-sm transition-colors ${
+                    isSelected
+                      ? 'border-accent bg-accent/10 text-accent-dark font-medium'
+                      : 'border-border-light bg-surface/50 text-text-secondary hover:border-accent/40 hover:bg-accent/5'
+                  }`}
                 >
-                  {t(option.labelKey)}
-                </span>
-                <span className="mt-0.5 block text-xs text-text-muted">{option.sample}px</span>
-              </button>
-            ))}
+                  <span
+                    className="block leading-snug"
+                    style={{ fontSize: option.id === 'small' ? '0.875rem' : option.id === 'large' ? '1.125rem' : '1rem' }}
+                  >
+                    {t(option.labelKey)}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-text-muted">{option.sample}px</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

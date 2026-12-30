@@ -19,6 +19,14 @@ export interface ImageGenCardProps {
   onSetPrimary?: (versionId: string) => void;
 }
 
+const MAX_ALT_LENGTH = 120;
+
+function buildImageDescription(prompt: string | undefined, fallback: string): string {
+  const normalized = (prompt ?? '').trim().replace(/\s+/g, ' ');
+  if (!normalized) return fallback;
+  return normalized.length > MAX_ALT_LENGTH ? `${normalized.slice(0, MAX_ALT_LENGTH - 1)}…` : normalized;
+}
+
 /** 单张生成图片卡片 */
 export function ImageGenCard({
   img,
@@ -121,6 +129,10 @@ export function ImageGenCard({
 
   const myIndex = initialIndex >= 0 && initialIndex < allImages.length ? initialIndex : 0;
   const openLightbox = () => setLightboxIndex(myIndex >= 0 ? myIndex : 0);
+  const openLabel = t('message.imageOpenTitle') || t('message.imageCloseTitle');
+  const trimmedPrompt = (img.prompt ?? '').trim();
+  const imageDescription = buildImageDescription(img.prompt, openLabel);
+  const openButtonLabel = trimmedPrompt ? `${openLabel}: ${imageDescription}` : openLabel;
 
   return (
     <>
@@ -146,11 +158,11 @@ export function ImageGenCard({
               openLightbox();
             }}
             className="block max-w-full rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            aria-label={t('message.imageOpenTitle') || t('message.imageCloseTitle')}
+            aria-label={openButtonLabel}
           >
             <ReservedChatImage
               src={img.url}
-              alt=""
+              alt={imageDescription}
               maxWidthClassName="max-w-full"
               maxWidth="22rem"
               maxHeight="28rem"
@@ -164,25 +176,31 @@ export function ImageGenCard({
             onClick={e => e.stopPropagation()}
           >
             <button
+              type="button"
               onClick={() => { setPromptValue(img.prompt); setEditingPrompt(true); setShowImgActions(false); }}
               className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-black/70 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               title={t('message.editPromptTitle')}
+              aria-label={t('message.editPromptTitle')}
             >
               <PencilIcon className="h-3.5 w-3.5" />
             </button>
             <button
+              type="button"
               onClick={() => { onRegenerate?.(messageId, img.prompt, img.id); setShowImgActions(false); }}
               disabled={isGenerating}
               aria-busy={isGenerating}
               className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-black/70 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50"
               title={t('message.regenerateTitle')}
+              aria-label={t('message.regenerateTitle')}
             >
               <RefreshIcon className="h-3.5 w-3.5" />
             </button>
             <button
+              type="button"
               onClick={() => { onDelete?.(messageId, img.id, allImages[myIndex]?.id); setShowImgActions(false); }}
               className="rounded-lg bg-black/50 p-1.5 text-white/80 backdrop-blur-sm transition-colors hover:bg-red-600/80 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               title={t('message.imageDeleteTitle')}
+              aria-label={t('message.imageDeleteTitle')}
             >
               <TrashIcon className="h-3.5 w-3.5" />
             </button>

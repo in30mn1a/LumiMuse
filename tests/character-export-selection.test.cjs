@@ -62,12 +62,21 @@ test('single-character export excludes the unchecked card and all its dependenci
 
   t.mock.method(dbModule, 'getDb', () => db);
   t.mock.method(require('../src/lib/route-auth.ts'), 'requireAuth', async () => null);
+  const JSZip = require('jszip');
   const { GET } = require('../src/app/api/export/route.ts');
-  const get = id => GET({ nextUrl: new URL(`http://localhost/api/export?type=character&id=${id}&include_characters=0`) });
-  const response = await get('a');
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get('Content-Disposition'), /lumimuse-character-a\.json/);
-  assert.doesNotMatch(await response.text(), /private/i);
+  const get = (id, extra = '') => GET({ nextUrl: new URL(`http://localhost/api/export?type=character&id=${id}&include_characters=0${extra}`) });
+  const zipResponse = await get('a');
+  assert.equal(zipResponse.status, 200);
+  assert.equal(zipResponse.headers.get('Content-Type'), 'application/zip');
+  assert.match(zipResponse.headers.get('Content-Disposition'), /lumimuse-character-a\.zip/);
+  const archive = await JSZip.loadAsync(Buffer.from(await zipResponse.arrayBuffer()));
+  const manifestText = await archive.file('manifest.json').async('string');
+  assert.doesNotMatch(manifestText, /private/i);
+
+  const jsonResponse = await get('a', '&format=json');
+  assert.equal(jsonResponse.status, 200);
+  assert.match(jsonResponse.headers.get('Content-Disposition'), /lumimuse-character-a\.json/);
+  assert.doesNotMatch(await jsonResponse.text(), /private/i);
   assert.equal((await get('missing')).status, 404);
 });
 

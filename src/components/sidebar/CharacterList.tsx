@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useId, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useId, useLayoutEffect, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -73,8 +73,15 @@ import {
   type CharacterDndSnapshot,
   type CharacterDropIntent,
 } from '@/lib/character-list-dnd';
-import { ArrowLeftIcon, ChevronDownIcon, PencilIcon, PlusIcon, SparkIcon } from '@/components/ui/icons';
+import { ArrowLeftIcon, ChevronDownIcon, PencilIcon, PlusIcon, SparkIcon, UploadIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
+import { ImportBackupDialog } from '@/components/characters/ImportBackupDialog';
+import {
+  BACKUP_FILE_ACCEPT,
+  buildImportSearchParams,
+  uploadBackupImport,
+  type ImportBackupOptions,
+} from '@/lib/backup-client';
 import CharacterGroupEditor, { type CharacterGroupEditResult } from './CharacterGroupEditor';
 
 /**
@@ -779,31 +786,112 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   };
 
   const editingGroup = editingGroupId ? findCharacterGroup(layout, editingGroupId) : null;
+  const [pendingImport, setPendingImport] = useState<{ fileName: string; file: File } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importStatus, setImportStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const importingRef = useRef(false);
+
+  const handleSelectImportFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setImportStatus(null);
+    setPendingImport({ fileName: file.name, file });
+  };
+
+  const handleConfirmImport = async (options: ImportBackupOptions) => {
+    if (!pendingImport || importingRef.current) return;
+    importingRef.current = true;
+    setImporting(true);
+    try {
+      const params = buildImportSearchParams(options);
+      const { response, data } = await uploadBackupImport(pendingImport.file, params);
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || t('editor.importError'));
+      }
+      await loadCharacterList();
+      const parts: string[] = [];
+      if (data.imported) parts.push(`${data.imported} ${t('import.charactersUnit')}`);
+      if (data.groupsImported) parts.push(`${data.groupsImported} ${t('import.groupsUnit')}`);
+      if (data.memoriesImported) parts.push(`${data.memoriesImported} ${t('import.memoriesUnit')}`);
+      if (data.conversationsImported) parts.push(`${data.conversationsImported} ${t('import.conversationsUnit')}`);
+      if (data.mediaImported) parts.push(`${data.mediaImported} ${t('import.mediaUnit')}`);
+      const summary = parts.length > 0 ? parts.join('，') : t('import.nothingImported');
+      setImportStatus({ type: 'ok', text: `${t('import.successPrefix')}${summary}` });
+    } catch (err) {
+      setImportStatus({ type: 'err', text: err instanceof Error ? err.message : t('editor.importError') });
+    } finally {
+      importingRef.current = false;
+      setImporting(false);
+      setPendingImport(null);
+    }
+  };
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between pb-1 pl-5 pr-3">
+      <div className="flex items-center justify-between gap-1 pb-1 pl-5 pr-3">
         {openGroup ? (
           <button
             type="button"
             onClick={closeGroupView}
-            className="-ml-2 flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
+            className="-ml-2 flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
             aria-label={t('sidebar.groupBack')}
           >
             <ArrowLeftIcon className="h-4 w-4" />
             {t('sidebar.characters')}
           </button>
         ) : (
-          <span className="text-xs font-medium text-text-muted" title={t('sidebar.groupDragHint')}>{t('sidebar.characters')}</span>
+          <span className="truncate text-xs font-medium text-text-muted" title={t('sidebar.groupDragHint')}>{t('sidebar.characters')}</span>
         )}
-        <button
-          onClick={handleCreate}
-          className="flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-accent-dark transition-colors hover:bg-accent/10"
-        >
-          <PlusIcon className="h-4 w-4" />
-          {t('sidebar.create')}
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept={BACKUP_FILE_ACCEPT}
+            onChange={handleSelectImportFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={importing}
+            title={t('sidebar.import')}
+            aria-label={t('sidebar.import')}
+            className="flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <UploadIcon className="h-4 w-4 shrink-0" />
+            <span>{t('import.apply')}</span>
+          </button>
+          <button
+            onClick={handleCreate}
+            className="flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-accent-dark transition-colors hover:bg-accent/10"
+          >
+            <PlusIcon className="h-4 w-4 shrink-0" />
+            {t('sidebar.create')}
+          </button>
+        </div>
       </div>
+      {importStatus && (
+        <div
+          role={importStatus.type === 'err' ? 'alert' : 'status'}
+          className={`mx-4 mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-xs ${
+            importStatus.type === 'ok'
+              ? 'bg-green-50 text-green-700 dark:bg-green-500/10 dark:text-green-300'
+              : 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300'
+          }`}
+        >
+          <span className="flex-1">{importStatus.text}</span>
+          <button
+            type="button"
+            onClick={() => setImportStatus(null)}
+            className="shrink-0 opacity-70 hover:opacity-100"
+            aria-label={t('common.close')}
+          >
+            ×
+          </button>
+        </div>
+      )}
       {listError && (
         <div role="alert" className="flex items-center gap-2 px-5 pb-2 text-xs text-danger">
           <span className="flex-1">{listError}</span>
@@ -898,6 +986,16 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
         onDissolve={handleGroupDissolve}
         onClose={() => setEditingGroupId(null)}
       />
+
+      {pendingImport && (
+        <ImportBackupDialog
+          fileName={pendingImport.fileName}
+          busy={importing}
+          mode="new-character"
+          onCancel={() => setPendingImport(null)}
+          onConfirm={handleConfirmImport}
+        />
+      )}
     </div>
   );
 }

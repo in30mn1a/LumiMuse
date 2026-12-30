@@ -29,6 +29,8 @@ import {
   normalizeWorkTitle,
 } from '@/lib/works-catalog';
 import { minTopLevelSortOrder } from '@/lib/character-group-store';
+import { createCharacterGroupId, normalizeCharacterGroupName } from '@/lib/character-groups';
+import { mergeImportedSettings } from '@/lib/settings';
 import { mergeImportedTaskModelPrompts } from '@/lib/task-model-prompts';
 import { parseProfileSourceMessageIds, remapProfileSourceMessageIds } from '@/lib/profile-source-message-ids';
 
@@ -134,6 +136,8 @@ function normalizeWorkTimestamp(value: unknown): string {
 function createEmptyResults() {
   return {
     imported: 0,
+    groupsImported: 0,
+    settingsImported: false,
     skipped: 0,
     memoriesImported: 0,
     conversationsImported: 0,
@@ -171,6 +175,8 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
   const {
     payload, characterDraft,
     charactersToImport,
+    groupsToImport,
+    settingsToImport,
     memoriesToImport,
     conversationsToImport,
     profilesToImport,
@@ -299,17 +305,94 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     const findCharacterByName = db.prepare('SELECT id FROM characters WHERE name = ?');
     const characterExistsByName = (name: string) => Boolean(findCharacterByName.get(name));
     const insertCharacter = prepareWrite(db, 'characters');
-    // 导入的角色整体排到列表最前（与新建角色一致），组内按备份的 sort_order 还原拖拽顺序；
-    // 旧备份没有该字段时按导出顺序（导出按最近更新排序，与列表的次级排序一致）。
-    // 「最前」按侧栏顶层算（未分组角色与分组），组内成员的 sort_order 是组内顺序，不参与比较。
+    const insertGroup = prepareWrite(db, 'character_groups');
+
+    // 先收集导入角色实际引用的分组，避免产生空分组（与 character-group-store 约束一致）。
+    const groupByOldId = new Map<string, { row: Record<string, unknown>; index: number }>();
+    groupsToImport.forEach((group, index) => {
+      const id = asString(group.id).trim();
+      if (id && !groupByOldId.has(id)) groupByOldId.set(id, { row: group, index });
+    });
+
+    const membersByOldGroup = new Map<string, Array<{ char: Record<string, unknown>; index: number; order: number }>>();
+    const ungroupedChars: Array<{ char: Record<string, unknown>; index: number; order: number }> = [];
+    charactersToImport.forEach((char, index) => {
+      const oldGroupId = asString(char.group_id).trim();
+      const order = asNumber(char.sort_order) ?? 0;
+      if (oldGroupId && groupByOldId.has(oldGroupId)) {
+        const list = membersByOldGroup.get(oldGroupId);
+        if (list) list.push({ char, index, order });
+        else membersByOldGroup.set(oldGroupId, [{ char, index, order }]);
+      } else {
+        ungroupedChars.push({ char, index, order });
+      }
+    });
+
+    // 顶层条目（未分组角色与非空分组）按原 sort_order 交错排列，整体排到列表最前。
     const minTopSort = minTopLevelSortOrder(db);
-    const firstImportedSort = minTopSort === null ? 0 : minTopSort - charactersToImport.length;
-    const characterSortRank = new Map(
+    const groupIdMap = new Map<string, string>();
+    const charGroupAssignment = new Map<Record<string, unknown>, { groupId: string | null; sortOrder: number }>();
+
+    if (membersByOldGroup.size > 0) {
+      type TopEntry =
+        | { kind: 'character'; char: Record<string, unknown>; order: number; tieBreak: number }
+        | { kind: 'group'; oldGroupId: string; row: Record<string, unknown>; order: number; tieBreak: number };
+
+      const topEntries: TopEntry[] = [
+        ...ungroupedChars.map(item => ({
+          kind: 'character' as const,
+          char: item.char,
+          order: item.order,
+          tieBreak: item.index,
+        })),
+        ...[...membersByOldGroup.keys()].map(oldGroupId => {
+          const entry = groupByOldId.get(oldGroupId)!;
+          return {
+            kind: 'group' as const,
+            oldGroupId,
+            row: entry.row,
+            order: asNumber(entry.row.sort_order) ?? 0,
+            tieBreak: charactersToImport.length + entry.index,
+          };
+        }),
+      ];
+      topEntries.sort((a, b) => a.order - b.order || a.tieBreak - b.tieBreak);
+
+      const firstImportedTopSort = minTopSort === null ? 0 : minTopSort - topEntries.length;
+      topEntries.forEach((entry, rank) => {
+        const topSortOrder = firstImportedTopSort + rank;
+        if (entry.kind === 'character') {
+          charGroupAssignment.set(entry.char, { groupId: null, sortOrder: topSortOrder });
+          return;
+        }
+        const newGroupId = createCharacterGroupId();
+        groupIdMap.set(entry.oldGroupId, newGroupId);
+        insertGroup.run({
+          id: newGroupId,
+          name: normalizeCharacterGroupName(entry.row.name) ?? '导入分组',
+          sort_order: topSortOrder,
+          created_at: asString(entry.row.created_at) || now,
+          updated_at: asString(entry.row.updated_at) || now,
+        });
+        results.groupsImported++;
+
+        const members = membersByOldGroup.get(entry.oldGroupId)!;
+        members.sort((a, b) => a.order - b.order || a.index - b.index);
+        members.forEach((member, memberRank) => {
+          charGroupAssignment.set(member.char, { groupId: newGroupId, sortOrder: memberRank });
+        });
+      });
+    } else {
+      // 无分组时沿用原有逻辑：导入的角色整体排到列表最前，组内按备份的 sort_order 还原顺序。
+      const firstImportedSort = minTopSort === null ? 0 : minTopSort - charactersToImport.length;
       charactersToImport
         .map((char, index) => ({ char, index, order: asNumber(char.sort_order) ?? 0 }))
         .sort((a, b) => a.order - b.order || a.index - b.index)
-        .map(({ char }, rank) => [char, rank]),
-    );
+        .forEach(({ char }, rank) => {
+          charGroupAssignment.set(char, { groupId: null, sortOrder: firstImportedSort + rank });
+        });
+    }
+
     for (const char of charactersToImport) {
       const charName = asString(char.name);
       const charId = asString(char.id);
@@ -335,6 +418,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
 
       const newId = crypto.randomUUID().slice(0, 12);
       if (charId) idMap.set(charId, newId);
+      const placement = charGroupAssignment.get(char) ?? { groupId: null, sortOrder: 0 };
 
       insertCharacter.run({
         id: newId,
@@ -360,8 +444,8 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         background_reasoning_by_model: serializeReasoningMap(char.background_reasoning_by_model),
         image_prompt_reasoning_by_model: serializeReasoningMap(char.image_prompt_reasoning_by_model),
         active_preset_id: resolvePresetId(char.active_preset_id),
-        sort_order: firstImportedSort + (characterSortRank.get(char) ?? 0),
-        group_id: null,
+        sort_order: placement.sortOrder,
+        group_id: placement.groupId,
       });
       results.imported++;
     }
@@ -789,6 +873,13 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     // （只补缺失/空白模型键，不覆盖本地已有非空配置，且新备份不回读角色旧列）。
     if (parts.includeCharacter) {
       mergeImportedTaskModelPrompts(db, payload);
+    }
+
+    // 脱敏工作区设置（仅全量导入且用户勾选时合并，绝不覆盖本地 API 密钥）。
+    if (settingsToImport) {
+      if (mergeImportedSettings(db, settingsToImport)) {
+        results.settingsImported = true;
+      }
     }
   }
 

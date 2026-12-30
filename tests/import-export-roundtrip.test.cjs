@@ -234,11 +234,21 @@ function loadImportRoute(db) {
 }
 
 function loadExportRoute(db) {
-  return requireFreshWithMocks('../src/app/api/export/route.ts', {
+  const route = requireFreshWithMocks('../src/app/api/export/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
     '@/lib/route-auth': { requireAuth: async () => null },
   });
+  return {
+    GET(req) {
+      if (req?.nextUrl && !req.nextUrl.searchParams.has('format')) {
+        const nextUrl = new URL(req.nextUrl.toString());
+        nextUrl.searchParams.set('format', 'json');
+        return route.GET({ ...req, nextUrl });
+      }
+      return route.GET(req);
+    },
+  };
 }
 
 function parseJson(value) {
@@ -1445,7 +1455,7 @@ test('/api/import puts imported characters above a sidebar group sitting at the 
   assert.ok(imported.sort_order < 0, `sort_order ${imported.sort_order} should be above the group (0)`);
 });
 
-test('/api/export writes sidebar positions as sort_order so grouped members re-import where the group was', async () => {
+test('/api/export preserves character_groups and member ordering on roundtrip', async () => {
   const source = createPresetRoundtripDb();
   source.prepare("INSERT INTO character_groups (id, name, sort_order) VALUES ('g1', '分组', 0)").run();
   const insert = source.prepare('INSERT INTO characters (id, name, group_id, sort_order) VALUES (?, ?, ?, ?)');
@@ -1457,18 +1467,32 @@ test('/api/export writes sidebar positions as sort_order so grouped members re-i
 
   const response = await loadExportRoute(source).GET({ nextUrl: new URL('http://test.local/api/export?type=all') });
   const payload = await response.json();
+  assert.equal(payload.character_groups.length, 1);
+  assert.equal(payload.character_groups[0].name, '分组');
   assert.deepEqual(
-    Object.fromEntries(payload.characters.map(character => [character.id, character.sort_order])),
-    { x: 0, y: 1, z: 2, a: 3, b: 4 },
+    Object.fromEntries(payload.characters.map(character => [character.id, { group_id: character.group_id, sort_order: character.sort_order }])),
+    {
+      x: { group_id: 'g1', sort_order: 0 },
+      y: { group_id: 'g1', sort_order: 1 },
+      z: { group_id: 'g1', sort_order: 2 },
+      a: { group_id: null, sort_order: 1 },
+      b: { group_id: null, sort_order: 2 },
+    },
   );
 
-  // 原样导出时 a(1) 会排到 z(2) 前面，成员和顶层条目混在一起
   const target = createPresetRoundtripDb();
   const imported = await loadImportRoute(target).POST(importRequest(payload, 'include_memories=0&include_conversations=0'));
   assert.equal(imported.status, 200);
-  const names = target.prepare('SELECT name FROM characters ORDER BY sort_order ASC, updated_at DESC').all()
+  const groups = target.prepare('SELECT id, name, sort_order FROM character_groups ORDER BY sort_order ASC').all();
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].name, '分组');
+  assert.notEqual(groups[0].id, 'g1');
+  const members = target.prepare('SELECT name FROM characters WHERE group_id = ? ORDER BY sort_order ASC').all(groups[0].id)
     .map(row => row.name);
-  assert.deepEqual(names, ['成员一', '成员二', '成员三', '顶层一', '顶层二']);
+  assert.deepEqual(members, ['成员一', '成员二', '成员三']);
+  const topLevel = target.prepare('SELECT name, sort_order FROM characters WHERE group_id IS NULL ORDER BY sort_order ASC').all();
+  assert.deepEqual(topLevel.map(row => row.name), ['顶层一', '顶层二']);
+  assert.ok(groups[0].sort_order < topLevel[0].sort_order);
 });
 
 test('/api/import keeps export order for old backups whose characters have no sort_order', async () => {

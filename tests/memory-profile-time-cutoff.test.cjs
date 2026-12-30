@@ -300,10 +300,15 @@ test('linked backups preserve each tied profile source across repeated imports a
     __setDbForTests(current);
     const exported = await exportBackup(new NextRequest('http://localhost/api/export?' + query));
     assert.equal(exported.status, 200);
-    const backup = await exported.text();
+    assert.equal(exported.headers.get('Content-Type'), 'application/zip');
+    const backup = await exported.arrayBuffer();
     current = createDb();
     __setDbForTests(current);
-    const imported = await importBackup(new NextRequest('http://localhost/api/import', { method: 'POST', body: backup }));
+    const imported = await importBackup(new NextRequest('http://localhost/api/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: backup,
+    }));
     assert.equal(imported.status, 200);
     characterId = current.prepare('SELECT id FROM characters WHERE name = ?').get('虚构角色').id;
     verifyViews(current, characterId);

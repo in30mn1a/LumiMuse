@@ -46,6 +46,45 @@ export function collectCharacterLocalAssetUrls(db: Database, characterId: string
   return collectStoredMessageAssets(rows, urls);
 }
 
+/** 按导出范围与选中分段收集需要打进 ZIP 备份的本地媒体 URL。 */
+export function collectBackupLocalAssetUrls(
+  db: Database,
+  scope: 'all' | { id: string },
+  options: { includeCharacter: boolean; includeConversations: boolean },
+): Set<string> {
+  const urls = new Set<string>();
+  if (scope === 'all') {
+    if (options.includeCharacter) {
+      const characters = db.prepare('SELECT avatar_url FROM characters')
+        .all() as Array<{ avatar_url: string | null }>;
+      for (const { avatar_url } of characters) {
+        if (avatar_url && resolveLocalAssetUrl(avatar_url)) urls.add(avatar_url);
+      }
+    }
+    if (options.includeConversations) {
+      const rows = db.prepare('SELECT metadata, content FROM messages').all() as MessageRow[];
+      collectStoredMessageAssets(rows, urls);
+    }
+    return urls;
+  }
+
+  if (options.includeCharacter) {
+    const character = db.prepare('SELECT avatar_url FROM characters WHERE id = ?')
+      .get(scope.id) as { avatar_url: string | null } | undefined;
+    if (character?.avatar_url && resolveLocalAssetUrl(character.avatar_url)) urls.add(character.avatar_url);
+  }
+  if (options.includeConversations) {
+    const rows = db.prepare(`
+      SELECT messages.metadata, messages.content
+      FROM messages
+      INNER JOIN conversations ON conversations.id = messages.conversation_id
+      WHERE conversations.character_id = ?
+    `).all(scope.id) as MessageRow[];
+    collectStoredMessageAssets(rows, urls);
+  }
+  return urls;
+}
+
 export function collectConversationLocalAssetUrls(db: Database, conversationId: string): Set<string> {
   const rows = db.prepare('SELECT metadata, content FROM messages WHERE conversation_id = ?')
     .iterate(conversationId) as Iterable<MessageRow>;

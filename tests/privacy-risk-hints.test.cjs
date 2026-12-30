@@ -10,14 +10,13 @@ function read(relativePath) {
 }
 
 test('character-card import warns about trusted sources without adding an import gate', () => {
-  const editor = read('src/app/characters/[id]/page.tsx');
+  const importDialog = read('src/components/characters/ImportBackupDialog.tsx');
   const i18n = read('src/lib/i18n.ts');
-  const importDialog = editor.slice(editor.indexOf('function ImportDialog'), editor.indexOf('export default function CharacterEditor'));
 
   assert.match(importDialog, /t\('import\.characterMemoryRisk'\)/);
   assert.match(i18n, /'import\.characterMemoryRisk': '请仅导入可信来源的角色卡。第三方角色卡中的对话和记忆可能长期保存在本地，并影响后续记忆提取与角色表现。'/);
   assert.match(i18n, /'import\.characterMemoryRisk': 'Only import character cards from sources you trust\.[^']+influence future memory extraction and character behavior\.'/);
-  assert.match(importDialog, /onClick=\{\(\) => onConfirm\(\{ includeCharacter, includeMemories, includeConversations, includeProfiles, includeEmbeddings \}\)\}/);
+  assert.match(importDialog, /onClick=\{\(\) => onConfirm\(\{[\s\S]*includeCharacter,[\s\S]*includeMemories,[\s\S]*includeConversations,[\s\S]*includeProfiles,[\s\S]*includeEmbeddings,[\s\S]*\}\)\}/);
   assert.doesNotMatch(importDialog, /useState[^\n]*(?:trust|risk)/i);
 });
 

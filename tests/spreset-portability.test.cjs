@@ -215,7 +215,7 @@ for (const type of ['all', 'character']) {
       (character_id, model, preset_id, created_at, updated_at) VALUES (?, ?, ?, '', '')`)
       .run('source-char', 'test-model', source.preset.id);
     const response = await loadRoute('export', db).GET({
-      nextUrl: new URL(`http://test.local/api/export?type=${type}${type === 'character' ? '&id=source-char' : ''}`),
+      nextUrl: new URL(`http://test.local/api/export?type=${type}${type === 'character' ? '&id=source-char' : ''}&format=json`),
     });
     const payload = await response.json();
     const extensions = JSON.parse(payload.prompt_presets[0].extensions);

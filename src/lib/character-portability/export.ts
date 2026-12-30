@@ -5,7 +5,7 @@ import { EXPORT_VERSION, type BackupParts } from '@/lib/character-portability/fo
 import { loadMessagesByConversation } from '@/lib/character-portability/messages';
 import { compareWorks, parseWorkRow } from '@/lib/works-catalog';
 import { listCharacterGroups } from '@/lib/character-group-store';
-import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
+import { sanitizeSettingsForExport } from '@/lib/settings';
 import { loadTaskModelPromptsForCharacter } from '@/lib/character-task-models';
 import { loadAllTaskModelPrompts } from '@/lib/task-model-prompts';
 import { parseProfileSourceMessageIds } from '@/lib/profile-source-message-ids';
@@ -92,6 +92,8 @@ export function exportBackup(db: Database, scope: 'all' | { id: string }, parts:
     return {
       ...common,
       characters: parts.includeCharacter ? loadAllCharacters(db) : [],
+      character_groups: parts.includeCharacter ? listCharacterGroups(db) : [],
+      ...(parts.includeSettings ? { settings: sanitizeSettingsForExport(db) } : {}),
       memory_profiles: profiles,
       character_memory_configs: configs,
       character_model_preset_bindings: bindings,
@@ -100,13 +102,7 @@ export function exportBackup(db: Database, scope: 'all' | { id: string }, parts:
 }
 
 function loadAllCharacters(db: Database) {
-  const characterRows = db.prepare('SELECT * FROM characters ORDER BY updated_at DESC').all() as Array<Row & LayoutCharacter>;
-  // 备份不含侧栏分组：sort_order 导出为侧栏展平后的位置，导入后按侧栏顺序排开（成员排在分组原位）。
-  // 组内成员的 sort_order 是组内顺序，原样导出会在导入时和顶层条目混排。
-  const displayRank = new Map(
-    orderCharactersByLayout(characterRows, listCharacterGroups(db)).map((character, index) => [character.id, index]),
-  );
-  return characterRows.map(character => ({ ...character, sort_order: displayRank.get(character.id) ?? character.sort_order }));
+  return db.prepare('SELECT * FROM characters ORDER BY sort_order ASC, updated_at DESC').all() as Row[];
 }
 
 function loadPresetData(db: Database, referencedIds?: unknown[]) {

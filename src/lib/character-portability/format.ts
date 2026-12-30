@@ -27,6 +27,7 @@ export type BackupParts = {
   includeConversations: boolean;
   includeProfiles: boolean;
   includeEmbeddings: boolean;
+  includeSettings?: boolean;
 };
 
 /**

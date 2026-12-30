@@ -1,4 +1,7 @@
+import type { Database } from 'better-sqlite3';
 import { getDb } from '@/lib/db';
+import { API_KEY_MASK } from '@/lib/constants';
+import { settingsUpdateSchema } from '@/lib/schemas';
 import { isValidClientTimezone } from '@/lib/chat-time';
 import {
   CHARACTER_TASK_PROMPTS_GLOBAL_KEY,
@@ -134,6 +137,121 @@ export function resolveWebSearchApiKey(settings: Settings): string {
   return settings.web_search.api_keys[provider]?.trim()
     || process.env[WEB_SEARCH_PROVIDER_ENV_KEYS[provider]]?.trim()
     || '';
+}
+
+export { maskSettings } from '@/lib/settings-mask';
+
+/** 导出工作区设置前剥离所有敏感密钥与内部运行时键（如 auth.min_iat）。 */
+export function sanitizeSettingsForExport(db: Database = getDb()): Settings {
+  const loaded = loadSettings(db);
+  const picked = {} as Record<string, unknown>;
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    picked[key] = (loaded as unknown as Record<string, unknown>)[key];
+  }
+  const settings = picked as unknown as Settings;
+  return {
+    ...settings,
+    api_key: '',
+    image_gen: settings.image_gen ? {
+      ...settings.image_gen,
+      nai_api_key: '',
+      nai_custom_api_key: '',
+      custom_api_key: '',
+    } : settings.image_gen,
+    memory_engine: settings.memory_engine ? {
+      ...settings.memory_engine,
+      embedding_api_key: '',
+      reranker_api_key: '',
+    } : settings.memory_engine,
+    web_search: settings.web_search ? {
+      ...settings.web_search,
+      api_keys: Object.fromEntries(
+        WEB_SEARCH_PROVIDER_IDS.map(id => [id, '']),
+      ) as WebSearchSettings['api_keys'],
+    } : settings.web_search,
+  };
+}
+
+/**
+ * 将导入的脱敏工作区设置合并到本地数据库（调用方负责事务包裹）。
+ * 绝不覆盖本地已有的任何 API Key，且忽略非 DEFAULT_SETTINGS 的内部键。
+ */
+export function mergeImportedSettings(db: Database, rawSettings: Record<string, unknown>): boolean {
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawSettings)) {
+    if (!(key in DEFAULT_SETTINGS)) continue;
+    if (key === 'api_key') continue;
+    filtered[key] = value;
+  }
+
+  // 先剥离嵌套对象中的密钥字段，再交给 Zod 校验
+  if (filtered.image_gen && typeof filtered.image_gen === 'object' && !Array.isArray(filtered.image_gen)) {
+    const img = { ...(filtered.image_gen as Record<string, unknown>) };
+    delete img.nai_api_key;
+    delete img.nai_custom_api_key;
+    delete img.custom_api_key;
+    filtered.image_gen = img;
+  }
+  if (filtered.memory_engine && typeof filtered.memory_engine === 'object' && !Array.isArray(filtered.memory_engine)) {
+    const mem = { ...(filtered.memory_engine as Record<string, unknown>) };
+    delete mem.embedding_api_key;
+    delete mem.reranker_api_key;
+    filtered.memory_engine = mem;
+  }
+  if (filtered.web_search && typeof filtered.web_search === 'object' && !Array.isArray(filtered.web_search)) {
+    const ws = { ...(filtered.web_search as Record<string, unknown>) };
+    delete ws.api_keys;
+    delete ws.api_key;
+    filtered.web_search = ws;
+  }
+
+  const parsed = settingsUpdateSchema.safeParse(filtered);
+  if (!parsed.success) return false;
+
+  const updates = parsed.data as Partial<Settings>;
+  const current = loadSettings(db);
+
+  if (updates.image_gen) {
+    updates.image_gen = {
+      ...current.image_gen,
+      ...updates.image_gen,
+      nai_api_key: current.image_gen?.nai_api_key || '',
+      nai_custom_api_key: current.image_gen?.nai_custom_api_key || '',
+      custom_api_key: current.image_gen?.custom_api_key || '',
+    };
+  }
+  if (updates.memory_engine) {
+    updates.memory_engine = {
+      ...current.memory_engine,
+      ...updates.memory_engine,
+      embedding_api_key: current.memory_engine?.embedding_api_key || '',
+      reranker_api_key: current.memory_engine?.reranker_api_key || '',
+    };
+    if (updates.memory_engine.embedding_dimension !== undefined) {
+      const dimension = Math.floor(Number(updates.memory_engine.embedding_dimension));
+      updates.memory_engine.embedding_dimension = Number.isFinite(dimension) ? Math.max(0, dimension) : 0;
+    }
+  }
+  if (updates.web_search) {
+    updates.web_search = {
+      ...current.web_search,
+      ...updates.web_search,
+      api_keys: { ...current.web_search.api_keys },
+    };
+  }
+
+  const upsert = db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  );
+  let written = false;
+  for (const [key, value] of Object.entries(updates)) {
+    if (!(key in DEFAULT_SETTINGS)) continue;
+    if (key === 'api_key') continue;
+    if (typeof value === 'number' && !Number.isFinite(value)) continue;
+    upsert.run(key, JSON.stringify(value));
+    written = true;
+  }
+  return written;
 }
 
 export function loadSettings(db = getDb()): Settings {

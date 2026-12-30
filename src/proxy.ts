@@ -38,6 +38,7 @@ const PUBLIC_PATHS = ['/login', '/api/auth', '/api/health', '/manifest.json'];
 // （/api/upload 已做：MIME + 扩展名 + 魔术字节三重校验）。
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MULTIPART_ALLOWED_PATHS = new Set(['/api/upload']);
+const ZIP_ALLOWED_PATHS = new Set(['/api/import']);
 
 function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): NextResponse | null {
   if (!pathname.startsWith('/api/')) return null;
@@ -47,9 +48,11 @@ function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): Ne
   // Content-Type 可能带 charset / boundary 参数，比对前缀即可
   const isJson = contentType.startsWith('application/json');
   const isMultipart = contentType.startsWith('multipart/form-data');
+  const isZip = contentType.startsWith('application/zip');
 
   if (isJson) return null;
   if (isMultipart && MULTIPART_ALLOWED_PATHS.has(pathname)) return null;
+  if (isZip && ZIP_ALLOWED_PATHS.has(pathname)) return null;
 
   return NextResponse.json(
     { error: '请求 Content-Type 不被允许' },

@@ -2,11 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { requireAuth } from '@/lib/route-auth';
 import { importBackup } from '@/lib/character-portability/import';
-
-// 导入文件体积上限：200MB。
-// 合法的大库备份（多角色 + 长期对话 + 记忆）可能接近或超过 100MB；
-// 200MB 在现代服务器内存下可安全解析，同时仍能挡住明显异常的请求。
-const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
+import { MAX_IMPORT_BYTES, unpackAndImportBackupZip } from '@/lib/character-portability/zip';
 
 export async function POST(request: NextRequest) {
   const unauthorized = await requireAuth(request);
@@ -17,6 +13,35 @@ export async function POST(request: NextRequest) {
   const contentLength = Number(request.headers.get('content-length') || '0');
   if (contentLength > MAX_IMPORT_BYTES) {
     return NextResponse.json({ error: '导入文件过大' }, { status: 413 });
+  }
+
+  const { searchParams } = request.nextUrl;
+  const parts = {
+    includeCharacter: searchParams.get('include_character') !== '0',
+    includeMemories: searchParams.get('include_memories') !== '0',
+    includeConversations: searchParams.get('include_conversations') !== '0',
+    includeProfiles: searchParams.get('include_profiles') !== '0',
+    includeEmbeddings: searchParams.get('include_embeddings') === '1',
+    includeSettings: searchParams.get('include_settings') === '1',
+  };
+  const targetId = searchParams.get('target_character_id')?.trim() || '';
+
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+  if (contentType.startsWith('application/zip')) {
+    let zipBuffer: Buffer;
+    try {
+      zipBuffer = Buffer.from(await request.arrayBuffer());
+    } catch {
+      return NextResponse.json({ error: '读取请求体失败' }, { status: 400 });
+    }
+
+    if (zipBuffer.byteLength > MAX_IMPORT_BYTES) {
+      return NextResponse.json({ error: '导入文件过大' }, { status: 413 });
+    }
+
+    const result = await unpackAndImportBackupZip(zipBuffer, getDb, parts, targetId);
+    if (result.ok) return NextResponse.json(result);
+    return NextResponse.json(result.details, { status: result.status });
   }
 
   let raw: string;
@@ -38,14 +63,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: '无效的 JSON 格式' }, { status: 400 });
   }
 
-  const { searchParams } = request.nextUrl;
-  const result = importBackup(getDb, payload, {
-    includeCharacter: searchParams.get('include_character') !== '0',
-    includeMemories: searchParams.get('include_memories') !== '0',
-    includeConversations: searchParams.get('include_conversations') !== '0',
-    includeProfiles: searchParams.get('include_profiles') !== '0',
-    includeEmbeddings: searchParams.get('include_embeddings') === '1',
-  }, searchParams.get('target_character_id')?.trim());
+  const result = importBackup(getDb, payload, parts, targetId);
 
   if (result.ok) return NextResponse.json(result);
   return NextResponse.json(result.details, { status: result.missingTarget ? 404 : 400 });

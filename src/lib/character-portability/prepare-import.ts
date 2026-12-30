@@ -21,6 +21,9 @@ interface ImportPayload {
   model_preset_bindings?: Record<string, unknown>[];
   // 全量导出格式
   characters?: Record<string, unknown>[];
+  character_groups?: Record<string, unknown>[];
+  settings?: Record<string, unknown>;
+  export_warnings?: Array<Record<string, unknown>>;
   // 全量导出：画像、画像版本、embedding 均为数组
   memory_profiles?: Record<string, unknown>[];
   // memory_profile_versions 和 memory_embeddings 在两种格式下字段名相同
@@ -248,6 +251,12 @@ export function prepareImport(input: unknown, parts: BackupParts, targetId: stri
   const charactersToImport: Record<string, unknown>[] = targetId
     ? []
     : getCharactersToImport(payload, includeCharacter);
+  const groupsToImport: Record<string, unknown>[] = (!targetId && includeCharacter)
+    ? asRecordArray<Record<string, unknown>>(payload.character_groups)
+    : [];
+  const settingsToImport: Record<string, unknown> | null = (!targetId && Boolean(parts.includeSettings))
+    ? asRecord(payload.settings) ?? null
+    : null;
 
   // 画像：单角色格式是单个对象（memory_profile），全量格式是数组（memory_profiles）。
   // 统一收集成数组，导入时按 character_id 重映射。
@@ -352,6 +361,8 @@ export function prepareImport(input: unknown, parts: BackupParts, targetId: stri
     characterDraft,
     payload,
     charactersToImport,
+    groupsToImport,
+    settingsToImport,
     memoriesToImport,
     conversationsToImport,
     profilesToImport,

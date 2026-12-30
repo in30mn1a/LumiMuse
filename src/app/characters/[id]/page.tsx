@@ -13,6 +13,13 @@ import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import { ImportBackupDialog } from '@/components/characters/ImportBackupDialog';
+import {
+  BACKUP_FILE_ACCEPT,
+  buildImportSearchParams,
+  uploadBackupImport,
+  type ImportBackupOptions,
+} from '@/lib/backup-client';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
@@ -37,101 +44,6 @@ const ICON_BUTTON = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center
 const MENU_ITEM = 'flex min-h-11 w-full items-center px-4 text-left text-sm text-text-primary transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50';
 const FIELD_LABEL = 'mb-2 block text-sm font-medium text-text-secondary';
 const PANEL = 'surface-panel space-y-5 p-4 sm:p-5';
-
-interface ImportResponse {
-  ok?: boolean;
-  error?: string;
-  memoriesImported?: number;
-  conversationsImported?: number;
-  profilesImported?: number;
-  profileVersionsImported?: number;
-  embeddingsImported?: number;
-  characterDraft?: Partial<Character>;
-  warnings?: Array<{ message?: string }>;
-}
-
-function ImportDialog({
-  fileName,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  fileName: string;
-  /** 导入请求进行中：锁住选项与按钮，防止重复提交把同一份数据导入两次 */
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: (options: {
-    includeCharacter: boolean;
-    includeMemories: boolean;
-    includeConversations: boolean;
-    includeProfiles: boolean;
-    includeEmbeddings: boolean;
-  }) => void;
-}) {
-  const { t } = useTranslation();
-  const [includeCharacter, setIncludeCharacter] = useState(true);
-  const [includeMemories, setIncludeMemories] = useState(true);
-  const [includeConversations, setIncludeConversations] = useState(true);
-  const [includeProfiles, setIncludeProfiles] = useState(true);
-  // embedding 默认关闭，与 ExportDialog 对称
-  const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
-  const nothingSelected = !includeCharacter && !includeMemories && !includeConversations && !includeProfiles;
-
-  return (
-    <Modal open onClose={() => { if (!busy) onCancel(); }} title={t('import.characterTitle')} maxWidth="max-w-sm">
-      <p className="mb-3 text-sm text-text-muted">{t('import.characterHint')}</p>
-      <p className="mb-3 rounded-2xl border border-amber-200/70 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200">
-        {t('import.characterMemoryRisk')}
-      </p>
-      <p className="mb-5 truncate rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-xs text-text-muted">{fileName}</p>
-      <fieldset disabled={busy} className="space-y-2 disabled:opacity-60">
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeCharacter} onChange={e => setIncludeCharacter(e.target.checked)} />
-          {t('export.includeCharacters')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input
-            type="checkbox"
-            checked={includeMemories}
-            onChange={e => {
-              setIncludeMemories(e.target.checked);
-              if (!e.target.checked) setIncludeEmbeddings(false);
-            }}
-          />
-          {t('export.includeMemories')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeConversations} onChange={e => setIncludeConversations(e.target.checked)} />
-          {t('export.includeConversations')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeProfiles} onChange={e => setIncludeProfiles(e.target.checked)} />
-          {t('export.includeProfiles')}
-        </label>
-        <label className={`flex items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm ${includeMemories ? 'cursor-pointer text-text-secondary' : 'cursor-not-allowed opacity-50'}`}>
-          <input
-            type="checkbox"
-            checked={includeMemories && includeEmbeddings}
-            disabled={!includeMemories}
-            onChange={e => setIncludeEmbeddings(e.target.checked)}
-          />
-          {t('export.includeEmbeddings')}
-        </label>
-      </fieldset>
-      <div className="mt-5 flex justify-end gap-2">
-        <button onClick={onCancel} disabled={busy} className="soft-button soft-button-secondary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50">{t('common.cancel')}</button>
-        <button
-          onClick={() => onConfirm({ includeCharacter, includeMemories, includeConversations, includeProfiles, includeEmbeddings })}
-          disabled={nothingSelected || busy}
-          aria-busy={busy}
-          className="soft-button soft-button-primary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {busy ? t('import.applying') : t('import.apply')}
-        </button>
-      </div>
-    </Modal>
-  );
-}
 
 
 export default function CharacterEditor({ params }: Props) {
@@ -467,34 +379,15 @@ export default function CharacterEditor({ params }: Props) {
     if (characterImportRef.current) characterImportRef.current.value = '';
   };
 
-  const applyPendingImport = async (options: {
-    includeCharacter: boolean;
-    includeMemories: boolean;
-    includeConversations: boolean;
-    includeProfiles: boolean;
-    includeEmbeddings: boolean;
-  }) => {
+  const applyPendingImport = async (options: ImportBackupOptions) => {
     if (!pendingImport || !character || importingRef.current) return;
     importingRef.current = true;
     setImporting(true);
     const draftRevision = draftRevisionRef.current;
 
     try {
-      const params = new URLSearchParams({
-        target_character_id: character.id,
-        include_character: options.includeCharacter ? '1' : '0',
-        include_memories: options.includeMemories ? '1' : '0',
-        include_conversations: options.includeConversations ? '1' : '0',
-        include_profiles: options.includeProfiles ? '1' : '0',
-        // embedding 默认关闭，仅在勾选时传 1，不传 0（与导出端语义对称：默认关）
-        ...(options.includeEmbeddings ? { include_embeddings: '1' } : {}),
-      });
-      const response = await fetch('/api/import?' + params.toString(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: pendingImport.file,
-      });
-      const data = await response.json() as ImportResponse;
+      const params = buildImportSearchParams(options, character.id);
+      const { response, data } = await uploadBackupImport(pendingImport.file, params);
       if (!response.ok || !data.ok) throw new Error(data.error || t('editor.importError'));
 
       const applyCharacterDraft = options.includeCharacter && data.characterDraft && draftRevisionRef.current === draftRevision;
@@ -507,13 +400,14 @@ export default function CharacterEditor({ params }: Props) {
       }
       setPresetRefreshKey(value => value + 1);
 
-      // 拼接导入成功提示，包含记忆/对话/画像/向量索引的数量
+      // 拼接导入成功提示，包含记忆/对话/画像/向量索引/媒体的数量
       const parts: string[] = [];
       if (data.memoriesImported) parts.push(`${data.memoriesImported} ${t('import.memoriesUnit')}`);
       if (data.conversationsImported) parts.push(`${data.conversationsImported} ${t('import.conversationsUnit')}`);
       if (data.profilesImported) parts.push(`${data.profilesImported} ${t('import.profilesUnit')}`);
       if (data.profileVersionsImported) parts.push(`${data.profileVersionsImported} ${t('import.profileVersionsUnit')}`);
       if (data.embeddingsImported) parts.push(`${data.embeddingsImported} ${t('import.embeddingsUnit')}`);
+      if (data.mediaImported) parts.push(`${data.mediaImported} ${t('import.mediaUnit')}`);
       const summary = parts.length > 0 ? parts.join('，') : t('import.nothingImported');
       const warnings = data.warnings?.flatMap(warning => warning.message ? [warning.message] : []) ?? [];
       setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${warnings.length ? ` ${warnings.join(' ')}` : ''}` });
@@ -569,9 +463,10 @@ export default function CharacterEditor({ params }: Props) {
     <div className="app-shell flex min-h-dvh flex-col">
       {exportOpen && <CharacterExportDialog characterId={id} onClose={() => setExportOpen(false)} />}
       {pendingImport && (
-        <ImportDialog
+        <ImportBackupDialog
           fileName={pendingImport.fileName}
           busy={importing}
+          mode="merge-character"
           onCancel={() => setPendingImport(null)}
           onConfirm={applyPendingImport}
         />
@@ -632,7 +527,7 @@ export default function CharacterEditor({ params }: Props) {
             <h1 className="truncate text-base font-semibold leading-tight text-text-primary">{t('editor.title')}</h1>
             <p className="truncate text-xs text-text-muted">{character.name}</p>
           </div>
-          <input ref={characterImportRef} type="file" accept=".json,application/json" onChange={handleImportCharacterCard} className="hidden" />
+          <input ref={characterImportRef} type="file" accept={BACKUP_FILE_ACCEPT} onChange={handleImportCharacterCard} className="hidden" />
           <div ref={moreMenuRef} data-role="headerActions" className="relative">
             <button
               ref={moreTriggerRef}

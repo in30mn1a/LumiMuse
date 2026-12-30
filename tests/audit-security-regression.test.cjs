@@ -114,7 +114,7 @@ for (const type of ['all', 'character']) {
       const settings = { ...DEFAULT_SETTINGS, model: 'fixture-model', show_timestamps: false };
       const before = await assemblePresetPrompt(source.prepare("SELECT * FROM characters WHERE id='original'").get(), [], settings, '', undefined, preset, presets.loadEnabledEntries(preset.id));
       assert.ok(JSON.stringify(before).includes(instruction));
-      const backup = await (await fresh('src/app/api/export/route.ts').GET(request(null, `/api/export?type=${type}&id=original`))).json();
+      const backup = await (await fresh('src/app/api/export/route.ts').GET(request(null, `/api/export?type=${type}&id=original&format=json`))).json();
       assert.equal(backup.version, 4);
       assert.equal(backup.prompt_presets.length, 1);
       assert.equal(backup.prompt_preset_entries.length, 3);
@@ -177,7 +177,7 @@ test('SEC-02: target overlay returns mapped default and model choices for the ed
     presets.upsertEntry({ preset_id: preset.id, name: '指令', role: 'system', content: 'RESTORE_CHARACTER_BEHAVIOR' });
     source.prepare('INSERT INTO characters (id, name, active_preset_id) VALUES (?, ?, ?)').run('original', '源角色', preset.id);
     presets.replaceCharacterModelPresetBindings('original', [{ model: 'fixture', preset_id: preset.id }]);
-    const backup = await (await fresh('src/app/api/export/route.ts').GET(request(null, '/api/export?type=character&id=original'))).json();
+    const backup = await (await fresh('src/app/api/export/route.ts').GET(request(null, '/api/export?type=character&id=original&format=json'))).json();
     current = target;
     target.prepare('INSERT INTO characters (id, name) VALUES (?, ?)').run('target', '目标');
     const result = await fresh('src/app/api/import/route.ts').POST(request(backup, '/api/import?target_character_id=target'));
@@ -242,7 +242,7 @@ test('summary coverage IDs survive actual export/import and select only summary 
     insert.run('after', 'root', 'assistant', 'RAW_COVERED_AFTER', 3, '{}');
     insert.run('uncovered', 'root', 'user', 'UNCOVERED_ROOT_MESSAGE', 4, '{}');
     insert.run('child-uncovered', 'child', 'user', 'UNCOVERED_CHILD_MESSAGE', 5, '{}');
-    const backup = await (await fresh('src/app/api/export/route.ts').GET(request(null, '/api/export?type=all'))).json();
+    const backup = await (await fresh('src/app/api/export/route.ts').GET(request(null, '/api/export?type=all&format=json'))).json();
     // 原始数组中的 summary 在它覆盖的后续消息之前，必须延后至 ID 全部建立再映射。
     assert.equal(backup.conversations.length, 2);
     current = target;

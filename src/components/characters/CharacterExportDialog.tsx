@@ -17,6 +17,7 @@ export function CharacterExportDialog({
   const [includeConversations, setIncludeConversations] = useState(true);
   const [includeProfiles, setIncludeProfiles] = useState(true);
   const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
+  const [includeMedia, setIncludeMedia] = useState(true);
 
   const handleExport = () => {
     const params = new URLSearchParams({ type: 'character', id: characterId });
@@ -25,6 +26,7 @@ export function CharacterExportDialog({
     if (!includeConversations) params.set('include_conversations', '0');
     if (!includeProfiles) params.set('include_profiles', '0');
     if (includeEmbeddings) params.set('include_embeddings', '1');
+    if (!includeMedia) params.set('include_media', '0');
     const a = document.createElement('a');
     a.href = '/api/export?' + params.toString();
     a.download = '';
@@ -69,6 +71,10 @@ export function CharacterExportDialog({
             onChange={e => setIncludeEmbeddings(e.target.checked)}
           />
           {t('export.includeEmbeddings')}
+        </label>
+        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
+          <input type="checkbox" checked={includeMedia} onChange={e => setIncludeMedia(e.target.checked)} />
+          {t('export.includeMedia')}
         </label>
       </div>
       <div className="mt-5 flex justify-end gap-2">

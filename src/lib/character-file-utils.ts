@@ -65,7 +65,7 @@ function toAssetUrlAliases(dir: LocalAssetDir, filename: string): [string, strin
 }
 
 /** 从媒体目录向下检查，避免通过目录链接向其他位置写入或删除文件。 */
-async function hasLinkedParent(base: string, filePath: string) {
+export async function hasLinkedParent(base: string, filePath: string) {
   let directory = base;
   const parts = path.relative(base, filePath).split(path.sep);
   for (const part of parts) {
@@ -267,6 +267,65 @@ export async function duplicateCharacterFilesInContent(
     cursor = match.index + match[0].length;
   }
   return result + content.slice(cursor);
+}
+
+/** 按映射表重写单个本地媒体 URL（保留查询参数与锚点）。 */
+export function rewriteLocalAssetUrl(url: unknown, assetUrlMap: ReadonlyMap<string, string>): unknown {
+  if (typeof url !== 'string') return url;
+  const asset = resolveLocalAssetUrl(url);
+  if (!asset) return url;
+  const mapped = assetUrlMap.get(`${asset.dir}/${asset.filename}`);
+  if (!mapped) return url;
+  const suffix = url.match(/[?#].*$/)?.[0] ?? '';
+  return mapped + suffix;
+}
+
+/** 按映射表重写消息正文中的本地媒体引用。 */
+export function rewriteLocalAssetUrlsInContent(content: string, assetUrlMap: ReadonlyMap<string, string>): string {
+  if (!content || assetUrlMap.size === 0) return content;
+  let result = '';
+  let cursor = 0;
+  for (const match of localAssetMatches(content)) {
+    const rewritten = rewriteLocalAssetUrl(match[0], assetUrlMap);
+    result += content.slice(cursor, match.index) + String(rewritten);
+    cursor = match.index + match[0].length;
+  }
+  return result + content.slice(cursor);
+}
+
+function rewriteValueAssetUrls(value: unknown, assetUrlMap: ReadonlyMap<string, string>): unknown {
+  if (Array.isArray(value)) {
+    return value.map(item => rewriteValueAssetUrls(item, assetUrlMap));
+  }
+  if (!value || typeof value !== 'object') return value;
+
+  const result: Record<string, unknown> = Object.create(null);
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    result[key] = key === 'url' || key === 'data'
+      ? rewriteLocalAssetUrl(item, assetUrlMap)
+      : rewriteValueAssetUrls(item, assetUrlMap);
+  }
+  return result;
+}
+
+/** 按映射表重写消息 metadata（含附件、生图及历史版本正文）中的本地媒体 URL。 */
+export function rewriteLocalAssetUrlsInMetadata(
+  metadata: unknown,
+  assetUrlMap: ReadonlyMap<string, string>,
+): unknown {
+  if (assetUrlMap.size === 0) return metadata;
+  const parsed = rewriteValueAssetUrls(parseMessageMetadata(metadata), assetUrlMap) as Record<string, unknown>;
+  if (Array.isArray(parsed?.versions)) {
+    for (const version of parsed.versions) {
+      if (version && typeof version === 'object' && typeof (version as Record<string, unknown>).content === 'string') {
+        (version as Record<string, unknown>).content = rewriteLocalAssetUrlsInContent(
+          (version as Record<string, unknown>).content as string,
+          assetUrlMap,
+        );
+      }
+    }
+  }
+  return typeof metadata === 'string' ? JSON.stringify(parsed) : parsed;
 }
 
 /**

@@ -5,6 +5,9 @@ import type { Database } from 'better-sqlite3';
  * 新增字段时，迁移库对照测试会要求明确决定是否写入，类型检查再核对每处调用。
  */
 export const WRITE_COLUMNS = {
+  character_groups: [
+    'id', 'name', 'sort_order', 'created_at', 'updated_at',
+  ],
   characters: [
     'id', 'name', 'avatar_url', 'basic_info', 'personality', 'scenario', 'greeting', 'example_dialogue',
     'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',

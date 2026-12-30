@@ -31,6 +31,7 @@ import { MemoryEngineSection } from '@/components/settings/memory/MemoryEngineSe
 import { MemoryProfilePanel } from '@/components/settings/memory/MemoryProfilePanel';
 import { MemoryArchivePanel } from '@/components/settings/memory/MemoryArchivePanel';
 import { ImageGenSettingsSection } from '@/components/settings/ImageGenSettingsSection';
+import { BackupRestoreSection } from '@/components/settings/BackupRestoreSection';
 import { WebSearchSettingsSection } from '@/components/settings/WebSearchSettingsSection';
 import { DisplaySettingsSection } from '@/components/settings/DisplaySettingsSection';
 import { ApiSettingsSection } from '@/components/settings/ApiSettingsSection';
@@ -39,6 +40,7 @@ import ConfirmModal from '@/components/ui/ConfirmModal';
 import { useSettingsAuth } from '@/hooks/settings/useSettingsAuth';
 import { useSettingsProviders } from '@/hooks/settings/useSettingsProviders';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
+import { loadCharacterList } from '@/lib/character-list-cache';
 
 type ModelCredentialSource = 'chat' | 'embedding' | 'reranker';
 
@@ -842,6 +844,23 @@ export default function SettingsPage() {
             <ErrorBoundary>
               <ImageGenSettingsSection settings={settings} update={update} t={t} />
             </ErrorBoundary>
+
+            <BackupRestoreSection
+              t={t}
+              onRestored={({ settingsImported }) => {
+                void loadCharacterList().catch(() => {});
+                if (settingsImported) {
+                  void fetch('/api/settings')
+                    .then(res => parseJsonResponse<Partial<SettingsWithMemoryEngine>>(res))
+                    .then(data => {
+                      const merged = mergeSettingsWithMemoryEngine(data);
+                      setSettings(merged);
+                      setSavedSettings(merged);
+                    })
+                    .catch(() => {});
+                }
+              }}
+            />
 
             <MaintenanceSection t={t} />
             </div>

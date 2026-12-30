@@ -2,37 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { backfillMemoryIndexAfterSettingsChange } from '@/lib/memory-index';
 import { loadSettings } from '@/lib/settings';
+import { maskSettings } from '@/lib/settings-mask';
 import { DEFAULT_SETTINGS, Settings, type WebSearchProviderId, type WebSearchSettings } from '@/types';
 import { API_KEY_MASK } from '@/lib/constants';
 import { formatZodFieldErrors, settingsUpdateSchema } from '@/lib/schemas';
 import { requireAuth } from '@/lib/route-auth';
-
-
-// 对设置中的敏感密钥做脱敏，返回可安全回传给前端的结构。
-// GET 与 PUT 共用此函数，避免两处脱敏逻辑漂移导致明文密钥泄漏。
-function maskSettings(settings: Settings): Settings {
-  return {
-    ...settings,
-    api_key: settings.api_key ? API_KEY_MASK : '',
-    image_gen: settings.image_gen ? {
-      ...settings.image_gen,
-      nai_api_key: settings.image_gen.nai_api_key ? API_KEY_MASK : '',
-      nai_custom_api_key: settings.image_gen.nai_custom_api_key ? API_KEY_MASK : '',
-      custom_api_key: settings.image_gen.custom_api_key ? API_KEY_MASK : '',
-    } : settings.image_gen,
-    memory_engine: settings.memory_engine ? {
-      ...settings.memory_engine,
-      embedding_api_key: settings.memory_engine.embedding_api_key ? API_KEY_MASK : '',
-      reranker_api_key: settings.memory_engine.reranker_api_key ? API_KEY_MASK : '',
-    } : settings.memory_engine,
-    web_search: settings.web_search ? {
-      ...settings.web_search,
-      api_keys: Object.fromEntries(
-        Object.entries(settings.web_search.api_keys).map(([id, key]) => [id, key ? API_KEY_MASK : '']),
-      ) as WebSearchSettings['api_keys'],
-    } : settings.web_search,
-  };
-}
 
 export async function GET(request: NextRequest) {
   const unauthorized = await requireAuth(request);

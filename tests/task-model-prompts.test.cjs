@@ -259,13 +259,13 @@ test('backups and the task resolver preserve prompts beyond the manual entry quo
 
     const { exporter } = loadBackupRoutesWithDb(source);
     const single = await exporter.GET({
-      nextUrl: new URL('http://localhost/api/export?type=character&id=character'),
+      nextUrl: new URL('http://localhost/api/export?type=character&id=character&format=json'),
     });
     assert.equal(single.status, 200);
     assert.deepEqual(JSON.parse(await single.text()).task_model_prompts.background, {
       'current-model': 'source prompt',
     });
-    const all = await exporter.GET({ nextUrl: new URL('http://localhost/api/export?type=all') });
+    const all = await exporter.GET({ nextUrl: new URL('http://localhost/api/export?type=all&format=json') });
     assert.equal(all.status, 200);
     const backup = JSON.parse(await all.text());
     assert.deepEqual(backup.task_model_prompts.background, prompts);

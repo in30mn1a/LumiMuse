@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { deleteEntry, getEntry, upsertEntry } from '@/lib/prompt-presets';
 import { formatZodFieldErrors, promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { estimateTokens } from '@/lib/token-counter';
 
 /** GET /api/prompt-presets/[id]/entries/[entryId] */
 export async function GET(
@@ -12,7 +13,7 @@ export async function GET(
   if (!entry || entry.preset_id !== id) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
-  return NextResponse.json(entry);
+  return NextResponse.json({ ...entry, token_count: estimateTokens(entry.content) });
 }
 
 /** PATCH /api/prompt-presets/[id]/entries/[entryId] — 局部更新 */
@@ -60,7 +61,7 @@ export async function PATCH(
     enabled: body.enabled,
     sort_order: body.sort_order,
   });
-  return NextResponse.json(updated);
+  return NextResponse.json({ ...updated, token_count: estimateTokens(updated.content) });
 }
 
 /** DELETE /api/prompt-presets/[id]/entries/[entryId] */

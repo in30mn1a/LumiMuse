@@ -534,14 +534,12 @@ function truncateMemoryForBudget(
  */
 class PackagePacker {
   private readonly tokenCounter: (text: string) => number;
-  private readonly profileText: string;
   private readonly lineCache = new Map<string, number>();
   private readonly openLayers = new Set<MemoryLayerId>();
   private running: number;
 
   constructor(profileText: string, tokenCounter: (text: string) => number) {
     this.tokenCounter = tokenCounter;
-    this.profileText = profileText;
     // 标题 + 原则始终存在；画像可选。段间 '\n\n' 用固定松弛覆盖。
     const skeletonParts = [MEMORY_CONTEXT_TITLE];
     if (profileText) {
@@ -831,7 +829,6 @@ function buildEmptyPackage(): WorkingMemoryPackage {
 
 function buildLegacyFullMemoryPackage(
   options: RetrieveWorkingMemoryOptions,
-  config: MemoryEngineConfig,
   deps: RetrievalDeps,
 ): WorkingMemoryPackage {
   const tokenCounter = deps.tokenCounter || estimateTokens;
@@ -1011,7 +1008,7 @@ export async function retrieveWorkingMemoryPackage(options: RetrieveWorkingMemor
 
   let result: WorkingMemoryPackage;
   if (policy.chatInjectionMode === 'full') {
-    result = buildLegacyFullMemoryPackage(options, config, deps);
+    result = buildLegacyFullMemoryPackage(options, deps);
     markSelectedMemoriesUsed(result.selectedMemories, deps);
     return result;
   }

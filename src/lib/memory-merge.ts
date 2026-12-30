@@ -4,7 +4,7 @@
  * 守卫语义对齐归档：仅 active、拒绝二次占用。
  */
 import type Database from 'better-sqlite3';
-import { MEMORY_CATEGORIES, MEMORY_KINDS, MEMORY_STATUSES, type MemoryCategory, type MemoryKind, type MemoryStatus } from '@/types';
+import { MEMORY_CATEGORIES, MEMORY_KINDS, MEMORY_STATUSES, type MemoryStatus } from '@/types';
 import { MAX_MEMORY_CONTENT } from '@/lib/schemas';
 
 export type MemoryMergeKind = 'merge' | 'conflict';

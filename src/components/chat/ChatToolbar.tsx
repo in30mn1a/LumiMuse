@@ -6,11 +6,13 @@ import { MemoryIcon } from '@/components/ui/icons';
 import type { Conversation } from '@/types';
 
 type ExtractStatus = 'idle' | 'extracting' | 'done' | 'failed';
+type CompactionStatus = 'idle' | 'compacting' | 'done';
 
 interface Props {
   activeConversation: Conversation | null;
   unextractedCount: number;
   memoryExtractStatus: ExtractStatus;
+  compactionStatus?: CompactionStatus;
   tokenCount: number;
   /** true 表示 tokenCount 是模型返回的真实值（不带 ≈）；false 表示是估算值（带 ≈） */
   isRealTokenCount?: boolean;
@@ -28,6 +30,7 @@ function ChatToolbarImpl({
   activeConversation,
   unextractedCount,
   memoryExtractStatus,
+  compactionStatus = 'idle',
   tokenCount,
   isRealTokenCount,
   onOpenResetExtraction,
@@ -71,8 +74,8 @@ function ChatToolbarImpl({
         aria-label={t('chat.viewMemoriesTitle')}
       >
         <MemoryIcon className="h-3.5 w-3.5 shrink-0" />
-        {/* 提取状态 chip 出现期间，<sm 一行放不下（待提取数 + 状态 + 大 token 数），文字暂时让位成纯图标 */}
-        <span className={memoryExtractStatus !== 'idle' ? 'max-sm:hidden' : undefined}>{t('chat.viewMemories')}</span>
+        {/* 提取/压缩状态 chip 出现期间，<sm 一行放不下（待提取数 + 状态 + 大 token 数），文字暂时让位成纯图标 */}
+        <span className={memoryExtractStatus !== 'idle' || compactionStatus !== 'idle' ? 'max-sm:hidden' : undefined}>{t('chat.viewMemories')}</span>
       </button>
       {memoryExtractStatus !== 'idle' && (
         <span role="status" aria-live="polite" aria-atomic="true" className={`chip text-xs transition-opacity ${
@@ -85,6 +88,15 @@ function ChatToolbarImpl({
           {memoryExtractStatus === 'extracting' ? t('chat.extracting')
             : memoryExtractStatus === 'done' ? t('chat.extractDone')
             : t('chat.extractFailed')}
+        </span>
+      )}
+      {compactionStatus !== 'idle' && (
+        <span role="status" aria-live="polite" aria-atomic="true" className={`chip text-xs transition-opacity ${
+          compactionStatus === 'compacting'
+            ? 'text-sky-600 border-sky-200 bg-sky-50/80 animate-pulse'
+            : 'text-emerald-600 border-emerald-200 bg-emerald-50/80'
+        }`}>
+          {compactionStatus === 'compacting' ? t('chat.compacting') : t('chat.compactDone')}
         </span>
       )}
       <span className="flex-1 lg:hidden" />

@@ -762,6 +762,50 @@ export default function SettingsPage() {
                   />
                   {t('settings.showTimestamps')}
                 </label>
+
+                <div className="rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
+                  <label className="flex items-center gap-3 text-sm text-text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={settings.auto_compact_enabled}
+                      onChange={e => update('auto_compact_enabled', e.target.checked)}
+                    />
+                    {t('settings.autoCompactEnabled')}
+                  </label>
+                  <p className="mt-1.5 pl-7 text-xs text-text-muted">{t('settings.autoCompactHint')}</p>
+                  {settings.auto_compact_enabled && (
+                    <div className="mt-3 grid gap-3 pl-7 md:grid-cols-2">
+                      <div>
+                        <label htmlFor="settings-auto-compact-threshold" className="mb-1.5 block text-xs font-medium text-text-secondary">
+                          {t('settings.autoCompactThreshold')}
+                        </label>
+                        <NumberInput
+                          id="settings-auto-compact-threshold"
+                          min="30"
+                          max="95"
+                          step="1"
+                          value={settings.auto_compact_threshold_percent}
+                          onValueChange={v => update('auto_compact_threshold_percent', Math.round(v))}
+                          className="input-rich"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="settings-auto-compact-keep-turns" className="mb-1.5 block text-xs font-medium text-text-secondary">
+                          {t('settings.autoCompactKeepTurns')}
+                        </label>
+                        <NumberInput
+                          id="settings-auto-compact-keep-turns"
+                          min="1"
+                          max="50"
+                          step="1"
+                          value={settings.auto_compact_keep_recent_turns}
+                          onValueChange={v => update('auto_compact_keep_recent_turns', Math.round(v))}
+                          className="input-rich"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </section>
             </div>

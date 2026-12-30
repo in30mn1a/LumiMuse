@@ -5,6 +5,8 @@ import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
 import { assembleChatPrompt } from '@/lib/chat-prompt';
+import { scheduleAutoCompaction, shouldTriggerAutoCompaction } from '@/lib/conversation-compaction';
+import { estimateHistoryMessageTokens } from '@/lib/prompt-messages';
 import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
@@ -114,6 +116,8 @@ export interface ChatEngineCallbacks {
   onSearch?: (event: WebSearchProgress) => void;
   /** 提供此回调时，回复保存后评估记忆触发条件，成功入队才通知。 */
   onMemory?: () => void;
+  /** 回复保存后若未覆盖历史超过自动压缩阈值并成功入队，则通知前端展示压缩状态。 */
+  onCompacting?: () => void;
 }
 
 export type WebSearchProgress =
@@ -672,6 +676,21 @@ export async function runChat(
         ? { messageId: asstId, version, items: suggestions }
         : undefined);
       if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
+      if (!wasStopped && !options?.regenerateAssistantId && !options?.insertAssistantAfterUserId && chatSettings.auto_compact_enabled !== false) {
+        const estimatedUncoveredTokens = contextMessages.reduce(
+          (sum, message) => (message.role === 'user' || message.role === 'assistant') && !message.metadata.isSummary
+            ? sum + estimateHistoryMessageTokens(message, chatSettings)
+            : sum,
+          0,
+        ) + tokenCount;
+        if (shouldTriggerAutoCompaction({
+          settings: chatSettings,
+          promptBaseTokens: prompt.promptBaseTokens,
+          uncoveredTokens: estimatedUncoveredTokens,
+        })) {
+          scheduleAutoCompaction(db, conversationId, chatSettings, prompt.promptBaseTokens, callbacks.onCompacting);
+        }
+      }
     }
   };
 

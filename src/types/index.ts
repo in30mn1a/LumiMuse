@@ -142,6 +142,8 @@ export interface MessageMetadata {
   summarizedIds?: string[];
   /** 1 表示 summarizedIds 累计记录实际覆盖消息，而非旧版单批列表。 */
   summaryCoverageVersion?: number;
+  /** true 表示由后台自动滚动压缩生成。 */
+  autoCompacted?: boolean;
   memory_extracted?: boolean;
   attachments?: MessageAttachment[];
   token_count_provenance?: MessageTokenCountProvenance;
@@ -645,6 +647,12 @@ export interface Settings {
   memory_background_timeout_ms: number;
   theme: 'light' | 'dark';
   show_timestamps: boolean;
+  /** 自动后台压缩长对话：未覆盖历史达到阈值时在后台滚动总结较早轮次，保留最近原文。 */
+  auto_compact_enabled: boolean;
+  /** 触发自动压缩的剩余历史预算占比（30–95，默认 75）。 */
+  auto_compact_threshold_percent: number;
+  /** 自动滚动压缩时保留在上下文中不总结的最近对话轮数（1–50，默认 6）。 */
+  auto_compact_keep_recent_turns: number;
   /** 聊天气泡按 Markdown 渲染；只影响显示，不改消息原文和发给模型的内容。 */
   render_markdown: boolean;
   /**
@@ -710,6 +718,9 @@ export const DEFAULT_SETTINGS: Settings = {
   memory_background_timeout_ms: 1_800_000,
   theme: 'light',
   show_timestamps: true,
+  auto_compact_enabled: true,
+  auto_compact_threshold_percent: 75,
+  auto_compact_keep_recent_turns: 6,
   render_markdown: false,
   client_timezone: '',
   limit_inject: false,

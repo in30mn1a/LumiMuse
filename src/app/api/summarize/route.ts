@@ -16,6 +16,19 @@ import {
   nextChainSeq,
   resolveConversationChain,
 } from '@/lib/conversation-chain';
+import {
+  beginManualCompaction,
+  endManualCompaction,
+  getCompactionStatus,
+} from '@/lib/conversation-compaction';
+
+export async function GET(request: NextRequest) {
+  const conversationId = request.nextUrl.searchParams.get('conversation_id')?.trim();
+  if (!conversationId) {
+    return NextResponse.json({ error: 'Missing conversation_id' }, { status: 400 });
+  }
+  return NextResponse.json(getCompactionStatus(conversationId));
+}
 
 export async function POST(request: NextRequest) {
   let rawBody: unknown;
@@ -120,9 +133,13 @@ export async function POST(request: NextRequest) {
 ${charDetailsText}${previousSummary ? `上一份总结：\n${previousSummary.content}\n\n` : ''}新增对话内容：
 ${convText}`;
 
+  const manualCompaction = beginManualCompaction(conversation_id);
+  let compactionFinalized = false;
   try {
     const task = prepareBackgroundTask({ db, settings, characterRow: character, task: 'summary' });
     if (!task) {
+      endManualCompaction(conversation_id, manualCompaction, { status: 'idle' });
+      compactionFinalized = true;
       return NextResponse.json({ error: '请先配置 LLM API' }, { status: 400 });
     }
     const summaryContent = await task.complete([{ role: 'user', content: summaryPrompt }], request.signal);
@@ -170,8 +187,17 @@ ${convText}`;
       return true;
     })();
     if (!saved) {
+      endManualCompaction(conversation_id, manualCompaction, { status: 'idle' });
+      compactionFinalized = true;
       return NextResponse.json({ error: '总结期间对话内容已更新，请重新总结', code: 'SUMMARY_CONFLICT' }, { status: 409 });
     }
+
+    endManualCompaction(conversation_id, manualCompaction, {
+      status: 'done',
+      summaryId,
+      summarizedCount: messagesToSummarize.length,
+    });
+    compactionFinalized = true;
 
     const summaryMessage: Message = {
       id: summaryId,
@@ -186,16 +212,27 @@ ${convText}`;
     return NextResponse.json({ ok: true, message: summaryMessage, summarizedCount: messagesToSummarize.length });
   } catch (err) {
     if (err instanceof BackgroundLlmTimeoutError) {
+      endManualCompaction(conversation_id, manualCompaction, { status: 'failed', errorMessage: '总结请求超过服务器处理时限' });
+      compactionFinalized = true;
       return NextResponse.json(
         { error: '总结请求超过服务器处理时限', code: 'UPSTREAM_TIMEOUT' },
         { status: 504 },
       );
     }
     if (request.signal.aborted) {
+      endManualCompaction(conversation_id, manualCompaction, { status: 'idle' });
+      compactionFinalized = true;
       return NextResponse.json({ error: '请求已取消' }, { status: 499 });
     }
+    const errMsg = publicErrorMessage(err, '总结失败');
+    endManualCompaction(conversation_id, manualCompaction, { status: 'failed', errorMessage: errMsg });
+    compactionFinalized = true;
     // 上游 LLM 错误（throw 前已 sanitizeUpstreamError 脱敏）透传；
     // DB / 意外异常收口为固定文案，避免 SQL 与本地路径泄漏。
-    return NextResponse.json({ error: publicErrorMessage(err, '总结失败') }, { status: 500 });
+    return NextResponse.json({ error: errMsg }, { status: 500 });
+  } finally {
+    if (!compactionFinalized) {
+      endManualCompaction(conversation_id, manualCompaction, { status: 'idle' });
+    }
   }
 }

@@ -34,10 +34,128 @@ export function normalizeMemoryContextText(memoryText: string): string {
   ].filter(Boolean).join('\n\n');
 }
 
+const TIMESTAMP_TOKEN_OVERHEAD = 14;
+/** 置顶总结的绝对 token 上限，防止异常超长总结独占整个上下文窗口。 */
+export const MAX_PINNED_SUMMARY_TOKENS = 4096;
+/** 置顶总结最多占用可用上下文预算的比例。 */
+const MAX_PINNED_SUMMARY_BUDGET_RATIO = 0.35;
+/** 低于此预算连标题都放不下，放弃注入置顶总结以保护最新用户消息。 */
+const MIN_PINNED_SUMMARY_TOKENS = 16;
+
+export const PINNED_SUMMARY_PREFIX = '[对话总结]\n';
+
 /**
- * 从历史 messages 构建对话历史 ChatMessage 数组（不含 system/example dialogue），
- * summary 前缀、时间戳、附件（含多模态）、token 预算截断、
- * 最新一条 user 消息保底、跳过空 content 与非 summary 的 system 消息。
+ * 将最新一条有效总结从滑动窗口历史中分离出来，确保它不参与倒序裁剪，
+ * 也不会被渲染为普通对话轮次。
+ */
+export function extractPinnedSummary(messages: Message[]): {
+  summaryMessage: Message | null;
+  historyMessages: Message[];
+} {
+  let summaryMessage: Message | null = null;
+  const historyMessages: Message[] = [];
+  for (const message of messages) {
+    if (message.metadata?.isSummary) {
+      if (message.content && message.content.trim()) {
+        summaryMessage = message;
+      }
+      continue;
+    }
+    historyMessages.push(message);
+  }
+  return { summaryMessage, historyMessages };
+}
+
+/** 估算消息在 prompt 中的 token 占用（含时间戳和联网资料开销）。 */
+export function estimateHistoryMessageTokens(message: Message, settings: Settings): number {
+  const meta = message.metadata;
+  const baseTokens = resolveMessageTokenCount(message).tokenCount;
+  const webSearchBlock = message.role === 'user' ? renderWebSearchBlock(meta) : '';
+  return baseTokens
+    + (settings.show_timestamps && message.created_at ? TIMESTAMP_TOKEN_OVERHEAD : 0)
+    + (webSearchBlock ? estimateTokens(webSearchBlock) : 0);
+}
+
+/** 估算最新一条有效消息（通常是当前用户输入）的 token 数，用于在置顶总结前为其预留空间。 */
+export function estimateLatestHistoryMessageTokens(historyMessages: Message[], settings: Settings): number {
+  for (let i = historyMessages.length - 1; i >= 0; i -= 1) {
+    const message = historyMessages[i];
+    if (!message.content && !message.metadata?.attachments?.[0]) continue;
+    if (message.role === 'system') continue;
+    return estimateHistoryMessageTokens(message, settings);
+  }
+  return 0;
+}
+
+function truncateTextToTokenBudget(text: string, maxTokens: number): string {
+  if (estimateTokens(text) <= maxTokens) return text;
+  const chars = Array.from(text);
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = `${chars.slice(0, mid).join('').trimEnd()}…`;
+    if (estimateTokens(candidate) <= maxTokens) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (low === 0) return '';
+  return `${chars.slice(0, low).join('').trimEnd()}…`;
+}
+
+/**
+ * 为置顶总结预留预算并构造独立的 system 消息块。
+ * - 始终以 `role: 'system'` 注入，避免被 mergeConsecutiveRoles 并入 assistant 或被 RONG 渲染成 {{char}}。
+ * - 受可用预算比例、绝对上限以及「扣除 baseTokens 与最新一条消息后剩余空间」三重约束，
+ *   防止超长总结挤掉当前用户输入。
+ */
+export function buildPinnedSummaryBlock(
+  summaryMessage: Message | null,
+  settings: Settings,
+  nonSummaryBaseTokens: number,
+  latestMessageTokens: number,
+): { message: ChatMessage | null; tokens: number } {
+  if (!summaryMessage) return { message: null, tokens: 0 };
+  const rawBody = summaryMessage.content.trim();
+  if (!rawBody) return { message: null, tokens: 0 };
+
+  const fullContent = `${PINNED_SUMMARY_PREFIX}${rawBody}`;
+  const fullTokens = estimateTokens(fullContent);
+  const availableBudget = Math.max(0, settings.context_window - settings.max_tokens);
+  const roomAfterBaseAndLatest = Math.max(0, availableBudget - nonSummaryBaseTokens - latestMessageTokens);
+  const ratioCap = Math.floor(availableBudget * MAX_PINNED_SUMMARY_BUDGET_RATIO);
+  const summaryCap = Math.min(MAX_PINNED_SUMMARY_TOKENS, ratioCap, roomAfterBaseAndLatest);
+
+  if (summaryCap < MIN_PINNED_SUMMARY_TOKENS) {
+    return { message: null, tokens: 0 };
+  }
+
+  if (fullTokens <= summaryCap) {
+    return {
+      message: { role: 'system', content: fullContent },
+      tokens: fullTokens,
+    };
+  }
+
+  const prefixTokens = estimateTokens(PINNED_SUMMARY_PREFIX);
+  const bodyBudget = Math.max(0, summaryCap - prefixTokens);
+  const truncatedBody = bodyBudget > 0 ? truncateTextToTokenBudget(rawBody, bodyBudget) : '';
+  if (!truncatedBody) {
+    return { message: null, tokens: 0 };
+  }
+  const content = `${PINNED_SUMMARY_PREFIX}${truncatedBody}`;
+  return {
+    message: { role: 'system', content },
+    tokens: estimateTokens(content),
+  };
+}
+
+/**
+ * 从历史 messages 构建对话历史 ChatMessage 数组（不含 system/example dialogue/summary），
+ * 时间戳、附件（含多模态）、token 预算截断、
+ * 最新一条 user 消息保底、跳过空 content 与 system/summary 消息。
  */
 export async function buildHistoryMessages(
   messages: Message[],
@@ -55,32 +173,18 @@ export async function buildHistoryMessages(
     const meta = message.metadata;
     // 跳过空内容消息（可能是损坏数据）
     if (!message.content && !meta.attachments?.[0]) continue;
-    // 跳过 system 角色消息（非 summary 的 system 消息不应出现在对话历史中）
-    if (message.role === 'system' && !meta.isSummary) continue;
+    // 跳过 system 角色消息与 summary 消息（summary 由调用方作为独立 system 块置顶注入）
+    if (message.role === 'system' || meta.isSummary) continue;
 
-    // 估算本条消息的 token 占用：基础内容 + 可能的时间戳前缀
-    // 时间戳形如 "[2026-08-02 Sun 14:30] "，用实际生效的 cl100k_base 编码器实测为
-    // 14 token（日期/时间的数字会被切成多个 BPE 片段，远高于按字符比例的粗估）。
-    // 预算时计入，避免长会话因为时间戳累积偏差导致预算超支。
-    const TIMESTAMP_TOKEN_OVERHEAD = 14;
-    const baseTokens = resolveMessageTokenCount(message).tokenCount;
-    // 联网资料存在 metadata 里，不在 token_count 内，这里补计，否则历史会按偏小的基数多留消息。
+    // 估算本条消息的 token 占用：基础内容 + 可能的时间戳前缀 + 联网资料
     const webSearchBlock = message.role === 'user' ? renderWebSearchBlock(meta) : '';
-    const messageTokens = baseTokens
-      + (settings.show_timestamps && message.created_at ? TIMESTAMP_TOKEN_OVERHEAD : 0)
-      + (webSearchBlock ? estimateTokens(webSearchBlock) : 0);
+    const messageTokens = estimateHistoryMessageTokens(message, settings);
     // 至少保证最新一条有效消息(通常是当前用户输入)进入上下文,即使系统提示+记忆包已逼近预算——
     // 否则它会被整条丢弃,模型收不到用户当下的输入,违反「当前消息优先」。后续较旧消息仍按预算截断。
     if (history.length > 0 && usedTokens + messageTokens > availableBudget) break;
     usedTokens += messageTokens;
 
     let content: ChatMessageContent = message.content;
-
-    // summary 消息（metadata.isSummary）：以特殊前缀注入，让 AI 知道这是对话总结而非普通回复
-    if (meta.isSummary) {
-      history.unshift({ role: 'assistant', content: `[对话总结]\n${message.content}` });
-      continue;
-    }
 
     // 时间戳前缀
     let textContent = message.content;

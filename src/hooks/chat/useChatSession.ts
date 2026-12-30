@@ -11,6 +11,7 @@ import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
 import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
 import { useChatScrollController } from '@/hooks/chat/useChatScrollController';
 import { useMemoryTaskPolling } from '@/hooks/chat/useMemoryTaskPolling';
+import { useCompactionPolling } from '@/hooks/chat/useCompactionPolling';
 import { useChatImageGeneration } from '@/hooks/chat/useChatImageGeneration';
 import { useChatMessageActions } from '@/hooks/chat/useChatMessageActions';
 import { useChatConversationActions } from '@/hooks/chat/useChatConversationActions';
@@ -144,6 +145,10 @@ export function useChatSession({
     t,
     refreshMessageCountsForConversation: paging.refreshMessageCountsForConversation,
   });
+  const compaction = useCompactionPolling({
+    activeConvId,
+    refreshMessagesForConversation: paging.refreshMessagesForConversation,
+  });
   const images = useChatImageGeneration({
     activeConvId,
     updateMessagesForConversation: paging.updateMessagesForConversation,
@@ -154,6 +159,7 @@ export function useChatSession({
   const messages = useChatMessageActions({
     watchRegeneratedReplies: character?.reply_suggestions_enabled ? scroll.watchRegeneratedReplies : undefined,
     pollMemoryTask: memory.pollMemoryTask,
+    pollCompactionTask: compaction.pollCompactionTask,
     refreshMessagesForConversation: paging.refreshMessagesForConversation,
     refreshMessageCountsForConversation: paging.refreshMessageCountsForConversation,
     touchConversation: loader.touchConversation,
@@ -173,6 +179,7 @@ export function useChatSession({
     sendChatStream: messages.sendChatStream,
     abortImageRequestsForConversation: images.abortImageRequestsForConversation,
     cancelMemoryPoll: memory.cancelMemoryPoll,
+    cancelCompactionPoll: compaction.cancelCompactionPoll,
     cancelConversationPaging: paging.cancelConversationPaging,
     pollMemoryTask: memory.pollMemoryTask,
     memoryExtractStatus: memory.memoryExtractStatus,
@@ -215,6 +222,7 @@ export function useChatSession({
       streamingUsage: runtime.streamingUsage,
       memories: loader.memories,
       memoryExtractStatus: memory.memoryExtractStatus,
+      compactionStatus: compaction.compactionStatus,
       serverUnextractedCount: paging.serverUnextractedCount,
       serverTotalTokens: paging.serverTotalTokens,
       conversationLoadError: loader.conversationLoadError,

@@ -15,6 +15,8 @@ export type ChatSseHandlers = {
   onChunk: (text: string) => void;
   onSuggestions?: (suggestions: ReplySuggestions) => void;
   onMemoryExtracting: () => void;
+  /** 后台自动压缩触发时通知前端进入压缩中状态并启动轮询。 */
+  onCompacting?: () => void;
   getErrorMessage: () => string;
   /**
    * 上游返回真实 usage 时触发（流式在最后一个 chunk）。
@@ -131,6 +133,8 @@ export function handleChatSseEvent(eventType: string, eventData: string, handler
     }
   } else if (eventType === 'memory' && parsed.status === 'extracting') {
     handlers.onMemoryExtracting();
+  } else if (eventType === 'compacting' && parsed.status === 'compacting') {
+    handlers.onCompacting?.();
   } else if (eventType === 'search') {
     if (parsed.status === 'searching' || parsed.status === 'done' || parsed.status === 'failed') {
       handlers.onSearch?.({

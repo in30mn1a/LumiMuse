@@ -13,7 +13,10 @@
 import type { ChatMessage } from '@/lib/api-client';
 import {
   buildHistoryMessages,
+  buildPinnedSummaryBlock,
   buildPromptInstructions,
+  estimateLatestHistoryMessageTokens,
+  extractPinnedSummary,
   finishPrompt,
   normalizeMemoryContextText,
 } from '@/lib/prompt-messages';
@@ -269,6 +272,8 @@ export interface AssemblePresetPromptOptions {
   deferredReplyInstruction?: string;
   /** 把宏搬移后留下的旧 user 交给请求层辨认，不向脚本传入内部标记。 */
   onStaleUser?: (user: ChatMessage | undefined) => void;
+  /** 内部回调：上报含置顶总结在内的固定上下文 token 基数，供自动压缩计算剩余历史预算。 */
+  onBaseTokens?: (baseTokens: number) => void;
 }
 
 function hasAttachments(messages: Message[]): boolean {
@@ -329,10 +334,13 @@ export async function assemblePresetPrompt(
     ? [{ role: 'system', content: memorySlotText }]
     : [];
 
+  // 先分离最新总结，确保总结不参与滑动窗口裁剪，也不混入 lastMessage / RONG <story_history>。
+  const { summaryMessage, historyMessages } = extractPinnedSummary(messages);
+
   // 取当前 user 正文及文本附件供 {{lastUserMessage}} 替换，不含展示层时间戳。
   const lastUserRaw = (() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
+    for (let i = historyMessages.length - 1; i >= 0; i -= 1) {
+      const m = historyMessages[i];
       if (m.role === 'user') {
         return buildMessageTokenCountContent(m.content, m.role, m.metadata.attachments).trim();
       }
@@ -349,8 +357,8 @@ export async function assemblePresetPrompt(
     mesExamples: examples,
     mesExamplesRaw: examples,
     lastUserMessage: lastUserRaw,
-    lastCharMessage: messages.findLast(message => message.role === 'assistant')?.content ?? '',
-    lastMessage: messages.at(-1)?.content ?? '',
+    lastCharMessage: historyMessages.findLast(message => message.role === 'assistant')?.content ?? '',
+    lastMessage: historyMessages.at(-1)?.content ?? '',
   };
 
   // 先渲染固定 preset 上下文，再把其真实 token 占用交给 buildHistoryMessages。
@@ -460,7 +468,13 @@ export async function assemblePresetPrompt(
   // memoryPackage 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
   if (memoryMessages.length > 0) baseTokens += estimateTokens(memorySlotText);
 
-  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
+  const latestMessageTokens = estimateLatestHistoryMessageTokens(historyMessages, settings);
+  const pinnedSummary = buildPinnedSummaryBlock(summaryMessage, settings, baseTokens, latestMessageTokens);
+  baseTokens += pinnedSummary.tokens;
+  options?.onBaseTokens?.(baseTokens);
+  const pinnedSummaryMessages: ChatMessage[] = pinnedSummary.message ? [pinnedSummary.message] : [];
+
+  const { history } = await buildHistoryMessages(historyMessages, settings, timeContext, baseTokens);
 
   const hasChatHistoryMarker = relativeEntries.some(e => e.marker_key === 'chatHistory');
   const hasStoryHistoryOpen = relativeEntries.some(
@@ -474,7 +488,7 @@ export async function assemblePresetPrompt(
     && hasStoryHistoryClose
     && usesLastUserMessageMacro
     && inChatEntries.length === 0
-    && !hasAttachments(messages)
+    && !hasAttachments(historyMessages)
     && history.every(message => typeof message.content === 'string')
     && history.at(-1)?.role === 'user';
 
@@ -497,6 +511,7 @@ export async function assemblePresetPrompt(
     if (chatHistoryInserted) continue;
     chatHistoryInserted = true;
     appendSegment(result, memoryMessages);
+    appendSegment(result, pinnedSummaryMessages);
     if (useRongSingleBlockHistory) {
       const block = renderHistoryForChatHistoryMarker(history);
       appendSegment(result, [{
@@ -510,6 +525,7 @@ export async function assemblePresetPrompt(
 
   if (!chatHistoryInserted) {
     appendSegment(result, memoryMessages);
+    appendSegment(result, pinnedSummaryMessages);
     appendSegment(result, historyForPrompt);
   }
 

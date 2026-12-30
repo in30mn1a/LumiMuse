@@ -65,6 +65,7 @@ export type SendChatStreamOpts =
 
 type UseChatMessageActionsOptions = {
   pollMemoryTask: (convId: string, characterId?: string | null) => void | Promise<void>;
+  pollCompactionTask?: (convId: string) => void | Promise<void>;
   /** 按已加载范围重拉并写入；返回同一份响应，供收尾的自动出图复用 */
   refreshMessagesForConversation: (conversationId: string) => Promise<MessagesResponse>;
   refreshMessageCountsForConversation: (conversationId: string) => Promise<void>;
@@ -84,6 +85,7 @@ type UseChatMessageActionsOptions = {
 
 export function useChatMessageActions({
   pollMemoryTask,
+  pollCompactionTask,
   refreshMessagesForConversation,
   refreshMessageCountsForConversation,
   touchConversation,
@@ -290,6 +292,9 @@ export function useChatMessageActions({
         onMemoryExtracting: () => {
           void pollMemoryTask(streamConversationId, originCharacterId);
         },
+        onCompacting: () => {
+          void pollCompactionTask?.(streamConversationId);
+        },
         onSearch: event => {
           chatRuntimeStore.setWebSearching(streamConversationId, event.status === 'searching', token);
           if (event.status === 'failed') {
@@ -364,6 +369,7 @@ export function useChatMessageActions({
     markSkipNextScroll,
     watchRegeneratedReplies,
     maybeAutoGenerateImageFromMessages,
+    pollCompactionTask,
     pollMemoryTask,
     refreshMessagesForConversation,
     showToast,

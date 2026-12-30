@@ -9,6 +9,7 @@ import { structuredLog } from '@/lib/structured-log';
 import { getLlmRequestModel } from '@/lib/upstream-error';
 
 const EXTRACTING_SIGNAL = JSON.stringify({ status: 'extracting' });
+const COMPACTING_SIGNAL = JSON.stringify({ status: 'compacting' });
 const STREAM_CLOSE_DELAY_MS = 100;
 const UNKNOWN_ERROR_LABEL = 'Unknown error';
 
@@ -145,6 +146,7 @@ export async function POST(request: NextRequest) {
             }
           },
           onMemory: () => send('memory', EXTRACTING_SIGNAL),
+          onCompacting: () => send('compacting', COMPACTING_SIGNAL),
           onError: (error) => {
             // 上游 LLM 错误在 api-client 抛出前已过 sanitizeUpstreamError 脱敏，
             // 用户需要看到（如 401 invalid key）才能修配置，普通 Error 透传；

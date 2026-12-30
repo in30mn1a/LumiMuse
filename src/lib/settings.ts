@@ -30,6 +30,7 @@ const BOOLEAN_SETTING_KEYS: (keyof Settings)[] = [
   'memory_trigger_time_enabled',
   'memory_trigger_keyword_enabled',
   'show_timestamps',
+  'auto_compact_enabled',
   'render_markdown',
   'limit_inject',
 ];
@@ -175,6 +176,16 @@ export function loadSettings(db = getDb()): Settings {
   // 库里或供应商上残留的旧值一律不生效；需要 JSON 的后台任务（画像、归档）自己在调用时打开。
   merged.json_mode = false;
   merged.web_search = normalizeWebSearchSettings(map.web_search);
+  const rawCompactThreshold = Number(merged.auto_compact_threshold_percent);
+  merged.auto_compact_threshold_percent = Number.isInteger(rawCompactThreshold)
+    && rawCompactThreshold >= 30 && rawCompactThreshold <= 95
+    ? rawCompactThreshold
+    : DEFAULT_SETTINGS.auto_compact_threshold_percent;
+  const rawCompactKeepTurns = Number(merged.auto_compact_keep_recent_turns);
+  merged.auto_compact_keep_recent_turns = Number.isInteger(rawCompactKeepTurns)
+    && rawCompactKeepTurns >= 1 && rawCompactKeepTurns <= 50
+    ? rawCompactKeepTurns
+    : DEFAULT_SETTINGS.auto_compact_keep_recent_turns;
   merged.reasoning_effort_by_model = sanitizeReasoningEffortByModel(map.reasoning_effort_by_model);
   merged.pinned_models = sanitizePinnedModels(map.pinned_models);
   merged.behavior_pills = sanitizeBehaviorPills(map.behavior_pills);

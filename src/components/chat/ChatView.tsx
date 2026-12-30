@@ -125,7 +125,7 @@ export default function ChatView({
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
   const { visibleMessages, streamingText, isStreamingHere } = messageList;
   const {
-    conversationLoadError, initialMessagesError, memories, memoryExtractStatus,
+    conversationLoadError, initialMessagesError, memories, memoryExtractStatus, compactionStatus,
     serverUnextractedCount, serverTotalTokens, streamingUsage,
   } = status;
   const { getActiveContext, isMessageListNearBottom, scrollToBottom } = actions;
@@ -533,6 +533,7 @@ export default function ChatView({
             activeConversation={activeConversation}
             unextractedCount={unextractedCount}
             memoryExtractStatus={memoryExtractStatus}
+            compactionStatus={compactionStatus}
             tokenCount={tokenCount}
             isRealTokenCount={!!lastRealUsage}
             onOpenResetExtraction={() => openScopedConvModal('reset-extraction')}

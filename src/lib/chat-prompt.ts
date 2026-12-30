@@ -4,7 +4,15 @@ import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, typ
 import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
-import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeMemoryContextText } from '@/lib/prompt-messages';
+import {
+  buildHistoryMessages,
+  buildPinnedSummaryBlock,
+  buildPromptInstructions,
+  estimateLatestHistoryMessageTokens,
+  extractPinnedSummary,
+  finishPrompt,
+  normalizeMemoryContextText,
+} from '@/lib/prompt-messages';
 import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
@@ -35,10 +43,12 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     stripTags: preset?.strip_tags ?? [],
   };
   if (!preset) {
+    let promptBaseTokens = 0;
     const standard = await assemblePrompt(
       character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
+      baseTokens => { promptBaseTokens = baseTokens; },
     );
-    return { ...strip, messages: standard, runPlugin: null };
+    return { ...strip, messages: standard, runPlugin: null, promptBaseTokens };
   }
 
   const entries = loadEnabledEntries(preset.id);
@@ -48,16 +58,18 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
     : '';
   let staleUser: ChatMessage | undefined;
+  let promptBaseTokens = 0;
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
     character, messages, settings, memoryText, timeContext, preset, entries,
     {
       generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
       onStaleUser: user => { staleUser = user; },
+      onBaseTokens: baseTokens => { promptBaseTokens = baseTokens; },
     },
   );
   const assembled = await assemble(false);
   if (!useRuntime) {
-    return { ...strip, messages: assembled, runPlugin: null };
+    return { ...strip, messages: assembled, runPlugin: null, promptBaseTokens };
   }
 
   const { initializeSandbox } = await import('@/lib/spreset/sandbox');
@@ -65,7 +77,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
   if (input.signal?.aborted) return null;
   const runtime = createPresetRuntime(preset, entries);
-  if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null };
+  if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null, promptBaseTokens };
   try {
     const result = runtime.buildRequest(assembled, settings);
     let request = result.request;
@@ -77,7 +89,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     // 含协议控制符的中间消息不暴露给回合层，只交付一次性工具循环。
     const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete' | 'onRawReply'>) =>
       runPresetChat({ runtime, request, replyInstruction, staleUser, ...params });
-    return { ...strip, runPlugin };
+    return { ...strip, runPlugin, promptBaseTokens };
   } catch (error) {
     // 正常返回后由工具循环负责释放；组装中断时仍由这里持有沙箱。
     runtime.dispose();
@@ -209,6 +221,8 @@ export async function assemblePrompt(
   worksCatalogText = '',
   /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
   behaviorPillText = '',
+  /** 内部回调：上报含置顶总结在内的固定上下文 token 基数，供自动压缩计算剩余历史预算。 */
+  onBaseTokens?: (baseTokens: number) => void,
 ): Promise<ChatMessage[]> {
   const memoryText = resolveMemoryText(memories, settings);
 
@@ -247,9 +261,22 @@ export async function assemblePrompt(
       : '',
   ].filter(Boolean).join('\n\n');
 
-  const baseTokens = estimateTokens(systemPrompt) + instructions.tailTokens
+  const nonSummaryBaseTokens = estimateTokens(systemPrompt) + instructions.tailTokens
     + (tailBlock ? estimateTokens(tailBlock) : 0);
-  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
+  const { summaryMessage, historyMessages } = extractPinnedSummary(messages);
+  const latestMessageTokens = estimateLatestHistoryMessageTokens(historyMessages, settings);
+  const pinnedSummary = buildPinnedSummaryBlock(
+    summaryMessage,
+    settings,
+    nonSummaryBaseTokens,
+    latestMessageTokens,
+  );
+  const baseTokens = nonSummaryBaseTokens + pinnedSummary.tokens;
+  onBaseTokens?.(baseTokens);
+  if (pinnedSummary.message) {
+    result.push(pinnedSummary.message);
+  }
+  const { history } = await buildHistoryMessages(historyMessages, settings, timeContext, baseTokens);
   result.push(...history);
   return finishPrompt(result, instructions, { kind: 'standard', tailBlock });
 }

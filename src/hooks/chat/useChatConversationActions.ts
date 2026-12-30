@@ -42,6 +42,7 @@ type UseChatConversationActionsOptions = {
   sendChatStream: (opts: SendChatStreamOpts) => Promise<void>;
   abortImageRequestsForConversation: (conversationId: string, options?: { cancelRestoreTimers?: boolean }) => void;
   cancelMemoryPoll: (conversationId: string) => void;
+  cancelCompactionPoll?: (conversationId: string) => void;
   cancelConversationPaging: (conversationId: string) => void;
   pollMemoryTask: (conversationId: string, characterId?: string | null) => void | Promise<void>;
   memoryExtractStatus: 'idle' | 'extracting' | 'done' | 'failed';
@@ -65,6 +66,7 @@ export function useChatConversationActions({
   sendChatStream,
   abortImageRequestsForConversation,
   cancelMemoryPoll,
+  cancelCompactionPoll,
   cancelConversationPaging,
   pollMemoryTask,
   memoryExtractStatus,
@@ -93,7 +95,8 @@ export function useChatConversationActions({
     cancelConversationPaging(conversationId);
     abortImageRequestsForConversation(conversationId, { cancelRestoreTimers: true });
     cancelMemoryPoll(conversationId);
-  }, [abortImageRequestsForConversation, cancelConversationPaging, cancelMemoryPoll]);
+    cancelCompactionPoll?.(conversationId);
+  }, [abortImageRequestsForConversation, cancelCompactionPoll, cancelConversationPaging, cancelMemoryPoll]);
 
   const handleRenameConv = useCallback(async (
     targetCharacterId: string,
@@ -188,6 +191,7 @@ export function useChatConversationActions({
       return;
     }
 
+    cancelCompactionPoll?.(targetConvId);
     chatRuntimeStore.setConvFlag(targetConvId, 'summarizing', true);
     try {
       const res = await fetch('/api/summarize', {
@@ -213,7 +217,7 @@ export function useChatConversationActions({
     } finally {
       chatRuntimeStore.setConvFlag(targetConvId, 'summarizing', false);
     }
-  }, [refreshMessagesForConversation, scrollToBottom, showToast, t]);
+  }, [cancelCompactionPoll, refreshMessagesForConversation, scrollToBottom, showToast, t]);
 
   const handleDuplicateConv = useCallback(async (
     targetCharacterId: string,

@@ -18,22 +18,42 @@ export interface CharacterGroupEditResult {
   memberIds: string[];
 }
 
+export interface CharacterGroupCreateSeed {
+  characterId: string;
+  defaultName: string;
+}
+
 interface Props {
   group: CharacterGroupEntry | null;
+  createSeed?: CharacterGroupCreateSeed | null;
   layout: CharacterLayoutEntry[];
   characterById: ReadonlyMap<string, Character>;
   onSave: (groupId: string, result: CharacterGroupEditResult) => void;
+  onCreate?: (result: CharacterGroupEditResult) => void;
   onDissolve: (groupId: string) => void;
   onClose: () => void;
 }
 
 /**
- * 分组编辑弹窗：改名、移出 / 加入成员、解散。
- * 改动先暂存在弹窗里，点「保存」才一次性提交；外层按分组 id 重挂载以重置暂存状态。
+ * 分组编辑 / 创建弹窗：改名、移出 / 加入成员、解散（仅编辑模式）。
+ * 改动先暂存在弹窗里，点「保存」或「创建分组」才一次性提交；外层按 key 重挂载以重置暂存状态。
  */
-export default function CharacterGroupEditor({ group, ...rest }: Props) {
-  if (!group) return null;
-  return <CharacterGroupEditorDialog key={group.id} group={group} {...rest} />;
+export default function CharacterGroupEditor({ group, createSeed = null, ...rest }: Props) {
+  if (group) {
+    return <CharacterGroupEditorDialog key={group.id} mode="edit" group={group} createSeed={null} {...rest} />;
+  }
+  if (createSeed) {
+    return (
+      <CharacterGroupEditorDialog
+        key={`create:${createSeed.characterId}`}
+        mode="create"
+        group={null}
+        createSeed={createSeed}
+        {...rest}
+      />
+    );
+  }
+  return null;
 }
 
 function MiniAvatar({ character }: { character: Character }) {
@@ -51,11 +71,22 @@ function MiniAvatar({ character }: { character: Character }) {
 const ROW = 'flex min-h-11 items-center gap-3 rounded-xl px-2';
 const ROW_BUTTON = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors';
 
-function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDissolve, onClose }: Props & { group: CharacterGroupEntry }) {
+type DialogProps =
+  | (Omit<Props, 'group' | 'createSeed'> & { mode: 'edit'; group: CharacterGroupEntry; createSeed: null })
+  | (Omit<Props, 'group' | 'createSeed'> & { mode: 'create'; group: null; createSeed: CharacterGroupCreateSeed });
+
+function CharacterGroupEditorDialog({ mode, group, createSeed, layout, characterById, onSave, onCreate, onDissolve, onClose }: DialogProps) {
   const { t } = useTranslation();
-  const [name, setName] = useState(group.name);
-  const [memberIds, setMemberIds] = useState<string[]>(() => group.members.filter(id => characterById.has(id)));
+  const isCreate = mode === 'create';
+  const [name, setName] = useState(() => (isCreate ? createSeed.defaultName : group.name));
+  const [memberIds, setMemberIds] = useState<string[]>(() => (
+    isCreate
+      ? (characterById.has(createSeed.characterId) ? [createSeed.characterId] : [])
+      : group.members.filter(id => characterById.has(id))
+  ));
   const normalizedName = normalizeCharacterGroupName(name);
+  const canSubmit = Boolean(normalizedName) && (!isCreate || memberIds.length > 0);
+  const currentGroupId = group?.id ?? null;
 
   // 移动端侧栏本身就在一个抽屉 Modal 里：两层都在 document 上监听 ESC，先注册的抽屉会先收到
   // 并把整个侧栏关掉。这里在捕获阶段先拦下 ESC，只关分组弹窗。
@@ -74,18 +105,23 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
     const result: Array<{ character: Character; otherGroup: string | null }> = [];
     for (const entry of layout) {
       const ids = entry.type === 'group' ? entry.members : [entry.id];
-      const otherGroup = entry.type === 'group' && entry.id !== group.id ? entry.name : null;
+      const otherGroup = entry.type === 'group' && entry.id !== currentGroupId ? entry.name : null;
       for (const id of ids) {
         const character = characterById.get(id);
         if (character && !memberIds.includes(id)) result.push({ character, otherGroup });
       }
     }
     return result;
-  }, [layout, characterById, memberIds, group.id]);
+  }, [layout, characterById, memberIds, currentGroupId]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!normalizedName) return;
+    if (isCreate) {
+      if (memberIds.length === 0) return;
+      onCreate?.({ name: normalizedName, memberIds });
+      return;
+    }
     onSave(group.id, { name: normalizedName, memberIds });
   };
 
@@ -94,7 +130,7 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
       open
       onClose={onClose}
       padded={false}
-      title={t('sidebar.groupEdit')}
+      title={isCreate ? t('sidebar.groupCreate') : t('sidebar.groupEdit')}
       dialogClassName="surface-panel flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl shadow-xl outline-none"
     >
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
@@ -116,7 +152,9 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
               {formatTemplate(t('sidebar.groupMembers'), { count: memberIds.length })}
             </h3>
             {memberIds.length === 0 ? (
-              <p className="rounded-xl bg-surface-2 px-3 py-2.5 text-xs text-text-muted">{t('sidebar.groupMembersEmpty')}</p>
+              <p className="rounded-xl bg-surface-2 px-3 py-2.5 text-xs text-text-muted">
+                {isCreate ? t('sidebar.groupCreateMembersEmpty') : t('sidebar.groupMembersEmpty')}
+              </p>
             ) : (
               <ul className="space-y-0.5">
                 {memberIds.map(id => {
@@ -172,16 +210,18 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
             </section>
           )}
 
-          <section className="border-t border-border-light pt-4">
-            <button
-              type="button"
-              onClick={() => onDissolve(group.id)}
-              className="soft-button soft-button-danger px-4 py-2 text-xs"
-            >
-              {t('sidebar.groupDissolve')}
-            </button>
-            <p className="mt-1.5 text-xs text-text-muted">{t('sidebar.groupDissolveHint')}</p>
-          </section>
+          {!isCreate && (
+            <section className="border-t border-border-light pt-4">
+              <button
+                type="button"
+                onClick={() => onDissolve(group.id)}
+                className="soft-button soft-button-danger px-4 py-2 text-xs"
+              >
+                {t('sidebar.groupDissolve')}
+              </button>
+              <p className="mt-1.5 text-xs text-text-muted">{t('sidebar.groupDissolveHint')}</p>
+            </section>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-border-light px-5 py-3">
@@ -190,10 +230,10 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
           </button>
           <button
             type="submit"
-            disabled={!normalizedName}
+            disabled={!canSubmit}
             className="soft-button soft-button-primary px-4 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {t('common.save')}
+            {isCreate ? t('sidebar.groupCreate') : t('common.save')}
           </button>
         </div>
       </form>

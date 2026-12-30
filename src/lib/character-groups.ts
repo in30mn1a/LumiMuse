@@ -274,6 +274,52 @@ export function dissolveCharacterGroup(layout: CharacterLayoutEntry[], groupId: 
 }
 
 /**
+ * 新建分组：从原位置抽离选中的成员，把新分组插在锚点角色原来的位置。
+ * 若锚点不在最终成员中，则以第一个成员作为锚点；成员为空时保持原布局。
+ */
+export function createCharacterGroup(
+  layout: CharacterLayoutEntry[],
+  group: { id: string; name: string; memberIds: string[]; anchorCharacterId?: string },
+): CharacterLayoutEntry[] {
+  const members = Array.from(new Set(group.memberIds));
+  if (members.length === 0) return layout;
+
+  const anchorId = group.anchorCharacterId && members.includes(group.anchorCharacterId)
+    ? group.anchorCharacterId
+    : members[0];
+  const memberSet = new Set(members);
+  const newGroup: CharacterGroupEntry = { type: 'group', id: group.id, name: group.name, members };
+
+  const result: CharacterLayoutEntry[] = [];
+  let inserted = false;
+
+  for (const entry of layout) {
+    if (entry.type === 'character') {
+      if (entry.id === anchorId && !inserted) {
+        result.push(newGroup);
+        inserted = true;
+      } else if (!memberSet.has(entry.id)) {
+        result.push(entry);
+      }
+      continue;
+    }
+
+    const hadAnchor = entry.members.includes(anchorId);
+    const remaining = entry.members.filter(id => !memberSet.has(id));
+    if (remaining.length > 0) {
+      result.push({ ...entry, members: remaining });
+    }
+    if (hadAnchor && !inserted) {
+      result.push(newGroup);
+      inserted = true;
+    }
+  }
+
+  if (!inserted) result.push(newGroup);
+  return normalizeCharacterLayout(result);
+}
+
+/**
  * 编辑弹窗保存成员：按 memberIds 的顺序重排；
  * 被移出的角色回到分组正下方（保持原组内顺序），新加入的角色从原位置移过来。
  * memberIds 为空等同于解散。

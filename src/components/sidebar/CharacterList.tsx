@@ -2,7 +2,6 @@
 
 import { Fragment, useCallback, useId, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   DndContext,
@@ -49,6 +48,7 @@ import {
   buildCharacterLayout,
   characterLayoutPayload,
   combineCharacters,
+  createCharacterGroup,
   createCharacterGroupId,
   dissolveCharacterGroup,
   findCharacterGroup,
@@ -73,9 +73,10 @@ import {
   type CharacterDndSnapshot,
   type CharacterDropIntent,
 } from '@/lib/character-list-dnd';
-import { ArrowLeftIcon, ChevronDownIcon, PencilIcon, PlusIcon, SparkIcon } from '@/components/ui/icons';
+import { ArrowLeftIcon, ChevronDownIcon, MoreVerticalIcon, PencilIcon, PlusIcon, SparkIcon, TrashIcon } from '@/components/ui/icons';
+import ActionMenu, { type ActionMenuItem } from '@/components/ui/ActionMenu';
 import ContentState from '@/components/ui/ContentState';
-import CharacterGroupEditor, { type CharacterGroupEditResult } from './CharacterGroupEditor';
+import CharacterGroupEditor, { type CharacterGroupCreateSeed, type CharacterGroupEditResult } from './CharacterGroupEditor';
 
 /**
  * 列表滚动位置（模块级）：移动端抽屉每次打开都会重新挂载 CharacterList，
@@ -188,7 +189,8 @@ interface CardProps {
   character: Character;
   selected: boolean;
   onSelect: (id: string, character: Character) => void;
-  editLabel: string;
+  actionMenuLabel: string;
+  actionMenuItems: ActionMenuItem[];
   /** 正被另一个角色拖到上面：松手就会合并成分组 */
   combineTarget?: boolean;
   /** 拖动时由 DragOverlay 跟手（分组页），原位只留一个淡淡的占位 */
@@ -197,8 +199,17 @@ interface CardProps {
   attached?: boolean;
 }
 
-/** 单张可拖拽角色卡片：卡片本体作为拖拽手柄，右侧编辑按钮独立可点 */
-function SortableCharacterCard({ character, selected, onSelect, editLabel, combineTarget = false, overlayDrag = false, attached = false }: CardProps) {
+/** 单张可拖拽角色卡片：卡片本体作为拖拽手柄，右侧操作菜单独立可点 */
+function SortableCharacterCard({
+  character,
+  selected,
+  onSelect,
+  actionMenuLabel,
+  actionMenuItems,
+  combineTarget = false,
+  overlayDrag = false,
+  attached = false,
+}: CardProps) {
   const {
     attributes,
     listeners,
@@ -270,19 +281,16 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
         <span className={`block truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
       </div>
 
-      <Link
-        href={`/characters/${character.id}`}
-        // 编辑按钮要避开拖拽手势：阻止 pointerdown 冒泡到卡片，否则 dnd-kit 会把按下当成开始拖
+      <div
+        // 操作按钮要避开拖拽手势：阻止 pointerdown 冒泡到卡片，否则 dnd-kit 会把按下当成开始拖
         onPointerDown={e => e.stopPropagation()}
         onMouseDown={e => e.stopPropagation()}
         onTouchStart={e => e.stopPropagation()}
         onClick={e => e.stopPropagation()}
-        // 触控设备没有可靠 hover：始终显示编辑按钮，避免平板侧栏变窄后「消失」
-        className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full p-2 text-text-muted transition-colors hover:bg-surface-2 hover:text-accent"
-        aria-label={editLabel}
+        className="shrink-0"
       >
-        <PencilIcon className="h-4 w-4" />
-      </Link>
+        <ActionMenu triggerLabel={actionMenuLabel} items={actionMenuItems} />
+      </div>
     </div>
   );
 }
@@ -304,7 +312,7 @@ function CharacterCardPreview({ character, selected }: { character: Character; s
       </div>
       <span className={`min-w-0 flex-1 truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
       <span aria-hidden="true" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center p-2 text-text-muted">
-        <PencilIcon className="h-4 w-4" />
+        <MoreVerticalIcon className="h-4 w-4" />
       </span>
     </div>
   );
@@ -353,10 +361,20 @@ interface GroupRowProps {
   /** 正被角色拖到上面：松手就会加入 */
   joinTarget: boolean;
   onOpen: () => void;
+  actionMenuLabel: string;
+  actionMenuItems: ActionMenuItem[];
 }
 
 /** 主列表里的分组行：与角色卡一样整行可拖动排序，点击进入分组页 */
-function SortableGroupRow({ group, members, containsSelected, joinTarget, onOpen }: GroupRowProps) {
+function SortableGroupRow({
+  group,
+  members,
+  containsSelected,
+  joinTarget,
+  onOpen,
+  actionMenuLabel,
+  actionMenuItems,
+}: GroupRowProps) {
   const {
     attributes,
     listeners,
@@ -406,10 +424,17 @@ function SortableGroupRow({ group, members, containsSelected, joinTarget, onOpen
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <span className={`truncate text-[0.9375rem] text-text-primary ${containsSelected ? 'font-semibold' : ''}`}>{group.name}</span>
         <MemberCount count={members.length} />
+        <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 -rotate-90 text-text-muted" />
       </div>
-      <span aria-hidden="true" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center text-text-muted">
-        <ChevronDownIcon className="h-4 w-4 -rotate-90" />
-      </span>
+      <div
+        onPointerDown={e => e.stopPropagation()}
+        onMouseDown={e => e.stopPropagation()}
+        onTouchStart={e => e.stopPropagation()}
+        onClick={e => e.stopPropagation()}
+        className="shrink-0"
+      >
+        <ActionMenu triggerLabel={actionMenuLabel} items={actionMenuItems} />
+      </div>
     </div>
   );
 }
@@ -492,6 +517,8 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const dragging = activeDragId !== null;
   const [dropIntent, setDropIntent] = useState<CharacterDropIntent | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [creatingGroupSeed, setCreatingGroupSeed] = useState<CharacterGroupCreateSeed | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const keyboardDragRef = useRef(false);
   const { t } = useTranslation();
@@ -742,10 +769,84 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   };
 
   const handleGroupDissolve = (groupId: string) => {
+    const group = findCharacterGroup(layout, groupId);
     setEditingGroupId(null);
     const next = dissolveCharacterGroup(layout, groupId);
-    if (!sameCharacterLayout(next, layout)) void commitLayout(layout, next);
+    if (!sameCharacterLayout(next, layout)) {
+      void commitLayout(layout, next);
+      if (group) {
+        setStatusMessage(formatTemplate(t('sidebar.statusGroupDissolved'), { name: group.name }));
+      }
+    }
   };
+
+  const handleGroupCreate = (result: CharacterGroupEditResult) => {
+    const seed = creatingGroupSeed;
+    setCreatingGroupSeed(null);
+    const next = createCharacterGroup(layout, {
+      id: createCharacterGroupId(),
+      name: result.name,
+      memberIds: result.memberIds,
+      anchorCharacterId: seed?.characterId,
+    });
+    if (!sameCharacterLayout(next, layout)) {
+      void commitLayout(layout, next);
+      setStatusMessage(formatTemplate(t('sidebar.statusGroupCreated'), { name: result.name }));
+    }
+  };
+
+  const moveTopLevelByOffset = (entryKey: string, label: string, offset: -1 | 1) => {
+    const index = layout.findIndex(entry => layoutEntryKey(entry) === entryKey);
+    const targetIndex = index + offset;
+    if (index < 0 || targetIndex < 0 || targetIndex >= layout.length) return;
+    const next = moveTopLevelEntry(layout, entryKey, layoutEntryKey(layout[targetIndex]));
+    if (sameCharacterLayout(next, layout)) return;
+    void commitLayout(layout, next);
+    setStatusMessage(formatTemplate(t('sidebar.statusMoved'), {
+      name: label,
+      position: targetIndex + 1,
+      total: layout.length,
+    }));
+  };
+
+  const moveGroupMemberByOffset = (group: CharacterGroupEntry, character: Character, offset: -1 | 1) => {
+    const index = group.members.indexOf(character.id);
+    const targetIndex = index + offset;
+    if (index < 0 || targetIndex < 0 || targetIndex >= group.members.length) return;
+    const next = moveGroupMember(layout, group.id, character.id, group.members[targetIndex]);
+    if (sameCharacterLayout(next, layout)) return;
+    void commitLayout(layout, next);
+    setStatusMessage(formatTemplate(t('sidebar.statusMoved'), {
+      name: character.name,
+      position: targetIndex + 1,
+      total: group.members.length,
+    }));
+  };
+
+  const handleAddCharacterToGroup = (character: Character, targetGroup: CharacterGroupEntry) => {
+    const next = insertIntoGroup(layout, character.id, targetGroup.id, targetGroup.members.length);
+    if (sameCharacterLayout(next, layout)) return;
+    void commitLayout(layout, next);
+    setStatusMessage(formatTemplate(t('sidebar.statusAddedToGroup'), {
+      name: character.name,
+      group: targetGroup.name,
+    }));
+  };
+
+  const handleRemoveCharacterFromGroup = (character: Character, group: CharacterGroupEntry) => {
+    const next = moveCharacterToTopLevel(layout, character.id, groupKey(group.id), 'after');
+    if (sameCharacterLayout(next, layout)) return;
+    void commitLayout(layout, next);
+    setStatusMessage(formatTemplate(t('sidebar.statusRemovedFromGroup'), {
+      name: character.name,
+      group: group.name,
+    }));
+  };
+
+  const topGroups = useMemo(
+    () => layout.filter((entry): entry is CharacterGroupEntry => entry.type === 'group'),
+    [layout],
+  );
 
   const membersOf = (group: CharacterGroupEntry) => group.members
     .map(id => characterById.get(id))
@@ -754,7 +855,117 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const combineTargetId = dropIntent?.kind === 'combine' ? dropIntent.targetId : null;
   const joinGroupId = dropIntent?.kind === 'join' ? dropIntent.groupId : null;
 
-  const renderCharacter = (character: Character) => {
+  const buildCharacterMenuItems = (character: Character, index: number, total: number): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = [
+      {
+        type: 'link',
+        id: 'edit',
+        label: t('char.edit'),
+        href: `/characters/${character.id}`,
+        icon: <PencilIcon className="h-4 w-4" />,
+      },
+      { type: 'separator', id: 'sep-move' },
+      {
+        type: 'action',
+        id: 'move-up',
+        label: t('sidebar.moveUp'),
+        disabled: index <= 0,
+        keepOpen: true,
+        onSelect: () => {
+          if (openGroup) moveGroupMemberByOffset(openGroup, character, -1);
+          else moveTopLevelByOffset(character.id, character.name, -1);
+        },
+      },
+      {
+        type: 'action',
+        id: 'move-down',
+        label: t('sidebar.moveDown'),
+        disabled: index < 0 || index >= total - 1,
+        keepOpen: true,
+        onSelect: () => {
+          if (openGroup) moveGroupMemberByOffset(openGroup, character, 1);
+          else moveTopLevelByOffset(character.id, character.name, 1);
+        },
+      },
+      { type: 'separator', id: 'sep-group' },
+    ];
+
+    if (openGroup) {
+      items.push({
+        type: 'action',
+        id: 'remove-from-group',
+        label: t('sidebar.groupRemoveMember'),
+        onSelect: () => handleRemoveCharacterFromGroup(character, openGroup),
+      });
+    } else {
+      items.push({
+        type: 'action',
+        id: 'create-group',
+        label: t('sidebar.groupCreate'),
+        icon: <PlusIcon className="h-4 w-4" />,
+        focusTriggerBeforeAction: true,
+        onSelect: () => {
+          setEditingGroupId(null);
+          setCreatingGroupSeed({ characterId: character.id, defaultName: t('sidebar.groupDefaultName') });
+        },
+      });
+      if (topGroups.length > 0) {
+        items.push({ type: 'separator', id: 'sep-add-to-group' });
+        items.push({ type: 'section', id: 'add-to-group-heading', label: t('sidebar.groupAddTo') });
+        for (const group of topGroups) {
+          items.push({
+            type: 'action',
+            id: `add-to-group:${group.id}`,
+            label: group.name,
+            onSelect: () => handleAddCharacterToGroup(character, group),
+          });
+        }
+      }
+    }
+
+    return items;
+  };
+
+  const buildGroupMenuItems = (group: CharacterGroupEntry, index: number, total: number): ActionMenuItem[] => [
+    {
+      type: 'action',
+      id: 'move-up',
+      label: t('sidebar.moveUp'),
+      disabled: index <= 0,
+      keepOpen: true,
+      onSelect: () => moveTopLevelByOffset(groupKey(group.id), group.name, -1),
+    },
+    {
+      type: 'action',
+      id: 'move-down',
+      label: t('sidebar.moveDown'),
+      disabled: index < 0 || index >= total - 1,
+      keepOpen: true,
+      onSelect: () => moveTopLevelByOffset(groupKey(group.id), group.name, 1),
+    },
+    { type: 'separator', id: 'sep-manage' },
+    {
+      type: 'action',
+      id: 'edit-group',
+      label: t('sidebar.groupEdit'),
+      icon: <PencilIcon className="h-4 w-4" />,
+      focusTriggerBeforeAction: true,
+      onSelect: () => {
+        setCreatingGroupSeed(null);
+        setEditingGroupId(group.id);
+      },
+    },
+    {
+      type: 'action',
+      id: 'dissolve-group',
+      label: t('sidebar.groupDissolve'),
+      icon: <TrashIcon className="h-4 w-4" />,
+      danger: true,
+      onSelect: () => handleGroupDissolve(group.id),
+    },
+  ];
+
+  const renderCharacter = (character: Character, index: number, total: number) => {
     const sidebarChat = chat && chat.characterId === character.id && selectedId === character.id ? chat : null;
     return (
       <Fragment key={character.id}>
@@ -762,7 +973,8 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
           character={character}
           selected={selectedId === character.id}
           onSelect={onSelect}
-          editLabel={t('char.edit')}
+          actionMenuLabel={formatTemplate(t('sidebar.rowActions'), { name: character.name })}
+          actionMenuItems={buildCharacterMenuItems(character, index, total)}
           combineTarget={combineTargetId === character.id}
           overlayDrag={Boolean(openGroup)}
           attached={sidebarChat !== null}
@@ -779,6 +991,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   };
 
   const editingGroup = editingGroupId ? findCharacterGroup(layout, editingGroupId) : null;
+  const openGroupMembers = openGroup ? membersOf(openGroup) : [];
 
   return (
     <div className="flex h-full flex-col">
@@ -853,16 +1066,16 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
           {openGroup ? (
             <SortableContext key={`group:${openGroup.id}`} items={openGroup.members} strategy={verticalListSortingStrategy}>
               <div className="space-y-1">
-                {membersOf(openGroup).map(renderCharacter)}
+                {openGroupMembers.map((member, index) => renderCharacter(member, index, openGroupMembers.length))}
               </div>
             </SortableContext>
           ) : (
             <SortableContext key="top" items={snapshot.topKeys} strategy={verticalListSortingStrategy}>
               <div className="space-y-1">
-                {layout.map(entry => {
+                {layout.map((entry, index) => {
                   if (entry.type === 'character') {
                     const character = characterById.get(entry.id);
-                    return character ? renderCharacter(character) : null;
+                    return character ? renderCharacter(character, index, layout.length) : null;
                   }
                   return (
                     <SortableGroupRow
@@ -872,6 +1085,8 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
                       containsSelected={selectedGroupId === entry.id}
                       joinTarget={joinGroupId === entry.id}
                       onOpen={() => openGroupView(entry.id)}
+                      actionMenuLabel={formatTemplate(t('sidebar.rowActions'), { name: entry.name })}
+                      actionMenuItems={buildGroupMenuItems(entry, index, layout.length)}
                     />
                   );
                 })}
@@ -890,13 +1105,22 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
         )}
       </DndContext>
 
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {statusMessage}
+      </div>
+
       <CharacterGroupEditor
         group={editingGroup}
+        createSeed={creatingGroupSeed}
         layout={layout}
         characterById={characterById}
         onSave={handleGroupSave}
+        onCreate={handleGroupCreate}
         onDissolve={handleGroupDissolve}
-        onClose={() => setEditingGroupId(null)}
+        onClose={() => {
+          setEditingGroupId(null);
+          setCreatingGroupSeed(null);
+        }}
       />
     </div>
   );

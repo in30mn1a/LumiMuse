@@ -25,6 +25,8 @@ interface HomeSelection {
 
 /** 上次打开的角色与对话（只存 id）：桌面端启动时直接回到那段对话，而不是空白首页 */
 const LAST_CHAT_KEY = 'lumimuse_last_chat';
+/** 角色编辑页「保存并去聊天测试」写入的一次性跳转目标 */
+const OPEN_CHARACTER_CHAT_KEY = 'lumimuse_open_character_chat';
 
 /** 侧栏常驻断点（lg）。以下走抽屉：iPad 竖屏 ~768–834 走抽屉，横屏 ≥1024 常驻 */
 const DESKTOP_LAYOUT_QUERY = '(min-width: 1024px)';
@@ -71,13 +73,35 @@ export default function Home() {
   } = selection;
 
   useEffect(() => {
-    if (sessionStorage.getItem('lumimuse_open_sidebar') !== '1') return;
-    sessionStorage.removeItem('lumimuse_open_sidebar');
-    window.history.replaceState(null, '', window.location.pathname);
-    requestAnimationFrame(() => setSidebarOpen(true));
-  }, []);
+    const targetCharacterId = sessionStorage.getItem(OPEN_CHARACTER_CHAT_KEY)?.trim() || '';
+    if (targetCharacterId) {
+      sessionStorage.removeItem(OPEN_CHARACTER_CHAT_KEY);
+      sessionStorage.removeItem('lumimuse_open_sidebar');
+      window.history.replaceState(null, '', window.location.pathname);
+      const generation = ++selectionGenerationRef.current;
+      fetch(`/api/characters/${targetCharacterId}`)
+        .then(response => parseJsonResponse<Character>(response))
+        .then((full: Character) => {
+          if (selectionGenerationRef.current !== generation) return;
+          setSelection({
+            characterId: full.id,
+            character: full,
+            conversationId: null,
+            targetMessageId: null,
+            targetRequestId: null,
+            searchHighlightRanges: [],
+          });
+        })
+        .catch(() => {/* 角色已删除或离线：留在首页 */});
+      return;
+    }
 
-  useEffect(() => {
+    if (sessionStorage.getItem('lumimuse_open_sidebar') === '1') {
+      sessionStorage.removeItem('lumimuse_open_sidebar');
+      window.history.replaceState(null, '', window.location.pathname);
+      requestAnimationFrame(() => setSidebarOpen(true));
+    }
+
     // 抽屉布局（手机/平板竖屏）启动停在首页，由用户从角色列表自己挑；
     // 桌面侧栏常驻，回到上次对话不会挡住选择别的角色。
     if (!isDesktopLayout()) return;

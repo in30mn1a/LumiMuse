@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect, use, useRef, type ChangeEvent } from 'react';
-import { Character } from '@/types';
+import { useState, useEffect, use, useMemo, useRef, type ChangeEvent } from 'react';
+import { Character, Settings } from '@/types';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
@@ -13,6 +13,9 @@ import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import CharacterTokenBudgetBar from '@/components/characters/CharacterTokenBudgetBar';
+import CompiledPromptPreviewPanel from '@/components/characters/CompiledPromptPreviewPanel';
+import { estimatePersonaTokens } from '@/lib/character-prompt-preview';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
@@ -24,6 +27,9 @@ interface Props {
 }
 
 type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image';
+type SaveNavigationMode = 'sidebar' | 'stay' | 'chat';
+
+const OPEN_CHARACTER_CHAT_KEY = 'lumimuse_open_character_chat';
 
 const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'identity', label: 'editor.tabIdentity' },
@@ -174,9 +180,12 @@ export default function CharacterEditor({ params }: Props) {
   const [confirmAction, setConfirmAction] = useState<'discard' | 'reset' | 'delete' | 'duplicate' | null>(null);
   const [tab, setTab] = useState<EditorTab>('identity');
   const [moreOpen, setMoreOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [editorSettings, setEditorSettings] = useState<Pick<Settings, 'context_window' | 'model' | 'example_dialogue'> | null>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const hasUnsavedChanges = dirty || Boolean(tagDrafts.image_tags || tagDrafts.user_image_tags);
+  const personaTokens = useMemo(() => estimatePersonaTokens(character), [character]);
 
   useEffect(() => {
     characterRef.current = character;
@@ -249,11 +258,41 @@ export default function CharacterEditor({ params }: Props) {
     return () => window.removeEventListener('beforeunload', handler);
   }, [hasUnsavedChanges]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch('/api/settings', { signal: controller.signal });
+        if (!response.ok) return;
+        const data = await response.json().catch(() => null) as Partial<Settings> | null;
+        if (!data || typeof data !== 'object' || controller.signal.aborted) return;
+        const contextWindow = typeof data.context_window === 'number' && Number.isFinite(data.context_window) && data.context_window > 0
+          ? data.context_window
+          : 0;
+        setEditorSettings({
+          context_window: contextWindow,
+          model: typeof data.model === 'string' ? data.model : '',
+          example_dialogue: typeof data.example_dialogue === 'boolean' ? data.example_dialogue : true,
+        });
+      } catch {
+        // 设置读取失败时静默降级：仍展示本地 token 统计，只隐藏上下文占比
+      }
+    })();
+    return () => controller.abort();
+  }, []);
+
   // 必须先收起软键盘再跳：iOS 带着键盘切回首页，键盘收起时视口/触摸区域会错位，
   // 而首页抽屉锁住了文档滚动，错位无法被纠正，角色列表就滑不动（长按拖拽触发重绘才恢复）。
   const returnToSidebar = async () => {
     await dismissVirtualKeyboard();
     sessionStorage.setItem('lumimuse_open_sidebar', '1');
+    router.push('/');
+  };
+
+  const openCharacterInChat = async (characterId: string) => {
+    await dismissVirtualKeyboard();
+    sessionStorage.removeItem('lumimuse_open_sidebar');
+    sessionStorage.setItem(OPEN_CHARACTER_CHAT_KEY, characterId);
     router.push('/');
   };
 
@@ -313,7 +352,7 @@ export default function CharacterEditor({ params }: Props) {
     setConfirmAction(null);
   };
 
-  const handleSave = async () => {
+  const handleSave = async (mode: SaveNavigationMode = 'sidebar') => {
     if (operationRef.current || !characterRef.current) return;
     // blur 可能先提交标签，读取同步快照，避免点击保存时使用旧渲染闭包。
     const snapshot = characterRef.current;
@@ -329,6 +368,10 @@ export default function CharacterEditor({ params }: Props) {
       showToast(t('preset.modelBindDuplicate'), 'error');
       return;
     }
+    const normalizedBindings = bindings.map(row => ({
+      model: row.model.trim(),
+      preset_id: row.preset_id || '__none__',
+    }));
     operationRef.current = true;
     setSaving(true);
     try {
@@ -337,10 +380,7 @@ export default function CharacterEditor({ params }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...snapshot,
-          model_preset_bindings: bindings.map(row => ({
-            model: row.model.trim(),
-            preset_id: row.preset_id || '__none__',
-          })),
+          model_preset_bindings: normalizedBindings,
         }),
       });
       // 非 2xx 视为失败
@@ -348,6 +388,12 @@ export default function CharacterEditor({ params }: Props) {
         const data = await response.json().catch(() => ({}));
         throw new Error((data as { error?: string }).error || `HTTP ${response.status}`);
       }
+      const responseData = await response.json().catch(() => null) as Partial<Character> | null;
+      const savedSnapshot: Character = responseData && typeof responseData === 'object' && responseData.id === id
+        ? responseData as Character
+        : { ...snapshot, model_preset_bindings: normalizedBindings };
+
+      savedCharacterRef.current = savedSnapshot;
       if (sessionStorage.getItem('lumimuse_new_character_id') === id) {
         sessionStorage.removeItem('lumimuse_new_character_id');
       }
@@ -356,8 +402,16 @@ export default function CharacterEditor({ params }: Props) {
       creationFlowEndedRef.current = true;
       setTagDrafts({ image_tags: '', user_image_tags: '' });
       showToast(t('editor.saveSuccess'), 'success');
-      // await：等键盘收起期间保持 saving，避免重复点保存
-      await returnToSidebar();
+
+      if (mode === 'stay') {
+        characterRef.current = savedSnapshot;
+        setCharacter(savedSnapshot);
+      } else if (mode === 'chat') {
+        await openCharacterInChat(id);
+      } else {
+        // await：等键盘收起期间保持 saving，避免重复点保存
+        await returnToSidebar();
+      }
     } catch (err) {
       showToast(`${t('editor.saveFailed')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
@@ -699,6 +753,18 @@ export default function CharacterEditor({ params }: Props) {
             {importMsg.text}
           </div>
         )}
+        <CharacterTokenBudgetBar
+          breakdown={personaTokens}
+          contextWindow={editorSettings?.context_window ?? null}
+          previewOpen={previewOpen}
+          onTogglePreview={() => setPreviewOpen(prev => !prev)}
+        />
+        <CompiledPromptPreviewPanel
+          open={previewOpen}
+          character={character}
+          activeModel={editorSettings?.model ?? null}
+          includeExampleDialogue={editorSettings?.example_dialogue ?? true}
+        />
         {/* 非当前页签只隐藏不卸载：标签输入框的草稿、预设下拉的加载状态都留在原处 */}
         <section role="tabpanel" id="editor-panel-identity" aria-labelledby="editor-tab-identity" hidden={tab !== 'identity'} className={PANEL}>
           <div className="flex items-center gap-4">
@@ -739,8 +805,14 @@ export default function CharacterEditor({ params }: Props) {
             </div>
           </div>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.basicInfo')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-basic-info" className="text-sm font-medium text-text-secondary">{t('editor.basicInfo')}</label>
+              <span data-testid="token-badge-basic_info" className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted">
+                ≈{personaTokens.basicInfo} {t('status.tokens')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-basic-info"
               value={character.basic_info || ''}
               onChange={e => update('basic_info', e.target.value)}
               rows={6}
@@ -749,8 +821,14 @@ export default function CharacterEditor({ params }: Props) {
             />
           </div>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.personality')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-personality" className="text-sm font-medium text-text-secondary">{t('editor.personality')}</label>
+              <span data-testid="token-badge-personality" className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted">
+                ≈{personaTokens.personality} {t('status.tokens')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-personality"
               value={character.personality}
               onChange={e => update('personality', e.target.value)}
               rows={6}
@@ -762,8 +840,14 @@ export default function CharacterEditor({ params }: Props) {
 
         <section role="tabpanel" id="editor-panel-world" aria-labelledby="editor-tab-world" hidden={tab !== 'world'} className={PANEL}>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.scenario')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-scenario" className="text-sm font-medium text-text-secondary">{t('editor.scenario')}</label>
+              <span data-testid="token-badge-scenario" className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted">
+                ≈{personaTokens.scenario} {t('status.tokens')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-scenario"
               value={character.scenario}
               onChange={e => update('scenario', e.target.value)}
               rows={6}
@@ -772,8 +856,18 @@ export default function CharacterEditor({ params }: Props) {
             />
           </div>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.greeting')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-greeting" className="text-sm font-medium text-text-secondary">{t('editor.greeting')}</label>
+              <span
+                data-testid="token-badge-greeting"
+                title={t('editor.tokenBudgetGreetingHint')}
+                className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted"
+              >
+                ≈{personaTokens.greeting} {t('status.tokens')} · {t('editor.tokenBudgetFirstTurn')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-greeting"
               value={character.greeting}
               onChange={e => update('greeting', e.target.value)}
               rows={5}
@@ -782,8 +876,14 @@ export default function CharacterEditor({ params }: Props) {
             />
           </div>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.other')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-other-info" className="text-sm font-medium text-text-secondary">{t('editor.other')}</label>
+              <span data-testid="token-badge-other_info" className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted">
+                ≈{personaTokens.otherInfo} {t('status.tokens')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-other-info"
               value={character.other_info || ''}
               onChange={e => update('other_info', e.target.value)}
               rows={6}
@@ -792,8 +892,14 @@ export default function CharacterEditor({ params }: Props) {
             />
           </div>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.exampleDialogue')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-example-dialogue" className="text-sm font-medium text-text-secondary">{t('editor.exampleDialogue')}</label>
+              <span data-testid="token-badge-example_dialogue" className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted">
+                ≈{personaTokens.exampleDialogue} {t('status.tokens')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-example-dialogue"
               value={character.example_dialogue}
               onChange={e => update('example_dialogue', e.target.value)}
               rows={8}
@@ -805,8 +911,14 @@ export default function CharacterEditor({ params }: Props) {
 
         <section role="tabpanel" id="editor-panel-prompt" aria-labelledby="editor-tab-prompt" hidden={tab !== 'prompt'} className={PANEL}>
           <div>
-            <label className={FIELD_LABEL}>{t('editor.systemPrompt')}</label>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label htmlFor="editor-field-system-prompt" className="text-sm font-medium text-text-secondary">{t('editor.systemPrompt')}</label>
+              <span data-testid="token-badge-system_prompt" className="rounded-lg bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-text-muted">
+                ≈{personaTokens.systemPrompt} {t('status.tokens')}
+              </span>
+            </div>
             <textarea
+              id="editor-field-system-prompt"
               value={character.system_prompt}
               onChange={e => update('system_prompt', e.target.value)}
               rows={8}
@@ -937,24 +1049,49 @@ export default function CharacterEditor({ params }: Props) {
       </main>
 
       <div className="sticky bottom-0 z-20 border-t border-border-light bg-surface">
-        <div className="mx-auto flex max-w-3xl items-center gap-3 px-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5">
-          <p className="flex min-w-0 flex-1 items-center gap-2 text-sm text-text-secondary" aria-live="polite">
-            {hasUnsavedChanges && <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
-            <span className={`truncate ${hasUnsavedChanges ? '' : 'text-text-muted'}`}>
-              {hasUnsavedChanges ? t('common.unsavedChanges') : t('common.noUnsavedChanges')}
-            </span>
-          </p>
-          <button
-            type="button"
-            onClick={() => { if (!operationRef.current && hasUnsavedChanges) setConfirmAction('reset'); }}
-            disabled={!hasUnsavedChanges || saving || deleting || duplicating || leaving}
-            className="soft-button soft-button-ghost shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {t('common.discardChanges')}
-          </button>
-          <button onClick={handleSave} disabled={saving || deleting || duplicating || leaving} className="soft-button soft-button-primary shrink-0 disabled:cursor-not-allowed disabled:opacity-50">
-            {saving ? t('editor.saving') : t('editor.save')}
-          </button>
+        <div className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5 sm:flex-row sm:items-center sm:gap-3 sm:px-4">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+            <p className="flex min-w-0 flex-1 items-center gap-2 text-sm text-text-secondary" aria-live="polite">
+              {hasUnsavedChanges && <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
+              <span className={`truncate ${hasUnsavedChanges ? '' : 'text-text-muted'}`}>
+                {hasUnsavedChanges ? t('common.unsavedChanges') : t('common.noUnsavedChanges')}
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => { if (!operationRef.current && hasUnsavedChanges) setConfirmAction('reset'); }}
+              disabled={!hasUnsavedChanges || saving || deleting || duplicating || leaving}
+              className="soft-button soft-button-ghost shrink-0 px-2.5 py-1.5 text-xs sm:px-3 sm:py-2 sm:text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t('common.discardChanges')}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void handleSave('stay')}
+              disabled={saving || deleting || duplicating || leaving}
+              className="soft-button soft-button-secondary shrink-0 px-3 py-1.5 text-xs sm:px-3.5 sm:py-2 sm:text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t('editor.saveAndStay')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave('chat')}
+              disabled={saving || deleting || duplicating || leaving}
+              className="soft-button soft-button-secondary shrink-0 px-3 py-1.5 text-xs sm:px-3.5 sm:py-2 sm:text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t('editor.saveAndTestChat')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave('sidebar')}
+              disabled={saving || deleting || duplicating || leaving}
+              className="soft-button soft-button-primary shrink-0 px-3.5 py-1.5 text-xs sm:px-4 sm:py-2 sm:text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {saving ? t('editor.saving') : t('editor.save')}
+            </button>
+          </div>
         </div>
       </div>
     </div>

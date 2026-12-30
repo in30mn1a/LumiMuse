@@ -16,6 +16,7 @@ import { ModalPagination } from '@/components/ui/PagePicker';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import Modal from '@/components/ui/Modal';
+import IconButton from '@/components/ui/IconButton';
 
 const PAGE_SIZE = 12;
 const DOWNLOAD_CONCURRENCY = 5;
@@ -430,11 +431,11 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                           loading={indexInPage < PAGE_SIZE ? 'eager' : 'lazy'}
                         />
                       </button>
-                      <button
-                        className={`absolute left-2 top-2 flex h-5 w-5 items-center justify-center rounded-full border-2 transition-all ${
+                      <IconButton
+                        className={`absolute left-1.5 top-1.5 z-10 rounded-full transition-opacity ${
                           isSelected
-                            ? 'border-accent bg-accent opacity-100'
-                            : 'border-white/80 bg-black/25 opacity-0 group-hover:opacity-100'
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                         }`}
                         onClick={e => {
                           e.stopPropagation();
@@ -447,12 +448,21 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                         }}
                         aria-label={isSelected ? t('chat.imageUnselect') : t('chat.imageSelect')}
                       >
-                        {isSelected && (
-                          <svg viewBox="0 0 10 8" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
-                            <path d="M1 4l3 3 5-6" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                          </svg>
-                        )}
-                      </button>
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-5 w-5 items-center justify-center rounded-full border-2 transition-colors ${
+                            isSelected
+                              ? 'border-accent bg-accent'
+                              : 'border-white/80 bg-black/25'
+                          }`}
+                        >
+                          {isSelected && (
+                            <svg viewBox="0 0 10 8" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
+                              <path d="M1 4l3 3 5-6" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          )}
+                        </span>
+                      </IconButton>
                       {isSelected && (
                         <div className="pointer-events-none absolute inset-0 rounded-xl ring-2 ring-accent ring-offset-1" />
                       )}

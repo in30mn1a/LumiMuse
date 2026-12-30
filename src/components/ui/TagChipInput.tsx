@@ -2,6 +2,7 @@
 
 import { useRef, useState, type KeyboardEvent, type ClipboardEvent } from 'react';
 import { XIcon } from '@/components/ui/icons';
+import IconButton from '@/components/ui/IconButton';
 import { useTranslation } from '@/lib/i18n-context';
 
 interface TagChipInputProps {
@@ -146,14 +147,14 @@ export default function TagChipInput({
             className="inline-flex items-center gap-1 rounded-xl border border-accent/25 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent-dark"
           >
             <span>{tag}</span>
-            <button
-              type="button"
+            <IconButton
+              compact
               onClick={() => removeTagAt(index)}
               aria-label={`${t('common.delete')} ${tag}`}
-              className="rounded-full p-0.5 text-accent-dark/70 transition-colors hover:bg-accent/20 hover:text-accent-dark"
+              className="rounded-full text-accent-dark/70 transition-colors hover:bg-accent/20 hover:text-accent-dark"
             >
               <XIcon className="h-3 w-3" />
-            </button>
+            </IconButton>
           </span>
         ))}
         <input

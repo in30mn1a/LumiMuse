@@ -634,6 +634,7 @@ const translations: Record<Lang, Record<string, string>> = {
     'settings.apiFromProvider': '当前配置来自供应商，修改后记得保存',
 
     'search.placeholder': '搜索对话内容...',
+    'search.clear': '清除搜索',
     'search.hint': '输入关键词开始搜索',
     'search.byDate': '按日期跳转',
     'search.dateHint': '跳到与该角色当天的第一条消息',
@@ -2022,6 +2023,7 @@ const translations: Record<Lang, Record<string, string>> = {
     'settings.apiFromProvider': 'Current config is from a provider. Remember to save after changes.',
 
     'search.placeholder': 'Search messages...',
+    'search.clear': 'Clear search',
     'search.hint': 'Type a keyword to search',
     'search.byDate': 'Jump to date',
     'search.dateHint': 'Go to the first message with this character on that day',

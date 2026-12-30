@@ -1215,3 +1215,250 @@ test('新建的空预设详情不显示兼容报告', async () => {
   assert.equal(view.queryByRole('heading', { name: 'Preset compatibility' }), null);
   assert.equal(view.queryByText(REPORT_TRANSLATIONS['preset.noEnabledEntries']), null);
 });
+
+test('usePromptPresetLifecycle 忽略迟到的成功与失败响应并中止旧请求', async () => {
+  const { usePromptPresetLifecycle } = require('../src/hooks/settings/usePromptPresetLifecycle.ts');
+  const requests = [];
+  const applied = [];
+  const toastCalls = [];
+  let api = null;
+
+  function Harness() {
+    const loader = React.useCallback(async (signal, isCurrent) => {
+      const req = deferred();
+      requests.push({ req, signal, isCurrent });
+      const value = await req.promise;
+      if (!isCurrent()) return;
+      applied.push(value);
+    }, []);
+    api = usePromptPresetLifecycle({
+      t: key => key,
+      showToast: (...args) => toastCalls.push(args),
+      loader,
+    });
+    return React.createElement('div', null, api.loading ? 'loading' : (api.loadError || 'ready'));
+  }
+
+  const view = render(React.createElement(Harness));
+  await waitFor(() => assert.equal(requests.length, 1));
+  assert.equal(view.container.textContent, 'loading');
+
+  // 触发第二次加载：应立即 abort 第一次请求
+  let secondLoad;
+  await act(async () => {
+    secondLoad = api.load();
+  });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[0].isCurrent(), false);
+  assert.equal(requests[1].signal.aborted, false);
+  assert.equal(requests[1].isCurrent(), true);
+
+  // 第二次加载先成功
+  await act(async () => {
+    requests[1].req.resolve('fresh');
+    await secondLoad;
+  });
+  assert.deepEqual(applied, ['fresh']);
+  assert.equal(api.loading, false);
+  assert.equal(api.loadError, null);
+
+  // 第一次加载迟到成功应被忽略
+  await act(async () => {
+    requests[0].req.resolve('stale');
+    await requests[0].req.promise;
+  });
+  assert.deepEqual(applied, ['fresh']);
+
+  // 再触发第三次和第四次加载，第三次迟到失败也不得污染 loadError 或弹 toast
+  let thirdLoad;
+  let fourthLoad;
+  await act(async () => {
+    thirdLoad = api.load();
+    fourthLoad = api.load();
+  });
+  assert.equal(requests.length, 4);
+  assert.equal(requests[2].signal.aborted, true);
+
+  await act(async () => {
+    requests[3].req.resolve('latest');
+    await fourthLoad;
+  });
+  await act(async () => {
+    requests[2].req.reject(new Error('stale network failure'));
+    await thirdLoad;
+  });
+  assert.deepEqual(applied, ['fresh', 'latest']);
+  assert.equal(api.loadError, null);
+  assert.deepEqual(toastCalls, []);
+});
+
+test('usePromptPresetLifecycle 在卸载和 AbortError 时静默取消且不弹错误提示', async () => {
+  const { usePromptPresetLifecycle } = require('../src/hooks/settings/usePromptPresetLifecycle.ts');
+  const requests = [];
+  const toastCalls = [];
+  let api = null;
+
+  function Harness() {
+    const loader = React.useCallback(async (signal) => {
+      const req = deferred();
+      requests.push({ req, signal });
+      await req.promise;
+    }, []);
+    api = usePromptPresetLifecycle({
+      t: key => key,
+      showToast: (...args) => toastCalls.push(args),
+      loader,
+    });
+    return React.createElement('div', null, api.loadError || (api.loading ? 'loading' : 'ready'));
+  }
+
+  const view = render(React.createElement(Harness));
+  await waitFor(() => assert.equal(requests.length, 1));
+
+  // 直接抛出 AbortError 不应设置 loadError 或弹 toast
+  await act(async () => {
+    const abortErr = new Error('aborted');
+    abortErr.name = 'AbortError';
+    requests[0].req.reject(abortErr);
+    await Promise.resolve();
+  });
+  assert.equal(api.loadError, null);
+  assert.deepEqual(toastCalls, []);
+
+  // 启动新请求后卸载组件：应 abort 信号且后续拒绝静默忽略
+  let pendingLoad;
+  await act(async () => {
+    pendingLoad = api.load();
+  });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].signal.aborted, false);
+
+  view.unmount();
+  assert.equal(requests[1].signal.aborted, true);
+
+  await act(async () => {
+    requests[1].req.reject(new Error('unmounted rejection'));
+    await pendingLoad;
+  });
+  assert.deepEqual(toastCalls, []);
+});
+
+test('usePromptPresetLifecycle 同步锁住并发操作并在完成后释放', async () => {
+  const { usePromptPresetLifecycle } = require('../src/hooks/settings/usePromptPresetLifecycle.ts');
+  let api = null;
+
+  function Harness() {
+    const loader = React.useCallback(async () => {}, []);
+    api = usePromptPresetLifecycle({
+      t: key => key,
+      showToast: () => {},
+      loader,
+    });
+    return React.createElement('div', null, api.pendingAction || 'idle');
+  }
+
+  const view = render(React.createElement(Harness));
+  await waitFor(() => assert.equal(api.loading, false));
+
+  let firstAcquired;
+  let secondAcquired;
+  await act(async () => {
+    firstAcquired = api.beginAction('save:1');
+    secondAcquired = api.beginAction('delete:1');
+  });
+  assert.equal(firstAcquired, true);
+  assert.equal(secondAcquired, false);
+  assert.equal(api.pendingActionRef.current, 'save:1');
+  assert.equal(api.pendingAction, 'save:1');
+  assert.equal(view.container.textContent, 'save:1');
+
+  await act(async () => {
+    api.finishAction();
+  });
+  assert.equal(api.pendingActionRef.current, null);
+  assert.equal(api.pendingAction, null);
+  assert.equal(view.container.textContent, 'idle');
+
+  let thirdAcquired;
+  await act(async () => {
+    thirdAcquired = api.beginAction('delete:1');
+  });
+  assert.equal(thirdAcquired, true);
+  assert.equal(api.pendingActionRef.current, 'delete:1');
+});
+
+test('取消删除确认不会锁死操作，详情页切换路由 id 重置加载态而变更后刷新保持静默', async () => {
+  const secondPreset = deferred();
+  const secondEntries = deferred();
+  const refreshPreset = deferred();
+  const refreshEntries = deferred();
+  let confirmCalls = 0;
+  let firstPresetReads = 0;
+
+  window.confirm = () => {
+    confirmCalls += 1;
+    return false;
+  };
+
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') {
+      firstPresetReads += 1;
+      return firstPresetReads === 1 ? jsonResponse(PRESET) : refreshPreset.promise;
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return firstPresetReads === 1 ? jsonResponse({ entries: [ENTRY] }) : refreshEntries.promise;
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'POST') {
+      return jsonResponse({ id: 'entry-b' }, 201);
+    }
+    if (requestUrl === '/api/prompt-presets/preset-b' && method === 'GET') {
+      return secondPreset.promise;
+    }
+    if (requestUrl === '/api/prompt-presets/preset-b/entries' && method === 'GET') {
+      return secondEntries.promise;
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule(
+    'src/app/settings/prompt-presets/[id]/page.tsx',
+    { unwrapParams: true },
+  );
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  const deleteButton = await view.findByRole('button', { name: `preset.delete: ${ENTRY.name}` });
+  const addButton = view.getByRole('button', { name: 'preset.addEntry' });
+
+  // 取消确认后不能锁死按钮
+  fireEvent.click(deleteButton);
+  assert.equal(confirmCalls, 1);
+  assert.equal(deleteButton.disabled, false);
+  assert.equal(addButton.disabled, false);
+
+  // 新增条目后的刷新应保持静默，不退回 loading 占位
+  fireEvent.click(addButton);
+  await waitFor(() => assert.equal(firstPresetReads, 2));
+  assert.equal(view.queryByRole('status', { name: 'preset.loading' }), null);
+  assert.ok(view.getByRole('heading', { name: PRESET.name }));
+
+  await act(async () => {
+    refreshPreset.resolve(jsonResponse(PRESET));
+    refreshEntries.resolve(jsonResponse({ entries: [ENTRY] }));
+    await Promise.all([refreshPreset.promise, refreshEntries.promise]);
+  });
+  await waitFor(() => assert.equal(addButton.disabled, false));
+
+  // 路由 id 切换时应重置 loading 为 true
+  view.rerender(React.createElement(Component, { params: { value: { id: 'preset-b' } } }));
+  assert.ok(view.getByRole('status', { name: 'preset.loading' }));
+
+  await act(async () => {
+    secondPreset.resolve(jsonResponse({ ...PRESET, id: 'preset-b', name: 'Preset B' }));
+    secondEntries.resolve(jsonResponse({ entries: [] }));
+    await Promise.all([secondPreset.promise, secondEntries.promise]);
+  });
+  await view.findByRole('heading', { name: 'Preset B' });
+  assert.equal(view.queryByRole('status', { name: 'preset.loading' }), null);
+});

@@ -34,6 +34,17 @@ export function normalizeMemoryContextText(memoryText: string): string {
   ].filter(Boolean).join('\n\n');
 }
 
+export interface HistoryMessageMetadata {
+  /** 时间戳前缀（如 `[2026-08-30 Sun 10:50] `）；未启用或无 created_at 时为空串。 */
+  timestampPrefix: string;
+  /** 供 {{lastUserMessage}} 等宏消费的原始正文（用户文本 + 文本附件，不含时间戳与非宏内容）。 */
+  macroBody: string;
+  /** 联网资料块（非宏内容，宏摘除正文后需保留）。 */
+  webSearchBlock: string;
+  /** 不可读图片附件说明（非宏内容，宏摘除正文后需保留）。 */
+  unreadableImageNotes: string[];
+}
+
 /**
  * 从历史 messages 构建对话历史 ChatMessage 数组（不含 system/example dialogue），
  * summary 前缀、时间戳、附件（含多模态）、token 预算截断、
@@ -44,12 +55,13 @@ export async function buildHistoryMessages(
   settings: Settings,
   timeContext: ChatTimeContext | undefined,
   systemBaseTokens: number,
-): Promise<{ history: ChatMessage[]; usedTokens: number }> {
+): Promise<{ history: ChatMessage[]; usedTokens: number; metadata: Map<ChatMessage, HistoryMessageMetadata> }> {
   let usedTokens = systemBaseTokens;
   // 预留 AI 回复的 token 空间，避免 prompt 填满整个 context_window
   const availableBudget = Math.max(0, settings.context_window - settings.max_tokens);
 
   const history: ChatMessage[] = [];
+  const metadata = new Map<ChatMessage, HistoryMessageMetadata>();
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     const meta = message.metadata;
@@ -78,23 +90,33 @@ export async function buildHistoryMessages(
 
     // summary 消息（metadata.isSummary）：以特殊前缀注入，让 AI 知道这是对话总结而非普通回复
     if (meta.isSummary) {
-      history.unshift({ role: 'assistant', content: `[对话总结]\n${message.content}` });
+      const summaryMessage: ChatMessage = { role: 'assistant', content: `[对话总结]\n${message.content}` };
+      history.unshift(summaryMessage);
+      metadata.set(summaryMessage, {
+        timestampPrefix: '',
+        macroBody: message.content,
+        webSearchBlock: '',
+        unreadableImageNotes: [],
+      });
       continue;
     }
 
     // 时间戳前缀
+    let timestampPrefix = '';
     let textContent = message.content;
     if (settings.show_timestamps && message.created_at) {
       const timestamp = formatChatTimestamp(message.created_at, timeContext);
-      textContent = `[${timestamp}] ${message.content}`;
+      timestampPrefix = `[${timestamp}] `;
+      textContent = `${timestampPrefix}${message.content}`;
     }
 
-    // 联网资料必须排在正文和文本附件之后：预设的 {{lastUserMessage}} 宏按「正文+附件」
-    // 这段连续文本从历史里摘掉原消息，中间插进别的内容会匹配不上，用户输入就会出现两遍。
+    // 联网资料排在正文和文本附件之后，并通过结构化元数据记录，供预设宏安全剥离正文与时间戳。
     const webSearchSuffix = webSearchBlock ? `\n\n${webSearchBlock}` : '';
 
     // 附件处理：只有用户消息才可能有附件
     const attachments = meta.attachments;
+    const macroBody = buildMessageTokenCountContent(message.content, message.role, attachments);
+    const unreadableImageNotes: string[] = [];
     if (message.role === 'user' && attachments && attachments.length > 0) {
       let hasImage = false;
       let combinedText = buildMessageTokenCountContent(textContent, message.role, attachments) + webSearchSuffix;
@@ -117,7 +139,9 @@ export async function buildHistoryMessages(
             if (imageForModel.url) {
               parts.push({ type: 'image_url', image_url: { url: imageForModel.url, detail: 'auto' } });
             } else {
-              combinedText += `\n\n[图片附件: ${att.name}] ${imageForModel.note || '无法读取。'}`;
+              const note = `[图片附件: ${att.name}] ${imageForModel.note || '无法读取。'}`;
+              unreadableImageNotes.push(note);
+              combinedText += `\n\n${note}`;
             }
           }
         }
@@ -141,10 +165,17 @@ export async function buildHistoryMessages(
       continue; // 跳过空消息
     }
 
-    history.unshift({ role: message.role as 'user' | 'assistant', content });
+    const chatMessage: ChatMessage = { role: message.role as 'user' | 'assistant', content };
+    history.unshift(chatMessage);
+    metadata.set(chatMessage, {
+      timestampPrefix,
+      macroBody,
+      webSearchBlock,
+      unreadableImageNotes,
+    });
   }
 
-  return { history, usedTokens };
+  return { history, usedTokens, metadata };
 }
 
 /** 系统指令、尾部文本及其预算来自同一份内容，保证药丸在生图要求之前。 */

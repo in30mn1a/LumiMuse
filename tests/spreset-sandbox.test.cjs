@@ -348,3 +348,92 @@ test('browser window globals alias isolated globalThis without leaking host APIs
     release(fn);
   }
 });
+
+test('repeated sub-deadline calls exhaust cumulative budget and expire the context', () => {
+  const fn = sandbox.evaluateFunction(`({ n }) => {
+    const start = Date.now();
+    while (Date.now() - start < 70) {}
+    return n + 1;
+  }`, { timeoutMs: 120 });
+  assert.ok(fn);
+  try {
+    const started = Date.now();
+    assert.equal(fn({ n: 1 }), 2);
+    assert.throws(() => fn({ n: 2 }), /超时/);
+    const totalElapsed = Date.now() - started;
+    assert.ok(totalElapsed < 300, `累计耗时应接近预算上限，实际 ${totalElapsed}ms`);
+
+    const retryStart = Date.now();
+    assert.throws(() => fn({ n: 3 }), /超时/);
+    assert.ok(Date.now() - retryStart < 50, '累计预算耗尽后后续调用应立即失败');
+  } finally {
+    release(fn);
+  }
+});
+
+test('explicit totalTimeoutMs bounds cumulative execution across multiple calls', () => {
+  const fn = sandbox.evaluateFunction(`({ n }) => {
+    const start = Date.now();
+    while (Date.now() - start < 70) {}
+    return n;
+  }`, { timeoutMs: 120, totalTimeoutMs: 200 });
+  assert.ok(fn);
+  try {
+    const started = Date.now();
+    assert.equal(fn({ n: 1 }), 1);
+    assert.equal(fn({ n: 2 }), 2);
+    assert.throws(() => fn({ n: 3 }), /超时/);
+    const totalElapsed = Date.now() - started;
+    assert.ok(totalElapsed < 400, `累计耗时应接近 totalTimeoutMs，实际 ${totalElapsed}ms`);
+
+    const retryStart = Date.now();
+    assert.throws(() => fn({ n: 4 }), /超时/);
+    assert.ok(Date.now() - retryStart < 50, '预算耗尽后应立即失败');
+  } finally {
+    release(fn);
+  }
+});
+
+test('shared SandboxScope totalTimeoutMs bounds cumulative execution across contexts', async () => {
+  const scope = sandbox.createSandboxScope({ totalTimeoutMs: 200 });
+  const first = sandbox.evaluateFunction(`() => {
+    const start = Date.now();
+    while (Date.now() - start < 110) {}
+    return 'first';
+  }`, { scope, timeoutMs: 150 });
+  const second = sandbox.evaluateFactory(`return {
+    action: () => {
+      const start = Date.now();
+      while (Date.now() - start < 110) {}
+      return 'second';
+    },
+  };`, { scope, timeoutMs: 150 });
+  assert.ok(first);
+  assert.ok(second);
+  try {
+    const started = Date.now();
+    assert.equal(first({}), 'first');
+    await assert.rejects(async () => second.action({}), /超时/);
+    const totalElapsed = Date.now() - started;
+    assert.ok(totalElapsed < 400, `共享作用域累计耗时应受控，实际 ${totalElapsed}ms`);
+
+    const retryStart = Date.now();
+    assert.throws(() => first({}), /超时/);
+    assert.ok(Date.now() - retryStart < 50, '作用域预算耗尽后同作用域其他上下文也应立即失败');
+    assert.equal(sandbox.evaluateFunction('() => "new"', { scope }), null);
+  } finally {
+    scope.dispose();
+  }
+});
+
+test('many fast calls stay within cumulative budget', () => {
+  const fn = sandbox.evaluateFunction('({ n }) => n * 2', { timeoutMs: 500 });
+  assert.ok(fn);
+  try {
+    for (let i = 0; i < 500; i += 1) {
+      assert.equal(fn({ n: i }), i * 2);
+    }
+  } finally {
+    release(fn);
+  }
+});

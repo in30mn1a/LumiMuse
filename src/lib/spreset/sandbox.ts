@@ -78,8 +78,13 @@ export interface SandboxScope {
   dispose(): void;
 }
 
+export interface SandboxScopeOptions {
+  totalTimeoutMs?: number;
+}
+
 export interface SandboxOptions {
   timeoutMs?: number;
+  totalTimeoutMs?: number;
   scope?: SandboxScope;
   /** 兼容旧调用签名；隔离环境中的 console 始终静默，不注入宿主回调。 */
   onConsole?: (level: 'log' | 'warn' | 'error', args: unknown[]) => void;
@@ -87,22 +92,35 @@ export interface SandboxOptions {
 
 export type SandboxFunction<TArg, TResult> = ((arg: TArg) => TResult) & { dispose(): void };
 
-const scopes = new WeakMap<SandboxScope, Set<ScriptContext>>();
+interface ScopeState {
+  contexts: Set<ScriptContext>;
+  remainingBudgetMs?: number;
+}
+
+function normalizeBudgetMs(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(0, value);
+}
+
+const scopes = new WeakMap<SandboxScope, ScopeState>();
 const owners = new WeakMap<object, ScriptContext>();
 
-export function createSandboxScope(): SandboxScope {
-  const contexts = new Set<ScriptContext>();
+export function createSandboxScope(options: SandboxScopeOptions = {}): SandboxScope {
+  const state: ScopeState = {
+    contexts: new Set<ScriptContext>(),
+    remainingBudgetMs: normalizeBudgetMs(options.totalTimeoutMs),
+  };
   let disposed = false;
   const scope: SandboxScope = {
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const context of contexts) context.dispose();
-      contexts.clear();
+      for (const context of state.contexts) context.dispose();
+      state.contexts.clear();
       scopes.delete(scope);
     },
   };
-  scopes.set(scope, contexts);
+  scopes.set(scope, state);
   return scope;
 }
 
@@ -117,7 +135,8 @@ class ScriptContext {
   private readonly context: QuickJSContext;
   private readonly handles: QuickJSHandle[] = [];
   private readonly timeoutMs: number;
-  private readonly scopeContexts?: Set<ScriptContext>;
+  private readonly scopeState?: ScopeState;
+  private remainingBudgetMs: number;
   private deadline = 0;
   private disposed = false;
   private faulted = false;
@@ -130,10 +149,11 @@ class ScriptContext {
 
   constructor(options: SandboxOptions) {
     if (!quickJS) throw new Error('预设脚本解释器尚未初始化');
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.timeoutMs = normalizeBudgetMs(options.timeoutMs) ?? DEFAULT_TIMEOUT_MS;
+    this.remainingBudgetMs = normalizeBudgetMs(options.totalTimeoutMs) ?? this.timeoutMs;
     if (options.scope) {
-      this.scopeContexts = scopes.get(options.scope);
-      if (!this.scopeContexts) throw new Error('预设脚本作用域已释放');
+      this.scopeState = scopes.get(options.scope);
+      if (!this.scopeState) throw new Error('预设脚本作用域已释放');
     }
     this.runtime = quickJS.newRuntime();
     this.runtime.setMaxStackSize(MAX_STACK_BYTES);
@@ -172,7 +192,7 @@ class ScriptContext {
         this.property = this.keep(this.context.getProp(helpers, 'property'));
         this.describe = this.keep(this.context.getProp(helpers, 'describe'));
       });
-      this.scopeContexts?.add(this);
+      this.scopeState?.contexts.add(this);
     } catch (error) {
       this.dispose();
       throw error;
@@ -182,7 +202,7 @@ class ScriptContext {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.scopeContexts?.delete(this);
+    this.scopeState?.contexts.delete(this);
     // 故障后释放会再次触发断言；这份内存随被替换的模块一起回收。
     if (this.faulted) return;
     try {
@@ -200,12 +220,25 @@ class ScriptContext {
     return handle;
   }
 
+  private availableBudgetMs(): number {
+    const scopeRemaining = this.scopeState?.remainingBudgetMs;
+    return scopeRemaining === undefined
+      ? this.remainingBudgetMs
+      : Math.min(this.remainingBudgetMs, scopeRemaining);
+  }
+
   private run<T>(operation: () => T): T {
     if (this.disposed) throw new Error('预设脚本作用域已释放');
     if (this.faulted) throw new Error('预设脚本解释器已故障');
     // 超时一次即失效：过滤器逐 chunk 调用，否则每个 chunk 都会阻塞事件循环一个完整期限。
     if (this.expired) throw new Error(TIMEOUT_MESSAGE);
-    this.deadline = Date.now() + this.timeoutMs;
+    const available = this.availableBudgetMs();
+    if (available <= 0) {
+      this.expired = true;
+      throw new Error(TIMEOUT_MESSAGE);
+    }
+    const startedAt = Date.now();
+    this.deadline = startedAt + Math.min(this.timeoutMs, available);
     memoryCeiling = BASE_MEMORY_CEILING_BYTES;
     try {
       return operation();
@@ -216,6 +249,13 @@ class ScriptContext {
       }
       if (error instanceof Error && error.message === TIMEOUT_MESSAGE) this.expired = true;
       throw error;
+    } finally {
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      this.remainingBudgetMs = Math.max(0, this.remainingBudgetMs - elapsed);
+      if (this.scopeState?.remainingBudgetMs !== undefined) {
+        this.scopeState.remainingBudgetMs = Math.max(0, this.scopeState.remainingBudgetMs - elapsed);
+      }
+      if (this.availableBudgetMs() <= 0) this.expired = true;
     }
   }
 

@@ -41,6 +41,10 @@ import type { PresetEntry, PromptPreset, Settings } from '@/types';
 
 /** 与酒馆 `tool_call_recurse_limit` 对齐的默认上限：一轮回复最多连续调用几次工具。 */
 const DEFAULT_MAX_TOOL_ROUNDS = 5;
+/** 单轮聊天的脚本累计执行预算，跨请求改写、工具动作与输出过滤共享。 */
+const TURN_SANDBOX_TOTAL_TIMEOUT_MS = 10_000;
+/** 流式 OutputPreprocessing 逐 chunk 同步调用，限制整轮累计 CPU 预算以防阻塞事件循环。 */
+const OUTPUT_PREPROCESSOR_TOTAL_TIMEOUT_MS = 2_000;
 
 type RawMessage = Record<string, unknown>;
 
@@ -114,7 +118,7 @@ export function createPresetRuntime(
   if (!config || !hasSpresetRuntime(config)) return null;
 
   const requestContainerTag = detectRequestContainerTag(preset, config.finalRequest?.script);
-  const scope = createSandboxScope();
+  const scope = createSandboxScope({ totalTimeoutMs: TURN_SANDBOX_TOTAL_TIMEOUT_MS });
   try {
     const enabledEntryIds = new Set(entries.filter(entry => entry.enabled).map(entry => entry.id));
     const tools: LoadedTool[] = loadTools(config.tools, entryId => enabledEntryIds.has(entryId), scope);
@@ -123,7 +127,10 @@ export function createPresetRuntime(
     if (config.output?.formatter && !formatter) {
       console.warn('[spreset] toolCallFormatter 无法求值，回复工具回退到默认拼接');
     }
-    const outputFilter = createOutputPreprocessor(config.output?.script, { scope });
+    const outputFilter = createOutputPreprocessor(config.output?.script, {
+      scope,
+      totalTimeoutMs: OUTPUT_PREPROCESSOR_TOTAL_TIMEOUT_MS,
+    });
     // 按配置而非编译结果判断：脚本坏了也还是回复通道，formatReply 会用默认拼接。
     const toolNames = new Set(config.output?.consumeToolCalls && config.output.formatter ? tools.map(tool => tool.name) : []);
     const userName = options.userName ?? '用户';

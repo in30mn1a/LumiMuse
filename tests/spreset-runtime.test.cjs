@@ -817,6 +817,84 @@ test('运行时：超时的过滤器每轮只阻塞一次', async () => {
   assert.deepEqual(seen.done, ['abcd'], '过滤器失败退化为直通');
 });
 
+test('运行时：逐 chunk 略低于单次超时的输出过滤器受累计预算约束并回退直通', async () => {
+  const runtime = makeRuntime({
+    ...NO_REQUEST_REWRITE,
+    OutputPreprocessing: {
+      enabled: true,
+      script: `({ buffer, final, state }) => {
+        const next = { calls: ((state && state.calls) || 0) + 1 };
+        const start = Date.now();
+        while (Date.now() - start < 1100) {}
+        return { output: final ? (buffer + ' [calls=' + next.calls + ']') : buffer, hold: '', state: next };
+      }`,
+    },
+  });
+  const start = Date.now();
+  const seen = await runWith(runtime, streamText('a', 'b', 'c', 'd', 'e'));
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 3500, `累计执行时间应受预算约束，实际 ${elapsed}ms`);
+  assert.deepEqual(seen.done, ['abcde'], '累计预算耗尽后应退化为直通且不失败');
+  assert.deepEqual(seen.errors, []);
+});
+
+test('运行时：大量快速 chunk 的输出过滤器正常完成不误触发累计预算', async () => {
+  const runtime = makeRuntime({
+    ...NO_REQUEST_REWRITE,
+    OutputPreprocessing: {
+      enabled: true,
+      script: '({ buffer, final }) => ({ output: final ? buffer.replace(/foo/g, "bar") : buffer, hold: "", state: {} })',
+    },
+  });
+  const pieces = Array.from({ length: 300 }, (_, i) => (i === 150 ? 'foo' : 'x'));
+  const seen = await runWith(runtime, streamText(...pieces));
+  assert.deepEqual(seen.errors, []);
+  assert.equal(seen.done.length, 1);
+  assert.equal(seen.done[0].length, 302);
+  assert.ok(seen.done[0].includes('bar'));
+  assert.equal(seen.done[0].includes('foo'), false);
+});
+
+test('ChatSquash：多段 flush 的后置脚本受累计预算约束并回退原文', () => {
+  const squash = {
+    enabled: true,
+    conditionalEnabled: false,
+    conditionalTag: '',
+    role: 'system',
+    userPrefix: '',
+    userSuffix: '',
+    charPrefix: '',
+    charSuffix: '',
+    prefixSystem: '',
+    suffixSystem: '',
+    enableSeparator: false,
+    separator: '',
+    postScriptEnabled: true,
+    postScript: `content => {
+      const start = Date.now();
+      while (Date.now() - start < 70) {}
+      return 'REWRITTEN:' + content;
+    }`,
+  };
+  const messages = [
+    { role: 'user', content: 'u1' },
+    { role: 'system', content: 's1' },
+    { role: 'user', content: 'u2' },
+    { role: 'system', content: 's2' },
+    { role: 'user', content: 'u3' },
+    { role: 'system', content: 's3' },
+    { role: 'user', content: 'u4' },
+  ];
+  const start = Date.now();
+  const squashed = requestLib.applyChatSquash(messages, squash, '用户', { timeoutMs: 120 });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 350, `多段 flush 累计耗时应受预算约束，实际 ${elapsed}ms`);
+  assert.equal(squashed[0].content, 'REWRITTEN:u1');
+  assert.equal(squashed[2].content, 'u2', '预算耗尽后回退未改写文本');
+  assert.equal(squashed[4].content, 'u3');
+  assert.equal(squashed[6].content, 'u4');
+});
+
 test('导入运行时预设时不再提示「不执行脚本」，普通预设仍提示', () => {
   const runtimeReport = importLib.importSillyTavernPreset(buildSpresetPresetJson());
   assert.equal(runtimeReport.warnings.some(w => w.code === 'extensions_ignored'), false);

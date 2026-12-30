@@ -219,7 +219,7 @@ export function ImageGenSettingsSection({
                 </div>
                 <div>
                   <label htmlFor="settings-image-sd-negative" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenSDNeg')}</label>
-                  <textarea id="settings-image-sd-negative" value={imgGen.sd_negative_prompt} onChange={e => updateImg('sd_negative_prompt', e.target.value)} rows={2} className="textarea-rich w-full resize-none rounded-xl border border-border-light bg-surface/70 px-3 py-2 text-sm" />
+                  <textarea id="settings-image-sd-negative" value={imgGen.sd_negative_prompt} onChange={e => updateImg('sd_negative_prompt', e.target.value)} rows={2} className="textarea-rich w-full resize-none rounded-xl bg-surface/70 px-3 py-2 text-sm" />
                 </div>
               </div>
             )}
@@ -433,7 +433,7 @@ export function ImageGenSettingsSection({
                       value={imgGen.nai_artist_tags}
                       onChange={e => handleArtistTagsChange(e.target.value)}
                       rows={2}
-                      className="textarea-rich w-full resize-none rounded-xl border border-border-light bg-surface/70 px-3 py-2 text-sm"
+                      className="textarea-rich w-full resize-none rounded-xl bg-surface/70 px-3 py-2 text-sm"
                     />
                     <div className="flex items-center gap-2">
                       <div className="flex items-center gap-1 flex-1">
@@ -482,7 +482,7 @@ export function ImageGenSettingsSection({
                     onChange={e => updateImg('nai_negative_prompt', e.target.value)}
                     disabled={isNaiV5Medium}
                     rows={2}
-                    className="textarea-rich w-full resize-none rounded-xl border border-border-light bg-surface/70 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                    className="textarea-rich w-full resize-none rounded-xl bg-surface/70 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -498,7 +498,7 @@ export function ImageGenSettingsSection({
                 <div>
                   <label htmlFor="settings-image-comfy-workflow" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenComfyWorkflow')}</label>
                   <p className="mb-2 text-xs leading-relaxed text-text-muted">{t('settings.imageGenComfyWorkflowHint')}</p>
-                  <textarea id="settings-image-comfy-workflow" value={imgGen.comfyui_workflow} onChange={e => updateImg('comfyui_workflow', e.target.value)} rows={4} className="textarea-rich w-full resize-none rounded-xl border border-border-light bg-surface/70 px-3 py-2 font-mono text-xs" />
+                  <textarea id="settings-image-comfy-workflow" value={imgGen.comfyui_workflow} onChange={e => updateImg('comfyui_workflow', e.target.value)} rows={4} className="textarea-rich w-full resize-none rounded-xl bg-surface/70 px-3 py-2 font-mono text-xs" />
                 </div>
               </div>
             )}

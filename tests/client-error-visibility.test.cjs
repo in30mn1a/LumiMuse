@@ -136,7 +136,7 @@ test('maintenance preview and cleanup failures show inline errors and do not rep
   assert.match(maintenance, /await parseJsonResponse<\{[\s\S]*dbDeleted: number;[\s\S]*fileResults: Record<string, \{ deleted: number; errors: number \}>;[\s\S]*deletedUrls\?: string\[\];[\s\S]*\}>\(res\);/);
   assert.match(maintenance, /setErrorMessage\(`\$\{t\('settings\.cleanupPreviewFailed'\)\}: \$\{getErrorMessage\(err\)\}`\);/);
   assert.match(maintenance, /setErrorMessage\(`\$\{t\('settings\.cleanupFailed'\)\}: \$\{getErrorMessage\(err\)\}`\);/);
-  assert.match(maintenance, /status === 'error' \? 'text-red-600'/);
+  assert.match(maintenance, /status === 'error' \? 'text-status-danger'/);
 
   assert.ok(
     !maintenance.includes('const data = await res.json()'),

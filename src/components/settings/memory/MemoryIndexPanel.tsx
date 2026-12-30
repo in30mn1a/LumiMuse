@@ -172,7 +172,7 @@ export function MemoryIndexPanel({
         </div>
       </div>
       {otherTargetReady > 0 && (
-        <p className="mt-3 text-xs text-amber-600">
+        <p className="mt-3 text-xs text-status-warning">
           {formatTemplate(t('settings.memoryIndexOtherTargetHint'), {
             count: String(otherTargetReady),
             rows: String(embeddingRows),
@@ -180,15 +180,15 @@ export function MemoryIndexPanel({
         </p>
       )}
       {error && (
-        <p className="mt-3 text-xs text-red-500">{t('common.loadFailed')}: {error}</p>
+        <p className="mt-3 text-xs text-status-danger">{t('common.loadFailed')}: {error}</p>
       )}
       {blockedReason && (
-        <p className="mt-3 break-words text-xs text-amber-600">
+        <p className="mt-3 break-words text-xs text-status-warning">
           {formatTemplate(t('settings.memoryIndexProcessingBlocked'), { reason: blockedReason })}
         </p>
       )}
       {status?.latest_error && (
-        <p className="mt-3 break-words text-xs text-red-500">
+        <p className="mt-3 break-words text-xs text-status-danger">
           {t('settings.memoryIndexLatestError')}: {status.latest_error}
         </p>
       )}

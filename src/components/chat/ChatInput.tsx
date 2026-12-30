@@ -131,7 +131,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
         )}
 
         {attachError && (
-          <p className="mb-2 text-xs text-red-500">{attachError}</p>
+          <p className="mb-2 text-xs text-status-danger">{attachError}</p>
         )}
 
         {/* 外框圆角 = 内边距 + 按钮半径（手机 0.375 + 1.125 = 1.5rem、桌面 0.5 + 1.25 = 1.75rem），转角同心；工具行控件同高并居中对齐 */}

@@ -1058,9 +1058,9 @@ function MaintenanceSection({ t }: { t: (key: string) => string }) {
 
         {msg && (
           <span className={`text-sm ${
-            status === 'error' ? 'text-red-600'
-            : status === 'done' && totalCleaned > 0 ? 'text-green-600'
-            : status === 'previewed' && totalOrphans > 0 ? 'text-amber-600'
+            status === 'error' ? 'text-status-danger'
+            : status === 'done' && totalCleaned > 0 ? 'text-status-success'
+            : status === 'previewed' && totalOrphans > 0 ? 'text-status-warning'
             : 'text-text-muted'
           }`}>
             {msg}
@@ -1075,7 +1075,7 @@ function MaintenanceSection({ t }: { t: (key: string) => string }) {
       )}
 
       {status === 'done' && fileResults && fileCleanedCount > 0 && (
-        <div className="mt-3 text-xs text-green-600">
+        <div className="mt-3 text-xs text-status-success">
           {t('settings.cleanupFileResult').replace('{a}', String(fileResults.avatars?.deleted ?? 0)).replace('{at}', String(fileResults.attachments?.deleted ?? 0)).replace('{g}', String(fileResults.generated?.deleted ?? 0))}
         </div>
       )}

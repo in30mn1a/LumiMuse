@@ -41,7 +41,7 @@ function ChatToolbarImpl({
       {activeConversation?.ignore_memory ? (
         <button
           onClick={onOpenResetExtraction}
-          className="chip cursor-pointer text-xs text-text-muted border-border-light opacity-60 hover:opacity-90"
+          className="chip cursor-pointer text-xs text-text-muted border-border-light hover:bg-surface-3"
           title={t('chat.ignoredHintTitle')}
         >
           {t('chat.ignoredHint')}
@@ -49,7 +49,7 @@ function ChatToolbarImpl({
       ) : unextractedCount > 0 ? (
         <button
           onClick={onOpenResetExtraction}
-          className="chip cursor-pointer text-amber-600 border-amber-200 bg-amber-50/80 hover:bg-amber-100/80 text-xs"
+          className="chip cursor-pointer text-status-warning border-amber-200 bg-amber-50/80 hover:bg-amber-100/80 text-xs"
           title={t('chat.resetExtraction')}
         >
           {unextractedCount} {t('chat.unextracted')}
@@ -57,7 +57,7 @@ function ChatToolbarImpl({
       ) : (
         <button
           onClick={onOpenResetExtraction}
-          className="chip cursor-pointer text-xs opacity-50 hover:opacity-80"
+          className="chip cursor-pointer text-xs text-text-muted hover:bg-surface-3"
           title={t('chat.resetExtraction')}
         >
           {t('chat.manageExtraction')}
@@ -77,10 +77,10 @@ function ChatToolbarImpl({
       {memoryExtractStatus !== 'idle' && (
         <span role="status" aria-live="polite" aria-atomic="true" className={`chip text-xs transition-opacity ${
           memoryExtractStatus === 'extracting'
-            ? 'text-purple-600 border-purple-200 bg-purple-50/80 animate-pulse'
+            ? 'text-status-info border-purple-200 bg-purple-50/80 animate-pulse'
             : memoryExtractStatus === 'done'
-            ? 'text-green-600 border-green-200 bg-green-50/80'
-            : 'text-red-500 border-red-200 bg-red-50/80'
+            ? 'text-status-success border-green-200 bg-green-50/80'
+            : 'text-status-danger border-red-200 bg-red-50/80'
         }`}>
           {memoryExtractStatus === 'extracting' ? t('chat.extracting')
             : memoryExtractStatus === 'done' ? t('chat.extractDone')

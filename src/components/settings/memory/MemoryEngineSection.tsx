@@ -158,7 +158,7 @@ export function MemoryEngineSection({
                   {embeddingModelLoading ? t('common.loading') : t('settings.fetchModels')}
                 </button>
               </div>
-              {embeddingModelError && <p className="mt-1 text-xs text-red-500">{embeddingModelError}</p>}
+              {embeddingModelError && <p className="mt-1 text-xs text-status-danger">{embeddingModelError}</p>}
             </div>
             <div>
               <label htmlFor="settings-memory-embedding-dimension" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.memoryEmbeddingDimension')}</label>
@@ -241,7 +241,7 @@ export function MemoryEngineSection({
                     {rerankerModelLoading ? t('common.loading') : t('settings.fetchModels')}
                   </button>
                 </div>
-                {rerankerModelError && <p className="mt-1 text-xs text-red-500">{rerankerModelError}</p>}
+                {rerankerModelError && <p className="mt-1 text-xs text-status-danger">{rerankerModelError}</p>}
               </div>
             </div>
           )}

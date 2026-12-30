@@ -45,7 +45,7 @@ export function MemoryProfilePanel({
           ))}
         </select>
         {management.memoryManagementError && (
-          <p className="mt-2 text-xs text-red-500">{t('common.loadFailed')}: {management.memoryManagementError}</p>
+          <p className="mt-2 text-xs text-status-danger">{t('common.loadFailed')}: {management.memoryManagementError}</p>
         )}
       </div>
       <div className="grid gap-3 md:grid-cols-[1fr_auto]">
@@ -72,7 +72,7 @@ export function MemoryProfilePanel({
         </button>
       </div>
       {profile.memoryProfileError && (
-        <p className="mt-3 text-xs text-red-500">{profile.memoryProfileError}</p>
+        <p className="mt-3 text-xs text-status-danger">{profile.memoryProfileError}</p>
       )}
       {memoryProfile && !profile.editingProfile && (
         <div className="mt-3 grid gap-3 md:grid-cols-3">
@@ -131,7 +131,7 @@ export function MemoryProfilePanel({
                       aria-label={t('settings.memoryProfileDeleteVersion')}
                       onClick={() => void profile.handleMemoryProfileDeleteVersion(version.id)}
                       disabled={memoryProfileActionLoading}
-                      className="flex w-8 shrink-0 items-center justify-center border-l border-border-light text-red-500 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex w-8 shrink-0 items-center justify-center border-l border-border-light text-status-danger hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <TrashIcon className="h-3.5 w-3.5" />
                     </button>
@@ -181,14 +181,14 @@ export function MemoryProfilePanel({
                   <input
                     value={editingProfileDraft[key] ?? ''}
                     onChange={e => setEditingProfileDraft(prev => ({ ...prev, [key]: e.target.value }))}
-                    className="input-rich w-full rounded-lg border border-border-light bg-surface/80 px-2 py-1.5 text-xs"
+                    className="input-rich w-full rounded-lg bg-surface/80 px-2 py-1.5 text-xs"
                   />
                 ) : (
                   <textarea
                     value={editingProfileDraft[key] ?? ''}
                     onChange={e => setEditingProfileDraft(prev => ({ ...prev, [key]: e.target.value }))}
                     rows={rows ?? 2}
-                    className="textarea-rich w-full resize-none rounded-lg border border-border-light bg-surface/80 px-2 py-1.5 text-xs"
+                    className="textarea-rich w-full resize-none rounded-lg bg-surface/80 px-2 py-1.5 text-xs"
                   />
                 )}
               </div>

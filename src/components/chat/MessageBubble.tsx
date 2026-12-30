@@ -196,14 +196,14 @@ function SummaryCard({
             <div className="flex items-center gap-1">
               <button
                 onClick={() => setEditing(true)}
-                className="rounded-lg p-1 text-text-muted/50 transition-colors hover:bg-accent/10 hover:text-accent-dark"
+                className="rounded-lg p-1 text-text-muted transition-colors hover:bg-accent/10 hover:text-accent-dark"
                 title={t('memory.edit')}
               >
                 <PencilIcon className="h-3.5 w-3.5" />
               </button>
               <button
                 onClick={() => onDelete?.(message.id)}
-                className="rounded-lg p-1 text-text-muted/50 transition-colors hover:bg-red-50 hover:text-red-400"
+                className="rounded-lg p-1 text-text-muted transition-colors hover:bg-red-50 hover:text-status-danger"
                 title={t('memory.delete')}
               >
                 <TrashIcon className="h-3.5 w-3.5" />
@@ -296,7 +296,7 @@ function WebSearchSources({ sources, onDelete }: {
           <button
             type="button"
             onClick={onDelete}
-            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg text-text-muted/60 transition-colors hover:bg-danger/10 hover:text-danger"
+            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-danger/10 hover:text-danger"
             title={t('message.webSearchDelete')}
             aria-label={t('message.webSearchDelete')}
           >
@@ -437,8 +437,8 @@ function MessageBubbleInner({
 
   /* 操作按钮样式 */
   const btnBase = 'rounded-lg p-1.5 transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
-  const btnUser = `${btnBase} text-white/60 hover:bg-white/20 hover:text-white`;
-  const btnAssistant = `${btnBase} text-text-muted/50 hover:bg-black/5 hover:text-text-secondary dark:hover:bg-white/10`;
+  const btnUser = `${btnBase} text-[var(--bubble-user-icon)] hover:bg-[var(--bubble-user-overlay-bg)] hover:text-white`;
+  const btnAssistant = `${btnBase} text-text-muted hover:bg-black/5 hover:text-text-secondary dark:hover:bg-white/10`;
 
   // ── 总结消息：特殊卡片样式（通过 metadata.isSummary 识别）──
   const msgMeta = (message.metadata || {}) as Record<string, unknown>;
@@ -475,7 +475,7 @@ function MessageBubbleInner({
       >
 
         {/* ── 顶部 meta 行：角色名 + 时间 + 操作按钮 ── */}
-        <div className={`message-meta flex items-center gap-2 whitespace-nowrap ${isUser ? 'text-white/75' : 'text-text-muted'}`}>
+        <div className={`message-meta flex items-center gap-2 whitespace-nowrap ${isUser ? 'text-[var(--bubble-user-text-subtle)]' : 'text-text-muted'}`}>
           <span className="font-medium">{roleLabel}</span>
           {showTimestamps && message.created_at && (
             <span className="inline-flex items-center gap-1">
@@ -571,16 +571,16 @@ function MessageBubbleInner({
             {isUser && editAttachments.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-2">
                 {editAttachments.map((att, i) => (
-                  <div key={i} className="flex items-center gap-2 rounded-xl bg-white/20 px-2.5 py-1.5 text-xs text-white/90">
+                  <div key={i} className="flex items-center gap-2 rounded-xl bg-[var(--bubble-user-overlay-bg)] px-2.5 py-1.5 text-xs text-white">
                     {att.type === 'image' ? (
                       <img src={att.url || att.data} alt={att.name} className="h-6 w-6 rounded-lg object-cover" loading="lazy" />
                     ) : (
-                      <span className="font-medium opacity-70">{att.name.split('.').pop()?.toUpperCase()}</span>
+                      <span className="font-medium text-[var(--bubble-user-text-subtle)]">{att.name.split('.').pop()?.toUpperCase()}</span>
                     )}
-                    <span className="max-w-[8rem] truncate opacity-80">{att.name}</span>
+                    <span className="max-w-[8rem] truncate text-[var(--bubble-user-text-subtle)]">{att.name}</span>
                     <button
                       onClick={() => setEditAttachments(prev => prev.filter((_, j) => j !== i))}
-                      className="ml-0.5 rounded-full p-0.5 text-white/50 hover:bg-white/20 hover:text-white"
+                      className="ml-0.5 rounded-full p-0.5 text-[var(--bubble-user-icon)] hover:bg-[var(--bubble-user-overlay-bg)] hover:text-white"
                       aria-label={formatTemplate(t('message.removeAttachment'), { name: att.name })}
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-3 w-3" aria-hidden="true">
@@ -598,20 +598,20 @@ function MessageBubbleInner({
               onKeyDown={handleEditKeyDown}
               className={`max-h-[60vh] min-h-[3.25rem] w-full resize-none overflow-y-auto rounded-xl border p-2 text-sm outline-none ${
                 isUser
-                  ? 'border-white/30 bg-white/20 text-white placeholder-white/50 focus:border-white/60'
-                  : 'border-border-light bg-surface/90 text-text-primary focus:border-accent/40 dark:bg-white/10'
+                  ? 'border-[var(--bubble-user-icon)] bg-[var(--bubble-user-overlay-bg)] text-white placeholder:text-[var(--bubble-user-text-subtle)] focus:border-white'
+                  : 'border-border-control bg-surface/90 text-text-primary focus:border-accent/40 dark:bg-white/10'
               }`}
               rows={3}
               autoFocus
             />
             <div className="mt-2 flex items-center justify-end gap-2">
-              <span className={`text-xs ${isUser ? 'text-white/40' : 'text-text-muted/60'}`}>
+              <span className={`text-xs ${isUser ? 'text-[var(--bubble-user-text-subtle)]' : 'text-text-muted'}`}>
                 {t('message.editKeyHint')}
               </span>
               <button
                 onClick={() => setEditing(false)}
                 className={`rounded-lg px-3 py-1 text-xs transition-colors ${
-                  isUser ? 'text-white/70 hover:bg-white/20' : 'text-text-muted hover:bg-surface/60 dark:hover:bg-white/10'
+                  isUser ? 'text-[var(--bubble-user-text-subtle)] hover:bg-[var(--bubble-user-overlay-bg)] hover:text-white' : 'text-text-muted hover:bg-surface/60 dark:hover:bg-white/10'
                 }`}
               >
                 {t('common.cancel')}
@@ -620,7 +620,7 @@ function MessageBubbleInner({
                 onClick={handleEditSave}
                 disabled={savingEdit}
                 className={`rounded-lg px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                  isUser ? 'bg-white/25 text-white hover:bg-white/35' : 'bg-accent-solid text-white hover:bg-accent-dark'
+                  isUser ? 'bg-[var(--bubble-user-overlay-bg)] text-white hover:bg-black/40' : 'bg-accent-solid text-white hover:bg-accent-dark'
                 }`}
               >
                 {t('common.save')}
@@ -656,9 +656,9 @@ function MessageBubbleInner({
                         className="rounded-xl ring-1 ring-white/30"
                       />
                     ) : (
-                      <div key={i} className="flex items-center gap-2 rounded-xl bg-white/20 px-3 py-2 text-xs text-white/90">
+                      <div key={i} className="flex items-center gap-2 rounded-xl bg-[var(--bubble-user-overlay-bg)] px-3 py-2 text-xs text-white">
                         <span className="font-medium">{att.name.split('.').pop()?.toUpperCase()}</span>
-                        <span className="max-w-[10rem] truncate opacity-80">{att.name}</span>
+                        <span className="max-w-[10rem] truncate text-[var(--bubble-user-text-subtle)]">{att.name}</span>
                       </div>
                     )
                   ))}
@@ -682,7 +682,7 @@ function MessageBubbleInner({
 
         {/* ── 版本导航 ── */}
         {hasVersions && !isStreaming && !editing && (
-          <div className={`mt-2 flex items-center gap-1 text-xs ${isUser ? 'justify-end text-white/60' : 'justify-start text-text-muted'}`}>
+          <div className={`mt-2 flex items-center gap-1 text-xs ${isUser ? 'justify-end text-[var(--bubble-user-text-subtle)]' : 'justify-start text-text-muted'}`}>
             <button
               onClick={() => onSwitchVersion?.(message.id, versionInfo.active - 1)}
               disabled={versionInfo.active <= 0}

@@ -230,7 +230,7 @@ function WorkRow({ entry, characterId, onEdit, onRestore, restoring = false }: R
         aria-expanded={sourcesOpen}
         aria-label={formatTemplate(t('works.sourcesTitle'), { title: entry.title })}
         onClick={() => setSourcesOpen(open => !open)}
-        className="mt-1 inline-flex min-h-9 items-center gap-1 text-xs text-accent-dark/70 transition-colors hover:text-accent-dark"
+        className="mt-1 inline-flex min-h-9 items-center gap-1 text-xs text-accent-dark transition-colors hover:underline"
       >
         {t('works.sources')}
         <ChevronDownIcon className={`h-3 w-3 transition-transform ${sourcesOpen ? 'rotate-180' : ''}`} />

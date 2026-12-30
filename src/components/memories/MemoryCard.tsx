@@ -247,7 +247,7 @@ export default function MemoryCard({ memory, onUpdate, onDelete, initialEditing 
                       <button
                         type="button"
                         onClick={e => { e.preventDefault(); e.stopPropagation(); setExpanded(prev => !prev); }}
-                        className="mt-1 text-xs text-accent-dark/70 hover:text-accent-dark transition-colors"
+                        className="mt-1 text-xs text-accent-dark hover:underline transition-colors"
                       >
                         {expanded ? t('memory.collapse') : t('memory.expand')}
                       </button>

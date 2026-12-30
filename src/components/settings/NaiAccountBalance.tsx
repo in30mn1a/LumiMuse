@@ -99,7 +99,7 @@ export function NaiAccountBalance({ apiKey, t }: { apiKey: string; t: (key: stri
                 <span className="font-medium text-text-primary">
                   {Math.round(usage.remaining_percent * 10) / 10}%
                 </span>
-                {usage.is_negative && <span className="text-red-500">{' · '}{t('settings.naiAccountOpusNegative')}</span>}
+                {usage.is_negative && <span className="text-status-danger">{' · '}{t('settings.naiAccountOpusNegative')}</span>}
                 {usage.remaining_percent < 100 && usage.seconds_until_next_percent > 0 && (
                   <span className="text-text-muted">
                     {' · '}
@@ -114,7 +114,7 @@ export function NaiAccountBalance({ apiKey, t }: { apiKey: string; t: (key: stri
         <p className="mt-1.5 leading-relaxed text-text-muted">{t('settings.naiAccountHint')}</p>
       )}
 
-      {error && <p className="mt-1.5 text-red-500">{error}</p>}
+      {error && <p className="mt-1.5 text-status-danger">{error}</p>}
     </div>
   );
 }

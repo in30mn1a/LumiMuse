@@ -318,9 +318,9 @@ function UserBubble({ content, attachments = [], appear = false }: { content: st
                 className="rounded-xl ring-1 ring-white/30"
               />
             ) : (
-              <div key={index} className="flex min-w-0 items-center gap-2 rounded-xl bg-white/20 px-3 py-2 text-xs text-white/90">
+              <div key={index} className="flex min-w-0 items-center gap-2 rounded-xl bg-[var(--bubble-user-overlay-bg)] px-3 py-2 text-xs text-white">
                 <span className="font-medium">{attachment.name.split('.').pop()?.toUpperCase()}</span>
-                <span className="max-w-[10rem] truncate opacity-80">{attachment.name}</span>
+                <span className="max-w-[10rem] truncate text-[var(--bubble-user-text-subtle)]">{attachment.name}</span>
               </div>
             )))}
           </div>

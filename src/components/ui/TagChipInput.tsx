@@ -150,7 +150,7 @@ export default function TagChipInput({
               type="button"
               onClick={() => removeTagAt(index)}
               aria-label={`${t('common.delete')} ${tag}`}
-              className="rounded-full p-0.5 text-accent-dark/70 transition-colors hover:bg-accent/20 hover:text-accent-dark"
+              className="rounded-full p-0.5 text-accent-dark transition-colors hover:bg-accent/20"
             >
               <XIcon className="h-3 w-3" />
             </button>

@@ -68,7 +68,7 @@ function MemoryArchivePanelContent({
         <p className="mt-1 text-xs text-text-muted">{t('settings.memoryArchiveHint')}</p>
       </div>
       {archive.memoryArchiveError && (
-        <p role="alert" className="mb-3 text-xs text-red-500">{archive.memoryArchiveError}</p>
+        <p role="alert" className="mb-3 text-xs text-status-danger">{archive.memoryArchiveError}</p>
       )}
 
       {/* ── 手动归档：自己挑记忆、自己写摘要 ── */}
@@ -94,14 +94,14 @@ function MemoryArchivePanelContent({
                 onChange={e => setFilterKeyword(e.target.value)}
                 placeholder={t('settings.memoryArchiveFilterPlaceholder')}
                 aria-label={t('settings.memoryArchiveFilterPlaceholder')}
-                className="input-rich min-w-[12rem] flex-1 rounded-xl border border-border-light bg-surface/80 px-3 py-1.5 text-xs"
+                className="input-rich min-w-[12rem] flex-1 rounded-xl bg-surface/80 px-3 py-1.5 text-xs"
               />
               {categories.length > 0 && (
                 <select
                   value={filterCategory}
                   onChange={e => setFilterCategory(e.target.value)}
                   aria-label={t('settings.memoryArchiveAllCategories')}
-                  className="select-rich w-auto rounded-xl border border-border-light bg-surface/80 px-2.5 py-1.5 text-xs"
+                  className="select-rich w-auto rounded-xl bg-surface/80 px-2.5 py-1.5 text-xs"
                 >
                   <option value="">{t('settings.memoryArchiveAllCategories')}</option>
                   {categories.map(cat => (
@@ -173,7 +173,7 @@ function MemoryArchivePanelContent({
           value={archive.memoryArchiveSummary}
           onChange={e => archive.setMemoryArchiveSummary(e.target.value)}
           rows={3}
-          className="textarea-rich mt-1 w-full resize-none rounded-xl border border-border-light bg-surface/80 px-3 py-2 text-sm"
+          className="textarea-rich mt-1 w-full resize-none rounded-xl bg-surface/80 px-3 py-2 text-sm"
           placeholder={t('settings.memoryArchiveSummaryPlaceholder')}
         />
         <div className="mt-2 flex flex-wrap items-center gap-2">

@@ -89,7 +89,7 @@ export function ApiSettingsSection({
               {modelLoading ? t('common.loading') : t('settings.fetchModels')}
             </button>
           </div>
-          {modelError && <p className="mt-2 text-xs text-red-500">{modelError}</p>}
+          {modelError && <p className="mt-2 text-xs text-status-danger">{modelError}</p>}
         </div>
       </div>
     </section>

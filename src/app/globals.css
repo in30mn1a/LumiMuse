@@ -24,12 +24,20 @@
   --color-text-muted: #655d7b;
   --color-border: #ddd1f2;
   --color-border-light: #e8e0f5;
+  --color-border-control: #8576a1;
   --color-danger: #9e285f;
+  --color-status-danger: #b91c1c;
+  --color-status-warning: #92400e;
+  --color-status-success: #15803d;
+  --color-status-info: #6d28d9;
   --font-sans: 'LXGW WenKai Screen', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
   --font-display: 'Quicksand', 'LXGW WenKai Screen', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
 
   /* 语义化颜色：用于消息气泡 / 浮层 / 分隔等场景 */
   --bubble-user-bg: #7354d8;
+  --bubble-user-overlay-bg: rgba(18, 12, 36, 0.28);
+  --bubble-user-text-subtle: #f3effc;
+  --bubble-user-icon: rgba(255, 255, 255, 0.85);
   --bubble-user-selection-bg: #faf7ff;
   --bubble-user-selection-text: #221b33;
   --bubble-assistant-bg: #ffffff;
@@ -60,9 +68,17 @@
   --color-text-muted: #a49abb;
   --color-border: #3a304f;
   --color-border-light: #2f2745;
+  --color-border-control: #756891;
   --color-danger: #f08db5;
+  --color-status-danger: #fca5a5;
+  --color-status-warning: #fad27f;
+  --color-status-success: #86efac;
+  --color-status-info: #d2b4fc;
 
   --bubble-user-bg: #6a4fc9;
+  --bubble-user-overlay-bg: rgba(18, 12, 36, 0.28);
+  --bubble-user-text-subtle: #f3effc;
+  --bubble-user-icon: rgba(255, 255, 255, 0.85);
   --bubble-user-selection-bg: #efe8ff;
   --bubble-user-selection-text: #1b152c;
   --bubble-assistant-bg: #231c35;
@@ -319,7 +335,7 @@
   .select-rich,
   .textarea-rich {
     width: 100%;
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-control);
     border-radius: 12px;
     background: var(--color-surface);
     color: var(--color-text-primary);
@@ -348,6 +364,24 @@
     outline: none;
     border-color: var(--color-accent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
+  }
+
+  @media (forced-colors: active) {
+    .input-rich,
+    .select-rich,
+    .textarea-rich,
+    .chip,
+    .soft-button {
+      border-color: ButtonBorder;
+    }
+
+    .input-rich:focus,
+    .select-rich:focus,
+    .textarea-rich:focus {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+      border-color: Highlight;
+    }
   }
 
   .chip {
@@ -476,7 +510,6 @@
     margin-bottom: 0.35rem;
     font-size: 0.72rem;
     line-height: 1;
-    opacity: 0.72;
   }
 
   .typing-cursor::after {

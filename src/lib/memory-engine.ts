@@ -11,6 +11,7 @@ import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { getMemorySourceAttribution, parseMemoryMetadata } from '@/lib/metadata';
 import type { MemorySourceAttribution } from '@/lib/metadata';
 import { contentSimilarity, supersedeTextSimilarity } from '@/lib/text-similarity';
+import { parseWeightedQuerySegments } from '@/lib/memory-query';
 // 仅类型导入：编译期擦除，不会与 memory-extraction-reference → memory-retrieval → memory-engine
 // 形成运行时循环依赖。实现由调用方（memory-queue）注入。
 import type { ExtractionCandidateSummary } from '@/lib/memory-extraction-reference';
@@ -134,10 +135,131 @@ export function tokenizeForRetrieval(text: string): Set<string> {
   return tokens;
 }
 
-export function retrieveRelevantMemories(
+export interface ScoredMemory {
+  memory: Memory;
+  score: number;
+}
+
+/**
+ * Parses a (possibly multi-turn) query into weighted lexical tokens.
+ * Tokens from the current user turn receive weight 1.0; earlier turns decay monotonically.
+ * If a token appears across multiple turns, the highest turn weight wins.
+ */
+export function tokenizeWeightedQuery(queryText: string): Map<string, number> {
+  const weights = new Map<string, number>();
+  const segments = parseWeightedQuerySegments(queryText);
+
+  for (const segment of segments) {
+    if (!Number.isFinite(segment.weight) || segment.weight <= 0) continue;
+    const tokens = tokenizeForRetrieval(segment.text);
+    for (const token of tokens) {
+      const existing = weights.get(token) ?? 0;
+      if (segment.weight > existing) {
+        weights.set(token, segment.weight);
+      }
+    }
+  }
+
+  return weights;
+}
+
+/**
+ * Calibrates raw TF-IDF weighted cosine similarity in [0, 1] into [0, 1] so that
+ * genuine lexical matches compare fairly with normalized vector similarity `(sim + 1) / 2`
+ * while strictly keeping zero-overlap matches at 0.
+ */
+export function calibrateLexicalScore(rawScore: number): number {
+  if (!Number.isFinite(rawScore) || rawScore <= 0) return 0;
+  return Math.max(0, Math.min(1, Math.sqrt(rawScore)));
+}
+
+function scoreMemoriesWithWeightedTfIdf(
   queryText: string,
+  memories: Memory[],
+): ScoredMemory[] {
+  const queryWeights = tokenizeWeightedQuery(queryText);
+  if (queryWeights.size === 0 || memories.length === 0) {
+    return [];
+  }
+
+  const totalDocs = memories.length;
+  const queryTokens = [...queryWeights.keys()];
+  const docFreq = new Map<string, number>();
+  const memoryTokenSets: Set<string>[] = new Array(totalDocs);
+
+  for (let i = 0; i < totalDocs; i += 1) {
+    const tokens = getMemoryTokensForScoring(memories[i]);
+    memoryTokenSets[i] = tokens;
+    for (const token of queryTokens) {
+      if (tokens.has(token)) {
+        docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
+      }
+    }
+  }
+
+  // Smoothed IDF per query token combined with turn recency weight.
+  const effectiveWeights = new Map<string, number>();
+  let queryNormSq = 0;
+  for (const token of queryTokens) {
+    const df = docFreq.get(token) ?? 0;
+    const idf = Math.log((totalDocs + 1) / (df + 1)) + 1;
+    const qWeight = (queryWeights.get(token) ?? 1) * idf;
+    effectiveWeights.set(token, qWeight);
+    queryNormSq += qWeight * qWeight;
+  }
+
+  if (queryNormSq <= 0) return [];
+
+  const scored: ScoredMemory[] = [];
+  for (let i = 0; i < totalDocs; i += 1) {
+    const memoryTokens = memoryTokenSets[i];
+    let dot = 0;
+    for (const token of queryTokens) {
+      if (memoryTokens.has(token)) {
+        dot += effectiveWeights.get(token) ?? 0;
+      }
+    }
+    if (dot > 0) {
+      // Weighted cosine similarity bounded strictly in (0, 1) by Cauchy-Schwarz;
+      // +1 smoothing avoids score explosion on extremely short texts.
+      const denom = Math.sqrt((queryNormSq + 1) * (memoryTokens.size + 1));
+      const rawScore = dot / denom;
+      const score = calibrateLexicalScore(rawScore);
+      if (score > 0) {
+        scored.push({ memory: memories[i], score });
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored;
+}
+
+/**
+ * Computes the calibrated lexical score in [0, 1] for a single memory against `queryText`.
+ * Returns 0 when there is zero token overlap.
+ */
+export function scoreMemoryForQuery(queryText: string, memory: Memory): number {
+  const queryWeights = tokenizeWeightedQuery(queryText);
+  if (queryWeights.size === 0) return 0;
+
+  const memoryTokens = getMemoryTokensForScoring(normalizeMemory(memory));
+  let dot = 0;
+  let queryNormSq = 0;
+  for (const [token, weight] of queryWeights) {
+    queryNormSq += weight * weight;
+    if (memoryTokens.has(token)) {
+      dot += weight;
+    }
+  }
+
+  if (dot <= 0 || queryNormSq <= 0) return 0;
+  const denom = Math.sqrt((queryNormSq + 1) * (memoryTokens.size + 1));
+  return calibrateLexicalScore(dot / denom);
+}
+
+function loadActiveMemoriesForRetrieval(
   characterId: string,
-  maxMemories: number = 30,
   filter?: (memory: Memory) => boolean,
 ): Memory[] {
   const db = getDb();
@@ -149,7 +271,39 @@ export function retrieveRelevantMemories(
        COALESCE(importance, 0) DESC,
        updated_at DESC`
   ).all(characterId) as Memory[];
-  const normalizedMemories = filter ? allMemories.map(normalizeMemory).filter(filter) : allMemories.map(normalizeMemory);
+  return filter ? allMemories.map(normalizeMemory).filter(filter) : allMemories.map(normalizeMemory);
+}
+
+/**
+ * Selective lexical retrieval preserving calibrated true TF-IDF scores in (0, 1].
+ * Strictly excludes zero-intersection memories, even when `maxMemories` is `Infinity`.
+ */
+export function retrieveScoredRelevantMemories(
+  queryText: string,
+  characterId: string,
+  maxMemories: number = 30,
+  filter?: (memory: Memory) => boolean,
+): ScoredMemory[] {
+  if (Number.isFinite(maxMemories) && maxMemories <= 0) {
+    return [];
+  }
+
+  const normalizedMemories = loadActiveMemoriesForRetrieval(characterId, filter);
+  const scored = scoreMemoriesWithWeightedTfIdf(queryText, normalizedMemories);
+
+  if (Number.isFinite(maxMemories)) {
+    return scored.slice(0, maxMemories);
+  }
+  return scored;
+}
+
+export function retrieveRelevantMemories(
+  queryText: string,
+  characterId: string,
+  maxMemories: number = 30,
+  filter?: (memory: Memory) => boolean,
+): Memory[] {
+  const normalizedMemories = loadActiveMemoriesForRetrieval(characterId, filter);
 
   // Infinity 表示未启用显式条数限制：仍需对全部 active 记忆做相关性评分，
   // 不能因为“全部都装得下”而退化成数据库 importance 顺序。
@@ -157,39 +311,18 @@ export function retrieveRelevantMemories(
     return normalizedMemories;
   }
 
-  const queryTokens = tokenizeForRetrieval(queryText);
-  if (queryTokens.size === 0) {
-    return normalizedMemories.slice(0, maxMemories);
-  }
-
-  const scored: Array<[number, Memory]> = [];
-  for (const memory of normalizedMemories) {
-    const memoryTokens = getMemoryTokensForScoring(memory);
-
-    // 评分归一化：原先只用交集大小，长记忆 token 数天然更多，会霸榜检索结果。
-    // 改用 TF-IDF 风格的余弦近似：intersection / sqrt(|memoryTokens| * |queryTokens|)
-    // 这样短而精确的记忆不会被长记忆挤出 top-N。
-    // 加 1 是为了避免极端短文本的分母过小造成评分爆炸。
-    const intersection = [...queryTokens].filter(token => memoryTokens.has(token)).length;
-    if (intersection > 0) {
-      const denom = Math.sqrt((memoryTokens.size + 1) * (queryTokens.size + 1));
-      const score = intersection / denom;
-      scored.push([score, memory]);
-    }
-  }
-
+  const scored = scoreMemoriesWithWeightedTfIdf(queryText, normalizedMemories);
   if (scored.length === 0) {
     return normalizedMemories.slice(0, maxMemories);
   }
 
-  scored.sort((a, b) => b[0] - a[0]);
-  const matchedMemories = scored.map(([, memory]) => memory);
+  const matchedMemories = scored.map(item => item.memory);
   if (maxMemories !== Number.POSITIVE_INFINITY) {
     return matchedMemories.slice(0, maxMemories);
   }
 
-  // 不限条数表示候选池必须完整：关键词命中项按相关性排在前面，
-  // 零交集项仍按数据库的稳定优先级顺序保留，最后统一交给 token 预算装箱。
+  // Legacy caller compatibility: preserve zero-intersection items after matched items
+  // in DB priority order for callers of retrieveRelevantMemories().
   const matchedIds = new Set(matchedMemories.map(memory => memory.id));
   return [
     ...matchedMemories,

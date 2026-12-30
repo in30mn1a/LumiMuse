@@ -8,6 +8,7 @@ import { assembleChatPrompt } from '@/lib/chat-prompt';
 import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
+import { buildRetrievalQuery } from '@/lib/memory-query';
 import { retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
 import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
 import { loadWorksCatalogText } from '@/lib/works-catalog';
@@ -370,8 +371,8 @@ export async function runChat(
     ? createMemoryTimeCutoffFilter(memoryCutoff, lookupSourceMessage)
     : undefined;
   if (chatSettings.memory_inject) {
-    // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
-    const queryText = userContent || contextMessages.slice(-4).map(m => m.content).join(' ');
+    // 组合当前用户消息与最近几轮可见对话（重新生成时 userContent 为空，同样沿用截止点之前的可见上下文）
+    const queryText = buildRetrievalQuery(userContent, contextMessages);
     try {
       // 记忆包预算额外受当前 context_window 钳制:不超过「可用预算(context_window - max_tokens)」的一半,
       // 为系统提示、对话历史和当前用户消息留出空间,避免记忆包撑爆上下文、挤掉当前对话。

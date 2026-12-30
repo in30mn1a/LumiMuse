@@ -2,7 +2,11 @@ import { getDb } from '@/lib/db';
 import { estimateTokens } from '@/lib/token-counter';
 import { Memory, Settings } from '@/types';
 import { inferMemoryDefaults } from '@/lib/memory-category';
-import { retrieveRelevantMemories } from '@/lib/memory-engine';
+import {
+  retrieveScoredRelevantMemories,
+  scoreMemoryForQuery,
+  type ScoredMemory,
+} from '@/lib/memory-engine';
 import { readMemoryProfile, readMemoryProfileAsOf, renderMemoryProfile, type CharacterMemoryProfile, type MemoryProfileCutoff } from '@/lib/memory-profile';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import {
@@ -94,7 +98,8 @@ export interface WorkingMemoryPackage {
 }
 
 interface RetrievalDeps {
-  localRetrieve?: (queryText: string, characterId: string, limit: number, filter?: (memory: Memory) => boolean) => Memory[];
+  localRetrieve?: (queryText: string, characterId: string, limit: number, filter?: (memory: Memory) => boolean) => Array<Memory | ScoredMemory>;
+  localRetrieveScored?: (queryText: string, characterId: string, limit: number, filter?: (memory: Memory) => boolean) => ScoredMemory[];
   loadLegacyMemories?: (characterId: string) => Memory[];
   loadPriorityMemories?: (characterId: string) => Memory[];
   loadEmbeddingRows?: typeof loadReadyMemoryEmbeddings;
@@ -350,6 +355,7 @@ function statusPenalty(memory: Memory): number {
 function scoreCandidate(candidate: RetrievedMemory): RetrievedMemory {
   const memory = candidate.memory;
   const defaults = inferMemoryDefaults(memory.category);
+  const relevance = clamp01(candidate.relevance, 0);
   const importance = clamp01(memory.importance, defaults.importance);
   const emotionalWeight = clamp01(memory.emotional_weight, defaults.emotional_weight);
   const usageCount = memory.usage_count;
@@ -357,7 +363,7 @@ function scoreCandidate(candidate: RetrievedMemory): RetrievedMemory {
   const pinned = memory.pinned ? 1 : 0;
 
   const finalScore =
-    0.45 * candidate.relevance +
+    0.45 * relevance +
     0.20 * importance +
     0.15 * emotionalWeight +
     0.10 * recencyScore(memory) +
@@ -366,7 +372,7 @@ function scoreCandidate(candidate: RetrievedMemory): RetrievedMemory {
     pinned * 0.4 -
     statusPenalty(memory);
 
-  return { ...candidate, finalScore };
+  return { ...candidate, relevance, finalScore };
 }
 
 function rankCandidatesByRelevance(candidates: Iterable<RetrievedMemory>): RetrievedMemory[] {
@@ -881,13 +887,73 @@ function resolveProfileText(
   );
 }
 
+function isScoredMemory(item: Memory | ScoredMemory): item is ScoredMemory {
+  return Boolean(item)
+    && typeof item === 'object'
+    && 'memory' in item
+    && 'score' in item
+    && typeof item.score === 'number';
+}
+
+function addLocalScoredCandidates(
+  options: RetrieveWorkingMemoryOptions,
+  localLimit: number,
+  deps: RetrievalDeps,
+  candidates: Map<string, RetrievedMemory>,
+): void {
+  if (deps.localRetrieveScored) {
+    const scoredItems = deps.localRetrieveScored(
+      options.queryText,
+      options.characterId,
+      localLimit,
+      options.memoryFilter,
+    );
+    for (const item of scoredItems) {
+      if (!Number.isFinite(item.score) || item.score <= 0) continue;
+      addCandidate(candidates, item.memory, clamp01(item.score, 0), 'local');
+    }
+    return;
+  }
+
+  if (deps.localRetrieve) {
+    const rawItems = deps.localRetrieve(
+      options.queryText,
+      options.characterId,
+      localLimit,
+      options.memoryFilter,
+    );
+    for (const item of rawItems) {
+      if (isScoredMemory(item)) {
+        if (!Number.isFinite(item.score) || item.score <= 0) continue;
+        addCandidate(candidates, item.memory, clamp01(item.score, 0), 'local');
+      } else {
+        // Legacy test/caller mock returning plain Memory[]: score with calibrated true TF-IDF
+        // instead of synthetic rank-decay so zero-match items never get positive relevance.
+        const relevance = scoreMemoryForQuery(options.queryText, item);
+        addCandidate(candidates, item, relevance, 'local');
+      }
+    }
+    return;
+  }
+
+  const scoredItems = retrieveScoredRelevantMemories(
+    options.queryText,
+    options.characterId,
+    localLimit,
+    options.memoryFilter,
+  );
+  for (const item of scoredItems) {
+    if (!Number.isFinite(item.score) || item.score <= 0) continue;
+    addCandidate(candidates, item.memory, clamp01(item.score, 0), 'local');
+  }
+}
+
 async function buildLocalFallbackPackage(
   options: RetrieveWorkingMemoryOptions,
   config: MemoryEngineConfig,
   deps: RetrievalDeps,
   diagnostics: WorkingMemoryPackage['diagnostics'] = { candidateCount: 0 },
 ): Promise<WorkingMemoryPackage> {
-  const localRetrieve = deps.localRetrieve || retrieveRelevantMemories;
   const loadedPriorityMemories = (deps.loadPriorityMemories || loadDefaultPriorityMemories)(options.characterId);
   const priorityMemories = options.memoryFilter ? loadedPriorityMemories.filter(options.memoryFilter) : loadedPriorityMemories;
   const tokenCounter = deps.tokenCounter || estimateTokens;
@@ -898,11 +964,7 @@ async function buildLocalFallbackPackage(
     addCandidate(candidates, memory, 0.75, 'priority');
   }
 
-  const localMemories = localRetrieve(options.queryText, options.characterId, localMemoryLimit(options.settings, config), options.memoryFilter);
-  localMemories.forEach((memory, index) => {
-    const relevance = Math.max(0.1, 0.7 - index * 0.01);
-    addCandidate(candidates, memory, relevance, 'local');
-  });
+  addLocalScoredCandidates(options, localMemoryLimit(options.settings, config), deps, candidates);
 
   const ranked = rankCandidates(candidates.values());
   const trimmed = trimByTokenBudget(
@@ -937,7 +999,6 @@ async function buildWorkingMemoryPackage(
     memory_engine: config,
     limit_inject: options.settings.limit_inject,
   });
-  const localRetrieve = deps.localRetrieve || retrieveRelevantMemories;
   const loadedPriorityMemories = (deps.loadPriorityMemories || loadDefaultPriorityMemories)(options.characterId);
   const priorityMemories = options.memoryFilter ? loadedPriorityMemories.filter(options.memoryFilter) : loadedPriorityMemories;
   const tokenCounter = deps.tokenCounter || estimateTokens;
@@ -967,12 +1028,7 @@ async function buildWorkingMemoryPackage(
 
   if (!policy.useEmbedding || policy.useLocalRecall || usedFallback) {
     const localLimit = localMemoryLimit(options.settings, config);
-    const localMemories = localRetrieve(options.queryText, options.characterId, localLimit, options.memoryFilter);
-    const baseRelevance = usedFallback ? 0.7 : 0.55;
-    localMemories.forEach((memory, index) => {
-      const relevance = Math.max(0.1, baseRelevance - index * 0.01);
-      addCandidate(candidates, memory, relevance, 'local');
-    });
+    addLocalScoredCandidates(options, localLimit, deps, candidates);
     if (policy.useEmbedding && !usedFallback) mode = policy.chatInjectionMode === 'vector' ? 'vector' : 'hybrid';
   }
 

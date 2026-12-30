@@ -93,7 +93,9 @@ export function loadPendingMemoryExtractionBatch(
       extractionMessages.push(message);
       includeNextAssistant = true;
     } else if (includeNextAssistant && message.role === 'assistant') {
-      if (!isMemoryProcessed(message)) extractionMessages.push(message);
+      if (!isMemoryProcessed(message) && message.metadata.generation_stopped !== true) {
+        extractionMessages.push(message);
+      }
       includeNextAssistant = false;
     } else {
       includeNextAssistant = false;

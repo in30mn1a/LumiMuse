@@ -35,6 +35,9 @@ export function applyMessageEdit(
   );
   meta = metadataWithTokenCountProvenance(meta, tokenResult.provenance);
 
+  delete meta.generation_stopped;
+  delete meta.generation_stop_reason;
+
   if (versions && versions.length > 0) {
     const activeIdx = typeof meta.activeVersion === 'number' ? meta.activeVersion : 0;
     if (activeIdx >= 0 && activeIdx < versions.length) {

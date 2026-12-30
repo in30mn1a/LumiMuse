@@ -37,6 +37,7 @@ interface Props {
   /** 返回（或 resolve 为）false 表示保存失败，编辑框保持打开并保留草稿；不返回值视为成功 */
   onEdit?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete?: (id: string) => void;
+  onContinue?: (id: string) => void;
   onRegenerate?: (id: string) => void;
   onRegenerateFromHere?: (id: string) => void;
   onSwitchVersion?: (id: string, versionIndex: number) => void;
@@ -50,6 +51,8 @@ interface Props {
   onDeleteWebSearch?: (id: string, searchId: string | null) => void;
   /** 多选消息中：整条气泡只作为勾选目标，隐藏自身的操作按钮（触屏上它们默认常显） */
   selectionMode?: boolean;
+  /** 当前对话有另一条流正在生成时隐藏行内恢复按钮 */
+  isConversationStreaming?: boolean;
 }
 
 function formatTime(iso: string): string {
@@ -332,6 +335,7 @@ function MessageBubbleInner({
   highlightRanges,
   onEdit,
   onDelete,
+  onContinue,
   onRegenerate,
   onRegenerateFromHere,
   onSwitchVersion,
@@ -343,6 +347,7 @@ function MessageBubbleInner({
   onSetPrimaryImage,
   onDeleteWebSearch,
   selectionMode = false,
+  isConversationStreaming = false,
 }: Props) {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -679,6 +684,54 @@ function MessageBubbleInner({
             </div>
           </>
         )}
+
+        {/* ── 中断状态与行内恢复（停止/错误） ── */}
+        {!isUser && message.metadata?.generation_stopped === true && !isStreaming && !editing && !isLoading && (() => {
+          const isErrorStop = message.metadata?.generation_stop_reason === 'error';
+          const showRecoveryActions = !selectionMode && !isConversationStreaming;
+          return (
+            <div
+              role="status"
+              className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs ${
+                isErrorStop ? 'border-red-200/70 dark:border-red-900/40' : 'border-border-light/80'
+              }`}
+            >
+              <span className={`inline-flex items-center gap-1.5 font-medium ${
+                isErrorStop ? 'text-red-600 dark:text-red-400' : 'text-text-muted'
+              }`}>
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isErrorStop ? 'bg-red-500' : 'bg-amber-500/80'
+                  }`}
+                />
+                {isErrorStop ? t('message.interruptedByError') : t('message.stopped')}
+              </span>
+              {showRecoveryActions && (onContinue || onRegenerate) && (
+                <div className="flex items-center gap-1.5">
+                  {onContinue && (
+                    <button
+                      type="button"
+                      onClick={() => onContinue(message.id)}
+                      className="rounded-lg bg-accent/12 px-2.5 py-1 font-medium text-accent-dark transition-colors hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    >
+                      {t('message.continue')}
+                    </button>
+                  )}
+                  {onRegenerate && (
+                    <button
+                      type="button"
+                      onClick={() => onRegenerate(message.id)}
+                      className="rounded-lg border border-border-light bg-surface/80 px-2.5 py-1 font-medium text-text-secondary transition-colors hover:border-accent/35 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    >
+                      {t('message.retry')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* ── 版本导航 ── */}
         {hasVersions && !isStreaming && !editing && (

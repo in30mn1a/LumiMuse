@@ -56,6 +56,7 @@ interface Props {
   onLoadOlder: () => void;
   onEdit: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete: (id: string) => void;
+  onContinue?: (id: string) => void;
   onRegenerate: (id: string) => void;
   onRegenerateFromHere: (id: string) => void;
   onSwitchVersion: (id: string, versionIndex: number) => void;
@@ -215,6 +216,7 @@ function ChatMessageList(
     onLoadOlder,
     onEdit,
     onDelete,
+    onContinue,
     onRegenerate,
     onRegenerateFromHere,
     onSwitchVersion,
@@ -498,6 +500,7 @@ function ChatMessageList(
                         highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
                         onEdit={onEdit}
                         onDelete={onDelete}
+                        onContinue={onContinue}
                         onRegenerate={onRegenerate}
                         onRegenerateFromHere={onRegenerateFromHere}
                         onSwitchVersion={onSwitchVersion}
@@ -509,6 +512,7 @@ function ChatMessageList(
                         onSetPrimaryImage={onSetPrimaryImage}
                         onDeleteWebSearch={onDeleteWebSearch}
                         selectionMode={selectMode}
+                        isConversationStreaming={isStreamingHere}
                       />
                     );
                     if (!selectMode) return bubble;

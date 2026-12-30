@@ -110,8 +110,8 @@ function formatExtractionMessage(
   return `${speaker} (${ts}): ${message.content}`;
 }
 
-function buildExtractionText(
-  messages: Array<{ id: string; role: string; content: string; created_at: string }>,
+export function buildExtractionText(
+  messages: Array<{ id: string; role: string; content: string; created_at: string; metadata?: unknown }>,
   characterName: string,
   timeZone: string,
 ): { text: string; includedCompleteUserIds: Set<string>; messageRefs: Record<string, string> } {
@@ -121,6 +121,9 @@ function buildExtractionText(
 
   for (const message of messages) {
     if (!message.content) continue;
+    if (message.role === 'assistant' && parseMessageMetadata(message.metadata).generation_stopped === true) {
+      continue;
+    }
 
     const line = formatExtractionMessage(message, characterName, timeZone);
     const ref = `M${lines.length + 1}`;

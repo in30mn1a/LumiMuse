@@ -31,6 +31,7 @@ export type CharRuntimeFlags = {
 export type BeginStreamOptions = {
   regenerateAssistantId?: string;
   insertAfterUserMessageId?: string;
+  initialStreamingText?: string;
 };
 
 export type FinishStreamOptions = {
@@ -355,7 +356,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       patchConvEntry(convId, {
         streaming: true,
         streamToken: token,
-        streamingText: '',
+        streamingText: options?.initialStreamingText ?? '',
         webSearching: false,
         streamingUsage: null,
         replySuggestions: null,

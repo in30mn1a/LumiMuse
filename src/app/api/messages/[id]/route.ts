@@ -4,11 +4,28 @@ import { parseMessageMetadata, serializeMessage } from '@/lib/messages';
 import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { removeMessageImageVersion, sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { messageUpdateSchema, formatZodFieldErrors, MAX_MESSAGE_GENERATED_IMAGES } from '@/lib/schemas';
-import type { MessageAttachment, MessageMetadata } from '@/types';
+import type { MessageAttachment, MessageMetadata, MessageVersion } from '@/types';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import { applyMessageEdit } from '@/lib/message-mutations';
 
 class GeneratedImageLimitError extends Error {}
+
+function syncTopLevelGenerationStop(
+  meta: Record<string, unknown>,
+  target: MessageVersion,
+): void {
+  if (target.generation_stopped === true) {
+    meta.generation_stopped = true;
+    if (target.generation_stop_reason === 'abort' || target.generation_stop_reason === 'error') {
+      meta.generation_stop_reason = target.generation_stop_reason;
+    } else {
+      delete meta.generation_stop_reason;
+    }
+  } else {
+    delete meta.generation_stopped;
+    delete meta.generation_stop_reason;
+  }
+}
 
 function mergeMessageMetadata(
   current: Record<string, unknown>,
@@ -88,7 +105,7 @@ export async function PUT(
     if (body.activeVersion !== undefined) {
       let meta: Record<string, unknown> = {};
       meta = parseMessageMetadata(existing.metadata);
-      const versions = meta.versions as Array<{ content: string; token_count: number }> | undefined;
+      const versions = meta.versions as MessageVersion[] | undefined;
       if (versions && body.activeVersion >= 0 && body.activeVersion < versions.length) {
         meta.activeVersion = body.activeVersion;
         const target = versions[body.activeVersion];
@@ -99,6 +116,7 @@ export async function PUT(
         );
         versions[body.activeVersion] = { ...target, token_count: tokenResult.tokenCount };
         meta.versions = versions;
+        syncTopLevelGenerationStop(meta, versions[body.activeVersion]);
         meta = metadataWithTokenCountProvenance(meta, tokenResult.provenance);
         db.prepare('UPDATE messages SET content = ?, token_count = ?, metadata = ? WHERE id = ?')
           .run(target.content, tokenResult.tokenCount, JSON.stringify(meta), id);
@@ -185,7 +203,7 @@ export async function DELETE(
   // 如果消息有多个版本，只删除当前激活版本，保留其他版本
   let meta: Record<string, unknown> = {};
   meta = parseMessageMetadata(existing.metadata);
-  const versions = meta.versions as Array<{ content: string; token_count: number }> | undefined;
+  const versions = meta.versions as MessageVersion[] | undefined;
 
   if (versions && versions.length > 1) {
     const activeIdx = typeof meta.activeVersion === 'number' ? meta.activeVersion : versions.length - 1;
@@ -201,6 +219,7 @@ export async function DELETE(
       messageAttachments(meta),
     );
     newVersions[newActiveIdx] = { ...target, token_count: tokenResult.tokenCount };
+    syncTopLevelGenerationStop(meta, newVersions[newActiveIdx]);
     meta = metadataWithTokenCountProvenance(meta, tokenResult.provenance);
     const updated = db.transaction(() => {
       db.prepare('UPDATE messages SET content = ?, token_count = ?, metadata = ? WHERE id = ?')

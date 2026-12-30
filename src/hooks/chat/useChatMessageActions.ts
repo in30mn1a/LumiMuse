@@ -57,6 +57,12 @@ export type SendChatStreamOpts =
       regenerateAssistantId: string;
     }
   | {
+      mode: 'continue';
+      convId: string;
+      continueAssistantId: string;
+      initialStreamingText: string;
+    }
+  | {
       mode: 'insert';
       convId: string;
       content: string;
@@ -199,17 +205,22 @@ export function useChatMessageActions({
    * new / regenerate / insert 共用，流运行态统一由 chatRuntimeStore 按 convId + token 隔离管理。
    */
   const sendChatStream = useCallback(async (opts: SendChatStreamOpts) => {
-    const { mode, convId, content } = opts;
+    const { mode, convId } = opts;
+    const content = mode === 'continue' ? '' : opts.content;
     const regenerateAssistantId = mode === 'regenerate' ? opts.regenerateAssistantId : undefined;
+    const continueAssistantId = mode === 'continue' ? opts.continueAssistantId : undefined;
+    const initialStreamingText = mode === 'continue' ? opts.initialStreamingText : '';
+    const targetAssistantStreamId = regenerateAssistantId ?? continueAssistantId;
     const insertAfterUserMessageId = mode === 'insert' ? opts.insertAfterUserMessageId : undefined;
     const attachments = mode === 'new' ? opts.attachments : undefined;
     const onFailureCleanup = mode === 'new' ? opts.onFailureCleanup : undefined;
     const originCharacterId = chatRuntimeStore.getActiveContext().characterId;
 
-    if (regenerateAssistantId) watchRegeneratedReplies?.(regenerateAssistantId);
+    if (targetAssistantStreamId) watchRegeneratedReplies?.(targetAssistantStreamId);
     const { controller, token } = chatRuntimeStore.beginStream(convId, {
-      regenerateAssistantId,
+      regenerateAssistantId: targetAssistantStreamId,
       insertAfterUserMessageId,
+      initialStreamingText: initialStreamingText || undefined,
     });
     const streamConversationId = convId;
 
@@ -229,9 +240,11 @@ export function useChatMessageActions({
       if (mode === 'new' && chatRuntimeStore.getActiveContext().convId !== streamConversationId) return;
       const targetAssistantId = mode === 'regenerate'
         ? regenerateAssistantId
-        : mode === 'insert'
-          ? findAssistantInsertedAfterUser(page.messages, insertAfterUserMessageId!)
-          : findLastAssistantId(page.messages);
+        : mode === 'continue'
+          ? continueAssistantId
+          : mode === 'insert'
+            ? findAssistantInsertedAfterUser(page.messages, insertAfterUserMessageId!)
+            : findLastAssistantId(page.messages);
       if (targetAssistantId) {
         void maybeAutoGenerateImageFromMessages(streamConversationId, page.messages, {
           assistantMessageId: targetAssistantId,
@@ -254,6 +267,7 @@ export function useChatMessageActions({
           ...buildClientTimePayload(),
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
           ...(regenerateAssistantId ? { regenerate_assistant_id: regenerateAssistantId } : {}),
+          ...(continueAssistantId ? { continue_assistant_id: continueAssistantId } : {}),
           ...(insertAfterUserMessageId ? { insert_assistant_after_user_id: insertAfterUserMessageId } : {}),
           ...(mode !== 'new' ? { skip_user_insert: true } : {}),
           // 发送和重新生成都按当前开关决定是否联网
@@ -276,7 +290,7 @@ export function useChatMessageActions({
         throw new Error(errorMessage);
       }
 
-      let fullText = '';
+      let fullText = initialStreamingText;
       let suggestions: ReplySuggestions | undefined;
       await readChatSseStream(response.body, {
         onSuggestions: value => { suggestions = value; },
@@ -306,7 +320,7 @@ export function useChatMessageActions({
         return;
       }
 
-      if (mode === 'regenerate') markSkipNextScroll(streamConversationId);
+      if (mode === 'regenerate' || mode === 'continue') markSkipNextScroll(streamConversationId);
       const refreshed = await refreshMessagesForConversation(streamConversationId);
 
       // 刷新等待期间若对话已被删除，直接静默收尾，不再更新摘要或触发自动生图
@@ -333,12 +347,12 @@ export function useChatMessageActions({
           settleStream();
           return;
         }
-        // 用户点击停止：中止的部分回复已落库，尽力拉回并尝试自动出图
+        // 用户点击停止：中止的部分回复已落库，尽力拉回显示，不触发自动出图
         try {
-          const refreshed = await refreshMessagesForConversation(streamConversationId);
-          settleStream();
-          triggerAutoImage(refreshed);
+          await refreshMessagesForConversation(streamConversationId);
         } catch {
+          // 刷新失败时仍正常收尾
+        } finally {
           settleStream();
         }
       } else {
@@ -370,6 +384,22 @@ export function useChatMessageActions({
     t,
     touchConversation,
   ]);
+
+  const handleContinue = useCallback(async (messageId: string) => {
+    const convId = chatRuntimeStore.getActiveContext().convId;
+    if (!convId || chatRuntimeStore.isStreaming(convId)) return;
+
+    const currentMessages = getCachedMessagesSnapshot(convId)?.messages ?? [];
+    const targetMessage = currentMessages.find(message => message.id === messageId && message.role === 'assistant');
+    if (!targetMessage) return;
+
+    await sendChatStream({
+      mode: 'continue',
+      convId,
+      continueAssistantId: messageId,
+      initialStreamingText: targetMessage.content,
+    });
+  }, [sendChatStream]);
 
   const handleRegenerate = useCallback(async (messageId: string) => {
     const convId = chatRuntimeStore.getActiveContext().convId;
@@ -495,6 +525,7 @@ export function useChatMessageActions({
     handleEditMessage,
     handleDeleteMessage,
     handleDeleteMessages,
+    handleContinue,
     handleRegenerate,
     handleRegenerateFromHere,
     handleSwitchVersion,

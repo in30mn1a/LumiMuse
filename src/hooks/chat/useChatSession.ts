@@ -245,6 +245,7 @@ export function useChatSession({
       scrollContainerRef: scroll.scrollContainerRef,
       onLoadOlder: scroll.loadOlderFromScroll,
       onEdit: messages.handleEditMessage,
+      onContinue: messages.handleContinue,
       onRegenerate: messages.handleRegenerate,
       onRegenerateFromHere: messages.handleRegenerateFromHere,
       onSwitchVersion: messages.handleSwitchVersion,

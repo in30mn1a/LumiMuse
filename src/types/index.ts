@@ -104,10 +104,14 @@ export interface MessageTokenCountProvenance {
   fingerprint: string;
 }
 
+export type GenerationStopReason = 'abort' | 'error';
+
 /** 消息历史版本（重新生成时旧内容存入 metadata.versions） */
 export interface MessageVersion {
   content: string;
   token_count: number;
+  generation_stopped?: boolean;
+  generation_stop_reason?: GenerationStopReason;
 }
 
 export interface GeneratedImageVersion {
@@ -157,6 +161,10 @@ export interface MessageMetadata {
   web_search_id?: string;
   /** 助手消息：本轮注入的作品片单条数与 token 数；本轮没注入片单时不写。 */
   last_works_catalog_injection?: { count: number; tokens: number };
+  /** 助手消息：当前激活版本是否因用户停止或上游错误而中断。 */
+  generation_stopped?: boolean;
+  /** 助手消息：生成中断的原因（用户主动停止或上游报错）。 */
+  generation_stop_reason?: GenerationStopReason;
   [key: string]: unknown;
 }
 

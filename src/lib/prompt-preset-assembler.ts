@@ -258,7 +258,7 @@ function populateInjectionPrompts(
 export interface AssemblePresetPromptOptions {
   /** 用户显示名（用于 {{user}} 替换）。MVP 默认 "用户"。 */
   userName?: string;
-  generationType?: 'normal' | 'regenerate';
+  generationType?: 'normal' | 'regenerate' | 'continue';
   /** 按请求脚本不存在来组装：脚本运行失败时的回退，控制指令不能留给上游。 */
   ignoreRequestProcessor?: boolean;
   /** 已渲染的作品片单，跟在记忆包后面占同一个位置；不注入时为空。 */

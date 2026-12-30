@@ -10,6 +10,15 @@ import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
 import { estimateTokens } from '@/lib/token-counter';
 
+const CONTINUATION_INSTRUCTION = '你上一条回复在中途中断了。请直接从最后一条助手消息已有内容的末尾自然续写，保持相同语气与格式，不要重复已经输出过的文字。';
+
+function applyContinuationPrefix(messages: ChatMessage[], continuationPrefix?: string): ChatMessage[] {
+  if (!continuationPrefix) return messages;
+  const next = [...messages, { role: 'system' as const, content: CONTINUATION_INSTRUCTION }];
+  next.push({ role: 'assistant' as const, content: continuationPrefix });
+  return next;
+}
+
 interface ChatPromptInput {
   character: Character;
   messages: Message[];
@@ -19,13 +28,14 @@ interface ChatPromptInput {
   worksCatalogText: string;
   timeContext?: ChatTimeContext;
   behaviorPill?: string;
-  generationType: 'normal' | 'regenerate';
+  continuationPrefix?: string;
+  generationType: 'normal' | 'regenerate' | 'continue';
   signal?: AbortSignal;
 }
 
 /** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
 export async function assembleChatPrompt(input: ChatPromptInput) {
-  const { character, messages, settings, timeContext, worksCatalogText, generationType } = input;
+  const { character, messages, settings, timeContext, worksCatalogText, generationType, continuationPrefix } = input;
   // 到组装前才渲染，检索、联网和落库都拿不到行为药丸。
   const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName: '用户' });
   const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
@@ -38,7 +48,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     const standard = await assemblePrompt(
       character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
     );
-    return { ...strip, messages: standard, runPlugin: null };
+    return { ...strip, messages: applyContinuationPrefix(standard, continuationPrefix), runPlugin: null };
   }
 
   const entries = loadEnabledEntries(preset.id);
@@ -48,12 +58,17 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
     : '';
   let staleUser: ChatMessage | undefined;
-  const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
-    character, messages, settings, memoryText, timeContext, preset, entries,
-    {
-      generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
-      onStaleUser: user => { staleUser = user; },
-    },
+  const assemble = async (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => (
+    applyContinuationPrefix(
+      await assemblePresetPrompt(
+        character, messages, settings, memoryText, timeContext, preset, entries,
+        {
+          generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
+          onStaleUser: user => { staleUser = user; },
+        },
+      ),
+      continuationPrefix,
+    )
   );
   const assembled = await assemble(false);
   if (!useRuntime) {

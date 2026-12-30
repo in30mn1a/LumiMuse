@@ -32,6 +32,7 @@ export async function POST(request: NextRequest) {
     conversation_id,
     content,
     regenerate_assistant_id,
+    continue_assistant_id,
     insert_assistant_after_user_id,
     skip_user_insert,
     attachments,
@@ -42,7 +43,14 @@ export async function POST(request: NextRequest) {
     behavior_pill,
   } = parsed.data;
 
-  if (!regenerate_assistant_id && !content && (!attachments || attachments.length === 0)) {
+  if (regenerate_assistant_id && continue_assistant_id) {
+    return new Response(
+      JSON.stringify({ error: 'Cannot specify both regenerate_assistant_id and continue_assistant_id' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  if (!regenerate_assistant_id && !continue_assistant_id && !content && (!attachments || attachments.length === 0)) {
     return new Response(JSON.stringify({ error: 'Missing conversation_id or content' }), { status: 400 });
   }
 
@@ -117,6 +125,8 @@ export async function POST(request: NextRequest) {
       try {
         const options = regenerate_assistant_id
           ? { regenerateAssistantId: regenerate_assistant_id, skipUserInsert: true, signal: request.signal }
+          : continue_assistant_id
+            ? { continueAssistantId: continue_assistant_id, skipUserInsert: true, signal: request.signal }
           : skip_user_insert
             ? {
                 skipUserInsert: true,

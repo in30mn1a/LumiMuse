@@ -308,10 +308,14 @@ export function validateChatAttachmentTotals(attachments: ChatBody['attachments'
   return null;
 }
 
+const generationStopReasonSchema = z.enum(['abort', 'error']);
+
 /** 消息历史版本（metadata.versions 内的单条） */
 export const messageVersionSchema = z.object({
   content: z.string().max(MAX_MESSAGE_CONTENT),
   token_count: z.number().int().nonnegative(),
+  generation_stopped: z.boolean().optional(),
+  generation_stop_reason: generationStopReasonSchema.optional(),
 });
 
 export const generatedImageVersionSchema = z.object({
@@ -349,6 +353,8 @@ export const messageMetadataSchema: z.ZodType<Record<string, unknown>> = z.loose
   versions: z.array(messageVersionSchema).max(100).optional(),
   activeVersion: z.number().int().nonnegative().optional(),
   generatedImages: z.array(generatedImageSchema).max(MAX_MESSAGE_GENERATED_IMAGES).optional(),
+  generation_stopped: z.boolean().optional(),
+  generation_stop_reason: generationStopReasonSchema.optional(),
 });
 
 // --------- /api/chat ---------
@@ -356,6 +362,7 @@ export const chatBodySchema = z.object({
   conversation_id: z.string().min(1).max(64),
   content: z.string().max(MAX_MESSAGE_CONTENT).optional().default(''),
   regenerate_assistant_id: z.string().min(1).max(64).optional(),
+  continue_assistant_id: z.string().min(1).max(64).optional(),
   insert_assistant_after_user_id: z.string().min(1).max(64).optional(),
   skip_user_insert: z.boolean().optional(),
   attachments: z.array(attachmentSchema).max(50).optional(),

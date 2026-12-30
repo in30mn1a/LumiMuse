@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
-import { Character, Message, Settings, MessageAttachment, WebSearchSource } from '@/types';
+import { Character, GenerationStopReason, Message, MessageVersion, Settings, MessageAttachment, WebSearchSource } from '@/types';
 import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
@@ -130,6 +130,7 @@ export async function runChat(
   callbacks: ChatEngineCallbacks,
   options?: {
     regenerateAssistantId?: string;
+    continueAssistantId?: string;
     insertAssistantAfterUserId?: string;
     skipUserInsert?: boolean;
     attachments?: MessageAttachment[];
@@ -176,7 +177,7 @@ export async function runChat(
   // 而上下文是从 DB 重新读出来的，不从内存补回就永远到不了模型。
   let inlinePromptAttachments: { messageId: string; attachments: MessageAttachment[] } | undefined;
 
-  if (!options?.regenerateAssistantId && !options?.skipUserInsert) {
+  if (!options?.regenerateAssistantId && !options?.continueAssistantId && !options?.skipUserInsert) {
     const userMsgId = crypto.randomUUID().slice(0, 12);
     const now = new Date().toISOString();
     const promptAttachments = options?.attachments || [];
@@ -223,6 +224,15 @@ export async function runChat(
     return;
   }
 
+  const continueTargetMessage = options?.continueAssistantId
+    ? db.prepare(`SELECT content, created_at, seq FROM messages WHERE id = ? AND ${scope.sql} AND role = ?`)
+        .get(options.continueAssistantId, ...scope.params, 'assistant') as { content: string; created_at: string; seq: number } | undefined
+    : undefined;
+  if (options?.continueAssistantId && !continueTargetMessage) {
+    callbacks.onError(new Error('Continue target message not found'));
+    return;
+  }
+
   const insertAfterUserMessage = options?.insertAssistantAfterUserId
     ? db.prepare(`SELECT created_at, seq FROM messages WHERE id = ? AND ${scope.sql} AND role = ?`)
         .get(options.insertAssistantAfterUserId, ...scope.params, 'user') as { created_at: string; seq: number } | undefined
@@ -235,9 +245,11 @@ export async function runChat(
 
   const historyUpperBound = regenerateTargetMessage
     ? { seq: regenerateTargetMessage.seq, inclusive: false as const }
-    : insertAfterUserMessage
-      ? { seq: insertAfterUserMessage.seq, inclusive: true as const }
-      : undefined;
+    : continueTargetMessage
+      ? { seq: continueTargetMessage.seq, inclusive: false as const }
+      : insertAfterUserMessage
+        ? { seq: insertAfterUserMessage.seq, inclusive: true as const }
+        : undefined;
   const historyUpperSql = historyUpperBound
     ? (historyUpperBound.inclusive ? 'AND seq <= ?' : 'AND seq < ?')
     : '';
@@ -302,7 +314,7 @@ export async function runChat(
 
   const effectiveTimeContext = resolveCurrentTimeContext(
     options?.timeContext,
-    regenerateTargetMessage?.created_at ?? insertAfterUserMessage?.created_at,
+    regenerateTargetMessage?.created_at ?? continueTargetMessage?.created_at ?? insertAfterUserMessage?.created_at,
   );
 
   // 触发本轮回复的用户消息：新消息、或重新生成/插入回复所对应的那条。联网资料挂在它上面。
@@ -356,7 +368,7 @@ export async function runChat(
   // 重新生成 / 插入历史回复：只注入那一刻之前就有的记忆，记忆画像也换成那一刻之前的版本，
   // 避免角色在过去的场景里「预知未来」。
   // 正常聊天两者都为空，memoryFilter / memoryCutoff 为 undefined，检索行为与之前逐字节一致。
-  const historicalMessage = regenerateTargetMessage ?? insertAfterUserMessage;
+  const historicalMessage = regenerateTargetMessage ?? continueTargetMessage ?? insertAfterUserMessage;
   const memoryCutoff = historicalMessage && historyUpperBound
     ? { cutoff: historicalMessage.created_at, ...historyUpperBound }
     : undefined;
@@ -464,7 +476,8 @@ export async function runChat(
     timeContext: effectiveTimeContext,
     worksCatalogText,
     behaviorPill: options?.behaviorPill,
-    generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
+    continuationPrefix: continueTargetMessage?.content,
+    generationType: options?.continueAssistantId ? 'continue' : options?.regenerateAssistantId ? 'regenerate' : 'normal',
     signal: options?.signal,
   });
   if (!prompt) return;
@@ -473,7 +486,7 @@ export async function runChat(
   const logSuggestions = (status: string, messageId?: string) => {
     structuredLog('info', 'chat.reply_suggestions', {
       conversationId, messageId, status,
-      operation: options?.regenerateAssistantId ? 'regenerate' : 'normal',
+      operation: options?.continueAssistantId ? 'continue' : options?.regenerateAssistantId ? 'regenerate' : 'normal',
       engine: runPlugin ? 'spreset' : 'chat',
     });
   };
@@ -511,10 +524,16 @@ export async function runChat(
       throw new Error('API 未返回有效正文');
     }
     const tokenResult = createMessageTokenCount(fullText, 'assistant');
-    const tokenCount = tokenResult.tokenCount;
+    let savedText = fullText;
+    let savedTokenCount = tokenResult.tokenCount;
     const asstNow = new Date().toISOString();
     const wasStopped = options?.signal?.aborted === true;
-    const asstId = options?.regenerateAssistantId || crypto.randomUUID().slice(0, 12);
+    const isInterrupted = wasStopped || failed;
+    const stopReason: GenerationStopReason | undefined = isInterrupted ? (failed ? 'error' : 'abort') : undefined;
+    const stopFields: Pick<MessageVersion, 'generation_stopped' | 'generation_stop_reason'> = isInterrupted
+      ? { generation_stopped: true, generation_stop_reason: stopReason }
+      : {};
+    const asstId = options?.regenerateAssistantId || options?.continueAssistantId || crypto.randomUUID().slice(0, 12);
     let version = 0;
 
     // 上报真实 usage 给上层（chat/route.ts 会通过 SSE 传给前端）
@@ -526,7 +545,73 @@ export async function runChat(
       }
     }
 
-    if (options?.regenerateAssistantId) {
+    if (options?.continueAssistantId) {
+      const saveScope = buildChainMessageScope(resolveConversationChain(db, conversationId));
+      const existing = db.prepare(`SELECT content, token_count, metadata FROM messages WHERE id = ? AND ${saveScope.sql} AND role = ?`)
+        .get(options.continueAssistantId, ...saveScope.params, 'assistant') as { content: string; token_count: number; metadata: string } | undefined;
+      if (!existing) {
+        throw new Error('Continue target message not found');
+      }
+      const combinedText = existing.content + fullText;
+      const combinedTokenResult = createMessageTokenCount(combinedText, 'assistant');
+      savedText = combinedText;
+      savedTokenCount = combinedTokenResult.tokenCount;
+
+      const meta = parseMessageMetadata(existing.metadata);
+      const versions: MessageVersion[] = Array.isArray(meta.versions) ? [...meta.versions] : [];
+      const activeIdx = versions.length > 0
+        ? (typeof meta.activeVersion === 'number' && meta.activeVersion >= 0 && meta.activeVersion < versions.length
+            ? meta.activeVersion
+            : versions.length - 1)
+        : 0;
+      const nextVersion: MessageVersion = {
+        content: combinedText,
+        token_count: combinedTokenResult.tokenCount,
+        ...stopFields,
+      };
+      if (versions.length === 0) {
+        versions.push(nextVersion);
+      } else {
+        versions[activeIdx] = nextVersion;
+      }
+      meta.versions = versions;
+      version = activeIdx;
+      meta.activeVersion = activeIdx;
+      if (inlinePrompt) {
+        meta.inlineImagePrompt = inlinePrompt;
+      }
+      if (isInterrupted) {
+        meta.generation_stopped = true;
+        meta.generation_stop_reason = stopReason;
+      } else {
+        delete meta.generation_stopped;
+        delete meta.generation_stop_reason;
+      }
+      if (capturedUsage) {
+        meta.last_usage = capturedUsage;
+      }
+      if (lastMemoryInjection) {
+        meta.last_memory_injection = lastMemoryInjection;
+      }
+      if (lastWorksCatalogInjection) {
+        meta.last_works_catalog_injection = lastWorksCatalogInjection;
+      } else {
+        delete meta.last_works_catalog_injection;
+      }
+      if (webSearchSources?.length) {
+        meta.web_search_sources = webSearchSources;
+      }
+      if (webSearchId) {
+        meta.web_search_id = webSearchId;
+      }
+      meta.token_count_provenance = combinedTokenResult.provenance;
+
+      db.transaction(() => {
+        db.prepare('UPDATE messages SET content = ?, token_count = ?, metadata = ? WHERE id = ?')
+          .run(combinedText, combinedTokenResult.tokenCount, JSON.stringify(meta), options.continueAssistantId);
+        db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(asstNow, conversationId);
+      })();
+    } else if (options?.regenerateAssistantId) {
       // 与入口校验同一口径（对话链 + assistant）；生成期间目标被删时抛错，
       // 由 route 转成 error 事件，而不是发 done 却没有任何一行存下回复。
       // 链要重新解析：LLM await 期间别的流在父对话插入回复会右移 seq 与 parent_seq_end，
@@ -539,14 +624,22 @@ export async function runChat(
         throw new Error('Regenerate target message not found');
       }
       const meta = parseMessageMetadata(existing.metadata);
-      const versions = meta.versions || [];
+      const versions: MessageVersion[] = meta.versions ? [...meta.versions] : [];
 
-      // 如果 versions 为空（旧消息或首次重新生成），先把当前内容归档为版本 0
+      // 如果 versions 为空（旧消息或首次重新生成），先把当前内容归档为版本 0，并保留旧版顶层中断标记
       if (versions.length === 0) {
-        versions.push({ content: existing.content, token_count: existing.token_count });
+        const legacyStopFields: Pick<MessageVersion, 'generation_stopped' | 'generation_stop_reason'> = meta.generation_stopped === true
+          ? {
+              generation_stopped: true,
+              ...(meta.generation_stop_reason === 'abort' || meta.generation_stop_reason === 'error'
+                ? { generation_stop_reason: meta.generation_stop_reason }
+                : {}),
+            }
+          : {};
+        versions.push({ content: existing.content, token_count: existing.token_count, ...legacyStopFields });
       }
 
-      versions.push({ content: fullText, token_count: tokenCount });
+      versions.push({ content: fullText, token_count: savedTokenCount, ...stopFields });
       meta.versions = versions;
       version = versions.length - 1;
       meta.activeVersion = version;
@@ -555,9 +648,9 @@ export async function runChat(
       } else {
         delete meta.inlineImagePrompt;
       }
-      if (wasStopped || failed) {
+      if (isInterrupted) {
         meta.generation_stopped = true;
-        meta.generation_stop_reason = failed ? 'error' : 'abort';
+        meta.generation_stop_reason = stopReason;
       } else {
         delete meta.generation_stopped;
         delete meta.generation_stop_reason;
@@ -594,21 +687,21 @@ export async function runChat(
       // 用户事实仍然有效；之前在此处让记忆 superseded 是错误设计，会让正常记忆被误标。
       db.transaction(() => {
         db.prepare('UPDATE messages SET content = ?, token_count = ?, metadata = ? WHERE id = ?')
-          .run(fullText, tokenCount, JSON.stringify(meta), options.regenerateAssistantId);
+          .run(fullText, savedTokenCount, JSON.stringify(meta), options.regenerateAssistantId);
         db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(asstNow, conversationId);
       })();
     } else {
       const meta: Record<string, unknown> = {
-        versions: [{ content: fullText, token_count: tokenCount }],
+        versions: [{ content: fullText, token_count: savedTokenCount, ...stopFields }],
         activeVersion: 0,
         token_count_provenance: tokenResult.provenance,
       };
       if (inlinePrompt) {
         meta.inlineImagePrompt = inlinePrompt;
       }
-      if (wasStopped || failed) {
+      if (isInterrupted) {
         meta.generation_stopped = true;
-        meta.generation_stop_reason = failed ? 'error' : 'abort';
+        meta.generation_stop_reason = stopReason;
       }
       // 保存上游真实 usage，供前端展示「上次真实输入 token」校准估算
       if (capturedUsage) {
@@ -644,7 +737,7 @@ export async function runChat(
             asstId,
             conversationId,
             fullText,
-            tokenCount,
+            savedTokenCount,
             insertSlot.createdAt,
             insertSlot.seq,
             JSON.stringify(meta),
@@ -658,7 +751,7 @@ export async function runChat(
           db.prepare(`
             INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
             VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)
-          `).run(asstId, conversationId, fullText, tokenCount, asstNow, asstSeq, JSON.stringify(meta));
+          `).run(asstId, conversationId, fullText, savedTokenCount, asstNow, asstSeq, JSON.stringify(meta));
           db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(asstNow, conversationId);
         })();
       }
@@ -668,10 +761,12 @@ export async function runChat(
       logSuggestions(status, asstId);
     }
     if (!failed) {
-      await callbacks.onDone(fullText, tokenCount, requestSuggestions && suggestions && !wasStopped
+      await callbacks.onDone(savedText, savedTokenCount, requestSuggestions && suggestions && !wasStopped
         ? { messageId: asstId, version, items: suggestions }
         : undefined);
-      if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
+      if (!wasStopped && callbacks.onMemory) {
+        scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
+      }
     }
   };
 

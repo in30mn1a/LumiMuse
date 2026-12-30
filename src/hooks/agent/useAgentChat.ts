@@ -118,6 +118,55 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
   const currentIdRef = useRef(sessionId);
   const historyRequestRef = useRef(0);
   const onTurnFinishedRef = useRef(options.onTurnFinished);
+  const pendingEventsRef = useRef<AgentStreamEvent[]>([]);
+  const cancelFlushRef = useRef<(() => void) | null>(null);
+
+  const flushPendingEvents = useCallback(() => {
+    if (cancelFlushRef.current) {
+      cancelFlushRef.current();
+      cancelFlushRef.current = null;
+    }
+    const queued = pendingEventsRef.current;
+    if (queued.length === 0) return;
+    pendingEventsRef.current = [];
+    setLive(prev => {
+      if (!prev) return prev;
+      let next = prev;
+      for (const event of queued) {
+        next = applyAgentStreamEvent(next, event);
+      }
+      return next;
+    });
+  }, []);
+
+  const scheduleFlush = useCallback(() => {
+    if (cancelFlushRef.current !== null) return;
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      const handle = globalThis.requestAnimationFrame(() => {
+        cancelFlushRef.current = null;
+        flushPendingEvents();
+      });
+      cancelFlushRef.current = () => {
+        if (typeof globalThis.cancelAnimationFrame === 'function') {
+          globalThis.cancelAnimationFrame(handle);
+        }
+      };
+    } else if (typeof globalThis.queueMicrotask === 'function') {
+      let cancelled = false;
+      globalThis.queueMicrotask(() => {
+        if (cancelled) return;
+        cancelFlushRef.current = null;
+        flushPendingEvents();
+      });
+      cancelFlushRef.current = () => { cancelled = true; };
+    } else {
+      flushPendingEvents();
+    }
+  }, [flushPendingEvents]);
+
+  useEffect(() => () => {
+    flushPendingEvents();
+  }, [flushPendingEvents]);
 
   useLayoutEffect(() => {
     currentIdRef.current = sessionId;
@@ -221,15 +270,19 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
         return failure;
       }
       await readAgentStream(response.body, event => {
-        setLive(prev => (prev ? applyAgentStreamEvent(prev, event) : prev));
+        pendingEventsRef.current.push(event);
+        scheduleFlush();
       });
+      flushPendingEvents();
     } catch (error) {
+      flushPendingEvents();
       if (!accepted && !controller.signal.aborted) {
         const message = getErrorMessage(error);
         failure = { kind: 'error', message };
         setLive(prev => (prev ? { ...prev, error: message } : prev));
       }
     } finally {
+      flushPendingEvents();
       controllerRef.current = null;
       streamSessionRef.current = null;
       if (currentIdRef.current === targetId) {
@@ -237,11 +290,12 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
         // 发送失败也要重启已失效的历史读取，但不能等 GET 才还原草稿和显示错误。
         else void load(targetId);
       }
+      flushPendingEvents();
       setLive(null);
       if (accepted || !failure) onTurnFinishedRef.current?.();
     }
     return failure;
-  }, [load]);
+  }, [flushPendingEvents, load, scheduleFlush]);
 
   /** 压缩本身不添加主人消息，也不自动发送下一轮。与发送共用本页操作约束。 */
   const compact = useCallback(async (targetId: string): Promise<boolean | null> => {

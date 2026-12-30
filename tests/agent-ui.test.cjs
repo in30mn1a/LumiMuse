@@ -45,6 +45,7 @@ function useSearchParams() {
 
 // Toast 自带不随卸载清理的定时器，测试里改成同步记录
 const toasts = [];
+let onMarkdownRender = null;
 const mocks = {
   '@/components/ui/Toast': { useToast: () => ({ showToast: (message, type) => { toasts.push({ message, type }); } }) },
   '@/lib/i18n-context': { useTranslation: () => ({ t: key => key }) },
@@ -53,7 +54,13 @@ const mocks = {
     __esModule: true,
     default: ({ children, href, ...props }) => React.createElement('a', { href, ...props }, children),
   },
-  'react-markdown': { __esModule: true, default: ({ children }) => React.createElement('div', { 'data-markdown': '' }, children) },
+  'react-markdown': {
+    __esModule: true,
+    default: ({ children }) => {
+      onMarkdownRender?.(children);
+      return React.createElement('div', { 'data-markdown': '' }, children);
+    },
+  },
   'remark-gfm': { __esModule: true, default: () => {} },
   '@/components/chat/ReservedChatImage': { __esModule: true, default: ({ src, alt }) => React.createElement('img', { src, alt }) },
 };
@@ -88,6 +95,7 @@ require.extensions['.tsx'] = loadTs;
 const AgentPage = require('../src/app/agent/page.tsx').default;
 const { buildAgentDisplayItems, groupAgentDisplayItems, hasUndecidedProposal } = require('../src/components/agent/AgentMessageList.tsx');
 const { readAgentStream } = require('../src/hooks/agent/agent-stream.ts');
+const { useAgentChat } = require('../src/hooks/agent/useAgentChat.ts');
 
 // ---- 虚构数据 ----
 const SESSION = {
@@ -1962,4 +1970,257 @@ test('without web search in settings there is no switch, and a switch left on se
   fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '问一句' } });
   fireEvent.click(sendButton(view));
   await waitFor(() => assert.deepEqual(chatBodies(calls), [{ session_id: SESSION.id, content: '问一句' }]));
+});
+
+test('streaming skips re-rendering historical AssistantBubble Markdown and defers prettyJson until tool details open', async t => {
+  const originalJsonParse = JSON.parse;
+  t.after(() => {
+    onMarkdownRender = null;
+    JSON.parse = originalJsonParse;
+  });
+
+  const multiTurnHistory = [];
+  let nextId = 1;
+  for (let turn = 1; turn <= 4; turn += 1) {
+    multiTurnHistory.push(storedMessage(nextId++, 'user', { content: `历史提问 ${turn}` }));
+    multiTurnHistory.push(storedMessage(nextId++, 'assistant', {
+      tool_calls: [{ id: `hist_call_${turn}`, name: 'search_memories', arguments: `{"unique_arg_token_${turn}":${turn}}` }],
+    }));
+    multiTurnHistory.push(storedMessage(nextId++, 'tool', {
+      tool_call_id: `hist_call_${turn}`,
+      tool_name: 'search_memories',
+      tool_ok: true,
+      content: `{"ok":true,"unique_res_token_${turn}":"value_${turn}"}`,
+    }));
+    multiTurnHistory.push(storedMessage(nextId++, 'assistant', { content: `历史回复 #${turn}` }));
+  }
+
+  let streamController = null;
+  const encoder = new TextEncoder();
+  agentBackend({
+    messages: () => multiTurnHistory,
+    chat: () => new Response(new ReadableStream({
+      start(controller) { streamController = controller; },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+  });
+
+  let historicalMarkdownRenders = 0;
+  let liveMarkdownRenders = 0;
+  onMarkdownRender = content => {
+    if (typeof content === 'string' && content.startsWith('历史回复 #')) {
+      historicalMarkdownRenders += 1;
+    } else {
+      liveMarkdownRenders += 1;
+    }
+  };
+
+  let toolPayloadParses = 0;
+  JSON.parse = function spiedParse(text, reviver) {
+    if (typeof text === 'string' && (text.startsWith('{"unique_arg_token_') || text.startsWith('{"ok":true,"unique_res_token_'))) {
+      toolPayloadParses += 1;
+    }
+    return originalJsonParse.call(this, text, reviver);
+  };
+
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('历史回复 #4');
+  assert.equal(toolPayloadParses, 0, 'prettyJson must not run for collapsed tool groups on initial render');
+  const rendersAfterMount = historicalMarkdownRenders;
+  assert.ok(rendersAfterMount >= 4);
+
+  fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '开始流式输出' } });
+  fireEvent.click(sendButton(view));
+  await waitFor(() => assert.ok(streamController));
+
+  // Reset counters before streaming multiple text chunks
+  historicalMarkdownRenders = 0;
+  liveMarkdownRenders = 0;
+  toolPayloadParses = 0;
+
+  for (const chunk of ['第一段', '第二段', '第三段', '第四段']) {
+    await act(async () => {
+      streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: chunk })}\n\n`));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+  }
+
+  await view.findByText('第一段第二段第三段第四段');
+  assert.equal(historicalMarkdownRenders, 0, 'historical AssistantBubble Markdown must not re-render while streaming');
+  assert.ok(liveMarkdownRenders >= 1, 'live AssistantBubble renders streamed text');
+  assert.equal(toolPayloadParses, 0, 'prettyJson must not run for collapsed tool rows during streaming');
+
+  // Expanding a historical ToolGroup alone still keeps prettyJson deferred while <details> is closed
+  const firstGroupButton = within(view.container.querySelectorAll('[data-agent-tool-group]')[0]).getByRole('button');
+  fireEvent.click(firstGroupButton);
+  assert.equal(firstGroupButton.getAttribute('aria-expanded'), 'true');
+  assert.equal(toolPayloadParses, 0, 'prettyJson must remain deferred until the <details> row opens');
+
+  // Opening the <details> row formats and displays its JSON arguments and result immediately
+  const firstDetails = view.container.querySelectorAll('[data-agent-tool-group]')[0].querySelector('details[data-agent-tool="search_memories"]');
+  firstDetails.open = true;
+  fireEvent(firstDetails, new Event('toggle'));
+  await waitFor(() => {
+    assert.match(firstDetails.textContent, /"unique_arg_token_1": 1/);
+    assert.match(firstDetails.textContent, /"unique_res_token_1": "value_1"/);
+  });
+  assert.equal(toolPayloadParses, 2, 'opening the tool row formats arguments and result once');
+
+  // Close stream cleanly
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+  });
+  await waitFor(() => assert.equal(view.queryByRole('button', { name: 'agent.stop' }), null));
+});
+
+test('useAgentChat coalesces burst SSE events per animation frame and flushes on completion, error, and rAF fallback', async t => {
+  const originalRaf = global.requestAnimationFrame;
+  const originalCancelRaf = global.cancelAnimationFrame;
+  t.after(() => {
+    global.requestAnimationFrame = originalRaf;
+    global.cancelAnimationFrame = originalCancelRaf;
+  });
+
+  const frameQueue = [];
+  let nextFrameId = 1;
+  let cancelledCount = 0;
+  global.requestAnimationFrame = cb => {
+    const id = nextFrameId++;
+    frameQueue.push({ id, cb });
+    return id;
+  };
+  global.cancelAnimationFrame = id => {
+    const idx = frameQueue.findIndex(item => item.id === id);
+    if (idx !== -1) {
+      frameQueue.splice(idx, 1);
+      cancelledCount += 1;
+    }
+  };
+  const flushFrames = () => {
+    const pending = frameQueue.splice(0, frameQueue.length);
+    for (const item of pending) item.cb(Date.now());
+  };
+
+  let streamController = null;
+  let releaseReload = null;
+  let holdReload = false;
+  installFetch(async call => {
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) {
+      if (holdReload) await new Promise(resolve => { releaseReload = resolve; });
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === '/api/agent/chat') {
+      return new Response(new ReadableStream({
+        start(controller) { streamController = controller; },
+      }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+
+  const liveCommits = [];
+  let latestChat = null;
+  function Harness() {
+    const chat = useAgentChat(SESSION.id);
+    latestChat = chat;
+    React.useEffect(() => {
+      if (chat.live) {
+        const text = chat.live.segments.filter(s => s.kind === 'text').map(s => s.text).join('');
+        liveCommits.push({ text, error: chat.live.error });
+      }
+    }, [chat.live]);
+    return null;
+  }
+
+  render(React.createElement(Harness));
+  await waitFor(() => assert.ok(latestChat?.detail));
+
+  const encoder = new TextEncoder();
+  holdReload = true;
+  let sendPromise;
+  await act(async () => {
+    sendPromise = latestChat.send(SESSION.id, 'burst test');
+  });
+  await waitFor(() => assert.ok(streamController));
+  liveCommits.length = 0;
+
+  // Enqueue 5 SSE text chunks before firing requestAnimationFrame
+  await act(async () => {
+    for (const part of ['A', 'B', 'C', 'D', 'E']) {
+      streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: part })}\n\n`));
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.equal(frameQueue.length, 1, 'burst events schedule only a single animation frame');
+  assert.equal(liveCommits.length, 0, 'no React live commit occurs before the animation frame fires');
+
+  // Fire the single animation frame -> all 5 chunks coalesce into 1 commit
+  await act(async () => { flushFrames(); });
+  assert.deepEqual(liveCommits, [{ text: 'ABCDE', error: null }], 'all burst events commit in a single frame');
+
+  // Enqueue trailing chunks and close stream BEFORE the next rAF fires -> must flush synchronously
+  liveCommits.length = 0;
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'F' })}\n\n`));
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'G' })}\n\n`));
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.equal(frameQueue.length, 0, 'pending animation frame is cancelled on synchronous completion flush');
+  assert.ok(cancelledCount >= 1);
+  assert.deepEqual(liveCommits, [{ text: 'ABCDEFG', error: null }], 'trailing buffered chunks flush synchronously before reload');
+
+  await act(async () => {
+    releaseReload();
+    await sendPromise;
+  });
+  assert.equal(latestChat.live, null);
+
+  // Stream error case: buffered text + error event flush synchronously before clearing live state
+  streamController = null;
+  liveCommits.length = 0;
+  await act(async () => {
+    sendPromise = latestChat.send(SESSION.id, 'error flush test');
+  });
+  await waitFor(() => assert.ok(streamController));
+  liveCommits.length = 0;
+
+  await act(async () => {
+    streamController.enqueue(encoder.encode(
+      `event: text\ndata: ${JSON.stringify({ text: 'partial' })}\n\n`
+      + `event: error\ndata: ${JSON.stringify({ error: 'upstream boom' })}\n\n`,
+    ));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    streamController.error(new Error('stream broken'));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.deepEqual(liveCommits, [{ text: 'partial', error: 'upstream boom' }], 'buffered events flush synchronously on stream error');
+  await act(async () => {
+    releaseReload();
+    await sendPromise;
+  });
+
+  // Fallback when requestAnimationFrame is unavailable
+  global.requestAnimationFrame = undefined;
+  global.cancelAnimationFrame = undefined;
+  holdReload = false;
+  streamController = null;
+  liveCommits.length = 0;
+  await act(async () => {
+    sendPromise = latestChat.send(SESSION.id, 'no raf fallback');
+  });
+  await waitFor(() => assert.ok(streamController));
+  liveCommits.length = 0;
+
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'X' })}\n\n`));
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'Y' })}\n\n`));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.deepEqual(liveCommits, [{ text: 'XY', error: null }], 'microtask fallback flushes queued chunks cleanly');
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+    await sendPromise;
+  });
 });

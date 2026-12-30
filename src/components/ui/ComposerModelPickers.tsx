@@ -208,7 +208,7 @@ export function ModelPicker({
                 tabIndex={0}
                 onClick={() => handleSelectModel(model)}
                 onKeyDown={(e) => handleOptionKeyDown(e, index, model)}
-                className={`group flex w-full cursor-pointer items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
+                className={`group flex w-full cursor-pointer items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors ${
                   isSelected
                     ? 'bg-accent/10 text-accent-dark font-medium'
                     : 'text-text-secondary hover:bg-accent/5'
@@ -223,10 +223,10 @@ export function ModelPicker({
                     aria-pressed={isPinned}
                     aria-label={formatTemplate(t(isPinned ? 'input.unpinModel' : 'input.pinModel'), { model })}
                     title={formatTemplate(t(isPinned ? 'input.unpinModel' : 'input.pinModel'), { model })}
-                    className={`-my-1.5 -mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-accent/50 ${
+                    className={`-my-1.5 -mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md transition-opacity focus-visible:opacity-100 focus-visible:-outline-offset-2 ${
                       isPinned
                         ? 'text-accent-dark'
-                        : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`
+                        : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'hover-reveal opacity-0 group-hover:opacity-100'}`
                     }`}
                   >
                     <PinIcon className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
@@ -341,7 +341,7 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
                 tabIndex={0}
                 onClick={() => handleSelectEffort(effort)}
                 onKeyDown={(e) => handleEffortOptionKeyDown(e, index, effort)}
-                className={`w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
+                className={`w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors ${
                   isSelected
                     ? 'bg-accent/10 text-accent-dark font-medium'
                     : 'text-text-secondary hover:bg-accent/5'

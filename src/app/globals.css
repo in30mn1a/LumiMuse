@@ -141,9 +141,15 @@
   }
 
   /* 键盘焦点统一用强调色描边；输入框有自己的聚焦样式（见 .input-rich:focus） */
-  :where(button, a, summary, [role='tab'], [role='menuitem'], [tabindex]):focus-visible {
+  :where(button, a, summary, [role='tab'], [role='menuitem'], [role='option'], [tabindex]):focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+  }
+
+  /* 列表选项位于可滚动容器内，使用内缩描边避免被 overflow 裁切 */
+  :where([role='option']):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -362,6 +368,14 @@
     color: var(--color-text-secondary);
     font-size: 0.8rem;
     line-height: 1;
+    transition:
+      border-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .chip:focus-within {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
   }
 
   .chip-active {
@@ -757,14 +771,69 @@
   animation: slideUp 280ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
 }
 
-/* ── 移动端：触屏设备操作按钮始终可见（低透明度） ── */
+/* ── 共享容器焦点环：用于嵌套无描边输入框的容器（如全局搜索头部），内缩避免被 overflow-hidden 裁切 ── */
+.focus-ring-within {
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.focus-ring-within:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+/* ── 共享悬停/焦点/触屏显隐工具：悬停、键盘聚焦、组内聚焦及无悬停触屏下以完整不透明度展示 ── */
+.hover-reveal {
+  opacity: 0;
+}
+
+.group:hover .hover-reveal,
+.group:focus-within .hover-reveal,
+.hover-reveal:hover,
+.hover-reveal:focus-visible,
+.hover-reveal:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .hover-reveal {
+    opacity: 1;
+  }
+}
+
+/* ── 双色焦点指示器（WCAG C40）：在任意明暗图片背景上均保持 ≥ 3:1 对比度 ── */
+.focus-ring-photo:focus-visible {
+  outline: 2px solid #141020;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #ffffff;
+}
+
+.focus-ring-photo-inset:focus-visible {
+  outline: 2px solid #141020;
+  outline-offset: -2px;
+}
+
+.focus-ring-photo-inset:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  box-shadow:
+    inset 0 0 0 2px #141020,
+    inset 0 0 0 4px #ffffff;
+}
+
+/* ── 移动端：触屏设备操作按钮始终可见 ── */
 @media (hover: none) and (pointer: coarse) {
   .message-card .group-hover\:opacity-100 {
     opacity: 0.7 !important;
   }
 
-  /* 角色列表编辑按钮始终可见 */
-  .group .opacity-0.group-hover\:opacity-100 {
+  /* 角色列表编辑按钮始终可见（已使用 .hover-reveal 的控件在 @media (hover: none) 下保持满不透明度） */
+  .group .opacity-0.group-hover\:opacity-100:not(.hover-reveal) {
     opacity: 0.6 !important;
   }
 

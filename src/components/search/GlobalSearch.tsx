@@ -95,7 +95,7 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
     >
       <div>
         {/* 搜索输入框 */}
-        <div className="flex items-center gap-3 border-b border-border-light px-4 py-3">
+        <div className="focus-ring-within flex items-center gap-3 rounded-t-[19px] border-b border-border-light px-4 py-3">
           <SearchIcon className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             ref={inputRef}

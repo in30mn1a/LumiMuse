@@ -416,7 +416,8 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                   return (
                     <div key={key} className="group relative aspect-square overflow-hidden rounded-xl">
                       <button
-                        className="block h-full w-full"
+                        type="button"
+                        className="focus-ring-photo-inset relative block h-full w-full rounded-xl"
                         onClick={() => {
                           setPreviewControlsShown(false);
                           setPreviewIndex(globalIndex);
@@ -431,10 +432,11 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                         />
                       </button>
                       <button
-                        className={`absolute left-2 top-2 flex h-5 w-5 items-center justify-center rounded-full border-2 transition-all ${
+                        type="button"
+                        className={`focus-ring-photo absolute left-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded-full border-2 transition-all ${
                           isSelected
                             ? 'border-accent bg-accent opacity-100'
-                            : 'border-white/80 bg-black/25 opacity-0 group-hover:opacity-100'
+                            : 'hover-reveal border-white bg-black/55 shadow-[0_0_0_1px_rgba(0,0,0,0.65)]'
                         }`}
                         onClick={e => {
                           e.stopPropagation();
@@ -445,7 +447,8 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                             return next;
                           });
                         }}
-                        aria-label={isSelected ? t('chat.imageUnselect') : t('chat.imageSelect')}
+                        aria-pressed={isSelected}
+                        aria-label={t('chat.imageSelect')}
                       >
                         {isSelected && (
                           <svg viewBox="0 0 10 8" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
@@ -456,7 +459,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                       {isSelected && (
                         <div className="pointer-events-none absolute inset-0 rounded-xl ring-2 ring-accent ring-offset-1" />
                       )}
-                      <div className="pointer-events-none absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent px-2 pb-1.5 pt-4 opacity-0 transition-opacity group-hover:opacity-100">
+                      <div className="hover-reveal pointer-events-none absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent px-2 pb-1.5 pt-4 transition-opacity">
                         <p className="truncate text-xs text-white/90">
                           {img.conversationTitle}{img.referenceCount > 1 ? ` ×${img.referenceCount}` : ''}
                         </p>

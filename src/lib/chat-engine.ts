@@ -15,7 +15,7 @@ import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
-import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestions } from '@/lib/reply-suggestions';
+import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestionParseStatus, type ReplySuggestions } from '@/lib/reply-suggestions';
 import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
 import {
   createMessageTokenCount,
@@ -103,7 +103,12 @@ export function finalizeAssistantResponse(
 
 export interface ChatEngineCallbacks {
   onChunk: (text: string) => void;
-  onDone: (fullText: string, tokenCount: number, suggestions?: ReplySuggestions) => Promise<void> | void;
+  onDone: (
+    fullText: string,
+    tokenCount: number,
+    suggestions?: ReplySuggestions,
+    suggestionStatus?: ReplySuggestionParseStatus,
+  ) => Promise<void> | void;
   onError: (error: Error) => void;
   /**
    * 上游返回真实 usage 时触发（流式在最后一个 chunk，非流式在响应 body）。
@@ -663,14 +668,23 @@ export async function runChat(
         })();
       }
     }
+    let suggestionStatus: ReplySuggestionParseStatus | undefined;
     if (requestSuggestions) {
-      const status = failed ? 'partial' : wasStopped ? 'stopped' : suggestions ? 'parsed' : missingSuggestionStatus(rawText);
-      logSuggestions(status, asstId);
+      const logStatus = failed ? 'partial' : wasStopped ? 'stopped' : suggestions ? 'parsed' : missingSuggestionStatus(rawText);
+      logSuggestions(logStatus, asstId);
+      if (!failed && !wasStopped) {
+        suggestionStatus = suggestions ? 'parsed' : missingSuggestionStatus(rawText);
+      }
     }
     if (!failed) {
-      await callbacks.onDone(fullText, tokenCount, requestSuggestions && suggestions && !wasStopped
-        ? { messageId: asstId, version, items: suggestions }
-        : undefined);
+      await callbacks.onDone(
+        fullText,
+        tokenCount,
+        requestSuggestions && suggestions && !wasStopped
+          ? { messageId: asstId, version, items: suggestions }
+          : undefined,
+        suggestionStatus,
+      );
       if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
     }
   };

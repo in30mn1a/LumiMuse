@@ -11,7 +11,7 @@ import {
 } from '@/lib/reasoning-effort';
 import { sanitizePinnedModels, togglePinnedModel } from '@/lib/pinned-models';
 import MessageBubble from './MessageBubble';
-import ChatInput from './ChatInput';
+import ChatInput, { type ChatInputHandle } from './ChatInput';
 import ChatHeader from './ChatHeader';
 import ChatToolbar from './ChatToolbar';
 import ChatMessageList from './ChatMessageList';
@@ -130,6 +130,10 @@ export default function ChatView({
   } = status;
   const { getActiveContext, isMessageListNearBottom, scrollToBottom } = actions;
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
+  const chatInputRef = useRef<ChatInputHandle>(null);
+  const handleInsertQuickReply = useCallback((text: string) => {
+    chatInputRef.current?.insertDraft(text);
+  }, []);
 
   useEffect(() => {
     onSidebarChatChange?.(characterId ? {
@@ -570,6 +574,7 @@ export default function ChatView({
           <ErrorBoundary>
             <ChatMessageList
               {...messageList}
+              onInsertQuickReply={handleInsertQuickReply}
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
               character={character}
@@ -597,6 +602,7 @@ export default function ChatView({
           {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
           <div className={selectingMessages ? 'hidden' : 'contents'}>
             <ChatInput
+              ref={chatInputRef}
               onSend={actions.handleSend}
               onStop={actions.handleStop}
               disabled={isStreamingHere}

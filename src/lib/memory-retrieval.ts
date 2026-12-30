@@ -217,7 +217,7 @@ function normalizeMemoryRecord(record: Memory): Memory {
   return normalizeMemoryRow(record);
 }
 
-function loadDefaultPriorityMemories(characterId: string): Memory[] {
+export function loadDefaultPriorityMemories(characterId: string): Memory[] {
   const db = getDb();
   const rows = db.prepare(
     `SELECT * FROM memories
@@ -253,7 +253,7 @@ function loadDefaultLegacyMemories(characterId: string): Memory[] {
   return rows.map(normalizeMemoryRecord);
 }
 
-function loadDefaultMemoriesByIds(ids: string[]): Memory[] {
+export function loadDefaultMemoriesByIds(ids: string[]): Memory[] {
   if (ids.length === 0) return [];
   const db = getDb();
   const rows = db.prepare("SELECT * FROM memories WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))")

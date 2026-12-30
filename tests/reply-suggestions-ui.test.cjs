@@ -52,6 +52,9 @@ Module._load = function load(request, parent, isMain) {
   if (request === '@/lib/i18n-context') {
     return { useTranslation: () => translation };
   }
+  if (request === './MessageBubble') {
+    return { __esModule: true, default: () => null };
+  }
   return originalLoad.call(this, request, parent, isMain);
 };
 

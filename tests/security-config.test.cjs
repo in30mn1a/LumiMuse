@@ -295,6 +295,269 @@ test('safeFetch cancels the unread body of a redirect response before following 
   deleteIfCached('src/lib/ssrf-guard.ts');
 });
 
+test('safeFetch strips API key and token headers across cross-origin redirects', async () => {
+  delete process.env.ALLOW_LOCAL_NETWORK;
+  const fetchCalls = [];
+  const { safeFetch } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+    undici: {
+      Agent: class Agent {
+        constructor(options) {
+          this.options = options;
+        }
+      },
+      buildConnector: () => () => {
+        throw new Error('mock connector should not be used by mocked fetch');
+      },
+      fetch: async (url, init) => {
+        fetchCalls.push({ url, headers: new Headers(init.headers) });
+        if (fetchCalls.length === 1) {
+          return new Response('', { status: 302, headers: { location: 'https://1.1.1.1/target' } });
+        }
+        return new Response('ok');
+      },
+    },
+  });
+
+  await safeFetch('https://8.8.8.8/start', {
+    headers: {
+      'X-API-Key': 'secret-x-api-key',
+      'Api-Key': 'secret-api-key',
+      'X-Goog-Api-Key': 'secret-goog-key',
+      'X-Auth-Token': 'secret-auth-token',
+      'X-Amz-Security-Token': 'secret-amz-token',
+      'X-Trace-Id': 'trace-keep',
+    },
+  });
+
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].headers.get('x-api-key'), 'secret-x-api-key');
+  for (const name of [
+    'x-api-key',
+    'api-key',
+    'x-goog-api-key',
+    'x-auth-token',
+    'x-amz-security-token',
+  ]) {
+    assert.equal(fetchCalls[1].headers.get(name), null, `${name} should be stripped`);
+  }
+  assert.equal(fetchCalls[1].headers.get('x-trace-id'), 'trace-keep');
+});
+
+test('safeFetch converts POST to GET and clears body and body headers on 301, 302, and 303 redirects', async () => {
+  delete process.env.ALLOW_LOCAL_NETWORK;
+
+  for (const status of [301, 302, 303]) {
+    const fetchCalls = [];
+    const { safeFetch } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+      undici: {
+        Agent: class Agent {
+          constructor(options) {
+            this.options = options;
+          }
+        },
+        buildConnector: () => () => {
+          throw new Error('mock connector should not be used by mocked fetch');
+        },
+        fetch: async (url, init) => {
+          fetchCalls.push({
+            url,
+            method: init.method,
+            body: init.body,
+            headers: new Headers(init.headers),
+          });
+          if (fetchCalls.length === 1) {
+            return new Response('', { status, headers: { location: 'https://1.1.1.1/next' } });
+          }
+          return new Response('ok');
+        },
+      },
+    });
+
+    const response = await safeFetch('https://8.8.8.8/start', {
+      method: 'POST',
+      headers: {
+        'x-api-key': 'secret-key',
+        'content-type': 'application/json',
+        'content-length': '24',
+        'content-encoding': 'gzip',
+        'content-language': 'en',
+        'content-location': '/payload.json',
+        'x-trace-id': 'trace-post',
+      },
+      body: '{"prompt":"sensitive"}',
+    });
+
+    assert.equal(await response.text(), 'ok');
+    assert.equal(fetchCalls.length, 2, `status ${status}`);
+    assert.equal(fetchCalls[0].method, 'POST', `status ${status}`);
+    assert.equal(fetchCalls[0].body, '{"prompt":"sensitive"}', `status ${status}`);
+
+    assert.equal(fetchCalls[1].method, 'GET', `status ${status} should downgrade POST to GET`);
+    assert.equal(fetchCalls[1].body, undefined, `status ${status} should clear body`);
+    assert.equal(fetchCalls[1].headers.get('x-api-key'), null, `status ${status} should strip x-api-key`);
+    for (const header of [
+      'content-type',
+      'content-length',
+      'content-encoding',
+      'content-language',
+      'content-location',
+    ]) {
+      assert.equal(fetchCalls[1].headers.get(header), null, `status ${status} should strip ${header}`);
+    }
+    assert.equal(fetchCalls[1].headers.get('x-trace-id'), 'trace-post', `status ${status}`);
+    deleteIfCached('src/lib/ssrf-guard.ts');
+  }
+});
+
+test('safeFetch converts non-GET/HEAD methods to GET on 303 while preserving HEAD', async () => {
+  delete process.env.ALLOW_LOCAL_NETWORK;
+
+  const putCalls = [];
+  const { safeFetch: safeFetchPut } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+    undici: {
+      Agent: class Agent {},
+      buildConnector: () => () => {
+        throw new Error('mock connector should not be used by mocked fetch');
+      },
+      fetch: async (url, init) => {
+        putCalls.push({ url, method: init.method, body: init.body, headers: new Headers(init.headers) });
+        return putCalls.length === 1
+          ? new Response('', { status: 303, headers: { location: 'https://1.1.1.1/see-other' } })
+          : new Response('ok');
+      },
+    },
+  });
+
+  await safeFetchPut('https://8.8.8.8/resource', {
+    method: 'PUT',
+    headers: { 'content-type': 'text/plain' },
+    body: 'secret-put-body',
+  });
+
+  assert.equal(putCalls[1].method, 'GET');
+  assert.equal(putCalls[1].body, undefined);
+  assert.equal(putCalls[1].headers.get('content-type'), null);
+
+  deleteIfCached('src/lib/ssrf-guard.ts');
+
+  const headCalls = [];
+  const { safeFetch: safeFetchHead } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+    undici: {
+      Agent: class Agent {},
+      buildConnector: () => () => {
+        throw new Error('mock connector should not be used by mocked fetch');
+      },
+      fetch: async (url, init) => {
+        headCalls.push({ url, method: init.method, body: init.body });
+        return headCalls.length === 1
+          ? new Response('', { status: 303, headers: { location: 'https://1.1.1.1/see-other' } })
+          : new Response('');
+      },
+    },
+  });
+
+  await safeFetchHead('https://8.8.8.8/resource', { method: 'HEAD' });
+  assert.equal(headCalls[1].method, 'HEAD');
+});
+
+test('safeFetch rejects cross-origin 307 and 308 redirects that would replay a request body', async () => {
+  delete process.env.ALLOW_LOCAL_NETWORK;
+
+  for (const status of [307, 308]) {
+    const fetchCalls = [];
+    let cancelled = 0;
+    const { safeFetch } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+      undici: {
+        Agent: class Agent {},
+        buildConnector: () => () => {
+          throw new Error('mock connector should not be used by mocked fetch');
+        },
+        fetch: async (url, init) => {
+          fetchCalls.push({ url, method: init.method, body: init.body });
+          const body = new ReadableStream({ cancel() { cancelled += 1; } });
+          return new Response(body, {
+            status,
+            headers: { location: 'https://1.1.1.1/replay-target' },
+          });
+        },
+      },
+    });
+
+    await assert.rejects(
+      () => safeFetch('https://8.8.8.8/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-api-key': 'secret-key' },
+        body: '{"prompt":"sensitive"}',
+      }),
+      new RegExp(`${status}`),
+      `cross-origin ${status} with body should be rejected`,
+    );
+    assert.equal(fetchCalls.length, 1, `status ${status} should not issue second request`);
+    assert.equal(cancelled, 1, `status ${status} should still cancel unread redirect body`);
+    deleteIfCached('src/lib/ssrf-guard.ts');
+  }
+});
+
+test('safeFetch allows same-origin 307/308 with body and cross-origin 307/308 GET without body', async () => {
+  delete process.env.ALLOW_LOCAL_NETWORK;
+
+  for (const status of [307, 308]) {
+    const sameOriginCalls = [];
+    const { safeFetch: safeFetchSame } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+      undici: {
+        Agent: class Agent {},
+        buildConnector: () => () => {
+          throw new Error('mock connector should not be used by mocked fetch');
+        },
+        fetch: async (url, init) => {
+          sameOriginCalls.push({ url, method: init.method, body: init.body, headers: new Headers(init.headers) });
+          return sameOriginCalls.length === 1
+            ? new Response('', { status, headers: { location: '/moved' } })
+            : new Response('ok');
+        },
+      },
+    });
+
+    const resSame = await safeFetchSame('https://8.8.8.8/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'same-origin-key' },
+      body: '{"ok":true}',
+    });
+    assert.equal(await resSame.text(), 'ok');
+    assert.equal(sameOriginCalls.length, 2);
+    assert.equal(sameOriginCalls[1].method, 'POST');
+    assert.equal(sameOriginCalls[1].body, '{"ok":true}');
+    assert.equal(sameOriginCalls[1].headers.get('x-api-key'), 'same-origin-key');
+    deleteIfCached('src/lib/ssrf-guard.ts');
+
+    const crossOriginGetCalls = [];
+    const { safeFetch: safeFetchCrossGet } = requireFreshWithMocks('../src/lib/ssrf-guard.ts', {
+      undici: {
+        Agent: class Agent {},
+        buildConnector: () => () => {
+          throw new Error('mock connector should not be used by mocked fetch');
+        },
+        fetch: async (url, init) => {
+          crossOriginGetCalls.push({ url, method: init.method, body: init.body, headers: new Headers(init.headers) });
+          return crossOriginGetCalls.length === 1
+            ? new Response('', { status, headers: { location: 'https://1.1.1.1/cdn-image.png' } })
+            : new Response('image-bytes');
+        },
+      },
+    });
+
+    const resCrossGet = await safeFetchCrossGet('https://8.8.8.8/image', {
+      headers: { 'x-api-key': 'secret-key' },
+    });
+    assert.equal(await resCrossGet.text(), 'image-bytes');
+    assert.equal(crossOriginGetCalls.length, 2);
+    assert.equal(crossOriginGetCalls[1].method, 'GET');
+    assert.equal(crossOriginGetCalls[1].body, undefined);
+    assert.equal(crossOriginGetCalls[1].headers.get('x-api-key'), null);
+    deleteIfCached('src/lib/ssrf-guard.ts');
+  }
+});
+
 test('SSRF guard classifies local and special IPv4, IPv6, and mapped ranges consistently', async () => {
   const localUrls = [
     'http://127.0.0.1/service',

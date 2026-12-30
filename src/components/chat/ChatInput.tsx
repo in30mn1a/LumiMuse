@@ -31,6 +31,9 @@ interface Props {
   armedPill?: BehaviorPill | null;
   onOpenPills?: () => void;
   onRemovePill?: () => void;
+  /** 群聊室定向发言人：选中后下一条消息优先由该角色回复 */
+  targetSpeaker?: { id: string; name: string } | null;
+  onClearTargetSpeaker?: () => void;
 }
 
 function PillIcon({ className }: { className?: string }) {
@@ -52,7 +55,7 @@ function XIcon({ className }: { className?: string }) {
   );
 }
 
-export default function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill }: Props) {
+export default function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill, targetSpeaker, onClearTargetSpeaker }: Props) {
   const [text, setText] = useState('');
   const { attachments, attachError, uploading, handleFileChange, cancelUploads, removeAttachment, clearAttachments } = useComposerAttachments();
   const composingRef = useRef(false);
@@ -105,8 +108,22 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
     // 手机底边只让出 home indicator 本身（安全区减 1rem，无安全区保底 0.5rem）；上方与消息的间距由最后一条消息的 mb-4 提供
     <div className="px-2.5 pb-[max(0.5rem,calc(env(safe-area-inset-bottom)_-_1rem))] md:px-5 md:pb-4 md:pt-1 lg:px-6">
       <div className="mx-auto max-w-[50rem]">
-        {(attachments.length > 0 || armedPill) && (
+        {(attachments.length > 0 || armedPill || targetSpeaker) && (
           <div className="mb-2 flex flex-wrap items-center gap-2">
+            {targetSpeaker && (
+              <div className="flex min-w-0 max-w-full items-center rounded-full border border-accent/30 bg-accent/12 pl-3 text-xs font-medium text-accent-dark shadow-sm">
+                <span className="min-w-0 max-w-[14rem] truncate">@{targetSpeaker.name}</span>
+                <button
+                  type="button"
+                  onClick={onClearTargetSpeaker}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-accent/12"
+                  title={t('room.clearTargetSpeaker')}
+                  aria-label={t('room.clearTargetSpeaker')}
+                >
+                  <XIcon className="h-3 w-3" />
+                </button>
+              </div>
+            )}
             {armedPill && (
               <div className="flex min-w-0 max-w-full items-center rounded-full border border-accent/25 bg-accent/12 pl-3 text-xs text-accent-dark shadow-sm">
                 <PillIcon className="mr-1.5 h-3.5 w-3.5 shrink-0" />

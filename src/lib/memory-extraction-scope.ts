@@ -43,6 +43,7 @@ export type PendingMemoryExtractionBatch = {
 export function loadPendingMemoryExtractionBatch(
   db: Database.Database,
   conversationId: string,
+  speakerCharacterId?: string,
 ): PendingMemoryExtractionBatch {
   const chain = resolveConversationChain(db, conversationId);
   const scope = buildChainMessageScope(chain);
@@ -93,8 +94,15 @@ export function loadPendingMemoryExtractionBatch(
       extractionMessages.push(message);
       includeNextAssistant = true;
     } else if (includeNextAssistant && message.role === 'assistant') {
-      if (!isMemoryProcessed(message)) extractionMessages.push(message);
-      includeNextAssistant = false;
+      if (speakerCharacterId) {
+        // In group rooms, only include assistant replies spoken by this speaker
+        if (message.speaker_character_id === speakerCharacterId && !isMemoryProcessed(message)) {
+          extractionMessages.push(message);
+        }
+      } else {
+        if (!isMemoryProcessed(message)) extractionMessages.push(message);
+        includeNextAssistant = false;
+      }
     } else {
       includeNextAssistant = false;
     }

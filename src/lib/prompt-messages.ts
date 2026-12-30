@@ -44,6 +44,7 @@ export async function buildHistoryMessages(
   settings: Settings,
   timeContext: ChatTimeContext | undefined,
   systemBaseTokens: number,
+  speakerNamesById?: Record<string, string>,
 ): Promise<{ history: ChatMessage[]; usedTokens: number }> {
   let usedTokens = systemBaseTokens;
   // 预留 AI 回复的 token 空间，避免 prompt 填满整个 context_window
@@ -66,8 +67,13 @@ export async function buildHistoryMessages(
     const baseTokens = resolveMessageTokenCount(message).tokenCount;
     // 联网资料存在 metadata 里，不在 token_count 内，这里补计，否则历史会按偏小的基数多留消息。
     const webSearchBlock = message.role === 'user' ? renderWebSearchBlock(meta) : '';
+    const speakerName = speakerNamesById && message.role === 'assistant' && !meta.isSummary && message.speaker_character_id
+      ? speakerNamesById[message.speaker_character_id]
+      : undefined;
+    const speakerPrefix = speakerName ? `[${speakerName}] ` : '';
     const messageTokens = baseTokens
       + (settings.show_timestamps && message.created_at ? TIMESTAMP_TOKEN_OVERHEAD : 0)
+      + (speakerPrefix ? estimateTokens(speakerPrefix) : 0)
       + (webSearchBlock ? estimateTokens(webSearchBlock) : 0);
     // 至少保证最新一条有效消息(通常是当前用户输入)进入上下文,即使系统提示+记忆包已逼近预算——
     // 否则它会被整条丢弃,模型收不到用户当下的输入,违反「当前消息优先」。后续较旧消息仍按预算截断。
@@ -82,11 +88,11 @@ export async function buildHistoryMessages(
       continue;
     }
 
-    // 时间戳前缀
-    let textContent = message.content;
+    // 时间戳前缀 + 群聊说话人前缀
+    let textContent = speakerPrefix ? `${speakerPrefix}${message.content}` : message.content;
     if (settings.show_timestamps && message.created_at) {
       const timestamp = formatChatTimestamp(message.created_at, timeContext);
-      textContent = `[${timestamp}] ${message.content}`;
+      textContent = `[${timestamp}] ${textContent}`;
     }
 
     // 联网资料必须排在正文和文本附件之后：预设的 {{lastUserMessage}} 宏按「正文+附件」

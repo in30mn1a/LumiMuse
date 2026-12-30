@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { Settings } from '@/types';
 import { descendingMessageOrderSqlForChain } from '@/lib/conversation-chain';
+import { hasConversationRoomIdColumn } from '@/lib/conversation-order';
 import {
   loadPendingMemoryExtractionBatch,
   MEMORY_PROCESSED_SQL,
@@ -43,16 +44,27 @@ export function scheduleChatMemoryExtraction(
   conversationId: string,
   settings: Settings,
   onMemory: () => void,
+  speakerCharacterId?: string,
 ): void {
   queueMicrotask(() => {
     try {
-      const conversation = db.prepare('SELECT character_id, ignore_memory FROM conversations WHERE id = ?')
-        .get(conversationId) as { character_id: string; ignore_memory: number } | undefined;
+      const selectSql = hasConversationRoomIdColumn(db)
+        ? 'SELECT character_id, room_id, ignore_memory FROM conversations WHERE id = ?'
+        : 'SELECT character_id, ignore_memory FROM conversations WHERE id = ?';
+      const conversation = db.prepare(selectSql)
+        .get(conversationId) as { character_id: string; room_id?: string | null; ignore_memory: number } | undefined;
       if (!conversation || conversation.ignore_memory) return;
 
-      const batch = loadPendingMemoryExtractionBatch(db, conversationId);
+      const targetCharacterId = conversation.room_id && speakerCharacterId
+        ? speakerCharacterId
+        : conversation.character_id;
+      const batch = loadPendingMemoryExtractionBatch(
+        db,
+        conversationId,
+        conversation.room_id ? targetCharacterId : undefined,
+      );
       if (!shouldExtract(db, settings, batch)) return;
-      enqueueExtraction(conversation.character_id, conversationId, batch.extractionMessages);
+      enqueueExtraction(targetCharacterId, conversationId, batch.extractionMessages);
       onMemory();
     } catch (error) {
       console.error('Memory trigger evaluation failed:', error);

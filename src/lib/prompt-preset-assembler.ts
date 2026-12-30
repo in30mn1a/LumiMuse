@@ -269,6 +269,9 @@ export interface AssemblePresetPromptOptions {
   deferredReplyInstruction?: string;
   /** 把宏搬移后留下的旧 user 交给请求层辨认，不向脚本传入内部标记。 */
   onStaleUser?: (user: ChatMessage | undefined) => void;
+  /** 群聊房间：历史 assistant 消息的说话人映射与房间提示块。 */
+  speakerNamesById?: Record<string, string>;
+  roomPromptSection?: string;
 }
 
 function hasAttachments(messages: Message[]): boolean {
@@ -460,7 +463,13 @@ export async function assemblePresetPrompt(
   // memoryPackage 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
   if (memoryMessages.length > 0) baseTokens += estimateTokens(memorySlotText);
 
-  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
+  const { history } = await buildHistoryMessages(
+    messages,
+    settings,
+    timeContext,
+    baseTokens + (options?.roomPromptSection ? estimateTokens(options.roomPromptSection) : 0),
+    options?.speakerNamesById,
+  );
 
   const hasChatHistoryMarker = relativeEntries.some(e => e.marker_key === 'chatHistory');
   const hasStoryHistoryOpen = relativeEntries.some(
@@ -523,7 +532,10 @@ export async function assemblePresetPrompt(
       history.includes(message) || macroUserCarriers.has(message)
     ));
 
-  result.push({ role: 'system', content: instructions.system });
+  const finalSystem = options?.roomPromptSection
+    ? `${options.roomPromptSection}\n\n${instructions.system}`
+    : instructions.system;
+  result.push({ role: 'system', content: finalSystem });
   const assembled = finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
   // 行为药丸在这种布局下已生成本轮 user。脚本失败重装时也要刷新判断。
   options?.onStaleUser?.(lastUserIsStale && !behaviorPillText ? assembled.findLast(m => m.role === 'user') : undefined);

@@ -3,22 +3,38 @@
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import CharacterList, { type SidebarChat } from './CharacterList';
+import ChatRoomList from './ChatRoomList';
 import { useTranslation } from '@/lib/i18n-context';
 import { MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/components/ui/icons';
 import { useMessageSearch, type MessageSearchResult } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
-import type { Character } from '@/types';
+import type { Character, ChatRoom } from '@/types';
 
 type SearchResult = MessageSearchResult;
 
 interface Props {
   selectedCharacterId: string | null;
   onCharacterSelect: (id: string, character: Character) => void;
+  selectedRoomId?: string | null;
+  onRoomSelect?: (room: ChatRoom) => void;
+  onRoomUpdated?: (room: ChatRoom) => void;
+  onRoomDeleted?: (roomId: string) => void;
+  roomRefreshTrigger?: number;
   onConversationSelect?: (characterId: string, conversationId: string, messageId: string, highlightRanges?: readonly TextHighlightRange[]) => void;
   chat?: SidebarChat | null;
 }
 
-export default function Sidebar({ selectedCharacterId, onCharacterSelect, onConversationSelect, chat }: Props) {
+export default function Sidebar({
+  selectedCharacterId,
+  onCharacterSelect,
+  selectedRoomId = null,
+  onRoomSelect,
+  onRoomUpdated,
+  onRoomDeleted,
+  roomRefreshTrigger = 0,
+  onConversationSelect,
+  chat,
+}: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
@@ -162,6 +178,16 @@ export default function Sidebar({ selectedCharacterId, onCharacterSelect, onConv
           </div>
         )}
       </div>
+
+      {onRoomSelect && (
+        <ChatRoomList
+          selectedRoomId={selectedRoomId}
+          onSelectRoom={onRoomSelect}
+          onRoomUpdated={onRoomUpdated}
+          onRoomDeleted={onRoomDeleted}
+          refreshTrigger={roomRefreshTrigger}
+        />
+      )}
 
       <div className="min-h-0 flex-1 overflow-hidden pt-1">
         <CharacterList selectedId={selectedCharacterId} onSelect={onCharacterSelect} chat={chat} />

@@ -40,9 +40,11 @@ export async function POST(request: NextRequest) {
     client_utc_offset_minutes,
     web_search,
     behavior_pill,
+    speaker_character_id,
+    max_turns,
   } = parsed.data;
 
-  if (!regenerate_assistant_id && !content && (!attachments || attachments.length === 0)) {
+  if (!regenerate_assistant_id && !skip_user_insert && !content && (!attachments || attachments.length === 0)) {
     return new Response(JSON.stringify({ error: 'Missing conversation_id or content' }), { status: 400 });
   }
 
@@ -130,11 +132,17 @@ export async function POST(request: NextRequest) {
               : { signal: request.signal };
 
         await runChat(conversation_id, content, settings, {
+          onSpeaker: (speaker) => send('speaker', JSON.stringify(speaker)),
           onChunk: (text) => send('chunk', JSON.stringify({ text })),
           onUsage: (usage) => send('usage', JSON.stringify(usage)),
           onSearch: (event) => send('search', JSON.stringify(event.status === 'failed'
             ? { status: 'failed', message: publicErrorMessage(event.error, UNKNOWN_ERROR_LABEL) }
             : event)),
+          onTurnDone: (turn) => send('turn_done', JSON.stringify({
+            message_id: turn.message_id,
+            speaker_character_id: turn.speaker_character_id,
+            token_count: turn.tokenCount,
+          })),
           onDone: (_fullText, tokenCount, suggestions) => {
             send('done', JSON.stringify({ token_count: tokenCount, suggestions }));
             if (suggestions) {
@@ -159,6 +167,8 @@ export async function POST(request: NextRequest) {
           timeContext,
           ...(web_search && settings.web_search.enabled ? { webSearch: true } : {}),
           ...(behavior_pill ? { behaviorPill: behavior_pill } : {}),
+          ...(speaker_character_id ? { speakerCharacterId: speaker_character_id } : {}),
+          ...(max_turns !== undefined ? { maxTurns: max_turns } : {}),
         });
 
         setTimeout(() => safeClose(), STREAM_CLOSE_DELAY_MS);

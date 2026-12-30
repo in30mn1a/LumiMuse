@@ -16,10 +16,11 @@ import {
   SummaryIcon,
   TrashIcon,
 } from '@/components/ui/icons';
-import type { Character, Conversation } from '@/types';
+import type { Character, ChatRoom, Conversation } from '@/types';
 
 interface Props {
-  character: Character;
+  character: Character | null;
+  room?: ChatRoom | null;
   activeConversation: Conversation | null;
   memoryCount: number;
   isStreamingHere: boolean;
@@ -53,6 +54,7 @@ const MENU_ITEM = 'flex min-h-11 w-full items-center gap-3 px-4 text-left text-s
  */
 function ChatHeaderImpl({
   character,
+  room,
   activeConversation,
   memoryCount,
   isStreamingHere,
@@ -98,7 +100,12 @@ function ChatHeaderImpl({
     };
   }, [moreOpen]);
 
-  const conversationTitle = activeConversation?.title || t('chat.noConversationTitle');
+  const conversationTitle = activeConversation?.title || (room ? room.name : t('chat.noConversationTitle'));
+  const displayName = room ? room.name : (character?.name ?? '');
+  const displayAvatar = room ? (room.members[0]?.avatar_url ?? null) : (character?.avatar_url ?? null);
+  const desktopSubtitle = room
+    ? `${room.name} · ${room.members.length} ${t('room.membersUnit')}`
+    : `${character?.name ?? ''} · ${memoryCount} ${t('memory.count')}`;
   const runMenuAction = (action: () => void) => {
     // 菜单项即将卸载，先让弹窗记录仍存在的焦点恢复目标。
     moreTriggerRef.current?.focus();
@@ -121,15 +128,15 @@ function ChatHeaderImpl({
           title={t('chat.switchConversation')}
         >
           <span className="flex h-[2.125rem] w-[2.125rem] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-accent/12 lg:hidden">
-            {character.avatar_url ? (
+            {displayAvatar ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={character.avatar_url} alt="" className="h-full w-full object-cover" loading="lazy" />
+              <img src={displayAvatar} alt="" className="h-full w-full object-cover" loading="lazy" />
             ) : (
-              <span className="text-sm font-semibold text-accent-dark">{character.name[0]}</span>
+              <span className="text-sm font-semibold text-accent-dark">{displayName[0]}</span>
             )}
           </span>
           <span className="min-w-0 lg:hidden">
-            <span className="block truncate text-base font-semibold leading-tight text-text-primary">{character.name}</span>
+            <span className="block truncate text-base font-semibold leading-tight text-text-primary">{displayName}</span>
             <span className="flex items-center gap-0.5 text-xs leading-snug text-text-muted">
               <span className="truncate">{conversationTitle}</span>
               <ChevronDownIcon className="h-3 w-3 shrink-0" />
@@ -141,7 +148,7 @@ function ChatHeaderImpl({
               <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-text-muted" />
             </span>
             <span className="block truncate text-xs leading-snug text-text-muted">
-              {character.name} · {memoryCount} {t('memory.count')}
+              {desktopSubtitle}
             </span>
           </span>
         </button>
@@ -165,14 +172,16 @@ function ChatHeaderImpl({
         >
           {summarizing ? <span className="spinner-sm" aria-hidden="true" /> : <SummaryIcon className="h-5 w-5" />}
         </button>
-        <button
-          onClick={onOpenImageManager}
-          className={ICON_BUTTON}
-          title={t('chat.imageManagerTitleHint')}
-          aria-label={t('chat.imageManagerTitle')}
-        >
-          <ImageIcon className="h-5 w-5" />
-        </button>
+        {character && (
+          <button
+            onClick={onOpenImageManager}
+            className={ICON_BUTTON}
+            title={t('chat.imageManagerTitleHint')}
+            aria-label={t('chat.imageManagerTitle')}
+          >
+            <ImageIcon className="h-5 w-5" />
+          </button>
+        )}
         <div className="relative" ref={moreMenuRef}>
           <button
             ref={moreTriggerRef}

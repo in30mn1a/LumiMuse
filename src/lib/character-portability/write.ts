@@ -13,11 +13,12 @@ export const WRITE_COLUMNS = {
     'active_preset_id', 'sort_order', 'group_id',
   ],
   conversations: [
-    'id', 'character_id', 'title', 'ignore_memory', 'created_at', 'updated_at', 'sort_order',
+    'id', 'character_id', 'room_id', 'title', 'ignore_memory', 'created_at', 'updated_at', 'sort_order',
     'parent_id', 'parent_seq_end',
   ],
   messages: [
     'id', 'conversation_id', 'role', 'content', 'token_count', 'created_at', 'metadata', 'seq',
+    'speaker_character_id',
   ],
   memories: [
     'id', 'character_id', 'category', 'content', 'confidence', 'tags', 'source_msg_ids', 'memory_kind',

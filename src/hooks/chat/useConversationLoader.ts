@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { Character, Conversation, MemoryListItem } from '@/types';
+import type { Character, ChatRoom, Conversation, MemoryListItem } from '@/types';
 import { expectOkResponse, parseJsonArrayResponse } from '@/lib/http';
 import {
   getCharacterContextSnapshot,
@@ -23,13 +23,26 @@ function getConversationLoadErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function fetchCharacterConversations(characterId: string): Promise<Conversation[]> {
+const ROOM_CONTEXT_PREFIX = 'room:';
+
+export function getChatContextKey(characterId: string | null, roomId?: string | null): string | null {
+  if (roomId) return `${ROOM_CONTEXT_PREFIX}${roomId}`;
+  return characterId;
+}
+
+export function isRoomContextKey(contextKey: string | null): boolean {
+  return Boolean(contextKey && contextKey.startsWith(ROOM_CONTEXT_PREFIX));
+}
+
+async function fetchContextConversations(contextKey: string): Promise<Conversation[]> {
   const conversations: Conversation[] = [];
   let offset = 0;
+  const isRoom = isRoomContextKey(contextKey);
+  const rawId = isRoom ? contextKey.slice(ROOM_CONTEXT_PREFIX.length) : contextKey;
 
   while (true) {
     const params = new URLSearchParams({
-      character_id: characterId,
+      ...(isRoom ? { room_id: rawId } : { character_id: rawId }),
       limit: String(CONVERSATION_PAGE_LIMIT),
       offset: String(offset),
     });
@@ -43,6 +56,11 @@ async function fetchCharacterConversations(characterId: string): Promise<Convers
 
     offset += page.length;
   }
+}
+
+async function fetchContextMemories(contextKey: string): Promise<MemoryListItem[]> {
+  if (isRoomContextKey(contextKey)) return [];
+  return fetchCharacterMemoryList(contextKey);
 }
 
 function resolveActiveConversationId(
@@ -62,6 +80,7 @@ function resolveActiveConversationId(
 
 type UseConversationLoaderOptions = {
   character: Character | null;
+  room?: ChatRoom | null;
   conversationId: string | null;
   /** 每次跳转递增的请求 id；没有待处理的跳转时为空 */
   targetRequestId?: number | null;
@@ -69,10 +88,11 @@ type UseConversationLoaderOptions = {
 
 export function useConversationLoader({
   character,
+  room,
   conversationId,
   targetRequestId,
 }: UseConversationLoaderOptions) {
-  const characterId = character?.id ?? null;
+  const characterId = getChatContextKey(character?.id ?? null, room?.id ?? null);
 
   // 单一真相源：直接订阅角色上下文缓存；无缓存时安全投影为空数组，切角色零串台
   const subscribeContext = useCallback(
@@ -198,8 +218,8 @@ export function useConversationLoader({
 
     try {
       const [conversationList, memoryList] = await Promise.all([
-        fetchCharacterConversations(targetCharacterId),
-        fetchCharacterMemoryList(targetCharacterId),
+        fetchContextConversations(targetCharacterId),
+        fetchContextMemories(targetCharacterId),
       ]);
 
       if (loadCharacterStateSeqRef.current !== requestSeq || characterIdRef.current !== targetCharacterId) return;
@@ -351,8 +371,8 @@ export function useConversationLoader({
       const backgroundSeqAtStart = loadCharacterStateSeqRef.current;
       try {
         const [conversationList, memoryList] = await Promise.all([
-          fetchCharacterConversations(requestedCharacterId),
-          fetchCharacterMemoryList(requestedCharacterId),
+          fetchContextConversations(requestedCharacterId),
+          fetchContextMemories(requestedCharacterId),
         ]);
         if (refreshConversationStateSeqRef.current !== requestSeq || characterIdRef.current !== requestedCharacterId) return;
         if (conversationOrderRevisionRef.current !== orderRevision) continue;
@@ -398,7 +418,7 @@ export function useConversationLoader({
    */
   const reorderConversations = useCallback(async (orderedIds: string[], previousIds: string[]) => {
     const currentCharacterId = characterIdRef.current;
-    if (!currentCharacterId || reorderingCharacterIdRef.current !== null) return;
+    if (!currentCharacterId || isRoomContextKey(currentCharacterId) || reorderingCharacterIdRef.current !== null) return;
     reorderingCharacterIdRef.current = currentCharacterId;
     conversationOrderRevisionRef.current += 1;
     let settleReordering: (() => void) | undefined;

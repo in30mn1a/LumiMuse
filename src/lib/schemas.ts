@@ -12,6 +12,7 @@
  */
 import { z } from 'zod';
 import {
+  CHAT_ROOM_TURN_MODES,
   MEMORY_CHAT_INJECTION_MODES,
   MEMORY_KINDS,
   MEMORY_STATUSES,
@@ -366,6 +367,9 @@ export const chatBodySchema = z.object({
   web_search: z.boolean().optional(),
   // 行为药丸内容：只作用于本轮回复的临时要求，不落库。
   behavior_pill: z.string().max(MAX_MESSAGE_CONTENT).optional(),
+  // 群聊房间：显式指定下一位发言角色，以及单次请求最多连续自动回复轮数
+  speaker_character_id: z.string().min(1).max(64).optional(),
+  max_turns: z.number().int().min(1).max(5).optional(),
 });
 export type ChatBody = z.infer<typeof chatBodySchema>;
 
@@ -515,8 +519,52 @@ export type PromptPresetImport = z.infer<typeof promptPresetImportSchema>;
 
 // --------- /api/conversations ---------
 export const conversationCreateSchema = z.object({
-  character_id: z.string().min(1).max(64),
+  character_id: z.string().min(1).max(64).optional(),
+  room_id: z.string().min(1).max(64).optional(),
   title: z.string().max(MAX_TITLE).optional(),
+}).refine(
+  data => Boolean(data.character_id || data.room_id),
+  { message: 'Either character_id or room_id is required', path: ['character_id'] },
+);
+
+// --------- /api/chat-rooms ---------
+export const chatRoomMemberInputSchema = z.object({
+  character_id: z.string().min(1).max(64),
+  muted: z.boolean().optional(),
+  sort_order: z.number().int().min(0).optional(),
+});
+
+export const chatRoomCreateSchema = z.object({
+  name: z.string().trim().min(1).max(MAX_NAME),
+  scenario: z.string().max(MAX_MEDIUM_TEXT).optional().default(''),
+  turn_mode: z.enum(CHAT_ROOM_TURN_MODES).optional().default('mention'),
+  max_auto_turns: z.number().int().min(1).max(5).optional().default(3),
+  member_ids: z.array(z.string().min(1).max(64)).min(2).max(20),
+});
+export type ChatRoomCreate = z.infer<typeof chatRoomCreateSchema>;
+
+export const chatRoomUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(MAX_NAME).optional(),
+  scenario: z.string().max(MAX_MEDIUM_TEXT).optional(),
+  turn_mode: z.enum(CHAT_ROOM_TURN_MODES).optional(),
+  max_auto_turns: z.number().int().min(1).max(5).optional(),
+  members: z.array(chatRoomMemberInputSchema).min(2).max(20).optional(),
+});
+export type ChatRoomUpdate = z.infer<typeof chatRoomUpdateSchema>;
+
+export const chatRoomMemberAddSchema = z.object({
+  character_id: z.string().min(1).max(64),
+  muted: z.boolean().optional().default(false),
+  sort_order: z.number().int().min(0).optional(),
+});
+
+export const chatRoomMemberUpdateSchema = z.object({
+  muted: z.boolean().optional(),
+  sort_order: z.number().int().min(0).optional(),
+});
+
+export const chatRoomMembersReorderSchema = z.object({
+  character_ids: z.array(z.string().min(1).max(64)).min(2).max(20),
 });
 export type ConversationCreate = z.infer<typeof conversationCreateSchema>;
 

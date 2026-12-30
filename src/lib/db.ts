@@ -1342,6 +1342,41 @@ function migrate(db: Database.Database): void {
     db.exec('ALTER TABLE agent_messages ADD COLUMN attachments_json TEXT');
   }
 
+  // 增量迁移：多角色群聊房间。只新增表和可空列，不提升 CURRENT_SCHEMA_VERSION，
+  // 保持既有单角色对话与 character_groups 侧边栏分组完全兼容。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_rooms (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      scenario TEXT NOT NULL DEFAULT '',
+      turn_mode TEXT NOT NULL DEFAULT 'mention' CHECK(turn_mode IN ('mention', 'round_robin', 'auto')),
+      max_auto_turns INTEGER NOT NULL DEFAULT 3,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_room_members (
+      room_id TEXT NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
+      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      muted INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (room_id, character_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_room_members_room ON chat_room_members(room_id, sort_order);
+  `);
+  const roomConvCols = db.prepare("PRAGMA table_info(conversations)").all() as { name: string }[];
+  if (!roomConvCols.some(c => c.name === 'room_id')) {
+    db.exec(`ALTER TABLE conversations ADD COLUMN room_id TEXT REFERENCES chat_rooms(id) ON DELETE CASCADE`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_room ON conversations(room_id)`);
+
+  const speakerMsgCols = db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
+  if (!speakerMsgCols.some(c => c.name === 'speaker_character_id')) {
+    db.exec(`ALTER TABLE messages ADD COLUMN speaker_character_id TEXT REFERENCES characters(id) ON DELETE SET NULL`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_speaker ON messages(speaker_character_id)`);
+
   // settings.prompt_preset 已废弃；每次启动清掉历史行，避免 GET /api/settings 经 loadSettings 再带出该键
   db.prepare("DELETE FROM settings WHERE key = 'prompt_preset'").run();
 

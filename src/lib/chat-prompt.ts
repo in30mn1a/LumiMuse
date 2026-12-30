@@ -10,6 +10,21 @@ import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
 import { estimateTokens } from '@/lib/token-counter';
 
+export interface RoomPromptParticipant {
+  id: string;
+  name: string;
+  personality?: string;
+  basic_info?: string;
+  isActiveSpeaker: boolean;
+}
+
+export interface RoomPromptContext {
+  roomName: string;
+  roomScenario?: string;
+  participants: RoomPromptParticipant[];
+  speakerNamesById: Record<string, string>;
+}
+
 interface ChatPromptInput {
   character: Character;
   messages: Message[];
@@ -21,6 +36,29 @@ interface ChatPromptInput {
   behaviorPill?: string;
   generationType: 'normal' | 'regenerate';
   signal?: AbortSignal;
+  roomContext?: RoomPromptContext;
+}
+
+export function renderRoomPromptSection(character: Character, roomContext: RoomPromptContext): string {
+  const lines: string[] = [];
+  lines.push(`## 群聊房间：${roomContext.roomName}`);
+  if (roomContext.roomScenario?.trim()) {
+    lines.push(`### 房间场景\n${roomContext.roomScenario.trim()}`);
+  }
+  const roster = roomContext.participants.map(participant => {
+    const marker = participant.isActiveSpeaker ? '（当前发言角色，即你）' : '';
+    const summary = (participant.personality || participant.basic_info || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    return summary
+      ? `- ${participant.name}${marker}：${summary}`
+      : `- ${participant.name}${marker}`;
+  });
+  if (roster.length > 0) {
+    lines.push(`### 在场成员\n${roster.join('\n')}`);
+  }
+  lines.push(
+    `### 群聊发言规则\n你现在只扮演「${character.name}」。历史消息中的 [角色名] 前缀用于区分不同成员的发言。请仅以「${character.name}」的口吻自然回应用户和其他在场成员，不要替其他角色发言，也不要在你的回复开头加上 [${character.name}] 或「${character.name}：」等名字前缀。`,
+  );
+  return lines.join('\n\n');
 }
 
 /** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
@@ -36,7 +74,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   };
   if (!preset) {
     const standard = await assemblePrompt(
-      character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
+      character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText, input.roomContext,
     );
     return { ...strip, messages: standard, runPlugin: null };
   }
@@ -48,10 +86,13 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
     : '';
   let staleUser: ChatMessage | undefined;
+  const roomPromptSection = input.roomContext ? renderRoomPromptSection(character, input.roomContext) : '';
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
     character, messages, settings, memoryText, timeContext, preset, entries,
     {
       generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
+      speakerNamesById: input.roomContext?.speakerNamesById,
+      roomPromptSection,
       onStaleUser: user => { staleUser = user; },
     },
   );
@@ -123,6 +164,7 @@ function buildSystemPrompt(
   memoryText: string,
   worksCatalogText: string,
   instructions: string,
+  roomContext?: RoomPromptContext,
 ): string {
   let prompt = '';
 
@@ -148,6 +190,10 @@ function buildSystemPrompt(
 
   if (character.other_info) {
     prompt += `## 其他补充信息\n${character.other_info}\n\n`;
+  }
+
+  if (roomContext) {
+    prompt += `${renderRoomPromptSection(character, roomContext)}\n\n`;
   }
 
   if (exampleDialogue) {
@@ -209,6 +255,8 @@ export async function assemblePrompt(
   worksCatalogText = '',
   /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
   behaviorPillText = '',
+  /** 群聊房间上下文；单角色聊天为 undefined，输出与改造前逐字节一致。 */
+  roomContext?: RoomPromptContext,
 ): Promise<ChatMessage[]> {
   const memoryText = resolveMemoryText(memories, settings);
 
@@ -237,6 +285,7 @@ export async function assemblePrompt(
     memoryIsStable ? memoryText : '',
     worksCatalogText,
     instructions.system,
+    roomContext,
   );
   const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
 
@@ -249,7 +298,13 @@ export async function assemblePrompt(
 
   const baseTokens = estimateTokens(systemPrompt) + instructions.tailTokens
     + (tailBlock ? estimateTokens(tailBlock) : 0);
-  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
+  const { history } = await buildHistoryMessages(
+    messages,
+    settings,
+    timeContext,
+    baseTokens,
+    roomContext?.speakerNamesById,
+  );
   result.push(...history);
   return finishPrompt(result, instructions, { kind: 'standard', tailBlock });
 }

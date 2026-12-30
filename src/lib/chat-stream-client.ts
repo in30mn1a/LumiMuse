@@ -11,8 +11,24 @@ export type MessagesResponse = {
   totalTokens?: number;
 };
 
+export type ChatSseSpeakerEvent = {
+  character_id: string;
+  name: string;
+  avatar_url: string | null;
+  turn_index: number;
+  total_turns: number;
+};
+
+export type ChatSseTurnDoneEvent = {
+  message_id: string;
+  speaker_character_id: string | null;
+  token_count: number;
+};
+
 export type ChatSseHandlers = {
   onChunk: (text: string) => void;
+  onSpeaker?: (speaker: ChatSseSpeakerEvent) => void;
+  onTurnDone?: (turn: ChatSseTurnDoneEvent) => void;
   onSuggestions?: (suggestions: ReplySuggestions) => void;
   onMemoryExtracting: () => void;
   getErrorMessage: () => string;
@@ -111,7 +127,23 @@ export function parseChatSsePart(part: string): { eventType: string; eventData: 
 export function handleChatSseEvent(eventType: string, eventData: string, handlers: ChatSseHandlers): void {
   if (!eventData) return;
 
-  let parsed: { text?: unknown; status?: unknown; message?: unknown; prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown; suggestions?: ReplySuggestions };
+  let parsed: {
+    text?: unknown;
+    status?: unknown;
+    message?: unknown;
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+    suggestions?: ReplySuggestions;
+    character_id?: unknown;
+    name?: unknown;
+    avatar_url?: unknown;
+    turn_index?: unknown;
+    total_turns?: unknown;
+    message_id?: unknown;
+    speaker_character_id?: unknown;
+    token_count?: unknown;
+  };
   try {
     parsed = JSON.parse(eventData) as typeof parsed;
   } catch (parseErr) {
@@ -123,6 +155,20 @@ export function handleChatSseEvent(eventType: string, eventData: string, handler
 
   if ((eventType === 'chunk' || eventType === '') && typeof parsed.text === 'string' && parsed.text) {
     handlers.onChunk(parsed.text);
+  } else if (eventType === 'speaker' && typeof parsed.character_id === 'string' && typeof parsed.name === 'string') {
+    handlers.onSpeaker?.({
+      character_id: parsed.character_id,
+      name: parsed.name,
+      avatar_url: typeof parsed.avatar_url === 'string' ? parsed.avatar_url : null,
+      turn_index: typeof parsed.turn_index === 'number' ? parsed.turn_index : 0,
+      total_turns: typeof parsed.total_turns === 'number' ? parsed.total_turns : 1,
+    });
+  } else if (eventType === 'turn_done' && typeof parsed.message_id === 'string') {
+    handlers.onTurnDone?.({
+      message_id: parsed.message_id,
+      speaker_character_id: typeof parsed.speaker_character_id === 'string' ? parsed.speaker_character_id : null,
+      token_count: typeof parsed.token_count === 'number' ? parsed.token_count : 0,
+    });
   } else if (eventType === 'done' && parsed.suggestions) {
     const { messageId, version, items } = parsed.suggestions;
     if (typeof messageId === 'string' && Number.isInteger(version)

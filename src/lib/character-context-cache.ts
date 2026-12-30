@@ -133,9 +133,10 @@ export function writeCharacterContext(
 // 两个角色（如删除请求在飞时用户已切走），而缓存自身的条目永远与 key 同源。
 // 条目不存在（未加载过/已被 LRU 淘汰）时一律 no-op，完整快照由 revalidate 权威写入。
 
-/** 新会话置顶插入；conversation 与 characterId 不同源时拒绝写入。 */
+/** 新会话置顶插入；conversation 与 characterId（或 room:${room_id}）不同源时拒绝写入。 */
 export function prependCharacterConversation(characterId: string, conversation: Conversation): void {
-  if (conversation.character_id !== characterId) return;
+  const expectedContextKey = conversation.room_id ? `room:${conversation.room_id}` : conversation.character_id;
+  if (expectedContextKey !== characterId) return;
   characterContextStore.update(characterId, previous => {
     if (!previous) return null;
     return {

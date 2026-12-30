@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Character } from '@/types';
+import { Character, ChatRoom } from '@/types';
 import Sidebar from '@/components/sidebar/Sidebar';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import ChatView from '@/components/chat/ChatView';
@@ -13,6 +13,8 @@ import type { TextHighlightRange } from '@/lib/text-highlight';
 interface HomeSelection {
   characterId: string | null;
   character: Character | null;
+  roomId: string | null;
+  room: ChatRoom | null;
   conversationId: string | null;
   targetMessageId: string | null;
   /** 从图片管理跳转时，目标消息里要居中的那张图；搜索跳转没有 */
@@ -49,11 +51,14 @@ export default function Home() {
   const [selection, setSelection] = useState<HomeSelection>({
     characterId: null,
     character: null,
+    roomId: null,
+    room: null,
     conversationId: null,
     targetMessageId: null,
     targetRequestId: null,
     searchHighlightRanges: [],
   });
+  const [roomRefreshTrigger, setRoomRefreshTrigger] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   // null = 全局搜索（侧栏 / Ctrl+K）；非空 = 只搜该角色（聊天页顶部搜索）
@@ -63,6 +68,8 @@ export default function Home() {
   const {
     characterId: selectedCharacterId,
     character: selectedCharacter,
+    roomId: selectedRoomId,
+    room: selectedRoom,
     conversationId: selectedConversationId,
     targetMessageId,
     targetImageId,
@@ -92,6 +99,8 @@ export default function Home() {
         setSelection({
           characterId: full.id,
           character: full,
+          roomId: null,
+          room: null,
           conversationId: last.conversationId,
           targetMessageId: null,
           targetRequestId: null,
@@ -143,6 +152,8 @@ export default function Home() {
       setSelection({
         characterId: id,
         character: characterSnapshot,
+        roomId: null,
+        room: null,
         conversationId: null,
         targetMessageId: null,
         targetRequestId: null,
@@ -156,6 +167,8 @@ export default function Home() {
         setSelection({
           characterId: id,
           character: full,
+          roomId: null,
+          room: null,
           conversationId: null,
           targetMessageId: null,
           targetRequestId: null,
@@ -164,6 +177,44 @@ export default function Home() {
       })
       .catch(() => {/* 请求失败时保留上一组完整 selection 或当前快照 */});
   };
+
+  const handleRoomSelect = (room: ChatRoom) => {
+    ++selectionGenerationRef.current;
+    setSidebarOpen(false);
+    setSelection({
+      characterId: null,
+      character: null,
+      roomId: room.id,
+      room,
+      conversationId: null,
+      targetMessageId: null,
+      targetRequestId: null,
+      searchHighlightRanges: [],
+    });
+  };
+
+  const handleRoomUpdated = useCallback((updated: ChatRoom) => {
+    setRoomRefreshTrigger(prev => prev + 1);
+    setSelection(prev => (prev.roomId === updated.id ? { ...prev, room: updated } : prev));
+  }, []);
+
+  const handleRoomDeleted = useCallback((roomId: string) => {
+    setRoomRefreshTrigger(prev => prev + 1);
+    setSelection(prev => (
+      prev.roomId === roomId
+        ? {
+          characterId: null,
+          character: null,
+          roomId: null,
+          room: null,
+          conversationId: null,
+          targetMessageId: null,
+          targetRequestId: null,
+          searchHighlightRanges: [],
+        }
+        : prev
+    ));
+  }, []);
 
   const openSearch = (scopeCharacterId: string | null) => {
     setSearchCharacterId(scopeCharacterId);
@@ -187,6 +238,8 @@ export default function Home() {
       setSelection({
         characterId,
         character: selectedCharacter,
+        roomId: null,
+        room: null,
         conversationId,
         targetMessageId: nextTargetMessageId,
         targetImageId: imageId,
@@ -202,6 +255,8 @@ export default function Home() {
       setSelection({
         characterId,
         character: full,
+        roomId: null,
+        room: null,
         conversationId,
         targetMessageId: nextTargetMessageId,
         targetImageId: imageId,
@@ -299,6 +354,11 @@ export default function Home() {
         <Sidebar
           selectedCharacterId={selectedCharacterId}
           onCharacterSelect={handleCharacterSelect}
+          selectedRoomId={selectedRoomId}
+          onRoomSelect={handleRoomSelect}
+          onRoomUpdated={handleRoomUpdated}
+          onRoomDeleted={handleRoomDeleted}
+          roomRefreshTrigger={roomRefreshTrigger}
           onConversationSelect={handleConversationSelect}
           chat={sidebarChatProps}
         />
@@ -318,6 +378,11 @@ export default function Home() {
         <Sidebar
           selectedCharacterId={selectedCharacterId}
           onCharacterSelect={handleCharacterSelect}
+          selectedRoomId={selectedRoomId}
+          onRoomSelect={handleRoomSelect}
+          onRoomUpdated={handleRoomUpdated}
+          onRoomDeleted={handleRoomDeleted}
+          roomRefreshTrigger={roomRefreshTrigger}
           onConversationSelect={handleConversationSelect}
           chat={sidebarChatProps}
         />
@@ -327,6 +392,9 @@ export default function Home() {
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <ChatView
           character={selectedCharacter}
+          room={selectedRoom}
+          onRoomUpdated={handleRoomUpdated}
+          onRoomDeleted={handleRoomDeleted}
           conversationId={selectedConversationId}
           targetMessageId={targetMessageId}
           targetImageId={targetImageId}

@@ -387,6 +387,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
       insertConversation.run({
         id: newConvId,
         character_id: newCharId,
+        room_id: null,
         title: asString(conv.title) || '导入的对话',
         ignore_memory: asFlag(conv.ignore_memory),
         created_at: asString(conv.created_at) || now,
@@ -440,6 +441,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
           created_at: asString(msg.created_at) || now,
           metadata: JSON.stringify(metadataWithTokenCountProvenance(remapped, tokenResult.provenance)),
           seq: seqByIndex[messageIndex],
+          speaker_character_id: null,
         });
         results.messagesImported++;
       }

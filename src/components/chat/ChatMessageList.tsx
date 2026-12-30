@@ -47,7 +47,8 @@ interface Props {
   loadingThread?: boolean;
   loadFailed?: boolean;
   streamingText: string;
-  character: Character;
+  character: Character | null;
+  speakerLookup?: ReadonlyMap<string, { name: string; avatar_url: string | null }>;
   streamingBubble: React.ReactNode;
   versionInfoByMessageId: Map<string, VersionInfo | undefined>;
   messagesEndRef: Ref<HTMLDivElement>;
@@ -207,6 +208,7 @@ function ChatMessageList(
     loadFailed = false,
     streamingText,
     character,
+    speakerLookup,
     streamingBubble,
     versionInfoByMessageId,
     messagesEndRef,
@@ -487,11 +489,14 @@ function ChatMessageList(
                     </div>
                   )}
                   {isStreamingTarget ? streamingBubble : (() => {
+                    const speaker = message.speaker_character_id ? speakerLookup?.get(message.speaker_character_id) : undefined;
+                    const speakerName = speaker?.name ?? character?.name ?? '';
+                    const speakerAvatar = speaker ? speaker.avatar_url : (character?.avatar_url ?? null);
                     const bubble = (
                       <MessageBubble
                         message={message}
-                        characterName={character.name}
-                        avatarUrl={character.avatar_url}
+                        characterName={speakerName}
+                        avatarUrl={speakerAvatar}
                         showTimestamps={showTimestamps}
                         renderMarkdown={renderMarkdown}
                         versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
@@ -513,7 +518,7 @@ function ChatMessageList(
                     );
                     if (!selectMode) return bubble;
                     const selected = selectedIds.has(message.id);
-                    const roleLabel = message.role === 'user' ? t('message.you') : character.name;
+                    const roleLabel = message.role === 'user' ? t('message.you') : speakerName;
                     return (
                       <div className={`relative flex items-start gap-2.5 rounded-2xl p-1.5 transition-colors md:gap-3 md:p-2 ${selected ? 'bg-accent/10' : ''}`}>
                         <span

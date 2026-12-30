@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { Character, Conversation, Message } from '@/types';
+import type { Character, ChatRoom, Conversation, Message } from '@/types';
 import { writeCachedMessages } from '@/lib/chat-message-cache';
 import {
   hasCharacterContext,
@@ -8,10 +8,11 @@ import {
 } from '@/lib/character-context-cache';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
-import type { UseConversationLoaderResult } from './useConversationLoader';
+import { getChatContextKey, type UseConversationLoaderResult } from './useConversationLoader';
 
 type UseNewChatOptions = {
   character: Character | null;
+  room?: ChatRoom | null;
   getNavigationGeneration?: () => number;
   onManualConversationNavigation?: () => void;
   selectActiveConvId: (conversationId: string | null) => void;
@@ -65,6 +66,7 @@ function initializeEmptyMessages(conversationId: string): void {
 
 export function useNewChat({
   character,
+  room,
   getNavigationGeneration,
   onManualConversationNavigation,
   selectActiveConvId,
@@ -73,7 +75,7 @@ export function useNewChat({
   showToast,
   t,
 }: UseNewChatOptions) {
-  const characterId = character?.id ?? null;
+  const characterId = getChatContextKey(character?.id ?? null, room?.id ?? null);
   const scopeRef = useRef(0);
   useLayoutEffect(() => {
     scopeRef.current += 1;
@@ -86,8 +88,9 @@ export function useNewChat({
   }, [characterId]);
 
   const handleNewChat = useCallback(async () => {
-    if (!character) return;
-    const originCharacterId = character.id;
+    if (!character && !room) return;
+    const originCharacterId = getChatContextKey(character?.id ?? null, room?.id ?? null);
+    if (!originCharacterId) return;
     if (chatRuntimeStore.getCharFlags(originCharacterId).creating) return;
     onManualConversationNavigation?.();
 
@@ -101,7 +104,7 @@ export function useNewChat({
       const response = await fetch('/api/conversations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ character_id: originCharacterId }),
+        body: JSON.stringify(room ? { room_id: room.id } : { character_id: character!.id }),
       });
       const conversation = parseConversation(await parseJsonResponse<unknown>(response));
       if (hasCharacterContext(originCharacterId)) {
@@ -112,7 +115,8 @@ export function useNewChat({
       if (isCurrent()) finishConversationListUpdate?.(originCharacterId);
       // 若角色有开场白，在选中对话前先打开 seedingGreeting 围栏，
       // 阻止 useMessagePaging 立刻发出冗余空 GET 把刚写入的开场白覆写掉。
-      if (character.greeting) {
+      const greeting = !room ? character?.greeting : undefined;
+      if (greeting) {
         seedingConvId = conversation.id;
         chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', true);
       }
@@ -124,7 +128,7 @@ export function useNewChat({
         isNewSelectionCurrent = () => readNavigation() === selectedNavigation;
       }
 
-      if (character.greeting) {
+      if (greeting) {
         try {
           const greetingResponse = await fetch('/api/messages', {
             method: 'POST',
@@ -132,7 +136,7 @@ export function useNewChat({
             body: JSON.stringify({
               conversation_id: conversation.id,
               role: 'assistant',
-              content: character.greeting,
+              content: greeting,
               token_count: 0,
             }),
           });
@@ -177,6 +181,7 @@ export function useNewChat({
     getNavigationGeneration,
     onManualConversationNavigation,
     refreshConversationState,
+    room,
     selectActiveConvId,
     showToast,
     t,

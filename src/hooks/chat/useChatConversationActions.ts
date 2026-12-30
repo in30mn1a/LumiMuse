@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { Character, Message } from '@/types';
+import type { Character, ChatRoom, Message } from '@/types';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { DuplicateMode } from '@/components/chat/DuplicateConvModal';
 import type { ToastType } from '@/components/ui/Toast';
@@ -24,7 +24,7 @@ import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { parseConversation } from './useNewChat';
 import { behaviorPillKey, moveArmedPill } from './useBehaviorPill';
 import type { SendChatStreamOpts } from './useChatMessageActions';
-import type { UseConversationLoaderResult } from './useConversationLoader';
+import { getChatContextKey, type UseConversationLoaderResult } from './useConversationLoader';
 
 type UpdateMessagesForConversation = (
   conversationIdToUpdate: string,
@@ -34,6 +34,7 @@ type UpdateMessagesForConversation = (
 
 type UseChatConversationActionsOptions = {
   character: Character | null;
+  room?: ChatRoom | null;
   getNavigationGeneration?: () => number;
   selectUserConversation: (id: string | null) => void;
   refreshConversationState: UseConversationLoaderResult['refreshConversationState'];
@@ -57,6 +58,7 @@ type UseChatConversationActionsOptions = {
  */
 export function useChatConversationActions({
   character,
+  room,
   getNavigationGeneration,
   selectUserConversation,
   refreshConversationState,
@@ -73,7 +75,7 @@ export function useChatConversationActions({
   showToast,
   t,
 }: UseChatConversationActionsOptions) {
-  const characterId = character?.id ?? null;
+  const characterId = getChatContextKey(character?.id ?? null, room?.id ?? null);
   const creationScopeRef = useRef(0);
   const manualExtractPendingRef = useRef<Set<string>>(new Set());
 
@@ -336,9 +338,14 @@ export function useChatConversationActions({
     }
   }, [memoryExtractStatus, pollMemoryTask, showToast, t]);
 
-  const handleSend = useCallback(async (content: string, attachments?: AttachmentItem[]) => {
-    if (!character) return;
-    const originCharacterId = character.id;
+  const handleSend = useCallback(async (
+    content: string,
+    attachments?: AttachmentItem[],
+    options?: { speakerCharacterId?: string | null; maxTurns?: number },
+  ) => {
+    if (!character && !room) return;
+    const originCharacterId = getChatContextKey(character?.id ?? null, room?.id ?? null);
+    if (!originCharacterId) return;
     const initialConvId = chatRuntimeStore.getActiveContext().convId;
     if (!chatRuntimeStore.canBeginSend(initialConvId, originCharacterId)) return;
 
@@ -351,7 +358,7 @@ export function useChatConversationActions({
         const response = await fetch('/api/conversations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ character_id: originCharacterId }),
+          body: JSON.stringify(room ? { room_id: room.id } : { character_id: character!.id }),
         });
         const conversation = parseConversation(await parseJsonResponse<unknown>(response));
         if (hasCharacterContext(originCharacterId)) {
@@ -404,6 +411,8 @@ export function useChatConversationActions({
       convId: myConvId,
       content,
       attachments,
+      speakerCharacterId: options?.speakerCharacterId,
+      maxTurns: options?.maxTurns,
       onFailureCleanup: () => {
         updateMessagesForConversation(myConvId, messages => messages.filter(message => message.id !== 'temp-user'));
       },
@@ -411,12 +420,62 @@ export function useChatConversationActions({
   }, [
     character,
     requestScrollToBottom,
+    room,
     selectUserConversation,
     sendChatStream,
     showToast,
     t,
     updateMessagesForConversation,
   ]);
+
+  const handleContinueRoomTurn = useCallback(async (speakerCharacterId?: string | null) => {
+    if (!room) return;
+    const originCharacterId = getChatContextKey(null, room.id);
+    if (!originCharacterId) return;
+    const initialConvId = chatRuntimeStore.getActiveContext().convId;
+    if (!chatRuntimeStore.canBeginSend(initialConvId, originCharacterId)) return;
+
+    const creationScope = creationScopeRef.current;
+    const isCurrentCreation = () => creationScopeRef.current === creationScope;
+    let convId = initialConvId;
+    if (!convId) {
+      chatRuntimeStore.setCharFlag(originCharacterId, 'creating', true);
+      try {
+        const response = await fetch('/api/conversations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ room_id: room.id }),
+        });
+        const conversation = parseConversation(await parseJsonResponse<unknown>(response));
+        if (hasCharacterContext(originCharacterId)) {
+          prependCharacterConversation(originCharacterId, conversation);
+        } else {
+          writeCharacterContext(originCharacterId, { conversations: [conversation], memories: [] });
+        }
+        if (!isCurrentCreation() || chatRuntimeStore.getActiveContext().convId !== initialConvId) {
+          return;
+        }
+        selectUserConversation(conversation.id);
+        convId = conversation.id;
+      } catch (error) {
+        if (!isCurrentCreation()) return;
+        showToast(getErrorMessage(error) || t('chat.errorGeneral'));
+        return;
+      } finally {
+        if (isCurrentCreation()) {
+          chatRuntimeStore.setCharFlag(originCharacterId, 'creating', false);
+        }
+      }
+    }
+
+    requestScrollToBottom();
+    await sendChatStream({
+      mode: 'continue',
+      convId: convId!,
+      speakerCharacterId,
+      maxTurns: 1,
+    });
+  }, [requestScrollToBottom, room, selectUserConversation, sendChatStream, showToast, t]);
 
   return {
     handleRenameConv,
@@ -427,6 +486,7 @@ export function useChatConversationActions({
     handleToggleIgnoreMemory,
     handleManualExtract,
     handleSend,
+    handleContinueRoomTurn,
   };
 }
 

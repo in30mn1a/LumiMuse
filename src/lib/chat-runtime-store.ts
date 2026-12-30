@@ -8,10 +8,17 @@ export type ActiveChatContext = {
   readonly convId: string | null;
 };
 
+export type StreamingSpeaker = {
+  readonly characterId: string;
+  readonly name: string;
+  readonly avatarUrl: string | null;
+};
+
 export type ConvRuntimeSnapshot = {
   readonly streaming: boolean;
   readonly streamToken: number;
   readonly streamingText: string;
+  readonly streamingSpeaker: StreamingSpeaker | null;
   readonly regenerateAssistantId: string | null;
   readonly insertAfterUserId: string | null;
   readonly webSearching: boolean;
@@ -52,6 +59,7 @@ export const IDLE_CONV_RUNTIME: ConvRuntimeSnapshot = Object.freeze({
   streaming: false,
   streamToken: 0,
   streamingText: '',
+  streamingSpeaker: null,
   regenerateAssistantId: null,
   insertAfterUserId: null,
   webSearching: false,
@@ -90,6 +98,7 @@ function isIdleConvRuntime(entry: ConvRuntimeSnapshot): boolean {
   return !entry.streaming
     && entry.streamToken === 0
     && entry.streamingText === ''
+    && entry.streamingSpeaker === null
     && entry.regenerateAssistantId === null
     && entry.insertAfterUserId === null
     && !entry.webSearching
@@ -125,6 +134,7 @@ export type ChatRuntimeStore = {
 
   beginStream(convId: string, options?: BeginStreamOptions): { controller: AbortController; token: number };
   scheduleStreamingText(convId: string, text: string, token?: number): void;
+  setStreamingSpeaker(convId: string, speaker: StreamingSpeaker | null, token?: number): void;
   setWebSearching(convId: string, searching: boolean, token?: number): void;
   setStreamingUsage(convId: string, usage: RealUsage | null, token?: number): void;
   clearStreamingUsage(convId: string): void;
@@ -192,6 +202,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       prev.streaming === next.streaming
       && prev.streamToken === next.streamToken
       && prev.streamingText === next.streamingText
+      && prev.streamingSpeaker === next.streamingSpeaker
       && prev.regenerateAssistantId === next.regenerateAssistantId
       && prev.insertAfterUserId === next.insertAfterUserId
       && prev.webSearching === next.webSearching
@@ -356,6 +367,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         streaming: true,
         streamToken: token,
         streamingText: '',
+        streamingSpeaker: null,
         webSearching: false,
         streamingUsage: null,
         replySuggestions: null,
@@ -374,6 +386,11 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       if (rafHandle === null) {
         rafHandle = scheduler.raf(flushPendingText);
       }
+    },
+
+    setStreamingSpeaker(convId, speaker, token) {
+      if (!matchesStreamToken(convId, token)) return;
+      patchConvEntry(convId, { streamingSpeaker: speaker });
     },
 
     setWebSearching(convId, searching, token) {
@@ -420,6 +437,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         streaming: false,
         streamToken: 0,
         streamingText: '',
+        streamingSpeaker: null,
         webSearching: false,
         replySuggestions: options?.replySuggestions ?? null,
         ...(options?.clearRegenerationState
@@ -441,6 +459,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
           streaming: false,
           streamToken: 0,
           streamingText: '',
+          streamingSpeaker: null,
           webSearching: false,
           streamingUsage: null,
           regenerateAssistantId: null,

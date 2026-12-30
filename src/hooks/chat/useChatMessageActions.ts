@@ -47,8 +47,16 @@ export type SendChatStreamOpts =
       convId: string;
       content: string;
       attachments?: AttachmentItem[];
+      speakerCharacterId?: string | null;
+      maxTurns?: number;
       /** 非 Abort 失败时回滚 UI（如删除 temp-user） */
       onFailureCleanup?: () => void;
+    }
+  | {
+      mode: 'continue';
+      convId: string;
+      speakerCharacterId?: string | null;
+      maxTurns?: number;
     }
   | {
       mode: 'regenerate';
@@ -199,11 +207,14 @@ export function useChatMessageActions({
    * new / regenerate / insert 共用，流运行态统一由 chatRuntimeStore 按 convId + token 隔离管理。
    */
   const sendChatStream = useCallback(async (opts: SendChatStreamOpts) => {
-    const { mode, convId, content } = opts;
+    const { mode, convId } = opts;
+    const content = mode === 'continue' ? '' : opts.content;
     const regenerateAssistantId = mode === 'regenerate' ? opts.regenerateAssistantId : undefined;
     const insertAfterUserMessageId = mode === 'insert' ? opts.insertAfterUserMessageId : undefined;
     const attachments = mode === 'new' ? opts.attachments : undefined;
     const onFailureCleanup = mode === 'new' ? opts.onFailureCleanup : undefined;
+    const speakerCharacterId = (mode === 'new' || mode === 'continue') ? opts.speakerCharacterId : undefined;
+    const maxTurns = (mode === 'new' || mode === 'continue') ? opts.maxTurns : undefined;
     const originCharacterId = chatRuntimeStore.getActiveContext().characterId;
 
     if (regenerateAssistantId) watchRegeneratedReplies?.(regenerateAssistantId);
@@ -255,6 +266,8 @@ export function useChatMessageActions({
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
           ...(regenerateAssistantId ? { regenerate_assistant_id: regenerateAssistantId } : {}),
           ...(insertAfterUserMessageId ? { insert_assistant_after_user_id: insertAfterUserMessageId } : {}),
+          ...(speakerCharacterId ? { speaker_character_id: speakerCharacterId } : {}),
+          ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
           ...(mode !== 'new' ? { skip_user_insert: true } : {}),
           // 发送和重新生成都按当前开关决定是否联网
           ...(isWebSearchEnabled() ? { web_search: true } : {}),
@@ -280,6 +293,18 @@ export function useChatMessageActions({
       let suggestions: ReplySuggestions | undefined;
       await readChatSseStream(response.body, {
         onSuggestions: value => { suggestions = value; },
+        onSpeaker: speaker => {
+          fullText = '';
+          chatRuntimeStore.setStreamingSpeaker(streamConversationId, {
+            characterId: speaker.character_id,
+            name: speaker.name,
+            avatarUrl: speaker.avatar_url,
+          }, token);
+          chatRuntimeStore.scheduleStreamingText(streamConversationId, '', token);
+        },
+        onTurnDone: () => {
+          void refreshMessagesForConversation(streamConversationId).catch(() => undefined);
+        },
         onChunk: text => {
           fullText += text;
           chatRuntimeStore.scheduleStreamingText(streamConversationId, fullText, token);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { BehaviorPill, Character } from '@/types';
+import type { BehaviorPill, Character, ChatRoom } from '@/types';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
@@ -7,7 +7,7 @@ import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 import { updateCharacterMemories } from '@/lib/character-context-cache';
 import { useConversationRuntime } from './useConversationRuntime';
-import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
+import { getChatContextKey, isRoomContextKey, useConversationLoader } from '@/hooks/chat/useConversationLoader';
 import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
 import { useChatScrollController } from '@/hooks/chat/useChatScrollController';
 import { useMemoryTaskPolling } from '@/hooks/chat/useMemoryTaskPolling';
@@ -21,6 +21,7 @@ const PAGE_SIZE = 60;
 
 export interface ChatSessionOptions {
   character: Character | null;
+  room?: ChatRoom | null;
   conversationId: string | null;
   targetMessageId?: string | null;
   /** 目标消息里要居中的那张图；不传则居中整条消息 */
@@ -39,6 +40,7 @@ export interface ChatSessionOptions {
 /** ChatView 切换对话时保持挂载，后台任务始终按发起时的角色和对话更新。 */
 export function useChatSession({
   character,
+  room,
   conversationId,
   targetMessageId,
   targetImageId,
@@ -50,8 +52,8 @@ export function useChatSession({
 }: ChatSessionOptions) {
   const { t } = useTranslation();
   const { showToast } = useToast();
-  const characterId = character?.id ?? null;
-  const loader = useConversationLoader({ character, conversationId, targetRequestId });
+  const characterId = getChatContextKey(character?.id ?? null, room?.id ?? null);
+  const loader = useConversationLoader({ character, room, conversationId, targetRequestId });
   const { activeConvId, selectActiveConvId } = loader;
   const runtime = useConversationRuntime(activeConvId);
 
@@ -82,6 +84,7 @@ export function useChatSession({
 
   const { handleNewChat } = useNewChat({
     character,
+    room,
     getNavigationGeneration,
     onManualConversationNavigation,
     selectActiveConvId: selectNewConversation,
@@ -165,6 +168,7 @@ export function useChatSession({
   });
   const conversation = useChatConversationActions({
     character,
+    room,
     getNavigationGeneration,
     selectUserConversation,
     refreshConversationState: loader.refreshConversationState,
@@ -234,6 +238,7 @@ export function useChatSession({
       loadFailed: Boolean(loader.conversationLoadError || paging.initialMessagesError),
       isStreamingHere: runtime.streaming,
       streamingText: runtime.streamingText,
+      streamingSpeaker: runtime.streamingSpeaker,
       hiddenMessageId: runtime.regenerateAssistantId,
       streamingTargetId: runtime.regenerateAssistantId,
       streamingInsertAfterUserId: runtime.insertAfterUserId,
@@ -274,7 +279,7 @@ export function useChatSession({
 /** 记忆弹窗关闭后同步顶栏计数与用量估算。 */
 async function refreshMemories() {
   const { characterId } = chatRuntimeStore.getActiveContext();
-  if (!characterId) return;
+  if (!characterId || isRoomContextKey(characterId)) return;
   try {
     updateCharacterMemories(characterId, await fetchCharacterMemoryList(characterId));
   } catch {

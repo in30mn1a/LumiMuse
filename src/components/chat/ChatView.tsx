@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Message, ReasoningEffort, Settings } from '@/types';
+import { ChatRoom, ChatRoomTurnMode, Message, ReasoningEffort, Settings } from '@/types';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -17,6 +17,9 @@ import ChatToolbar from './ChatToolbar';
 import ChatMessageList from './ChatMessageList';
 import ChatModals from './ChatModals';
 import MessageSelectionBar from './MessageSelectionBar';
+import RoomParticipantBar from './RoomParticipantBar';
+import ChatRoomEditorModal from '@/components/sidebar/ChatRoomEditorModal';
+import { getChatContextKey } from '@/hooks/chat/useConversationLoader';
 import type { DuplicateMode } from './DuplicateConvModal';
 import type { TokenBreakdownItem, RealUsage, MemoryInjectionInfo, WorksCatalogInjectionInfo } from './TokenBreakdownModal';
 import { ConversationDrawer } from './ConversationListPanels';
@@ -68,6 +71,8 @@ interface Props extends ChatSessionOptions {
   onJumpToImage?: (conversationId: string, messageId: string, imageId: string) => void;
   /** 把当前角色的对话列表与操作交给侧栏展示；没有角色时回传 null。必须是稳定引用。 */
   onSidebarChatChange?: (chat: SidebarChat | null) => void;
+  onRoomUpdated?: (room: ChatRoom) => void;
+  onRoomDeleted?: (roomId: string) => void;
 }
 
 export default function ChatView({
@@ -75,9 +80,11 @@ export default function ChatView({
   onOpenSearch,
   onJumpToImage,
   onSidebarChatChange,
+  onRoomUpdated,
+  onRoomDeleted,
   ...sessionOptions
 }: Props) {
-  const { character } = sessionOptions;
+  const { character, room = null } = sessionOptions;
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -106,20 +113,48 @@ export default function ChatView({
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
   const [tokenBreakdownOpen, setTokenBreakdownOpen] = useState(false);
   const [pillsOpen, setPillsOpen] = useState(false);
+  const [roomEditorOpen, setRoomEditorOpen] = useState(false);
+  const [selectedSpeakerState, setSelectedSpeakerState] = useState<{ roomId: string; speakerId: string | null }>({
+    roomId: '',
+    speakerId: null,
+  });
   // 设置里启用了联网搜索，输入框才显示「联网」按钮
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
 
-  const characterId = character?.id ?? null;
+  const singleCharacterId = character?.id ?? null;
+  const characterId = getChatContextKey(singleCharacterId, room?.id ?? null);
+  const selectedSpeakerId = room && selectedSpeakerState.roomId === room.id
+    ? selectedSpeakerState.speakerId
+    : null;
+  const setSelectedSpeakerId = useCallback((speakerId: string | null) => {
+    setSelectedSpeakerState({ roomId: room?.id ?? '', speakerId });
+  }, [room?.id]);
+
+  const speakerLookup = useMemo(() => {
+    const map = new Map<string, { name: string; avatar_url: string | null }>();
+    if (room) {
+      for (const member of room.members) {
+        map.set(member.character_id, {
+          name: member.name,
+          avatar_url: member.avatar_url,
+        });
+      }
+    }
+    if (character) {
+      map.set(character.id, { name: character.name, avatar_url: character.avatar_url });
+    }
+    return map;
+  }, [character, room]);
 
   // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache
   useEffect(() => {
-    if (!characterId) return;
-    void loadCharacterImageList(characterId).catch(() => {
+    if (!singleCharacterId) return;
+    void loadCharacterImageList(singleCharacterId).catch(() => {
       // 预热失败静默：打开弹窗时仍会走正式加载路径
     });
     void prefetchImageManagerModal();
-  }, [characterId]);
+  }, [singleCharacterId]);
 
   const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
@@ -132,15 +167,15 @@ export default function ChatView({
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
 
   useEffect(() => {
-    onSidebarChatChange?.(characterId ? {
-      characterId,
+    onSidebarChatChange?.(singleCharacterId ? {
+      characterId: singleCharacterId,
       conversations,
       activeConversationId: activeConvId,
       onSelectConversation: requestConversationSelection,
       onNewChat: requestNewChat,
       onShowAll: openConvDrawer,
     } : null);
-  }, [activeConvId, characterId, conversations, onSidebarChatChange, openConvDrawer, requestConversationSelection, requestNewChat]);
+  }, [activeConvId, conversations, onSidebarChatChange, openConvDrawer, requestConversationSelection, requestNewChat, singleCharacterId]);
 
   // 切角色或切对话时，发起自旧上下文的操作确认框立即失效关闭，避免误删/误改新对话
   if (scopedModal !== null && (scopedModal.characterId !== characterId || scopedModal.convId !== activeConvId)) {
@@ -463,7 +498,21 @@ export default function ChatView({
     });
   };
 
-  if (!character) {
+  const handleChangeRoomTurnMode = useCallback(async (mode: ChatRoomTurnMode) => {
+    if (!room || room.turn_mode === mode) return;
+    try {
+      const updated = await parseJsonResponse<ChatRoom>(await fetch(`/api/chat-rooms/${encodeURIComponent(room.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ turn_mode: mode }),
+      }));
+      onRoomUpdated?.(updated);
+    } catch (err) {
+      showToast(`${t('common.operationFailed')}: ${getErrorMessage(err)}`, 'error');
+    }
+  }, [onRoomUpdated, room, showToast, t]);
+
+  if (!character && !room) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center px-4 py-4">
         {/* 移动/平板竖屏侧边栏入口（lg 以下） */}
@@ -493,6 +542,12 @@ export default function ChatView({
     );
   }
 
+  const streamingSpeakerName = messageList.streamingSpeaker?.name
+    ?? (room ? (room.members[0]?.name ?? room.name) : character!.name);
+  const streamingSpeakerAvatar = messageList.streamingSpeaker
+    ? messageList.streamingSpeaker.avatarUrl
+    : (room ? (room.members[0]?.avatar_url ?? null) : character!.avatar_url);
+
   const streamingMessage: Message = {
     id: 'streaming',
     conversation_id: '',
@@ -506,8 +561,8 @@ export default function ChatView({
     <div className="mb-4">
       <MessageBubble
         message={streamingMessage}
-        characterName={character.name}
-        avatarUrl={character.avatar_url}
+        characterName={streamingSpeakerName}
+        avatarUrl={streamingSpeakerAvatar}
         showTimestamps={false}
         renderMarkdown={renderMarkdown}
         isStreaming
@@ -517,10 +572,18 @@ export default function ChatView({
     </div>
   );
 
+  const targetSpeaker = room && selectedSpeakerId
+    ? (() => {
+      const member = room.members.find(m => m.character_id === selectedSpeakerId && !m.muted);
+      return member ? { id: member.character_id, name: member.name } : null;
+    })()
+    : null;
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <ChatHeader
         character={character}
+        room={room}
         activeConversation={activeConversation}
         memoryCount={memoryCount}
         isStreamingHere={isStreamingHere}
@@ -528,7 +591,7 @@ export default function ChatView({
         summarizing={status.summarizing}
         duplicating={status.duplicating}
         canSelectMessages={Boolean(activeConversation) && !isStreamingHere && selectableIds.length > 0}
-        status={(
+        status={character ? (
           <ChatToolbar
             activeConversation={activeConversation}
             unextractedCount={unextractedCount}
@@ -539,7 +602,7 @@ export default function ChatView({
             onOpenMemories={() => setMemoriesOpen(true)}
             onOpenTokenBreakdown={() => setTokenBreakdownOpen(true)}
           />
-        )}
+        ) : undefined}
         onOpenSidebar={onOpenSidebar}
         onOpenSearch={onOpenSearch}
         onOpenConvDrawer={openConvDrawer}
@@ -553,6 +616,22 @@ export default function ChatView({
         onOpenImageManager={() => setImageManagerOpen(true)}
         onRequestDelete={() => openScopedConvModal('delete-conv')}
       />
+
+      {room && (
+        <RoomParticipantBar
+          room={room}
+          selectedSpeakerId={selectedSpeakerId}
+          onSelectSpeaker={setSelectedSpeakerId}
+          onChangeTurnMode={mode => void handleChangeRoomTurnMode(mode)}
+          onContinueTurn={() => {
+            const target = selectedSpeakerId;
+            setSelectedSpeakerId(null);
+            void actions.handleContinueRoomTurn(target);
+          }}
+          onOpenRoomSettings={() => setRoomEditorOpen(true)}
+          disabled={isStreamingHere}
+        />
+      )}
 
       <div className="flex min-h-0 flex-1">
         <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -573,6 +652,7 @@ export default function ChatView({
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
               character={character}
+              speakerLookup={speakerLookup}
               streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
@@ -597,7 +677,11 @@ export default function ChatView({
           {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
           <div className={selectingMessages ? 'hidden' : 'contents'}>
             <ChatInput
-              onSend={actions.handleSend}
+              onSend={(content, attachments) => {
+                const target = room ? selectedSpeakerId : null;
+                if (target) setSelectedSpeakerId(null);
+                void actions.handleSend(content, attachments, target ? { speakerCharacterId: target } : undefined);
+              }}
               onStop={actions.handleStop}
               disabled={isStreamingHere}
               isGenerating={isStreamingHere}
@@ -606,6 +690,8 @@ export default function ChatView({
               armedPill={pill.armed}
               onOpenPills={() => setPillsOpen(true)}
               onRemovePill={() => pill.onArm(null)}
+              targetSpeaker={targetSpeaker}
+              onClearTargetSpeaker={() => setSelectedSpeakerId(null)}
               currentModel={currentModel}
               onModelChange={(model: string) => {
                 if (model === currentModel) return;
@@ -752,25 +838,29 @@ export default function ChatView({
         />
 
         {/* 图片管理弹窗 */}
-        {imageManagerOpen && (
-          <ImageManagerModal
-            open={imageManagerOpen}
-            character={character}
-            onClose={() => setImageManagerOpen(false)}
-            onJumpToImage={onJumpToImage && (image => {
-              // 复制出来的对话会引用同一张图：当前对话里有就留在当前对话
-              const target = image.references.find(ref => ref.conversationId === activeConvId) ?? image;
-              onJumpToImage(target.conversationId, target.messageId, target.imageId);
-            })}
-            onAfterBatchDelete={async () => {
-              if (activeConvId) await actions.refreshMessages();
-            }}
-            showToast={showToast}
-          />
-        )}
+        {character ? (
+          <>
+            {imageManagerOpen && (
+              <ImageManagerModal
+                open={imageManagerOpen}
+                character={character}
+                onClose={() => setImageManagerOpen(false)}
+                onJumpToImage={onJumpToImage && (image => {
+                  // 复制出来的对话会引用同一张图：当前对话里有就留在当前对话
+                  const target = image.references.find(ref => ref.conversationId === activeConvId) ?? image;
+                  onJumpToImage(target.conversationId, target.messageId, target.imageId);
+                })}
+                onAfterBatchDelete={async () => {
+                  if (activeConvId) await actions.refreshMessages();
+                }}
+                showToast={showToast}
+              />
+            )}
+          </>
+        ) : null}
 
         {/* 当前角色记忆弹窗 */}
-        {memoriesOpen && (
+        {memoriesOpen && character && (
           <CharacterMemoriesModal
             characterId={character.id}
             characterName={character.name}
@@ -778,6 +868,17 @@ export default function ChatView({
               setMemoriesOpen(false);
               void actions.refreshMemories();
             }}
+          />
+        )}
+
+        {/* 群聊室设置弹窗 */}
+        {room && (
+          <ChatRoomEditorModal
+            open={roomEditorOpen}
+            room={room}
+            onClose={() => setRoomEditorOpen(false)}
+            onSaved={updated => onRoomUpdated?.(updated)}
+            onDeleted={deletedId => onRoomDeleted?.(deletedId)}
           />
         )}
 

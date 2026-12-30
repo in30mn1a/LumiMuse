@@ -389,6 +389,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
         insertConversation.run({
           id: conversation.newId,
           character_id: newCharacterId,
+          room_id: null,
           title: conversation.title,
           ignore_memory: conversation.ignoreMemory,
           created_at: conversation.createdAt,
@@ -403,7 +404,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
 
       const insertMessage = prepareWrite(db, 'messages');
       for (const message of preparedMessages) {
-        insertMessage.run(message);
+        insertMessage.run({ ...message, speaker_character_id: null });
       }
 
       const insertMemory = prepareWrite(db, 'memories');

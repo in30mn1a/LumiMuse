@@ -75,9 +75,35 @@ export interface CharacterModelPresetBinding {
   preset_id: string;
 }
 
+export const CHAT_ROOM_TURN_MODES = ['mention', 'round_robin', 'auto'] as const;
+export type ChatRoomTurnMode = typeof CHAT_ROOM_TURN_MODES[number];
+
+export interface ChatRoomMember {
+  room_id: string;
+  character_id: string;
+  sort_order: number;
+  muted: boolean;
+  created_at: string;
+  /** Joined character display metadata */
+  name: string;
+  avatar_url: string | null;
+}
+
+export interface ChatRoom {
+  id: string;
+  name: string;
+  scenario: string;
+  turn_mode: ChatRoomTurnMode;
+  max_auto_turns: number;
+  members: ChatRoomMember[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Conversation {
   id: string;
   character_id: string;
+  room_id?: string | null;
   title: string;
   ignore_memory: number; // 0=正常, 1=忽略记忆提取
   parent_id?: string | null;
@@ -212,6 +238,7 @@ export interface Message {
   source_conversation_id?: string;
   conversation_id: string;
   role: 'user' | 'assistant' | 'system';
+  speaker_character_id?: string | null;
   content: string;
   token_count: number;
   created_at: string;

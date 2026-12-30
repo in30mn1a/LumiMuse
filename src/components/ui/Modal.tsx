@@ -147,10 +147,11 @@ export default function Modal({
   }
 
   const titleId = title ? titleAutoId : undefined;
+  const resolvedDialogClassName = buildDialogClassName(dialogClassName, maxWidth);
 
   const modalNode = (
     <div
-      className={overlayClassName ?? 'fixed inset-0 z-[80] flex items-center justify-center bg-black/40 px-4 backdrop-blur-sm'}
+      className={overlayClassName ?? 'fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-sm'}
       onClick={() => {
         if (!suspended && closeOnBackdrop) onClose();
       }}
@@ -165,10 +166,7 @@ export default function Modal({
         aria-label={title ? undefined : ariaLabel}
         inert={suspended || undefined}
         tabIndex={-1}
-        className={
-          dialogClassName ??
-          `w-full ${maxWidth} rounded-2xl bg-surface shadow-xl outline-none dark:bg-zinc-900`
-        }
+        className={resolvedDialogClassName}
         onClick={(e) => e.stopPropagation()}
       >
         {title && (
@@ -184,6 +182,39 @@ export default function Modal({
   );
 
   return createPortal(modalNode, document.body);
+}
+
+/**
+ * 为对话框容器组装默认高度上限与纵向滚动约束。
+ * 即使调用方通过 dialogClassName 传入自定义样式（如 ConfirmModal / PromptModal），
+ * 只要未显式声明高度约束或 overflow 规则，仍自动保留视口高度上限与滚动能力，
+ * 同时不破坏全屏抽屉 / 灯箱（h-full）或内部自管滚动区的弹窗（overflow-hidden / max-h-*）。
+ */
+function buildDialogClassName(customClassName: string | undefined, maxWidth: string): string {
+  if (!customClassName) {
+    return `w-full ${maxWidth} modal-viewport-bound max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-surface shadow-xl outline-none dark:bg-zinc-900`;
+  }
+
+  const tokens = customClassName.trim().split(/\s+/);
+  const hasHeightBound = tokens.some(
+    token => token.startsWith('max-h-') || token === 'h-full' || token === 'h-dvh' || token === 'h-screen',
+  );
+  const isFullHeight = tokens.some(
+    token => token === 'h-full' || token === 'h-dvh' || token === 'h-screen',
+  );
+  const hasOverflowRule = tokens.some(
+    token => token.startsWith('overflow-') && !token.startsWith('overflow-x-'),
+  );
+
+  const bounds: string[] = [];
+  if (!hasHeightBound) {
+    bounds.push('modal-viewport-bound', 'max-h-[calc(100dvh-2rem)]');
+  }
+  if (!hasOverflowRule && !isFullHeight) {
+    bounds.push('overflow-y-auto');
+  }
+
+  return bounds.length > 0 ? `${customClassName} ${bounds.join(' ')}` : customClassName;
 }
 
 /**

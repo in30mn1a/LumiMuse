@@ -598,6 +598,38 @@ test('预设详情新增和保存都用 pending guard 防止重复写请求', as
   await waitFor(() => assert.equal(view.queryByRole('button', { name: 'preset.save' }), null));
 });
 
+test('预设详情条目编辑器通过共享 Modal 渲染，支持 ESC 关闭并具备移动端响应式网格', async () => {
+  const inChatEntry = { ...ENTRY, id: 'entry-inchat', name: 'In-chat Entry', injection_position: 1 };
+  global.fetch = async url => {
+    const requestUrl = String(url);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}`) return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries`) {
+      return jsonResponse({ entries: [inChatEntry] });
+    }
+    throw new Error(`unexpected fetch: ${requestUrl}`);
+  };
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', { unwrapParams: true });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  const editButton = await view.findByRole('button', { name: `preset.edit: ${inChatEntry.name}` });
+
+  fireEvent.click(editButton);
+
+  const dialog = view.getByRole('dialog');
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.match(dialog.className, /max-h-\[calc\(100dvh-2rem\)\]/);
+  assert.match(dialog.className, /\boverflow-y-auto\b/);
+
+  const grids = Array.from(dialog.querySelectorAll('.grid'));
+  assert.equal(grids.length, 2);
+  assert.match(grids[0].className, /\bgrid-cols-1\b/);
+  assert.match(grids[0].className, /\bsm:grid-cols-3\b/);
+  assert.match(grids[1].className, /\bgrid-cols-1\b/);
+  assert.match(grids[1].className, /\bsm:grid-cols-2\b/);
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null));
+});
+
 test('预设详情条目使用移动端友好的可访问图标操作', async () => {
   global.fetch = async (url, init = {}) => {
     const requestUrl = String(url);

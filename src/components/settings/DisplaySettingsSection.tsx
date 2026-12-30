@@ -93,10 +93,10 @@ export function DisplaySettingsSection({
           <span className="mb-2 block">{t('settings.fontSize')}</span>
           <div className="grid grid-cols-3 gap-2">
             {([
-              { id: 'small' as const, labelKey: 'settings.fontSizeSmall', sample: '14' },
-              { id: 'medium' as const, labelKey: 'settings.fontSizeMedium', sample: '16' },
-              { id: 'large' as const, labelKey: 'settings.fontSizeLarge', sample: '18' },
-            ] satisfies ReadonlyArray<{ id: FontSize; labelKey: string; sample: string }>).map(option => (
+              { id: 'small' as const, labelKey: 'settings.fontSizeSmall', scale: '87.5%' },
+              { id: 'medium' as const, labelKey: 'settings.fontSizeMedium', scale: '100%' },
+              { id: 'large' as const, labelKey: 'settings.fontSizeLarge', scale: '112.5%' },
+            ] satisfies ReadonlyArray<{ id: FontSize; labelKey: string; scale: string }>).map(option => (
               <button
                 key={option.id}
                 type="button"
@@ -116,7 +116,7 @@ export function DisplaySettingsSection({
                 >
                   {t(option.labelKey)}
                 </span>
-                <span className="mt-0.5 block text-xs text-text-muted">{option.sample}px</span>
+                <span className="mt-0.5 block text-xs text-text-muted">{option.scale}</span>
               </button>
             ))}
           </div>

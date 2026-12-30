@@ -13,6 +13,8 @@ import ContentState from '@/components/ui/ContentState';
 interface Props {
   characterId: string | null;
   refreshNonce?: number;
+  /** 从聊天页「召回记忆」抽屉跳入时定位并展开编辑的目标记忆 ID */
+  focusMemoryId?: string | null;
   /** 内部确认弹窗开合时通知外层；外层自身是 Modal 时据此 suspend，避免 ESC / 焦点陷阱穿透 */
   onNestedModalChange?: (open: boolean) => void;
 }
@@ -26,17 +28,17 @@ interface MemoriesResponse {
   hasMore: boolean;
 }
 
-export default function MemoryList({ characterId, refreshNonce = 0, onNestedModalChange }: Props) {
+export default function MemoryList({ characterId, refreshNonce = 0, focusMemoryId = null, onNestedModalChange }: Props) {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [totalMemories, setTotalMemories] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(1);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [tagFilters, setTagFilters] = useState<string[]>([]);
-  const [keyword, setKeyword] = useState('');
+  const [keyword, setKeyword] = useState(focusMemoryId ?? '');
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
   const [showArchived, setShowArchived] = useState(false);
-  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(focusMemoryId ?? null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDeleteError, setBatchDeleteError] = useState('');
@@ -289,6 +291,19 @@ export default function MemoryList({ characterId, refreshNonce = 0, onNestedModa
     }
   };
 
+  const isFocusedLookup = Boolean(focusMemoryId) && keyword === focusMemoryId;
+  const focusedMemoryMissing = isFocusedLookup
+    && loadedPageKey === pageKey
+    && !listLoading
+    && !listError
+    && !memories.some(memory => memory.id === focusMemoryId);
+
+  const clearFocusedLookup = useCallback(() => {
+    setKeyword('');
+    setPage(1);
+    exitSelectMode();
+  }, [exitSelectMode]);
+
   const loadErrorState = (
     <ContentState mode="error" title={listError} action={(
       <button type="button" onClick={() => void fetchMemories(page)} className="soft-button soft-button-secondary">
@@ -442,18 +457,37 @@ export default function MemoryList({ characterId, refreshNonce = 0, onNestedModa
           loadErrorState
         ) : hasVisibleMemories ? (
           <div>
+            {focusedMemoryMissing && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+              >
+                <span>{t('memory.recalledMissingNotice')}</span>
+                <button
+                  type="button"
+                  onClick={clearFocusedLookup}
+                  className="font-medium underline underline-offset-2 hover:text-amber-950 dark:hover:text-amber-100"
+                >
+                  {t('memory.showAllMemories')}
+                </button>
+              </div>
+            )}
             {memories.map(memory => (
-              <MemoryCard
+              <div
                 key={memory.id}
-                memory={memory}
-                initialEditing={memory.id === editingMemoryId}
-                onUpdate={handleUpdate}
-                onDelete={handleDelete}
-                selectMode={selectMode}
-                selected={selectedIds.has(memory.id)}
-                onSelect={toggleSelect}
-                onTagClick={handleTagFilterClick}
-              />
+                className={focusMemoryId && memory.id === focusMemoryId ? 'ring-2 ring-inset ring-accent/40 bg-accent/[0.03]' : undefined}
+              >
+                <MemoryCard
+                  memory={memory}
+                  initialEditing={memory.id === editingMemoryId}
+                  onUpdate={handleUpdate}
+                  onDelete={handleDelete}
+                  selectMode={selectMode}
+                  selected={selectedIds.has(memory.id)}
+                  onSelect={toggleSelect}
+                  onTagClick={handleTagFilterClick}
+                />
+              </div>
             ))}
 
             {selectMode && validSelectedIds.size > 0 && (
@@ -501,6 +535,21 @@ export default function MemoryList({ characterId, refreshNonce = 0, onNestedModa
               </div>
             </div>
           </div>
+        ) : focusedMemoryMissing ? (
+          <ContentState
+            mode="empty"
+            title={t('memory.recalledMissingNotice')}
+            icon={<SparkIcon className="h-5 w-5" />}
+            action={(
+              <button
+                type="button"
+                onClick={clearFocusedLookup}
+                className="soft-button soft-button-secondary"
+              >
+                {t('memory.showAllMemories')}
+              </button>
+            )}
+          />
         ) : (
           <ContentState mode="empty" title={t('memory.emptyFiltered')} description={t('memory.subtitle')} icon={<SparkIcon className="h-5 w-5" />} />
         )}

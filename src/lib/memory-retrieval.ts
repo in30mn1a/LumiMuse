@@ -34,7 +34,7 @@ const MEMORY_LAYERS = [
   { id: 'relevant', title: '本轮相关回忆', sortByCreatedAt: false },
 ] as const;
 
-type MemoryLayerId = (typeof MEMORY_LAYERS)[number]['id'];
+export type MemoryLayerId = (typeof MEMORY_LAYERS)[number]['id'];
 
 export interface MemoryEngineConfig {
   enabled: boolean;
@@ -72,9 +72,19 @@ export interface RetrievedMemory {
   source: 'priority' | 'local' | 'vector';
 }
 
+export interface SelectedMemoryMeta {
+  id: string;
+  category: string;
+  pinned: boolean;
+  layer: MemoryLayerId;
+  score: number;
+  source: 'priority' | 'local' | 'vector';
+}
+
 export interface WorkingMemoryPackage {
   text: string;
   selectedMemories: Memory[];
+  selectedMemoryMeta?: SelectedMemoryMeta[];
   tokenCount: number;
   /**
    * 检索模式：
@@ -383,10 +393,10 @@ function rankCandidates(candidates: Iterable<RetrievedMemory>): RetrievedMemory[
   });
 }
 
-function layerForMemory(memory: Memory): MemoryLayerId {
+export function layerForMemory(memory: Memory): MemoryLayerId {
   const kind = getMemoryKind(memory);
   const pinned = memory.pinned;
-  const importance = clamp01(memory.importance, inferMemoryDefaults(memory.category).importance);
+  const importance = clamp01(memory.importance, inferMemoryDefaults(memory.category || '').importance);
 
   if (pinned || importance >= 0.9) return 'fixed';
   if (kind === 'character_promise') return 'promises';
@@ -586,13 +596,25 @@ class PackagePacker {
   }
 }
 
+function toSelectedMemoryMeta(candidate: RetrievedMemory): SelectedMemoryMeta {
+  const memory = candidate.memory;
+  return {
+    id: memory.id,
+    category: memory.category,
+    pinned: Boolean(memory.pinned),
+    layer: layerForMemory(memory),
+    score: candidate.finalScore,
+    source: candidate.source,
+  };
+}
+
 function trimByTokenBudget(
   ranked: RetrievedMemory[],
   config: MemoryEngineConfig,
   tokenCounter: (text: string) => number,
   profileText = '',
   maxMemoryCount = Math.max(1, config.final_top_k),
-): { text: string; selected: Memory[]; tokenCount: number } {
+): { text: string; selected: Memory[]; selectedMeta: SelectedMemoryMeta[]; tokenCount: number } {
   const budget = config.memory_package_token_budget;
   const exactTokenCache = new Map<string, number>();
   const countTokens = (text: string): number => {
@@ -620,18 +642,21 @@ function trimByTokenBudget(
     lo += 1;
   }
 
-  const selected: Memory[] = ranked.slice(0, lo).map(candidate => candidate.memory);
+  const selectedCandidates: RetrievedMemory[] = ranked.slice(0, lo);
+  const selected: Memory[] = selectedCandidates.map(candidate => candidate.memory);
 
   // ── 阶段二：尾部扫描 ──────────────────────────────────────────────────
   // 放不下的普通记忆跳过，继续装后面仍放得下的记忆，不让预算闲置。
   // 高优先级装不下时精确截断（整包二分，低频）。
   for (let index = lo; index < limit && selected.length < maxMemoryCount; index += 1) {
-    const memory = ranked[index].memory;
+    const candidate = ranked[index];
+    const memory = candidate.memory;
     if (!memory.content.trim()) continue;
 
     if (packer.costIfAdd(memory) <= budget) {
       packer.add(memory);
       selected.push(memory);
+      selectedCandidates.push(candidate);
       continue;
     }
 
@@ -645,6 +670,7 @@ function trimByTokenBudget(
       );
       if (truncated) {
         selected.push(truncated);
+        selectedCandidates.push({ ...candidate, memory: truncated });
       }
       // 高优先级截断后预算已贴边，结束尾部扫描（避免截断内容与 packer 累加漂移）
       break;
@@ -656,17 +682,20 @@ function trimByTokenBudget(
   let tokenCount = text ? countTokens(text) : 0;
   while (tokenCount > budget && selected.length > 0) {
     selected.pop();
+    selectedCandidates.pop();
     text = renderPackage(selected, effectiveProfile);
     tokenCount = text ? countTokens(text) : 0;
   }
 
+  const selectedMeta = selectedCandidates.map(toSelectedMemoryMeta);
+
   const presentationText = renderPackage(selected, effectiveProfile, true);
   const presentationTokenCount = presentationText ? countTokens(presentationText) : 0;
   if (presentationTokenCount <= budget) {
-    return { text: presentationText, selected, tokenCount: presentationTokenCount };
+    return { text: presentationText, selected, selectedMeta, tokenCount: presentationTokenCount };
   }
 
-  return { text, selected, tokenCount };
+  return { text, selected, selectedMeta, tokenCount };
 }
 
 async function applyReranker(
@@ -822,6 +851,7 @@ function buildEmptyPackage(): WorkingMemoryPackage {
   return {
     text: '',
     selectedMemories: [],
+    selectedMemoryMeta: [],
     tokenCount: 0,
     mode: 'local',
     usedFallback: false,
@@ -849,6 +879,7 @@ function buildLegacyFullMemoryPackage(
   return {
     text,
     selectedMemories: legacyMemories,
+    selectedMemoryMeta: ranked.map(toSelectedMemoryMeta),
     tokenCount: text ? tokenCounter(text) : 0,
     mode: 'full',
     usedFallback: false,
@@ -916,6 +947,7 @@ async function buildLocalFallbackPackage(
   return {
     text: trimmed.text,
     selectedMemories: trimmed.selected,
+    selectedMemoryMeta: trimmed.selectedMeta,
     tokenCount: trimmed.tokenCount,
     mode: 'local',
     usedFallback: true,
@@ -991,6 +1023,7 @@ async function buildWorkingMemoryPackage(
   return {
     text: trimmed.text,
     selectedMemories: trimmed.selected,
+    selectedMemoryMeta: trimmed.selectedMeta,
     tokenCount: trimmed.tokenCount,
     mode,
     usedFallback,

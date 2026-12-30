@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import Modal from '@/components/ui/Modal';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
+import type { MemoryInjectionDiagnostics } from '@/types';
 
 /**
  * Token 拆分弹窗
@@ -41,8 +42,12 @@ export interface MemoryInjectionInfo {
   count: number;
   /** 实际 token 数（fallback 路径为 0 表示未知） */
   tokens: number;
-  /** 检索模式：local/hybrid/vector/legacy-fallback/failed */
+  /** 检索模式：local/hybrid/vector/full/legacy-fallback/failed */
   mode?: string;
+  /** 是否触发回退检索 */
+  used_fallback?: boolean;
+  /** 检索诊断信息（向量失败、重排失败、超时等） */
+  diagnostics?: MemoryInjectionDiagnostics;
 }
 
 /** 上一轮作品片单注入统计（来自 assistant 消息 metadata.last_works_catalog_injection） */
@@ -120,25 +125,57 @@ export default function TokenBreakdownModal({
                   />
                 </div>
                 {/* 记忆条目行：展示上一轮实际注入的条数和 token 数 */}
-                {item.labelKey === 'token.memories' && lastMemoryInjection && (
-                  <div className="pl-2 text-xs text-text-muted">
-                    {formatTemplate(t('token.lastInjection'), {
-                      count: lastMemoryInjection.count,
-                      tokens: lastMemoryInjection.tokens > 0 ? lastMemoryInjection.tokens : '—',
-                    })}
-                    {lastMemoryInjection.mode && lastMemoryInjection.mode !== 'failed' && (
-                      <span className="ml-1.5">· {t(`token.mode.${lastMemoryInjection.mode}`)}</span>
-                    )}
-                    {lastMemoryInjection.mode === 'failed' && (
-                      <span
-                        role="status"
-                        className="ml-1.5 inline-flex rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-medium text-red-600 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                      >
-                        {t('token.mode.failed')}
-                      </span>
-                    )}
-                  </div>
-                )}
+                {item.labelKey === 'token.memories' && lastMemoryInjection && (() => {
+                  const diag = lastMemoryInjection.diagnostics;
+                  const diagnosticHints: string[] = [];
+                  if (diag?.totalRetrievalTimedOut) {
+                    diagnosticHints.push(t('message.memoryDiagnosticTimeout'));
+                  }
+                  if (diag?.embeddingFailed) {
+                    diagnosticHints.push(formatTemplate(t('message.memoryDiagnosticEmbeddingFailed'), { reason: diag.embeddingFailed }));
+                  }
+                  if (diag?.rerankerFailed) {
+                    diagnosticHints.push(formatTemplate(t('message.memoryDiagnosticRerankerFailed'), { reason: diag.rerankerFailed }));
+                  }
+                  const showFallbackBadge = lastMemoryInjection.mode !== 'failed'
+                    && (Boolean(lastMemoryInjection.used_fallback) || lastMemoryInjection.mode === 'legacy-fallback');
+                  return (
+                    <div className="space-y-1 pl-2 text-xs text-text-muted">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                        <span>
+                          {formatTemplate(t('token.lastInjection'), {
+                            count: lastMemoryInjection.count,
+                            tokens: lastMemoryInjection.tokens > 0 ? lastMemoryInjection.tokens : '—',
+                          })}
+                        </span>
+                        {lastMemoryInjection.mode && lastMemoryInjection.mode !== 'failed' && (
+                          <span>· {t(`token.mode.${lastMemoryInjection.mode}`)}</span>
+                        )}
+                        {showFallbackBadge && (
+                          <span
+                            role="status"
+                            className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300"
+                          >
+                            {t('token.fallbackBadge')}
+                          </span>
+                        )}
+                        {lastMemoryInjection.mode === 'failed' && (
+                          <span
+                            role="status"
+                            className="inline-flex rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-medium text-red-600 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                          >
+                            {t('token.mode.failed')}
+                          </span>
+                        )}
+                      </div>
+                      {diagnosticHints.length > 0 && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {diagnosticHints.join(' ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* 作品片单行：展示上一轮实际注入的作品数和未缩放的 token 数 */}
                 {item.labelKey === 'token.worksCatalog' && lastWorksCatalogInjection && (
                   <div className="pl-2 text-xs text-text-muted">

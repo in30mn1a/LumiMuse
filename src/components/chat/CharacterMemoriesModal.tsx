@@ -10,6 +10,7 @@ import { formatTemplate } from '@/lib/i18n';
 interface Props {
   characterId: string;
   characterName: string;
+  focusMemoryId?: string | null;
   onClose: () => void;
 }
 
@@ -18,7 +19,7 @@ interface Props {
  * 角色固定为当前聊天角色，省去去记忆管理页再切角色的步骤。
  * 由调用方条件挂载，关闭即卸载，下次打开重新拉取。
  */
-export default function CharacterMemoriesModal({ characterId, characterName, onClose }: Props) {
+export default function CharacterMemoriesModal({ characterId, characterName, focusMemoryId, onClose }: Props) {
   const { t } = useTranslation();
   // MemoryList 内的批量删除确认框打开时挂起本层，避免 ESC 连带关掉整个弹窗、焦点陷阱抢焦点。
   const [nestedModalOpen, setNestedModalOpen] = useState(false);
@@ -47,7 +48,11 @@ export default function CharacterMemoriesModal({ characterId, characterName, onC
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
-          <MemoryList characterId={characterId} onNestedModalChange={setNestedModalOpen} />
+          <MemoryList
+            characterId={characterId}
+            focusMemoryId={focusMemoryId}
+            onNestedModalChange={setNestedModalOpen}
+          />
         </div>
       </div>
     </Modal>

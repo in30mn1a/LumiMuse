@@ -102,6 +102,11 @@ export default function ChatView({
   const [batchDeletingMessages, setBatchDeletingMessages] = useState(false);
 
   const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [focusedMemoryId, setFocusedMemoryId] = useState<string | null>(null);
+  const handleInspectMemory = useCallback((memoryId: string) => {
+    setFocusedMemoryId(memoryId);
+    setMemoriesOpen(true);
+  }, []);
   const [convDrawerOpen, setConvDrawerOpen] = useState(false);
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
   const [tokenBreakdownOpen, setTokenBreakdownOpen] = useState(false);
@@ -577,6 +582,7 @@ export default function ChatView({
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
               onDeleteWebSearch={requestDeleteWebSearch}
+              onInspectMemory={handleInspectMemory}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
               onToggleSelect={toggleSelectedMessage}
@@ -774,8 +780,10 @@ export default function ChatView({
           <CharacterMemoriesModal
             characterId={character.id}
             characterName={character.name}
+            focusMemoryId={focusedMemoryId}
             onClose={() => {
               setMemoriesOpen(false);
+              setFocusedMemoryId(null);
               void actions.refreshMemories();
             }}
           />
@@ -813,12 +821,22 @@ function extractLastMemoryInjection(messages: Message[]): MemoryInjectionInfo | 
     const msg = messages[i];
     if (msg.role !== 'assistant') continue;
     const meta = (msg.metadata || {}) as Record<string, unknown>;
-    const injection = meta.last_memory_injection as { count?: number; tokens?: number; mode?: string } | undefined;
+    const injection = meta.last_memory_injection as {
+      count?: number;
+      tokens?: number;
+      mode?: string;
+      used_fallback?: boolean;
+      diagnostics?: MemoryInjectionInfo['diagnostics'];
+    } | undefined;
     if (injection && Number.isFinite(injection.count)) {
       return {
         count: Number(injection.count),
         tokens: Number.isFinite(injection.tokens) ? Number(injection.tokens) : 0,
         mode: injection.mode,
+        ...(injection.used_fallback ? { used_fallback: true } : {}),
+        ...(injection.diagnostics && typeof injection.diagnostics === 'object'
+          ? { diagnostics: injection.diagnostics }
+          : {}),
       };
     }
   }

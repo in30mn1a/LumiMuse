@@ -127,6 +127,41 @@ export interface GeneratedImage {
   activeVersion?: number;
 }
 
+export type RecalledMemoryLayer =
+  | 'fixed'
+  | 'promises'
+  | 'user_context'
+  | 'relationship_events'
+  | 'relevant';
+
+export type RecalledMemorySource = 'priority' | 'local' | 'vector';
+
+export interface RecalledMemorySnapshot {
+  id: string;
+  snippet: string;
+  category: string;
+  layer: RecalledMemoryLayer;
+  score?: number;
+  source?: RecalledMemorySource;
+  pinned?: boolean;
+}
+
+export interface MemoryInjectionDiagnostics {
+  embeddingFailed?: string;
+  rerankerFailed?: string;
+  totalRetrievalTimedOut?: boolean;
+  candidateCount?: number;
+}
+
+export interface MemoryInjectionMetadata {
+  count: number;
+  tokens: number;
+  mode?: string;
+  used_fallback?: boolean;
+  diagnostics?: MemoryInjectionDiagnostics;
+  items?: RecalledMemorySnapshot[];
+}
+
 /**
  * 消息 metadata 的正式类型。所有字段都是可选的，因为不同消息形态用到的字段不同：
  *   - summary 消息：isSummary + summarizedIds
@@ -155,6 +190,8 @@ export interface MessageMetadata {
   web_search_sources?: WebSearchSource[];
   /** 助手消息：本轮回复采用的联网资料标识。 */
   web_search_id?: string;
+  /** 助手消息：本轮记忆注入的条数、token、模式、召回快照与诊断信息。 */
+  last_memory_injection?: MemoryInjectionMetadata;
   /** 助手消息：本轮注入的作品片单条数与 token 数；本轮没注入片单时不写。 */
   last_works_catalog_injection?: { count: number; tokens: number };
   [key: string]: unknown;

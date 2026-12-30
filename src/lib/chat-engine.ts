@@ -1,6 +1,16 @@
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
-import { Character, Message, Settings, MessageAttachment, WebSearchSource } from '@/types';
+import {
+  Character,
+  Memory,
+  MemoryInjectionDiagnostics,
+  MemoryInjectionMetadata,
+  Message,
+  MessageAttachment,
+  RecalledMemorySnapshot,
+  Settings,
+  WebSearchSource,
+} from '@/types';
 import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
@@ -8,7 +18,11 @@ import { assembleChatPrompt } from '@/lib/chat-prompt';
 import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
-import { retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
+import {
+  layerForMemory,
+  retrieveWorkingMemoryPackage,
+  type SelectedMemoryMeta,
+} from '@/lib/memory-retrieval';
 import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
 import { loadWorksCatalogText } from '@/lib/works-catalog';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
@@ -37,6 +51,66 @@ import {
   stripByPresetRules,
   stripByPresetRulesForStreamingChunk,
 } from '@/lib/story-plot-strip';
+
+const MAX_RECALLED_MEMORY_SNAPSHOT_ITEMS = 30;
+const MAX_RECALLED_MEMORY_SNIPPET_CHARS = 120;
+
+function truncateMemorySnippet(content: string): string {
+  const normalized = content.trim().replace(/\s+/g, ' ');
+  const chars = Array.from(normalized);
+  if (chars.length <= MAX_RECALLED_MEMORY_SNIPPET_CHARS) return normalized;
+  return `${chars.slice(0, MAX_RECALLED_MEMORY_SNIPPET_CHARS - 1).join('')}…`;
+}
+
+function buildRecalledMemoryItems(
+  memories: Memory[],
+  metaList?: SelectedMemoryMeta[],
+  fallbackSource?: 'local',
+): RecalledMemorySnapshot[] {
+  const metaById = new Map<string, SelectedMemoryMeta>();
+  if (Array.isArray(metaList)) {
+    for (const meta of metaList) {
+      if (meta && meta.id) metaById.set(meta.id, meta);
+    }
+  }
+  return memories.slice(0, MAX_RECALLED_MEMORY_SNAPSHOT_ITEMS).map((memory, index) => {
+    const meta = (Array.isArray(metaList) && metaList[index]?.id === memory.id ? metaList[index] : undefined)
+      ?? metaById.get(memory.id);
+    const layer = meta?.layer
+      ?? (typeof layerForMemory === 'function' ? layerForMemory(memory) : 'relevant');
+    const score = meta && Number.isFinite(meta.score)
+      ? Math.round(meta.score * 1000) / 1000
+      : undefined;
+    const source = meta?.source ?? fallbackSource;
+    const pinned = meta ? meta.pinned : Boolean(memory.pinned);
+    return {
+      id: memory.id,
+      snippet: truncateMemorySnippet(typeof memory.content === 'string' ? memory.content : ''),
+      category: meta?.category ?? (typeof memory.category === 'string' ? memory.category : ''),
+      layer,
+      ...(score !== undefined ? { score } : {}),
+      ...(source ? { source } : {}),
+      ...(pinned ? { pinned: true } : {}),
+    };
+  });
+}
+
+function buildMemoryDiagnostics(
+  raw?: {
+    embeddingFailed?: string;
+    rerankerFailed?: string;
+    totalRetrievalTimedOut?: boolean;
+    candidateCount?: number;
+  },
+): MemoryInjectionDiagnostics | undefined {
+  if (!raw) return undefined;
+  const diagnostics: MemoryInjectionDiagnostics = {};
+  if (raw.embeddingFailed) diagnostics.embeddingFailed = raw.embeddingFailed;
+  if (raw.rerankerFailed) diagnostics.rerankerFailed = raw.rerankerFailed;
+  if (raw.totalRetrievalTimedOut) diagnostics.totalRetrievalTimedOut = true;
+  if (Number.isFinite(raw.candidateCount)) diagnostics.candidateCount = Number(raw.candidateCount);
+  return Object.keys(diagnostics).length > 0 ? diagnostics : undefined;
+}
 
 /** 清理 AI 回复中可能残留的时间戳前缀 */
 function stripTimestampPrefix(text: string, streaming = false): string {
@@ -350,9 +424,9 @@ export async function runChat(
   const webSearchId = replyWebSearch?.search_id;
 
   let memoryContents: string[] | string = [];
-  // 上一轮记忆注入统计：注入条数 + 实际 token 数（来自 workingMemoryPackage 或 fallback）
-  // 存入 assistant 消息 metadata.last_memory_injection，供前端 TokenBreakdownModal 展示
-  let lastMemoryInjection: { count: number; tokens: number; mode?: string } | undefined;
+  // 上一轮记忆注入统计：注入条数 + 实际 token 数 + 召回快照与诊断信息
+  // 存入 assistant 消息 metadata.last_memory_injection，供气泡抽屉与 TokenBreakdownModal 展示
+  let lastMemoryInjection: MemoryInjectionMetadata | undefined;
   // 重新生成 / 插入历史回复：只注入那一刻之前就有的记忆，记忆画像也换成那一刻之前的版本，
   // 避免角色在过去的场景里「预知未来」。
   // 正常聊天两者都为空，memoryFilter / memoryCutoff 为 undefined，检索行为与之前逐字节一致。
@@ -397,10 +471,17 @@ export async function runChat(
         });
       }
       memoryContents = workingMemoryPackage.text;
+      const diagnostics = buildMemoryDiagnostics(workingMemoryPackage.diagnostics);
       lastMemoryInjection = {
         count: workingMemoryPackage.selectedMemories.length,
         tokens: workingMemoryPackage.tokenCount,
         mode: workingMemoryPackage.mode,
+        ...(workingMemoryPackage.usedFallback ? { used_fallback: true } : {}),
+        ...(diagnostics ? { diagnostics } : {}),
+        items: buildRecalledMemoryItems(
+          workingMemoryPackage.selectedMemories,
+          workingMemoryPackage.selectedMemoryMeta,
+        ),
       };
     } catch (error) {
       console.warn('[chat-engine] 工作记忆包检索失败，回退旧记忆检索:', error);
@@ -413,11 +494,23 @@ export async function runChat(
         );
         memoryContents = relevantMemories.map(memory => memory.content);
         // fallback 路径没有精确 tokenCount，用 0 表示未知（前端不展示 token 数，只展示条数）
-        lastMemoryInjection = { count: relevantMemories.length, tokens: 0, mode: 'legacy-fallback' };
+        lastMemoryInjection = {
+          count: relevantMemories.length,
+          tokens: 0,
+          mode: 'legacy-fallback',
+          used_fallback: true,
+          items: buildRecalledMemoryItems(relevantMemories, undefined, 'local'),
+        };
       } catch (fallbackError) {
         console.warn('[chat-engine] 旧记忆检索回退也失败，本轮不注入记忆:', fallbackError);
         memoryContents = [];
-        lastMemoryInjection = { count: 0, tokens: 0, mode: 'failed' };
+        lastMemoryInjection = {
+          count: 0,
+          tokens: 0,
+          mode: 'failed',
+          used_fallback: true,
+          items: [],
+        };
       }
     }
   }
@@ -566,9 +659,12 @@ export async function runChat(
       if (capturedUsage) {
         meta.last_usage = capturedUsage;
       }
-      // 保存本轮记忆注入统计（条数 + token 数 + 模式），供前端展示
+      // 保存本轮记忆注入统计（条数 + token 数 + 模式 + 快照与诊断），供前端展示
+      // 重新生成时若关闭了记忆注入，清除旧版本残留的 last_memory_injection
       if (lastMemoryInjection) {
         meta.last_memory_injection = lastMemoryInjection;
+      } else {
+        delete meta.last_memory_injection;
       }
       // 片单统计只描述本轮：本轮没注入时清掉旧版本留下的值，避免前端显示过期占用
       if (lastWorksCatalogInjection) {

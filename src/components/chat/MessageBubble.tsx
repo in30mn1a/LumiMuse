@@ -4,13 +4,13 @@ import { Fragment, memo, useEffect, useId, useMemo, useRef, useState } from 'rea
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Message } from '@/types';
+import { Message, type MemoryInjectionMetadata, type RecalledMemoryLayer } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { splitByHighlightRanges, type TextHighlightRange } from '@/lib/text-highlight';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersion } from '@/lib/generated-image-assets';
-import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
+import { CheckIcon, ChevronDownIcon, ClockIcon, CopyIcon, MemoryIcon, PencilIcon, PinIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
 import MessageMarkdown from '@/components/chat/MessageMarkdown';
@@ -48,6 +48,8 @@ interface Props {
   onSetPrimaryImage?: (messageId: string, imgId: string, versionId: string) => void;
   /** 删除这条回复依据的联网资料（来源行上的删除按钮） */
   onDeleteWebSearch?: (id: string, searchId: string | null) => void;
+  /** 从召回记忆抽屉跳转到当前角色记忆弹窗并定位编辑指定记忆 */
+  onInspectMemory?: (memoryId: string) => void;
   /** 多选消息中：整条气泡只作为勾选目标，隐藏自身的操作按钮（触屏上它们默认常显） */
   selectionMode?: boolean;
 }
@@ -319,6 +321,209 @@ function WebSearchSources({ sources, onDelete }: {
   );
 }
 
+const KNOWN_MEMORY_MODES = new Set(['local', 'hybrid', 'vector', 'full', 'legacy-fallback', 'failed']);
+const KNOWN_MEMORY_LAYERS = new Set<RecalledMemoryLayer>([
+  'fixed',
+  'promises',
+  'user_context',
+  'relationship_events',
+  'relevant',
+]);
+
+/**
+ * 助手回复的召回记忆抽屉（气泡正下方，默认折叠）。
+ * 直接渲染持久化在 message.metadata.last_memory_injection 中的快照，不发额外网络请求。
+ * 兼容历史消息（仅有 count/tokens/mode 无 items 时渲染仅计数药丸）。
+ */
+function RecalledMemoriesDrawer({
+  injection,
+  onInspectMemory,
+}: {
+  injection?: MemoryInjectionMetadata;
+  onInspectMemory?: (memoryId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+
+  if (!injection || typeof injection !== 'object') return null;
+
+  const count = Number.isFinite(injection.count) ? Math.max(0, Number(injection.count)) : 0;
+  const mode = typeof injection.mode === 'string' && KNOWN_MEMORY_MODES.has(injection.mode)
+    ? injection.mode
+    : undefined;
+  const isFailed = mode === 'failed';
+  const usedFallback = Boolean(injection.used_fallback) || mode === 'legacy-fallback';
+  const diagnostics = injection.diagnostics && typeof injection.diagnostics === 'object'
+    ? injection.diagnostics
+    : undefined;
+  const hasDiagnosticError = Boolean(
+    diagnostics?.embeddingFailed || diagnostics?.rerankerFailed || diagnostics?.totalRetrievalTimedOut,
+  );
+  const hasWarning = isFailed || usedFallback || hasDiagnosticError;
+  const items = Array.isArray(injection.items) ? injection.items : null;
+
+  if (count === 0 && !hasWarning) return null;
+
+  const modeLabel = mode && mode !== 'failed' ? t(`token.mode.${mode}`) : null;
+
+  // 兼容旧消息：没有 items 且无异常警告时仅展示紧凑计数，不显示空抽屉
+  if (items === null && !hasWarning) {
+    return (
+      <div className="mt-1.5 max-w-full text-xs text-text-muted md:ml-13">
+        <div className="inline-flex min-h-8 select-none items-center gap-1.5 rounded-lg px-2">
+          <MemoryIcon className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('message.recalledMemories')}</span>
+          <span aria-hidden="true">·</span>
+          <span>{formatTemplate(t('message.recalledMemoriesCount'), { count: String(count) })}</span>
+          {modeLabel && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{modeLabel}</span>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const diagnosticReasons: string[] = [];
+  if (isFailed) {
+    diagnosticReasons.push(t('message.memoryDiagnosticFailed'));
+  } else {
+    if (diagnostics?.totalRetrievalTimedOut) {
+      diagnosticReasons.push(t('message.memoryDiagnosticTimeout'));
+    }
+    if (diagnostics?.embeddingFailed) {
+      diagnosticReasons.push(
+        formatTemplate(t('message.memoryDiagnosticEmbeddingFailed'), { reason: diagnostics.embeddingFailed }),
+      );
+    }
+    if (diagnostics?.rerankerFailed) {
+      diagnosticReasons.push(
+        formatTemplate(t('message.memoryDiagnosticRerankerFailed'), { reason: diagnostics.rerankerFailed }),
+      );
+    }
+    if (diagnosticReasons.length === 0 && usedFallback) {
+      diagnosticReasons.push(t('message.memoryDiagnosticFallback'));
+    }
+  }
+
+  return (
+    <div className="mt-1.5 max-w-full text-xs text-text-muted md:ml-13">
+      <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          onClick={() => setOpen(prev => !prev)}
+          aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
+          className="inline-flex min-h-8 select-none flex-wrap items-center gap-1.5 rounded-lg px-2 hover:bg-accent/8 hover:text-accent-dark"
+        >
+          <MemoryIcon className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('message.recalledMemories')}</span>
+          <span aria-hidden="true">·</span>
+          <span>{formatTemplate(t('message.recalledMemoriesCount'), { count: String(count) })}</span>
+          {modeLabel && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{modeLabel}</span>
+            </>
+          )}
+          {isFailed ? (
+            <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300">
+              {t('token.mode.failed')}
+            </span>
+          ) : hasWarning ? (
+            <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+              {t('message.memoryFallbackBadge')}
+            </span>
+          ) : null}
+          <ChevronDownIcon className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+      </div>
+      {open && (
+        <div
+          id={panelId}
+          className="mt-1.5 max-w-2xl space-y-2 rounded-xl border border-border-light bg-surface-panel/80 p-2.5"
+        >
+          {diagnosticReasons.length > 0 && (
+            <div
+              role="status"
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+                isFailed
+                  ? 'border-red-200 bg-red-50/90 text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300'
+                  : 'border-amber-200 bg-amber-50/90 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200'
+              }`}
+            >
+              {diagnosticReasons.join(' ')}
+            </div>
+          )}
+          {items && items.length > 0 && (
+            <ul className="space-y-1.5">
+              {items.map((item, index) => {
+                const layerLabel = KNOWN_MEMORY_LAYERS.has(item.layer)
+                  ? t(`memory.layer.${item.layer}`)
+                  : item.layer;
+                return (
+                  <li
+                    key={`${index}-${item.id}`}
+                    className="rounded-lg border border-border-light/80 bg-surface/60 px-2.5 py-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {item.category && (
+                          <span className="inline-flex items-center rounded-md bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent-dark">
+                            {item.category}
+                          </span>
+                        )}
+                        {layerLabel && (
+                          <span className="inline-flex items-center rounded-md border border-border-light bg-surface-2/60 px-1.5 py-0.5 text-[11px] text-text-muted">
+                            {layerLabel}
+                          </span>
+                        )}
+                        {item.pinned && (
+                          <PinIcon className="h-3 w-3 text-accent-dark" />
+                        )}
+                        {typeof item.score === 'number' && Number.isFinite(item.score) && (
+                          <span className="tabular-nums text-[11px] text-text-muted">
+                            {formatTemplate(t('message.memoryScore'), { score: item.score.toFixed(2) })}
+                          </span>
+                        )}
+                      </div>
+                      {onInspectMemory && item.id && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectMemory(item.id)}
+                          className="inline-flex min-h-7 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-accent-dark transition-colors hover:bg-accent/10"
+                          title={t('message.inspectMemory')}
+                        >
+                          <PencilIcon className="h-3 w-3" />
+                          <span>{t('message.inspectMemory')}</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 break-words text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
+                      {item.snippet}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {items && count > items.length && (
+            <div className="pt-0.5 text-[11px] text-text-muted">
+              {formatTemplate(t('message.recalledMemoriesTruncated'), {
+                shown: String(items.length),
+                total: String(count),
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function MessageBubbleInner({
   message,
   characterName,
@@ -342,6 +547,7 @@ function MessageBubbleInner({
   onEditImagePrompt,
   onSetPrimaryImage,
   onDeleteWebSearch,
+  onInspectMemory,
   selectionMode = false,
 }: Props) {
   const { t } = useTranslation();
@@ -713,6 +919,12 @@ function MessageBubbleInner({
           onDelete={onDeleteWebSearch && !isLoading && !selectionMode
             ? () => onDeleteWebSearch(message.id, message.metadata?.web_search_id || null)
             : undefined}
+        />
+      )}
+      {!isUser && !isStreaming && (
+        <RecalledMemoriesDrawer
+          injection={message.metadata?.last_memory_injection}
+          onInspectMemory={onInspectMemory && !selectionMode ? onInspectMemory : undefined}
         />
       )}
       {/* ── 生成的图片（气泡正下方，缩进对齐气泡） ── */}

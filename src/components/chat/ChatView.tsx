@@ -82,6 +82,8 @@ export default function ChatView({
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
+  const [userName, setUserName] = useState('');
+  const [clientTimezone, setClientTimezone] = useState('');
   const [currentModel, setCurrentModel] = useState('');
   // 思考强度：'default' 时请求体不发送 reasoning_effort 字段
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('default');
@@ -121,7 +123,11 @@ export default function ChatView({
     void prefetchImageManagerModal();
   }, [characterId]);
 
-  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
+  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession({
+    ...sessionOptions,
+    userName,
+    clientTimezone,
+  });
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
   const { visibleMessages, streamingText, isStreamingHere } = messageList;
   const {
@@ -412,6 +418,8 @@ export default function ChatView({
         setShowTimestamps(s.show_timestamps ?? true);
         setRenderMarkdown(s.render_markdown ?? false);
         writeRenderMarkdownCache(s.render_markdown ?? false);
+        setUserName(s.user_name ?? '');
+        setClientTimezone(s.client_timezone ?? '');
         const model = s.model || '';
         const storedEffort = s.reasoning_effort ?? 'default';
         const byModel = sanitizeReasoningEffortByModel(s.reasoning_effort_by_model);

@@ -37,6 +37,7 @@ import {
 import { applyChatSquash, runFinalRequestProcessor, type FinalRequestResult } from '@/lib/spreset/request';
 import { createSandboxScope } from '@/lib/spreset/sandbox';
 import { LoadedTool, ModelToolCall, loadTools } from '@/lib/spreset/tools';
+import { resolveUserName } from '@/lib/st-macros';
 import type { PresetEntry, PromptPreset, Settings } from '@/types';
 
 /** 与酒馆 `tool_call_recurse_limit` 对齐的默认上限：一轮回复最多连续调用几次工具。 */
@@ -108,6 +109,7 @@ export function createPresetRuntime(
   entries: readonly PresetEntry[],
   options: {
     userName?: string;
+    charName?: string;
   } = {},
 ): PresetRuntime | null {
   const config = parseSpresetConfig(preset.extensions);
@@ -126,7 +128,8 @@ export function createPresetRuntime(
     const outputFilter = createOutputPreprocessor(config.output?.script, { scope });
     // 按配置而非编译结果判断：脚本坏了也还是回复通道，formatReply 会用默认拼接。
     const toolNames = new Set(config.output?.consumeToolCalls && config.output.formatter ? tools.map(tool => tool.name) : []);
-    const userName = options.userName ?? '用户';
+    const userName = resolveUserName(options.userName);
+    const charName = options.charName;
 
     return {
       config,
@@ -139,7 +142,7 @@ export function createPresetRuntime(
           ? restoreStrippedAssistantTag(messages, requestContainerTag)
           : messages;
         const squashed = config.chatSquash
-          ? applyChatSquash(prepared, config.chatSquash, userName, { scope })
+          ? applyChatSquash(prepared, config.chatSquash, userName, { scope, charName })
           : prepared;
 
         const body = buildChatRequestBody(settings, settings.streaming !== false);

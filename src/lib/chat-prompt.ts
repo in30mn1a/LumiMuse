@@ -8,6 +8,13 @@ import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeM
 import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
+import {
+  buildCharacterMacroContext,
+  createStMacroState,
+  renderStMacros,
+  resolveUserName,
+  type StMacroContext,
+} from '@/lib/st-macros';
 import { estimateTokens } from '@/lib/token-counter';
 
 interface ChatPromptInput {
@@ -26,8 +33,9 @@ interface ChatPromptInput {
 /** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
 export async function assembleChatPrompt(input: ChatPromptInput) {
   const { character, messages, settings, timeContext, worksCatalogText, generationType } = input;
+  const userName = resolveUserName(settings.user_name);
   // 到组装前才渲染，检索、联网和落库都拿不到行为药丸。
-  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName: '用户' });
+  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName });
   const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
   const preset = resolveActivePreset(character, settings.model);
   const strip = {
@@ -51,7 +59,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
     character, messages, settings, memoryText, timeContext, preset, entries,
     {
-      generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
+      userName, generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
       onStaleUser: user => { staleUser = user; },
     },
   );
@@ -64,7 +72,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   await initializeSandbox();
   const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
   if (input.signal?.aborted) return null;
-  const runtime = createPresetRuntime(preset, entries);
+  const runtime = createPresetRuntime(preset, entries, { userName, charName: character.name });
   if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null };
   try {
     const result = runtime.buildRequest(assembled, settings);
@@ -123,6 +131,7 @@ function buildSystemPrompt(
   memoryText: string,
   worksCatalogText: string,
   instructions: string,
+  expandField: (raw: string, slot: string) => string,
 ): string {
   let prompt = '';
 
@@ -131,23 +140,23 @@ function buildSystemPrompt(
   }
 
   if (character.system_prompt) {
-    prompt += `${character.system_prompt}\n\n`;
+    prompt += `${expandField(character.system_prompt, 'system_prompt')}\n\n`;
   }
 
   if (character.basic_info) {
-    prompt += `## 基本信息\n${character.basic_info}\n\n`;
+    prompt += `## 基本信息\n${expandField(character.basic_info, 'basic_info')}\n\n`;
   }
 
   if (character.personality) {
-    prompt += `## 角色性格\n${character.personality}\n\n`;
+    prompt += `## 角色性格\n${expandField(character.personality, 'personality')}\n\n`;
   }
 
   if (character.scenario) {
-    prompt += `## 场景设定\n${character.scenario}\n\n`;
+    prompt += `## 场景设定\n${expandField(character.scenario, 'scenario')}\n\n`;
   }
 
   if (character.other_info) {
-    prompt += `## 其他补充信息\n${character.other_info}\n\n`;
+    prompt += `## 其他补充信息\n${expandField(character.other_info, 'other_info')}\n\n`;
   }
 
   if (exampleDialogue) {
@@ -167,8 +176,13 @@ function buildSystemPrompt(
   return prompt + instructions;
 }
 
-const EXAMPLE_MACRO_RE = /\{\{(user|char)\}\}/gi;
 const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
+
+export interface RenderExampleDialogueOptions {
+  userName?: string;
+  macroContext?: StMacroContext;
+  seedBase?: string;
+}
 
 /**
  * 把角色示例对话渲染成 system 里一段带标注的文本，而不是拆成 user/assistant 轮次。
@@ -179,16 +193,29 @@ const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
  *
  * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
  */
-export function renderExampleDialogue(raw: string, charName: string): string {
+export function renderExampleDialogue(
+  raw: string,
+  charName: string,
+  options?: RenderExampleDialogueOptions,
+): string {
   const speakerChar = charName.trim() || '角色';
-  const body = raw
+  const normalized = raw
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : '用户'));
+    .trim();
+  if (!normalized) return '';
+
+  const userName = resolveUserName(options?.userName ?? options?.macroContext?.user);
+  const seedBase = options?.seedBase ?? '';
+  const body = renderStMacros(normalized, createStMacroState(), {
+    ...options?.macroContext,
+    user: userName,
+    char: speakerChar,
+    pickSeed: `${seedBase}:example_dialogue`,
+  }).content.trim();
   if (!body) return '';
 
   return [
@@ -229,14 +256,30 @@ export async function assemblePrompt(
     behaviorPillText,
   );
 
+  const userName = resolveUserName(settings.user_name);
+  const timeZone = timeContext?.timeZone || settings.client_timezone || undefined;
+  const seedBase = messages[0]?.conversation_id || character.id;
+  const macroContext = buildCharacterMacroContext(character, {
+    userName,
+    timeZone,
+    utcOffsetMinutes: timeContext?.utcOffsetMinutes,
+    now: timeContext?.clientNowIso,
+    seedBase,
+  });
+  const expandField = (raw: string, slot: string) => renderStMacros(raw, createStMacroState(), {
+    ...macroContext,
+    pickSeed: `${seedBase}:${slot}`,
+  }).content;
+
   const systemPrompt = buildSystemPrompt(
     character,
     settings.example_dialogue && character.example_dialogue
-      ? renderExampleDialogue(character.example_dialogue, character.name)
+      ? renderExampleDialogue(character.example_dialogue, character.name, { userName, macroContext, seedBase })
       : '',
     memoryIsStable ? memoryText : '',
     worksCatalogText,
     instructions.system,
+    expandField,
   );
   const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
 

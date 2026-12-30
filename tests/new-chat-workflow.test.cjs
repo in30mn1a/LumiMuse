@@ -189,3 +189,38 @@ test('useNewChat applies a validated greeting after initializing the new convers
   });
   assert.deepEqual(state.toasts, []);
 });
+
+test('useNewChat expands {{user}}, {{char}}, and {{time}} in greeting while leaving character.greeting intact', async () => {
+  const templateGreeting = '你好 {{user}}，我是 {{char}}，现在是 {{time}}。';
+  const cardCharacter = { ...character, name: '露米', greeting: templateGreeting };
+  let postedBody = null;
+  global.fetch = async (url, init) => {
+    if (url === '/api/conversations') return jsonResponse(conversation, 201);
+    if (url === '/api/messages') {
+      postedBody = JSON.parse(init.body);
+      return jsonResponse({
+        id: 'msg-greeting-expanded',
+        conversation_id: 'conv-new',
+        role: 'assistant',
+        content: postedBody.content,
+        token_count: 10,
+        created_at: '2026-07-11T00:00:01.000Z',
+        seq: 1,
+        metadata: {},
+      }, 201);
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const state = renderNewChatHook({
+    character: cardCharacter,
+    userName: '星野',
+    clientTimezone: 'Asia/Tokyo',
+  });
+
+  await act(() => state.result.current.handleNewChat());
+
+  assert.ok(postedBody, 'expected POST /api/messages');
+  assert.match(postedBody.content, /^你好 星野，我是 露米，现在是 \d{2}:\d{2}。$/);
+  assert.doesNotMatch(postedBody.content, /\{\{(user|char|time)\}\}/i);
+  assert.equal(cardCharacter.greeting, templateGreeting, 'character.greeting template must remain unmodified');
+});

@@ -21,10 +21,11 @@ import { buildCurrentTimeInstruction, ChatTimeContext } from '@/lib/chat-time';
 import { estimateTokens } from '@/lib/token-counter';
 import { buildMessageTokenCountContent } from '@/lib/message-token-provenance';
 import {
+  buildCharacterMacroContext,
   createStMacroState,
   renderStMacros,
+  resolveUserName,
   StMacroContext,
-  StMacroState,
 } from '@/lib/st-macros';
 import { stripSpresetControl } from '@/lib/spreset-protocol';
 import { parseSpresetConfig } from '@/lib/spreset/config';
@@ -96,7 +97,10 @@ export function substitutePresetMacros(content: string, ctx: MacroContext): stri
  * 排除"当前最新一条 user 输入"：那是 {{lastUserMessage}} 宏该去的地方，
  * 不属于历史 —— history 应该**截止于最新 user 之前**。
  */
-function renderHistoryForChatHistoryMarker(history: ChatMessage[]): string {
+function renderHistoryForChatHistoryMarker(
+  history: ChatMessage[],
+  speakers: { userName: string; charName: string },
+): string {
   const lines: string[] = [];
   // RONG 单块兼容：把当前 user 留给 {{lastUserMessage}}，这里只渲染它之前的纯文本历史。
   let latestUserIdx = -1;
@@ -107,12 +111,13 @@ function renderHistoryForChatHistoryMarker(history: ChatMessage[]): string {
     }
   }
 
+  const resolvedChar = speakers.charName.trim() || '角色';
   for (let i = 0; i < history.length; i++) {
     const m = history[i];
     if (i === latestUserIdx) continue; // 跳过当前 user 输入
     if (m.role === 'system') continue;
     if (typeof m.content !== 'string' || !m.content.trim()) continue;
-    const speaker = m.role === 'user' ? '{{user}}' : '{{char}}';
+    const speaker = m.role === 'user' ? speakers.userName : resolvedChar;
     lines.push(`${speaker}: ${m.content}`);
   }
   if (lines.length === 0) return '';
@@ -126,7 +131,7 @@ function renderEntry(
     /** 记忆槽位的最终文本：规范化后的记忆包 + 作品片单，均为空时为 ''。 */
     memorySlotText: string;
     macro: MacroContext;
-    renderContent: (content: string) => string;
+    renderContent: (content: string, slotId?: string) => string;
   },
 ): ChatMessage[] {
   const c = ctx.character;
@@ -134,7 +139,7 @@ function renderEntry(
   switch (entry.marker_key) {
     case null:
     case undefined: {
-      const text = ctx.renderContent(entry.content).trim();
+      const text = ctx.renderContent(entry.content, entry.id).trim();
       if (!text) return [];
       return [{ role: entry.role, content: text }];
     }
@@ -144,21 +149,26 @@ function renderEntry(
       // 记忆包不再追加到这条：可待的 charDescription 是 user，追加后再 merge 会把记忆、文风和示例对粘成一条。
       const parts = [c.system_prompt, c.basic_info].filter(s => s && s.trim());
       if (parts.length === 0) return [];
-      return [{ role: entry.role, content: parts.join('\n\n') }];
+      const text = ctx.renderContent(parts.join('\n\n'), `${entry.id}:charDescription`).trim();
+      return text ? [{ role: entry.role, content: text }] : [];
     }
     case 'charPersonality': {
-      const text = c.personality?.trim();
+      const raw = c.personality?.trim();
+      if (!raw) return [];
+      const text = ctx.renderContent(raw, `${entry.id}:charPersonality`).trim();
       return text ? [{ role: entry.role, content: `## 角色性格\n${text}` }] : [];
     }
     case 'scenario': {
-      const text = c.scenario?.trim();
+      const raw = c.scenario?.trim();
+      if (!raw) return [];
+      const text = ctx.renderContent(raw, `${entry.id}:scenario`).trim();
       return text ? [{ role: entry.role, content: `## 场景设定\n${text}` }] : [];
     }
     case 'dialogueExamples': {
       const raw = c.example_dialogue?.trim();
       if (!raw) return [];
-      const body = substitutePresetMacros(raw, ctx.macro);
-      return [{ role: entry.role, content: `## 示例对话\n\n${body}` }];
+      const body = ctx.renderContent(raw, `${entry.id}:dialogueExamples`).trim();
+      return body ? [{ role: entry.role, content: `## 示例对话\n\n${body}` }] : [];
     }
     case 'memoryPackage': {
       const text = ctx.memorySlotText;
@@ -171,7 +181,7 @@ function renderEntry(
     }
     default: {
       // 未识别 marker_key：当作普通文本条目渲染（碑记模式）
-      const text = ctx.renderContent(entry.content).trim();
+      const text = ctx.renderContent(entry.content, entry.id).trim();
       if (!text) return [];
       return [{ role: entry.role, content: text }];
     }
@@ -310,8 +320,10 @@ export async function assemblePresetPrompt(
   entries: PresetEntry[],
   options?: AssemblePresetPromptOptions,
 ): Promise<ChatMessage[]> {
-  const userName = options?.userName ?? '用户';
+  const userName = resolveUserName(options?.userName ?? settings.user_name);
   const macro: MacroContext = { userName, charName: character.name };
+  const timeZone = timeContext?.timeZone || settings.client_timezone || undefined;
+  const seedBase = messages[0]?.conversation_id || character.id;
   const generationType = options?.generationType ?? 'normal';
   const enabledEntries = entries.filter(e => e.enabled
     && (!e.injection_trigger?.length || e.injection_trigger.includes(generationType)));
@@ -339,15 +351,15 @@ export async function assemblePresetPrompt(
     }
     return '';
   })();
-  const examples = substitutePresetMacros(character.example_dialogue ?? '', macro);
+  const characterMacros = buildCharacterMacroContext(character, {
+    userName,
+    timeZone,
+    utcOffsetMinutes: timeContext?.utcOffsetMinutes,
+    now: timeContext?.clientNowIso,
+    seedBase,
+  });
   const macroValues: StMacroContext = {
-    user: userName,
-    char: character.name,
-    description: substitutePresetMacros([character.system_prompt, character.basic_info].filter(text => text?.trim()).join('\n\n'), macro),
-    personality: substitutePresetMacros(character.personality ?? '', macro),
-    scenario: substitutePresetMacros(character.scenario ?? '', macro),
-    mesExamples: examples,
-    mesExamplesRaw: examples,
+    ...characterMacros,
     lastUserMessage: lastUserRaw,
     lastCharMessage: messages.findLast(message => message.role === 'assistant')?.content ?? '',
     lastMessage: messages.at(-1)?.content ?? '',
@@ -374,11 +386,11 @@ export async function assemblePresetPrompt(
   const behaviorPillText = usesSpresetProtocol
     ? stripSpresetControl(options?.behaviorPillText ?? '')
     : options?.behaviorPillText ?? '';
-  const renderContent = (content: string): string => {
+  const renderContent = (content: string, slotId?: string): string => {
     const rendered = renderStMacros(
       usesSpresetProtocol ? stripSpresetControl(content) : content,
       stMacroState,
-      macroValues,
+      { ...macroValues, pickSeed: `${seedBase}:${slotId ?? 'entry'}` },
     );
     if (rendered.usesLastUserMessage && Boolean(lastUserRaw) && rendered.content.includes(lastUserRaw)) {
       usesLastUserMessageMacro = true;
@@ -405,7 +417,7 @@ export async function assemblePresetPrompt(
         for (const message of rendered) macroUserCarriers.add(message);
       }
     } else {
-      inChatContent.set(entry.id, renderContent(entry.content));
+      inChatContent.set(entry.id, renderContent(entry.content, entry.id));
       if (currentEntryCarriesLastUser) inChatLastUserEntries.add(entry.id);
     }
   }
@@ -498,7 +510,7 @@ export async function assemblePresetPrompt(
     chatHistoryInserted = true;
     appendSegment(result, memoryMessages);
     if (useRongSingleBlockHistory) {
-      const block = renderHistoryForChatHistoryMarker(history);
+      const block = renderHistoryForChatHistoryMarker(history, { userName, charName: character.name });
       appendSegment(result, [{
         role: segment.role,
         content: block ? `<story_history>\n${block}\n</story_history>` : '<story_history>\n</story_history>',

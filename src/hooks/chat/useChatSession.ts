@@ -22,6 +22,8 @@ const PAGE_SIZE = 60;
 export interface ChatSessionOptions {
   character: Character | null;
   conversationId: string | null;
+  userName?: string;
+  clientTimezone?: string;
   targetMessageId?: string | null;
   /** 目标消息里要居中的那张图；不传则居中整条消息 */
   targetImageId?: string | null;
@@ -40,6 +42,8 @@ export interface ChatSessionOptions {
 export function useChatSession({
   character,
   conversationId,
+  userName,
+  clientTimezone,
   targetMessageId,
   targetImageId,
   targetRequestId,
@@ -82,6 +86,8 @@ export function useChatSession({
 
   const { handleNewChat } = useNewChat({
     character,
+    userName,
+    clientTimezone,
     getNavigationGeneration,
     onManualConversationNavigation,
     selectActiveConvId: selectNewConversation,

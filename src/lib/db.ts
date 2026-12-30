@@ -1342,6 +1342,34 @@ function migrate(db: Database.Database): void {
     db.exec('ALTER TABLE agent_messages ADD COLUMN attachments_json TEXT');
   }
 
+  // 用户人设：可复用的用户身份（名称、简介、头像、全局默认标志）。
+  // 只新增表与可空外键列、不提升 CURRENT_SCHEMA_VERSION，保持与旧库的向后兼容。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS personas (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personas_single_default
+      ON personas(is_default) WHERE is_default = 1;
+  `);
+
+  const characterPersonaCols = db.prepare("PRAGMA table_info(characters)").all() as { name: string }[];
+  if (!characterPersonaCols.some(col => col.name === 'persona_id')) {
+    db.exec('ALTER TABLE characters ADD COLUMN persona_id TEXT REFERENCES personas(id) ON DELETE SET NULL');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_characters_persona ON characters(persona_id)');
+
+  const conversationPersonaCols = db.prepare("PRAGMA table_info(conversations)").all() as { name: string }[];
+  if (!conversationPersonaCols.some(col => col.name === 'persona_id')) {
+    db.exec('ALTER TABLE conversations ADD COLUMN persona_id TEXT REFERENCES personas(id) ON DELETE SET NULL');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_persona ON conversations(persona_id)');
+
   // settings.prompt_preset 已废弃；每次启动清掉历史行，避免 GET /api/settings 经 loadSettings 再带出该键
   db.prepare("DELETE FROM settings WHERE key = 'prompt_preset'").run();
 

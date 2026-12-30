@@ -10,6 +10,7 @@ import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-mo
 import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
 import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
+import { normalizePersonaId, personaExists } from '@/lib/personas';
 
 export async function GET(request?: NextRequest) {
   const db = getDb();
@@ -59,6 +60,13 @@ export async function POST(request: NextRequest) {
   }
 
   const db = getDb();
+  const personaId = normalizePersonaId(body.persona_id);
+  if (personaId && !personaExists(db, personaId)) {
+    return NextResponse.json(
+      { error: 'Invalid request body', fieldErrors: { persona_id: [`persona not found: ${personaId}`] } },
+      { status: 400 },
+    );
+  }
   // 新建角色排到列表最前（未分组）：取顶层角色与分组的最小 sort_order - 1（首条则为 0）
   const nextSort = nextTopLevelSortOrder(db);
 
@@ -68,9 +76,9 @@ export async function POST(request: NextRequest) {
       system_prompt, other_info, image_tags, user_image_tags, image_prompt_other_requirements, active_preset_id,
       memory_chat_injection_mode, reply_suggestions_enabled, sort_order, created_at, updated_at,
       background_model, image_prompt_model, background_provider_id,
-      background_reasoning_by_model, image_prompt_reasoning_by_model
+      background_reasoning_by_model, image_prompt_reasoning_by_model, persona_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     body.name || 'New Character',
@@ -96,6 +104,7 @@ export async function POST(request: NextRequest) {
     body.background_provider_id || '',
     serializeReasoningMap(body.background_reasoning_by_model),
     serializeReasoningMap(body.image_prompt_reasoning_by_model),
+    personaId,
   );
 
   if (body.model_preset_bindings && body.model_preset_bindings.length > 0) {

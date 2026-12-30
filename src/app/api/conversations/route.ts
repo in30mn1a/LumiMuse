@@ -3,6 +3,7 @@ import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { conversationCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { CONVERSATION_LIST_ORDER, topConversationSortOrder } from '@/lib/conversation-order';
+import { normalizePersonaId, personaExists } from '@/lib/personas';
 
 const DEFAULT_CONVERSATIONS_LIMIT = 20;
 const MAX_CONVERSATIONS_LIMIT = 100;
@@ -66,14 +67,28 @@ export async function POST(request: NextRequest) {
     );
   }
   const { character_id, title } = parsed.data;
+  const personaId = normalizePersonaId(parsed.data.persona_id);
   const id = crypto.randomUUID().slice(0, 12);
   const now = new Date().toISOString();
 
   const db = getDb();
-  db.prepare(`
-    INSERT INTO conversations (id, character_id, title, created_at, updated_at, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(id, character_id, title || '新的对话', now, now, topConversationSortOrder(db, character_id));
+  if (personaId && !personaExists(db, personaId)) {
+    return NextResponse.json(
+      { error: 'Invalid request body', fieldErrors: { persona_id: [`persona not found: ${personaId}`] } },
+      { status: 400 },
+    );
+  }
+  if (personaId) {
+    db.prepare(`
+      INSERT INTO conversations (id, character_id, title, created_at, updated_at, sort_order, persona_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, character_id, title || '新的对话', now, now, topConversationSortOrder(db, character_id), personaId);
+  } else {
+    db.prepare(`
+      INSERT INTO conversations (id, character_id, title, created_at, updated_at, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, character_id, title || '新的对话', now, now, topConversationSortOrder(db, character_id));
+  }
 
   const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   return NextResponse.json(conversation, { status: 201 });

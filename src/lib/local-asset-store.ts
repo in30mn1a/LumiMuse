@@ -76,6 +76,16 @@ function* referencedUrls(db: Database) {
     if (avatar_url) yield avatar_url;
   }
 
+  try {
+    const personas = db.prepare('SELECT avatar_url FROM personas')
+      .iterate() as Iterable<{ avatar_url: string | null }>;
+    for (const { avatar_url } of personas) {
+      if (avatar_url) yield avatar_url;
+    }
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.includes('no such table: personas')) throw err;
+  }
+
   const messages = db.prepare('SELECT metadata, content FROM messages').iterate() as Iterable<MessageRow>;
   for (const message of messages) {
     yield* collectMessageLocalAssetUrls(message);

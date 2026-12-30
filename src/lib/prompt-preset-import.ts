@@ -45,12 +45,13 @@ import {
 } from '@/lib/spreset-protocol';
 import { PresetImportReport, PresetImportWarning, PresetMarkerKey } from '@/types';
 
-/** 酒馆内建 marker → LumiMuse 6 条核心 marker 的映射（Q3）。 */
+/** 酒馆内建 marker → LumiMuse 核心 marker 的映射。 */
 const CORE_MARKER_MAP: Record<string, PresetMarkerKey> = {
   charDescription: 'charDescription',
   charPersonality: 'charPersonality',
   scenario: 'scenario',
   dialogueExamples: 'dialogueExamples',
+  personaDescription: 'personaDescription',
   chatHistory: 'chatHistory',
   // LumiMuse 特有；纳入映射以保证 SillyTavern 兼容格式导出后仍能回导。
   memoryPackage: 'memoryPackage',

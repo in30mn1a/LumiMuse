@@ -25,6 +25,8 @@ function database(t) {
 test('every migrated column in the character graph has a portability decision', t => {
   const db = database(t);
   const localOnly = {
+    characters: ['persona_id'],
+    conversations: ['persona_id'],
     character_memory_profiles: ['rollback_revision'],
     character_memory_profile_versions: ['id'],
   };

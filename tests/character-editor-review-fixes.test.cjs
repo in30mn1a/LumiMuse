@@ -63,7 +63,7 @@ async function mount({ strict = false, marker = true } = {}) {
     '@/lib/character-list-cache': { getCharacterListCache: () => [character], setCharacterListCache: value => removed.push(value) },
     '@/lib/character-context-cache': { clearCharacterContext: value => cleared.push(value) },
     '@/lib/image-blob-cache': { forgetImageBlobs: async () => {} },
-    ...Object.fromEntries(['PresetSelectField', 'ModelPresetBindingsField', 'CharacterTaskModelsField'].map(name => [`@/components/ui/${name}`, { __esModule: true, default: () => null }])),
+    ...Object.fromEntries(['PersonaSelectField', 'PresetSelectField', 'ModelPresetBindingsField', 'CharacterTaskModelsField'].map(name => [`@/components/ui/${name}`, { __esModule: true, default: () => null }])),
     '@/components/characters/CharacterExportDialog': { CharacterExportDialog: () => null },
   }).default;
   const element = React.createElement(Editor, { params: params() });

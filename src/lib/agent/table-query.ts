@@ -19,11 +19,14 @@ export const QUERYABLE_TABLES = {
     'image_prompt_other_requirements',
     'background_provider_id', 'background_model', 'image_prompt_model',
     'background_reasoning_by_model', 'image_prompt_reasoning_by_model',
-    'memory_chat_injection_mode', 'active_preset_id', 'sort_order', 'created_at', 'updated_at',
+    'memory_chat_injection_mode', 'active_preset_id', 'persona_id', 'sort_order', 'created_at', 'updated_at',
+  ],
+  personas: [
+    'id', 'name', 'description', 'avatar_url', 'is_default', 'created_at', 'updated_at',
   ],
   conversations: [
     'id', 'character_id', 'title', 'parent_id', 'parent_seq_end', 'ignore_memory',
-    'created_at', 'updated_at',
+    'persona_id', 'created_at', 'updated_at',
   ],
   messages: [
     'id', 'conversation_id', 'role', 'content', 'token_count', 'seq', 'metadata', 'created_at',

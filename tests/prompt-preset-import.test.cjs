@@ -342,32 +342,37 @@ test('order 引用不存在的 prompt：剔除', () => {
   assert.equal(report.total, 0);
 });
 
-test('核心 6 marker 全部识别', () => {
+test('核心 7 marker 全部识别', () => {
   const mkPrompt = (id, name) => ({ identifier: id, name, role: 'system', content: '' });
   const mkOrder = (id) => ({ identifier: id, enabled: true });
-  const six = ['charDescription', 'charPersonality', 'scenario', 'dialogueExamples', 'chatHistory', 'memoryPackage'];
+  const seven = ['charDescription', 'charPersonality', 'scenario', 'dialogueExamples', 'personaDescription', 'chatHistory', 'memoryPackage'];
   const report = importLib.importSillyTavernPreset(JSON.stringify({
-    prompts: six.map(id => mkPrompt(id, id)),
-    prompt_order: [{ character_id: 100001, order: six.map(id => mkOrder(id)) }],
+    prompts: seven.map(id => mkPrompt(id, id)),
+    prompt_order: [{ character_id: 100001, order: seven.map(id => mkOrder(id)) }],
   }));
-  assert.equal(report.markers_recognized, 6);
+  assert.equal(report.markers_recognized, 7);
   const entries = presetLib.listEntries(report.preset_id);
   const charDesc = entries.find(e => e.marker_key === 'charDescription');
+  const personaDesc = entries.find(e => e.marker_key === 'personaDescription');
   assert.ok(charDesc);
   assert.equal(charDesc.is_marker, true);
   assert.equal(charDesc.content, '');
+  assert.ok(personaDesc);
+  assert.equal(personaDesc.is_marker, true);
+  assert.equal(personaDesc.enabled, true);
+  assert.equal(personaDesc.content, '');
 });
 
-test('墓碑 marker：marker=true 的内建占位条目自动 disabled + content 为空', () => {
+test('墓碑 marker：marker=true 的非核心内建占位条目自动 disabled + content 为空', () => {
   const report = importLib.importSillyTavernPreset(JSON.stringify({
     prompts: [
       { identifier: 'worldInfoBefore', name: 'World Info (before)', role: 'user', enabled: true, marker: true },
-      { identifier: 'personaDescription', name: 'Persona Description', role: 'user', enabled: true, marker: true },
+      { identifier: 'worldInfoAfter', name: 'World Info (after)', role: 'user', enabled: true, marker: true },
       { identifier: 'agentTask', name: 'Agent Task', role: 'user', enabled: true, marker: true },
     ],
     prompt_order: [{ character_id: 100001, order: [
       { identifier: 'worldInfoBefore', enabled: true },
-      { identifier: 'personaDescription', enabled: true },
+      { identifier: 'worldInfoAfter', enabled: true },
       { identifier: 'agentTask', enabled: true },
     ]}],
   }));

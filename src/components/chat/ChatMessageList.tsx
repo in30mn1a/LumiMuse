@@ -48,6 +48,8 @@ interface Props {
   loadFailed?: boolean;
   streamingText: string;
   character: Character;
+  userName?: string | null;
+  userAvatarUrl?: string | null;
   streamingBubble: React.ReactNode;
   versionInfoByMessageId: Map<string, VersionInfo | undefined>;
   messagesEndRef: Ref<HTMLDivElement>;
@@ -207,6 +209,8 @@ function ChatMessageList(
     loadFailed = false,
     streamingText,
     character,
+    userName,
+    userAvatarUrl,
     streamingBubble,
     versionInfoByMessageId,
     messagesEndRef,
@@ -492,6 +496,8 @@ function ChatMessageList(
                         message={message}
                         characterName={character.name}
                         avatarUrl={character.avatar_url}
+                        userName={userName}
+                        userAvatarUrl={userAvatarUrl}
                         showTimestamps={showTimestamps}
                         renderMarkdown={renderMarkdown}
                         versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
@@ -513,7 +519,7 @@ function ChatMessageList(
                     );
                     if (!selectMode) return bubble;
                     const selected = selectedIds.has(message.id);
-                    const roleLabel = message.role === 'user' ? t('message.you') : character.name;
+                    const roleLabel = message.role === 'user' ? (userName?.trim() || t('message.you')) : character.name;
                     return (
                       <div className={`relative flex items-start gap-2.5 rounded-2xl p-1.5 transition-colors md:gap-3 md:p-2 ${selected ? 'bg-accent/10' : ''}`}>
                         <span

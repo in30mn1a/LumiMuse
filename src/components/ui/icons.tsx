@@ -318,3 +318,12 @@ export function PinIcon(props: IconProps) {
     </BaseIcon>
   );
 }
+
+export function UserIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M20 21a8 8 0 0 0-16 0" />
+      <circle cx="12" cy="8" r="4" />
+    </BaseIcon>
+  );
+}

@@ -9,6 +9,7 @@ import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
 import { estimateTokens } from '@/lib/token-counter';
+import { getFallbackUserName } from '@/lib/persona-resolution';
 
 interface ChatPromptInput {
   character: Character;
@@ -19,6 +20,8 @@ interface ChatPromptInput {
   worksCatalogText: string;
   timeContext?: ChatTimeContext;
   behaviorPill?: string;
+  userName?: string;
+  userPersonaDescription?: string;
   generationType: 'normal' | 'regenerate';
   signal?: AbortSignal;
 }
@@ -26,8 +29,10 @@ interface ChatPromptInput {
 /** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
 export async function assembleChatPrompt(input: ChatPromptInput) {
   const { character, messages, settings, timeContext, worksCatalogText, generationType } = input;
+  const userName = input.userName?.trim() || getFallbackUserName(settings.language);
+  const userPersonaDescription = input.userPersonaDescription ?? '';
   // 到组装前才渲染，检索、联网和落库都拿不到行为药丸。
-  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName: '用户' });
+  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName });
   const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
   const preset = resolveActivePreset(character, settings.model);
   const strip = {
@@ -37,6 +42,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   if (!preset) {
     const standard = await assemblePrompt(
       character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
+      { userName, personaDescription: userPersonaDescription },
     );
     return { ...strip, messages: standard, runPlugin: null };
   }
@@ -51,6 +57,8 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
     character, messages, settings, memoryText, timeContext, preset, entries,
     {
+      userName,
+      personaDescription: userPersonaDescription,
       generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
       onStaleUser: user => { staleUser = user; },
     },
@@ -123,6 +131,7 @@ function buildSystemPrompt(
   memoryText: string,
   worksCatalogText: string,
   instructions: string,
+  userPersonaSection = '',
 ): string {
   let prompt = '';
 
@@ -148,6 +157,11 @@ function buildSystemPrompt(
 
   if (character.other_info) {
     prompt += `## 其他补充信息\n${character.other_info}\n\n`;
+  }
+
+  // 用户人设放在静态系统提示词前缀中（易变尾部块之前），保持前缀缓存命中率。
+  if (userPersonaSection) {
+    prompt += `${userPersonaSection}\n\n`;
   }
 
   if (exampleDialogue) {
@@ -179,8 +193,9 @@ const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
  *
  * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
  */
-export function renderExampleDialogue(raw: string, charName: string): string {
+export function renderExampleDialogue(raw: string, charName: string, userName = '用户'): string {
   const speakerChar = charName.trim() || '角色';
+  const speakerUser = userName.trim() || '用户';
   const body = raw
     .replace(/\r\n?/g, '\n')
     .split('\n')
@@ -188,7 +203,7 @@ export function renderExampleDialogue(raw: string, charName: string): string {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : '用户'));
+    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : speakerUser));
   if (!body) return '';
 
   return [
@@ -196,6 +211,12 @@ export function renderExampleDialogue(raw: string, charName: string): string {
     `以下示例只用于示范${speakerChar}的说话风格和互动方式，各组相互独立，不是本次对话中已经发生的内容。示例里的事件、动作和用户说过的话都不能当作真实经历或已知信息，回复时也不要照搬原句。`,
     `<example_dialogue>\n${body}\n</example_dialogue>`,
   ].join('\n\n');
+}
+
+function renderUserPersonaSection(userName: string, personaDescription: string): string {
+  const trimmed = personaDescription.trim();
+  if (!trimmed) return '';
+  return `## 用户设定（${userName}）\n${trimmed}`;
 }
 
 export async function assemblePrompt(
@@ -209,8 +230,12 @@ export async function assemblePrompt(
   worksCatalogText = '',
   /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
   behaviorPillText = '',
+  /** 用户人设上下文；未传时保持按语言回退用户名且不注入用户设定段。 */
+  persona?: { userName?: string; personaDescription?: string },
 ): Promise<ChatMessage[]> {
   const memoryText = resolveMemoryText(memories, settings);
+  const userName = persona?.userName?.trim() || getFallbackUserName(settings.language);
+  const userPersonaSection = renderUserPersonaSection(userName, persona?.personaDescription ?? '');
 
   // 上游按顺序匹配前缀缓存。续聊要命中，第 N 轮请求必须是第 N+1 轮的严格前缀。
   // 据此分配：
@@ -232,11 +257,12 @@ export async function assemblePrompt(
   const systemPrompt = buildSystemPrompt(
     character,
     settings.example_dialogue && character.example_dialogue
-      ? renderExampleDialogue(character.example_dialogue, character.name)
+      ? renderExampleDialogue(character.example_dialogue, character.name, userName)
       : '',
     memoryIsStable ? memoryText : '',
     worksCatalogText,
     instructions.system,
+    userPersonaSection,
   );
   const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
 

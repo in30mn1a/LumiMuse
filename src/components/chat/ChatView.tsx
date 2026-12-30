@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Message, ReasoningEffort, Settings } from '@/types';
+import { Message, Persona, ReasoningEffort, Settings } from '@/types';
+import { resolveActivePersonaFromList } from '@/lib/persona-resolution';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -49,6 +50,7 @@ const ImageManagerModal = dynamic(() => import('./ImageManagerModal'));
 const TokenBreakdownModal = dynamic(() => import('./TokenBreakdownModal'));
 const CharacterMemoriesModal = dynamic(() => import('./CharacterMemoriesModal'));
 const BehaviorPillModal = dynamic(() => import('./BehaviorPillModal'));
+const ChatPersonaModal = dynamic(() => import('./ChatPersonaModal'));
 const prefetchImageManagerModal = () => import('./ImageManagerModal');
 
 /** 绑定发起时所属 { characterId, convId } 的操作弹窗；切角色或切对话时自动失效，防止误操作新对话。 */
@@ -78,7 +80,7 @@ export default function ChatView({
   ...sessionOptions
 }: Props) {
   const { character } = sessionOptions;
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
@@ -106,6 +108,9 @@ export default function ChatView({
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
   const [tokenBreakdownOpen, setTokenBreakdownOpen] = useState(false);
   const [pillsOpen, setPillsOpen] = useState(false);
+  const [personaModalOpen, setPersonaModalOpen] = useState(false);
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [updatingPersona, setUpdatingPersona] = useState(false);
   // 设置里启用了联网搜索，输入框才显示「联网」按钮
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
@@ -123,6 +128,55 @@ export default function ChatView({
 
   const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
+
+  const refreshPersonas = useCallback(async () => {
+    try {
+      const res = await fetch('/api/personas');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.personas)) setPersonas(data.personas);
+    } catch {
+      // 忽略网络瞬断，保持已有列表
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/personas')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (active && data && Array.isArray(data.personas)) {
+          setPersonas(data.personas);
+        }
+      })
+      .catch(() => {
+        // 忽略网络瞬断，保持已有列表
+      });
+    return () => { active = false; };
+  }, [characterId]);
+
+  const activePersona = useMemo(() => resolveActivePersonaFromList(personas, {
+    conversationPersonaId: activeConversation?.persona_id ?? null,
+    characterPersonaId: character?.persona_id ?? null,
+    language: lang,
+  }), [personas, activeConversation?.persona_id, character?.persona_id, lang]);
+
+  const inheritedPersona = useMemo(() => resolveActivePersonaFromList(personas, {
+    conversationPersonaId: null,
+    characterPersonaId: character?.persona_id ?? null,
+    language: lang,
+  }), [personas, character?.persona_id, lang]);
+
+  const handleSelectConversationPersona = useCallback(async (personaId: string | null) => {
+    if (!characterId || !activeConvId || updatingPersona) return;
+    setUpdatingPersona(true);
+    try {
+      const ok = await actions.handleUpdateConvPersona(characterId, activeConvId, personaId);
+      if (ok) setPersonaModalOpen(false);
+    } finally {
+      setUpdatingPersona(false);
+    }
+  }, [actions, activeConvId, characterId, updatingPersona]);
   const { visibleMessages, streamingText, isStreamingHere } = messageList;
   const {
     conversationLoadError, initialMessagesError, memories, memoryExtractStatus,
@@ -542,6 +596,11 @@ export default function ChatView({
         )}
         onOpenSidebar={onOpenSidebar}
         onOpenSearch={onOpenSearch}
+        activePersona={activePersona}
+        onOpenPersonaModal={() => {
+          void refreshPersonas();
+          setPersonaModalOpen(true);
+        }}
         onOpenConvDrawer={openConvDrawer}
         onNewChat={requestNewChat}
         onRename={() => openRename()}
@@ -573,6 +632,8 @@ export default function ChatView({
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
               character={character}
+              userName={activePersona.persona ? activePersona.name : null}
+              userAvatarUrl={activePersona.avatar_url}
               streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
@@ -786,6 +847,19 @@ export default function ChatView({
           <BehaviorPillModal
             {...pill}
             onClose={() => setPillsOpen(false)}
+          />
+        )}
+
+        {/* 对话用户人设切换弹窗 */}
+        {personaModalOpen && (
+          <ChatPersonaModal
+            open={personaModalOpen}
+            onClose={() => setPersonaModalOpen(false)}
+            personas={personas}
+            selectedPersonaId={activeConversation?.persona_id ?? null}
+            inheritedPersona={inheritedPersona}
+            busy={updatingPersona}
+            onSelect={personaId => void handleSelectConversationPersona(personaId)}
           />
         )}
 

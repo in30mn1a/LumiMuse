@@ -10,6 +10,7 @@ import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import TagChipInput from '@/components/ui/TagChipInput';
 import PresetSelectField from '@/components/ui/PresetSelectField';
+import PersonaSelectField from '@/components/ui/PersonaSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
@@ -738,6 +739,11 @@ export default function CharacterEditor({ params }: Props) {
               />
             </div>
           </div>
+          <PersonaSelectField
+            value={character.persona_id ?? null}
+            refreshKey={presetRefreshKey}
+            onChange={value => update('persona_id', value)}
+          />
           <div>
             <label className={FIELD_LABEL}>{t('editor.basicInfo')}</label>
             <textarea

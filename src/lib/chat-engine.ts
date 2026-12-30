@@ -5,6 +5,7 @@ import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
 import { assembleChatPrompt } from '@/lib/chat-prompt';
+import { resolveActivePersona } from '@/lib/personas';
 import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
@@ -144,7 +145,7 @@ export async function runChat(
 ): Promise<void> {
   const db = getDb();
 
-  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) as { character_id: string } | undefined;
+  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) as { character_id: string; persona_id?: string | null } | undefined;
   if (!conversation) {
     callbacks.onError(new Error('Conversation not found'));
     return;
@@ -455,6 +456,11 @@ export async function runChat(
   const requestSuggestions = Boolean(character.reply_suggestions_enabled) && (!historicalMessage
     || !db.prepare(`SELECT 1 FROM messages WHERE ${scope.sql} AND seq > ? AND role IN ('user', 'assistant') LIMIT 1`)
       .get(...scope.params, historicalMessage.seq));
+  const activePersona = resolveActivePersona(db, {
+    conversation,
+    character,
+    language: chatSettings.language,
+  });
   const prompt = await assembleChatPrompt({
     character: { ...character, reply_suggestions_enabled: requestSuggestions },
     messages: contextMessages,
@@ -464,6 +470,8 @@ export async function runChat(
     timeContext: effectiveTimeContext,
     worksCatalogText,
     behaviorPill: options?.behaviorPill,
+    userName: activePersona.name,
+    userPersonaDescription: activePersona.description,
     generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
     signal: options?.signal,
   });

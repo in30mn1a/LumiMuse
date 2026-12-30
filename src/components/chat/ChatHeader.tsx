@@ -15,8 +15,10 @@ import {
   SparkIcon,
   SummaryIcon,
   TrashIcon,
+  UserIcon,
 } from '@/components/ui/icons';
 import type { Character, Conversation } from '@/types';
+import type { ResolvedPersona } from '@/lib/persona-resolution';
 
 interface Props {
   character: Character;
@@ -30,6 +32,8 @@ interface Props {
   canSelectMessages: boolean;
   /** 状态条（待提取 / token）：<lg 换行成顶栏下方的细条，lg+ 与标题同一行 */
   status?: ReactNode;
+  activePersona?: ResolvedPersona;
+  onOpenPersonaModal?: () => void;
   onOpenSidebar?: () => void;
   onOpenSearch?: () => void;
   onOpenConvDrawer: () => void;
@@ -61,6 +65,8 @@ function ChatHeaderImpl({
   duplicating,
   canSelectMessages,
   status,
+  activePersona,
+  onOpenPersonaModal,
   onOpenSidebar,
   onOpenSearch,
   onOpenConvDrawer,
@@ -151,6 +157,28 @@ function ChatHeaderImpl({
 
       <div className="order-2 flex shrink-0 items-center pr-1 lg:order-3 lg:pr-0">
         <span className="mx-1 hidden h-5 w-px bg-border-light lg:block" aria-hidden="true" />
+        {onOpenPersonaModal && (
+          <button
+            type="button"
+            onClick={onOpenPersonaModal}
+            disabled={!activeConversation}
+            className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+            title={t('persona.chatButtonLabel')}
+            aria-label={t('persona.chatButtonLabel')}
+          >
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-accent/12">
+              {activePersona?.avatar_url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={activePersona.avatar_url} alt="" className="h-full w-full object-cover" />
+              ) : (
+                <UserIcon className="h-3.5 w-3.5 text-accent-dark" />
+              )}
+            </span>
+            <span className="hidden max-w-[6rem] truncate sm:inline">
+              {activePersona?.name || t('message.you')}
+            </span>
+          </button>
+        )}
         {onOpenSearch && (
           <button onClick={onOpenSearch} className={ICON_BUTTON} title={t('chat.searchMessages')} aria-label={t('chat.searchMessages')}>
             <SearchIcon className="h-5 w-5" />
@@ -199,6 +227,12 @@ function ChatHeaderImpl({
                 <PencilIcon className="h-4 w-4 text-text-muted" />
                 <span>{t('chat.renameTitle')}</span>
               </button>
+              {onOpenPersonaModal && (
+                <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenPersonaModal)} disabled={!activeConversation} className={MENU_ITEM}>
+                  <UserIcon className="h-4 w-4 text-text-muted" />
+                  <span>{t('persona.chatButtonLabel')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"

@@ -50,6 +50,7 @@ export async function POST(
     id: string;
     character_id: string;
     title: string;
+    persona_id?: string | null;
     created_at: string;
     updated_at: string;
   } | undefined;
@@ -68,19 +69,31 @@ export async function POST(
 
   if (mode === 'linked') {
     const seqEnd = chainMaxSeq(db, scope);
-    db.prepare(`
-      INSERT INTO conversations (id, character_id, title, created_at, updated_at, parent_id, parent_seq_end, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(newId, original.character_id, newTitle, now, now, id, seqEnd, topConversationSortOrder(db, original.character_id));
+    if (original.persona_id) {
+      db.prepare(`
+        INSERT INTO conversations (id, character_id, title, created_at, updated_at, parent_id, parent_seq_end, sort_order, persona_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(newId, original.character_id, newTitle, now, now, id, seqEnd, topConversationSortOrder(db, original.character_id), original.persona_id);
+    } else {
+      db.prepare(`
+        INSERT INTO conversations (id, character_id, title, created_at, updated_at, parent_id, parent_seq_end, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(newId, original.character_id, newTitle, now, now, id, seqEnd, topConversationSortOrder(db, original.character_id));
+    }
 
     const created = db.prepare('SELECT * FROM conversations WHERE id = ?').get(newId);
     return NextResponse.json(created, { status: 201 });
   }
 
-  const insertConversation = db.prepare(`
-    INSERT INTO conversations (id, character_id, title, created_at, updated_at, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
+  const insertConversation = original.persona_id
+    ? db.prepare(`
+        INSERT INTO conversations (id, character_id, title, created_at, updated_at, sort_order, persona_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+    : db.prepare(`
+        INSERT INTO conversations (id, character_id, title, created_at, updated_at, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
 
   // 复制全部消息，保持顺序，重新分配 id 和 seq
   // 链内 seq 是权威顺序：晚生成的插入回复可能拥有更早的 seq。
@@ -96,7 +109,11 @@ export async function POST(
   `);
 
   const copyAll = db.transaction(() => {
-    insertConversation.run(newId, original.character_id, newTitle, now, now, topConversationSortOrder(db, original.character_id));
+    if (original.persona_id) {
+      insertConversation.run(newId, original.character_id, newTitle, now, now, topConversationSortOrder(db, original.character_id), original.persona_id);
+    } else {
+      insertConversation.run(newId, original.character_id, newTitle, now, now, topConversationSortOrder(db, original.character_id));
+    }
 
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];

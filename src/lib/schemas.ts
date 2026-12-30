@@ -405,6 +405,8 @@ export const characterCreateSchema = z.object({
     z.string().trim().min(1).max(MAX_MODEL_NAME),
     z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
   ).refine(value => Object.keys(value).length <= 256).optional(),
+  // 角色级用户人设绑定；null / 空串表示跟随全局默认人设
+  persona_id: z.string().max(64).nullable().optional(),
   model_preset_bindings: z.array(characterModelPresetBindingSchema).max(64).superRefine((items, ctx) => {
     const seen = new Set<string>();
     items.forEach((item, index) => {
@@ -425,12 +427,30 @@ export type CharacterCreate = z.infer<typeof characterCreateSchema>;
 export const characterUpdateSchema = characterCreateSchema;
 export type CharacterUpdate = z.infer<typeof characterUpdateSchema>;
 
+// --------- /api/personas ---------
+export const personaCreateSchema = z.object({
+  name: z.string().trim().min(1).max(MAX_NAME),
+  description: z.string().max(MAX_MEDIUM_TEXT).optional().default(''),
+  avatar_url: z.string().max(MAX_URL).nullable().optional(),
+  is_default: z.boolean().optional().default(false),
+});
+export type PersonaCreate = z.infer<typeof personaCreateSchema>;
+
+export const personaUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(MAX_NAME).optional(),
+  description: z.string().max(MAX_MEDIUM_TEXT).optional(),
+  avatar_url: z.string().max(MAX_URL).nullable().optional(),
+  is_default: z.boolean().optional(),
+});
+export type PersonaUpdate = z.infer<typeof personaUpdateSchema>;
+
 // --------- /api/prompt-presets ---------
 export const presetMarkerKeySchema = z.enum([
   'charDescription',
   'charPersonality',
   'scenario',
   'dialogueExamples',
+  'personaDescription',
   'chatHistory',
   'memoryPackage',
 ]);
@@ -517,13 +537,15 @@ export type PromptPresetImport = z.infer<typeof promptPresetImportSchema>;
 export const conversationCreateSchema = z.object({
   character_id: z.string().min(1).max(64),
   title: z.string().max(MAX_TITLE).optional(),
+  persona_id: z.string().max(64).nullable().optional(),
 });
 export type ConversationCreate = z.infer<typeof conversationCreateSchema>;
 
-/** PUT 至少要提供 title 或 ignore_memory 之一 */
+/** PUT 至少要提供 title、ignore_memory 或 persona_id 之一 */
 export const conversationUpdateSchema = z.object({
   title: z.string().max(MAX_TITLE).optional(),
   ignore_memory: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+  persona_id: z.string().max(64).nullable().optional(),
 });
 export type ConversationUpdate = z.infer<typeof conversationUpdateSchema>;
 

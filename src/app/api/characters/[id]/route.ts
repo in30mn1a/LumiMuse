@@ -4,6 +4,7 @@ import { Character } from '@/types';
 import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { normalizePersonaId, personaExists } from '@/lib/personas';
 import {
   attachCharacterPresetBindings,
   findMissingBindingPresetId,
@@ -56,6 +57,17 @@ export async function PUT(
     }
   }
 
+  let nextPersonaId = existing.persona_id ?? null;
+  if (body.persona_id !== undefined) {
+    nextPersonaId = normalizePersonaId(body.persona_id);
+    if (nextPersonaId && !personaExists(db, nextPersonaId)) {
+      return NextResponse.json(
+        { error: 'Invalid request body', fieldErrors: { persona_id: [`persona not found: ${nextPersonaId}`] } },
+        { status: 400 },
+      );
+    }
+  }
+
   // 同毫秒内保存也必须区别于创建时间，条件清理不能把已保存角色当空白草稿。
   const now = new Date(Math.max(Date.now(), Date.parse(existing.updated_at) + 1)).toISOString();
   const saveCharacter = db.transaction(() => {
@@ -67,6 +79,7 @@ export async function PUT(
         active_preset_id = ?, memory_chat_injection_mode = ?, reply_suggestions_enabled = ?,
         background_model = ?, image_prompt_model = ?, background_provider_id = ?,
         background_reasoning_by_model = ?, image_prompt_reasoning_by_model = ?,
+        persona_id = ?,
         updated_at = ?
       WHERE id = ?
     `).run(
@@ -97,6 +110,7 @@ export async function PUT(
       body.image_prompt_reasoning_by_model !== undefined
         ? serializeReasoningMap(body.image_prompt_reasoning_by_model)
         : serializeReasoningMap(existing.image_prompt_reasoning_by_model),
+      nextPersonaId,
       now,
       id,
     );
@@ -128,7 +142,7 @@ export async function DELETE(
       const emptyFields = [
         'avatar_url', 'basic_info', 'personality', 'scenario', 'greeting', 'example_dialogue',
         'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',
-        'background_model', 'image_prompt_model', 'background_provider_id',
+        'background_model', 'image_prompt_model', 'background_provider_id', 'persona_id',
       ];
       const mapFields = [
         'background_reasoning_by_model', 'image_prompt_reasoning_by_model',

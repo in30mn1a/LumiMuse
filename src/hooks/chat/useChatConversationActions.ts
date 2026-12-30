@@ -313,6 +313,29 @@ export function useChatConversationActions({
     }
   }, [showToast, t]);
 
+  const handleUpdateConvPersona = useCallback(async (
+    targetCharacterId: string,
+    targetConvId: string,
+    personaId: string | null,
+  ): Promise<boolean> => {
+    if (!targetConvId) return false;
+    try {
+      await expectOkResponse(await fetch(`/api/conversations/${targetConvId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ persona_id: personaId }),
+      }));
+      patchCharacterConversation(targetCharacterId, targetConvId, {
+        persona_id: personaId,
+      });
+      showToast(t('persona.chatSwitched'), 'success');
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('persona.chatSwitchError'), 'error');
+      return false;
+    }
+  }, [showToast, t]);
+
   const handleManualExtract = useCallback(async (targetCharacterId: string, targetConvId: string) => {
     if (!targetConvId || memoryExtractStatus === 'extracting') return;
     if (manualExtractPendingRef.current.has(targetConvId)) return;
@@ -425,6 +448,7 @@ export function useChatConversationActions({
     handleDuplicateConv,
     handleResetExtraction,
     handleToggleIgnoreMemory,
+    handleUpdateConvPersona,
     handleManualExtract,
     handleSend,
   };

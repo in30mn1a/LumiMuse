@@ -3,6 +3,7 @@ import { getDb } from '@/lib/db';
 import { collectConversationLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { conversationUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { findChildConversations } from '@/lib/conversation-chain';
+import { normalizePersonaId, personaExists } from '@/lib/personas';
 
 export async function GET(
   _request: NextRequest,
@@ -87,8 +88,25 @@ export async function PUT(
     values.push(body.ignore_memory ? 1 : 0);
   }
 
+  if (body.persona_id !== undefined) {
+    const nextPersonaId = normalizePersonaId(body.persona_id);
+    if (nextPersonaId && !personaExists(db, nextPersonaId)) {
+      return NextResponse.json(
+        { error: 'Invalid request body', fieldErrors: { persona_id: [`persona not found: ${nextPersonaId}`] } },
+        { status: 400 },
+      );
+    }
+    updates.push("persona_id = ?");
+    values.push(nextPersonaId);
+  }
+
   if (updates.length === 0) {
     return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+  }
+
+  const existing = db.prepare('SELECT id FROM conversations WHERE id = ?').get(id);
+  if (!existing) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
   const now = new Date().toISOString();

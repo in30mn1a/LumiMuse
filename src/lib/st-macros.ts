@@ -7,6 +7,7 @@ export interface StMacroState {
 export interface StMacroContext {
   user?: string;
   char?: string;
+  persona?: string;
   description?: string;
   personality?: string;
   scenario?: string;
@@ -33,7 +34,7 @@ interface MacroBlock {
 }
 
 const CONTENT_MACROS = new Set([
-  'user', 'char', 'description', 'personality', 'scenario', 'mesexamples',
+  'user', 'char', 'persona', 'description', 'personality', 'scenario', 'mesexamples',
   'mesexamplesraw', 'lastusermessage', 'lastcharmessage', 'lastmessage',
   'trim', 'noop', 'newline',
 ]);

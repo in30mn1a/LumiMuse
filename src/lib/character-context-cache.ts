@@ -153,7 +153,7 @@ export function prependCharacterConversation(characterId: string, conversation: 
 export function patchCharacterConversation(
   characterId: string,
   conversationId: string,
-  patch: Partial<Pick<Conversation, 'title' | 'ignore_memory' | 'updated_at'>>,
+  patch: Partial<Pick<Conversation, 'title' | 'ignore_memory' | 'persona_id' | 'updated_at'>>,
 ): void {
   characterContextStore.update(characterId, previous => {
     if (!previous || !previous.conversations.some(item => item.id === conversationId)) return null;

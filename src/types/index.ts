@@ -56,6 +56,19 @@ export interface Character {
   sort_order?: number;
   /** 所在侧边栏分组；null / 缺省表示未分组 */
   group_id?: string | null;
+  /** 角色绑定的用户人设；null / 缺省表示跟随全局默认人设 */
+  persona_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 可复用的用户人设（供角色/对话绑定及提示词 {{user}} / {{persona}} / personaDescription 注入）。 */
+export interface Persona {
+  id: string;
+  name: string;
+  description: string;
+  avatar_url: string | null;
+  is_default: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -84,6 +97,8 @@ export interface Conversation {
   parent_seq_end?: number | null;
   /** 同角色内的列表顺序，越小越靠前（拖拽排序） */
   sort_order?: number;
+  /** 单对话级用户人设覆盖；null / 缺省表示继承角色绑定或全局默认 */
+  persona_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -530,12 +545,13 @@ export const DEFAULT_MEMORY_ENGINE_SETTINGS: MemoryEngineSettings = {
   total_retrieval_timeout_ms: 2500,
 };
 
-/** SillyTavern 预设提示词核心 marker（Q3 决策：6 条核心集） */
+/** SillyTavern 预设提示词核心 marker（含 personaDescription） */
 export const PRESET_MARKER_KEYS = [
   'charDescription',
   'charPersonality',
   'scenario',
   'dialogueExamples',
+  'personaDescription',
   'chatHistory',
   'memoryPackage',
 ] as const;

@@ -167,6 +167,15 @@ function seed(db) {
   // 联网搜索密钥按来源存在 api_keys 下，键名是来源名而不是 *_api_key
   writeSetting(db, 'web_search', { enabled: true, provider: 'tavily', api_keys: { deepseek: '', tavily: SECRETS.searchTavily, exa: '' } });
 
+  insertRow(db, 'personas', {
+    id: 'persona-1',
+    name: 'Fixture Persona',
+    description: '虚构测试用户人设',
+    avatar_url: null,
+    is_default: 1,
+    created_at: T0,
+    updated_at: T0,
+  });
   insertRow(db, 'characters', {
     id: 'char-a',
     name: 'Aster',

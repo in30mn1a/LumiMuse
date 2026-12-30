@@ -28,6 +28,7 @@ import {
 } from '@/lib/st-macros';
 import { stripSpresetControl } from '@/lib/spreset-protocol';
 import { parseSpresetConfig } from '@/lib/spreset/config';
+import { getFallbackUserName } from '@/lib/persona-resolution';
 import {
   Character,
   Message,
@@ -125,6 +126,8 @@ function renderEntry(
     character: Character;
     /** 记忆槽位的最终文本：规范化后的记忆包 + 作品片单，均为空时为 ''。 */
     memorySlotText: string;
+    /** 当前生效用户人设简介，未设置时为 ''。 */
+    personaDescription: string;
     macro: MacroContext;
     renderContent: (content: string) => string;
   },
@@ -159,6 +162,11 @@ function renderEntry(
       if (!raw) return [];
       const body = substitutePresetMacros(raw, ctx.macro);
       return [{ role: entry.role, content: `## 示例对话\n\n${body}` }];
+    }
+    case 'personaDescription': {
+      const text = ctx.personaDescription.trim();
+      if (!text) return [];
+      return [{ role: entry.role, content: substitutePresetMacros(text, ctx.macro) }];
     }
     case 'memoryPackage': {
       const text = ctx.memorySlotText;
@@ -256,8 +264,10 @@ function populateInjectionPrompts(
 }
 
 export interface AssemblePresetPromptOptions {
-  /** 用户显示名（用于 {{user}} 替换）。MVP 默认 "用户"。 */
+  /** 用户显示名（用于 {{user}} 替换）。未传时按语言回退为 "用户" / "User"。 */
   userName?: string;
+  /** 用户人设简介（用于 {{persona}} 与 personaDescription marker）。 */
+  personaDescription?: string;
   generationType?: 'normal' | 'regenerate';
   /** 按请求脚本不存在来组装：脚本运行失败时的回退，控制指令不能留给上游。 */
   ignoreRequestProcessor?: boolean;
@@ -310,7 +320,8 @@ export async function assemblePresetPrompt(
   entries: PresetEntry[],
   options?: AssemblePresetPromptOptions,
 ): Promise<ChatMessage[]> {
-  const userName = options?.userName ?? '用户';
+  const userName = options?.userName?.trim() || getFallbackUserName(settings.language);
+  const personaDescription = options?.personaDescription ?? '';
   const macro: MacroContext = { userName, charName: character.name };
   const generationType = options?.generationType ?? 'normal';
   const enabledEntries = entries.filter(e => e.enabled
@@ -343,6 +354,7 @@ export async function assemblePresetPrompt(
   const macroValues: StMacroContext = {
     user: userName,
     char: character.name,
+    persona: substitutePresetMacros(personaDescription, macro),
     description: substitutePresetMacros([character.system_prompt, character.basic_info].filter(text => text?.trim()).join('\n\n'), macro),
     personality: substitutePresetMacros(character.personality ?? '', macro),
     scenario: substitutePresetMacros(character.scenario ?? '', macro),
@@ -390,6 +402,7 @@ export async function assemblePresetPrompt(
   const renderCtx = {
     character,
     memorySlotText,
+    personaDescription,
     macro,
     renderContent,
   };

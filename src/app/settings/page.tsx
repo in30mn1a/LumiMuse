@@ -35,6 +35,7 @@ import { WebSearchSettingsSection } from '@/components/settings/WebSearchSetting
 import { DisplaySettingsSection } from '@/components/settings/DisplaySettingsSection';
 import { ApiSettingsSection } from '@/components/settings/ApiSettingsSection';
 import { ProviderSettingsSection } from '@/components/settings/ProviderSettingsSection';
+import { PersonasSettingsSection } from '@/components/settings/PersonasSettingsSection';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import { useSettingsAuth } from '@/hooks/settings/useSettingsAuth';
 import { useSettingsProviders } from '@/hooks/settings/useSettingsProviders';
@@ -66,11 +67,12 @@ function mergeSettingsWithMemoryEngine(settings: Partial<SettingsWithMemoryEngin
   };
 }
 
-type SettingsTab = 'api' | 'generation' | 'memory' | 'appearance' | 'advanced';
+type SettingsTab = 'api' | 'generation' | 'personas' | 'memory' | 'appearance' | 'advanced';
 
 const SETTINGS_TABS: Array<{ key: SettingsTab; label: string }> = [
   { key: 'api', label: 'settings.tabApi' },
   { key: 'generation', label: 'settings.tabGeneration' },
+  { key: 'personas', label: 'settings.tabPersonas' },
   { key: 'memory', label: 'settings.tabMemory' },
   { key: 'appearance', label: 'settings.tabAppearance' },
   { key: 'advanced', label: 'settings.tabAdvanced' },
@@ -139,6 +141,16 @@ export default function SettingsPage() {
   // 记忆的子分类默认收起，进入记忆（或窄屏点开）才展开
   const [memoryNavOpen, setMemoryNavOpen] = useState(false);
   const [mobileDetail, setMobileDetail] = useState(false);
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get('tab');
+    if (param && SETTINGS_TABS.some(tab => tab.key === param)) {
+      const frame = window.requestAnimationFrame(() => {
+        setActiveTab(param as SettingsTab);
+        setMobileDetail(true);
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, []);
   const [pendingSettingsAction, setPendingSettingsAction] = useState<{ message: string; run: () => void; discard?: boolean } | null>(null);
   const [pendingCharacterId, setPendingCharacterId] = useState<string | null>(null);
   const { t, setLang } = useTranslation();
@@ -764,6 +776,10 @@ export default function SettingsPage() {
                 </label>
               </div>
             </section>
+            </div>
+
+            <div hidden={activeTab !== 'personas'} className="space-y-4">
+              <PersonasSettingsSection />
             </div>
 
             <div hidden={activeTab !== 'memory'} className="space-y-4">

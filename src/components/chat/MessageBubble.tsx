@@ -31,6 +31,10 @@ interface Props {
   message: Message;
   characterName: string;
   avatarUrl: string | null;
+  /** 当前生效用户人设名称（未设置人设时为空，回退为“你”/“You”） */
+  userName?: string | null;
+  /** 当前生效用户人设头像（未设置时不渲染用户头像） */
+  userAvatarUrl?: string | null;
   versionInfo?: VersionInfo;
   /** 搜索跳转命中的精确正文坐标：匹配处套黄色高亮 */
   highlightRanges?: readonly TextHighlightRange[] | null;
@@ -323,6 +327,8 @@ function MessageBubbleInner({
   message,
   characterName,
   avatarUrl,
+  userName,
+  userAvatarUrl,
   isStreaming,
   isLoading,
   loadingLabel,
@@ -346,7 +352,7 @@ function MessageBubbleInner({
 }: Props) {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
-  const roleLabel = isUser ? t('message.you') : characterName;
+  const roleLabel = isUser ? (userName?.trim() || t('message.you')) : characterName;
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState('');
   const [editAttachments, setEditAttachments] = useState<Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>>([]);
@@ -453,16 +459,22 @@ function MessageBubbleInner({
   }
 
   return (
-    <div className={`message-appear ${isUser ? 'flex justify-end' : 'flex flex-col items-start'}`}>
-      {/* <md：角色头像放在气泡上方，气泡保持满宽；名字已在气泡 meta 行，这里只作装饰 */}
+    <div className={`message-appear ${isUser ? 'flex flex-col items-end' : 'flex flex-col items-start'}`}>
+      {/* <md：头像放在气泡上方，气泡保持满宽；名字已在气泡 meta 行，这里只作装饰 */}
       {!isUser && (
         <CharacterAvatar avatarUrl={avatarUrl} characterName={characterName} alt="" className="mb-1.5 h-8 w-8 rounded-xl md:hidden" />
       )}
+      {isUser && userAvatarUrl && (
+        <CharacterAvatar avatarUrl={userAvatarUrl} characterName={roleLabel} alt="" className="mb-1.5 h-8 w-8 rounded-xl md:hidden" />
+      )}
       {/* 头像 + 气泡 行 */}
       <div className={`flex w-full gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
-        {/* md+：角色头像在气泡左侧 */}
+        {/* md+：角色头像在气泡左侧，用户人设头像在气泡右侧 */}
         {!isUser && (
           <CharacterAvatar avatarUrl={avatarUrl} characterName={characterName} alt={characterName} className="mt-1 hidden h-10 w-10 rounded-2xl md:block" />
+        )}
+        {isUser && userAvatarUrl && (
+          <CharacterAvatar avatarUrl={userAvatarUrl} characterName={roleLabel} alt={roleLabel} className="mt-1 hidden h-10 w-10 rounded-2xl md:block" />
         )}
 
       <div className={`message-card group ${editing ? 'message-card-editing' : ''} ${isUser ? 'message-user' : 'message-assistant'}`}

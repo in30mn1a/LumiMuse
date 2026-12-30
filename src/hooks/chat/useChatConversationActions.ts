@@ -2,8 +2,10 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { Character, Message } from '@/types';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { DuplicateMode } from '@/components/chat/DuplicateConvModal';
+import type { DeleteConvStrategy, LinkedChildSummary } from '@/components/chat/DeleteConvModal';
 import type { ToastType } from '@/components/ui/Toast';
 import { formatTemplate } from '@/lib/i18n';
+import { collectLocalDescendantIds } from '@/lib/conversation-tree';
 import { expectOkResponse, getErrorMessage, HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import {
@@ -119,13 +121,24 @@ export function useChatConversationActions({
   const handleDeleteConv = useCallback(async (
     targetCharacterId: string,
     targetConvId: string,
-    options?: { onRollbackReopen?: () => void },
-  ) => {
-    if (!targetConvId) return;
+    options?: {
+      strategy?: DeleteConvStrategy;
+      onRollbackReopen?: () => void;
+      onBlockedByChildren?: (children: LinkedChildSummary[]) => void;
+    },
+  ): Promise<boolean> => {
+    if (!targetConvId) return false;
+    const strategy: DeleteConvStrategy = options?.strategy ?? 'block';
 
     const previousSnapshot = getCachedMessagesSnapshot(targetConvId);
     const currentConvs = getCharacterContextSnapshot(targetCharacterId)?.conversations ?? [];
-    const next = currentConvs.find(conversation => conversation.id !== targetConvId) || null;
+    const excludedIds = new Set<string>([targetConvId]);
+    if (strategy === 'cascade') {
+      for (const descendantId of collectLocalDescendantIds(currentConvs, targetConvId)) {
+        excludedIds.add(descendantId);
+      }
+    }
+    const next = currentConvs.find(conversation => !excludedIds.has(conversation.id)) || null;
     const isSameCharacter = () => chatRuntimeStore.getActiveContext().characterId === targetCharacterId;
 
     // 若删的正是当前正在看的对话，先乐观切到下一段对话避免消息区闪白；
@@ -139,9 +152,22 @@ export function useChatConversationActions({
       const data = await parseJsonResponse<{ ok: boolean; deletedUrls?: string[] }>(await fetch(`/api/conversations/${targetConvId}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-      }));
-      // 服务端已确认删除成功：立刻中止所有关联后台任务并清理缓存，防止幽灵流/刷新复活缓存
-      abortConversationWork(targetConvId);
+        ...(strategy === 'block' ? {} : { body: JSON.stringify({ strategy }) }),
+      })) as {
+        ok: boolean;
+        deletedUrls?: string[];
+        deletedIds?: string[];
+        reparentedChildIds?: string[];
+      };
+
+      const deletedIds = Array.isArray(data.deletedIds) && data.deletedIds.length > 0
+        ? data.deletedIds
+        : [targetConvId];
+
+      // 服务端已确认删除成功：立刻中止所有关联后台任务（含级联后代），防止幽灵流/刷新复活缓存
+      for (const deletedId of deletedIds) {
+        abortConversationWork(deletedId);
+      }
       try {
         await forgetImageBlobs(data.deletedUrls ?? []);
       } catch (error) {
@@ -150,8 +176,34 @@ export function useChatConversationActions({
       clearCachedMessages(targetConvId);
       chatRuntimeStore.clearConversationRuntime(targetConvId);
       removeCharacterConversation(targetCharacterId, targetConvId);
+      for (const deletedId of deletedIds) {
+        if (deletedId === targetConvId) continue;
+        clearCachedMessages(deletedId);
+        chatRuntimeStore.clearConversationRuntime(deletedId);
+        removeCharacterConversation(targetCharacterId, deletedId);
+      }
+
+      // reparent 后子对话已物化/重挂，清掉其旧消息缓存以在下次打开时读取最新链视图
+      if (Array.isArray(data.reparentedChildIds)) {
+        for (const childId of data.reparentedChildIds) {
+          clearCachedMessages(childId);
+        }
+      }
+
+      const deletedSet = new Set(deletedIds);
+      const survivingNext = next && !deletedSet.has(next.id)
+        ? next
+        : (getCharacterContextSnapshot(targetCharacterId)?.conversations.find(c => !deletedSet.has(c.id)) ?? null);
+
       // 角色已换时不能拿旧角色的 next 去改新界面
-      if (isSameCharacter()) void refreshConversationState(next?.id || null);
+      if (isSameCharacter()) void refreshConversationState(survivingNext?.id || null);
+
+      if (strategy === 'reparent') {
+        showToast(t('chat.deleteReparentSuccess'), 'info');
+      } else if (strategy === 'cascade' && deletedIds.length > 1) {
+        showToast(formatTemplate(t('chat.deleteCascadeSuccess'), { count: deletedIds.length - 1 }), 'info');
+      }
+      return true;
     } catch (err) {
       const canRollback = isSameCharacter() && chatRuntimeStore.getActiveContext().convId === (next?.id || null);
       if (canRollback) {
@@ -160,19 +212,40 @@ export function useChatConversationActions({
         }
         selectUserConversation(targetConvId);
       }
-      const linkedChildren = err instanceof HttpResponseError
+      const rawChildren = err instanceof HttpResponseError
         && (err.data as { code?: string } | null)?.code === 'HAS_LINKED_CHILDREN'
-        ? ((err.data as { children?: unknown[] }).children?.length ?? 0)
-        : 0;
-      if (linkedChildren === 0 && canRollback) {
+        ? (err.data as { children?: unknown[] }).children
+        : null;
+      const linkedChildren: LinkedChildSummary[] = Array.isArray(rawChildren)
+        ? rawChildren
+          .map((item): LinkedChildSummary | null => {
+            if (typeof item === 'string' && item) return { id: item, title: item };
+            if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+              const obj = item as { id: string; title?: unknown };
+              return { id: obj.id, title: typeof obj.title === 'string' && obj.title ? obj.title : obj.id };
+            }
+            return null;
+          })
+          .filter((item): item is LinkedChildSummary => item !== null)
+        : [];
+
+      if (linkedChildren.length > 0) {
+        if (canRollback && options?.onBlockedByChildren) {
+          options.onBlockedByChildren(linkedChildren);
+        } else {
+          showToast(
+            formatTemplate(t('chat.deleteBlockedByChildren'), { count: linkedChildren.length }),
+            'error',
+          );
+        }
+        return false;
+      }
+
+      if (canRollback) {
         options?.onRollbackReopen?.();
       }
-      showToast(
-        linkedChildren > 0
-          ? formatTemplate(t('chat.deleteBlockedByChildren'), { count: linkedChildren })
-          : (err instanceof Error ? err.message : t('chat.deleteError')),
-        'error',
-      );
+      showToast(err instanceof Error ? err.message : t('chat.deleteError'), 'error');
+      return false;
     }
   }, [abortConversationWork, refreshConversationState, selectUserConversation, showToast, t]);
 
@@ -219,6 +292,7 @@ export function useChatConversationActions({
     targetCharacterId: string,
     targetConvId: string,
     mode: DuplicateMode,
+    upToMessageId?: string,
   ) => {
     if (!targetConvId || chatRuntimeStore.isStreaming(targetConvId)) return;
     if (chatRuntimeStore.getCharFlags(targetCharacterId).duplicating) return;
@@ -227,14 +301,16 @@ export function useChatConversationActions({
     const navigationAtStart = getNavigationGeneration?.();
     chatRuntimeStore.setCharFlag(targetCharacterId, 'duplicating', true);
     try {
+      const payload: { mode: DuplicateMode; up_to_message_id?: string } = { mode };
+      if (upToMessageId) payload.up_to_message_id = upToMessageId;
       const res = await fetch(`/api/conversations/${targetConvId}/duplicate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const err = await res.json() as { error?: string };
-        throw new Error(err.error || t('chat.duplicateError'));
+        throw new Error(err.error || t(upToMessageId ? 'chat.forkError' : 'chat.duplicateError'));
       }
       const newConv = await res.json() as { id: string; title: string };
       // 仍在原角色时更新列表。列表请求完成后再核对发起复制时的会话选择。
@@ -244,13 +320,21 @@ export function useChatConversationActions({
           && getNavigationGeneration?.() === navigationAtStart
         ));
       }
-      showToast(t('chat.duplicateSuccess'), 'info');
+      showToast(t(upToMessageId ? 'chat.forkSuccess' : 'chat.duplicateSuccess'), 'info');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('chat.duplicateError'));
+      showToast(err instanceof Error ? err.message : t(upToMessageId ? 'chat.forkError' : 'chat.duplicateError'));
     } finally {
       chatRuntimeStore.setCharFlag(targetCharacterId, 'duplicating', false);
     }
   }, [getNavigationGeneration, refreshConversationState, showToast, t]);
+
+  const handleForkFromMessage = useCallback(async (
+    targetCharacterId: string,
+    targetConvId: string,
+    messageId: string,
+  ) => {
+    await handleDuplicateConv(targetCharacterId, targetConvId, 'linked', messageId);
+  }, [handleDuplicateConv]);
 
   const handleResetExtraction = useCallback(async (
     targetConvId: string,
@@ -423,6 +507,7 @@ export function useChatConversationActions({
     handleDeleteConv,
     handleSummarize,
     handleDuplicateConv,
+    handleForkFromMessage,
     handleResetExtraction,
     handleToggleIgnoreMemory,
     handleManualExtract,

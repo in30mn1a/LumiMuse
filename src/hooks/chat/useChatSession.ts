@@ -193,6 +193,26 @@ export function useChatSession({
     if (followBottom) requestAnimationFrame(() => scroll.scrollToBottom('instant'));
   };
 
+  const activeConversation = loader.activeConversation;
+  const branchInfo = useMemo(() => {
+    if (!activeConversation?.parent_id || typeof activeConversation.parent_seq_end !== 'number') {
+      return null;
+    }
+    const parentConv = loader.conversations.find(item => item.id === activeConversation.parent_id);
+    return {
+      parentId: activeConversation.parent_id,
+      parentTitle: parentConv?.title || t('chat.unknownParent'),
+      parentExists: Boolean(parentConv),
+      parentSeqEnd: activeConversation.parent_seq_end,
+    };
+  }, [activeConversation, loader.conversations, t]);
+
+  const handleForkMessage = useCallback((messageId: string) => {
+    if (!characterId || !activeConvId) return;
+    if (chatRuntimeStore.getActiveContext().convId !== activeConvId) return;
+    void conversation.handleForkFromMessage(characterId, activeConvId, messageId);
+  }, [activeConvId, characterId, conversation]);
+
   return {
     activeConversation: loader.activeConversation,
     navigation: {
@@ -247,6 +267,10 @@ export function useChatSession({
       onEdit: messages.handleEditMessage,
       onRegenerate: messages.handleRegenerate,
       onRegenerateFromHere: messages.handleRegenerateFromHere,
+      onFork: handleForkMessage,
+      isForking: loader.duplicating,
+      branchInfo,
+      onJumpToConversation: requestConversationSelection,
       onSwitchVersion: messages.handleSwitchVersion,
       onGenerateImage: images.handleGenerateImage,
       generatingImageMessageIds: images.generatingImageMessageIds,

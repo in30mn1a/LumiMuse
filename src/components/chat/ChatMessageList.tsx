@@ -14,7 +14,7 @@ import { sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { formatTemplate } from '@/lib/i18n';
-import { CheckIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
+import { CheckIcon, GitBranchIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
 
@@ -27,6 +27,14 @@ interface VersionInfo {
 export interface SearchHighlight {
   messageId: string;
   ranges: readonly TextHighlightRange[];
+}
+
+/** 当前链式对话的分支来源信息，用于在消息流中渲染内联分支点标记 */
+export interface BranchPointInfo {
+  parentId: string;
+  parentTitle: string;
+  parentExists: boolean;
+  parentSeqEnd: number;
 }
 
 interface Props {
@@ -58,6 +66,10 @@ interface Props {
   onDelete: (id: string) => void;
   onRegenerate: (id: string) => void;
   onRegenerateFromHere: (id: string) => void;
+  onFork?: (id: string) => void;
+  isForking?: boolean;
+  branchInfo?: BranchPointInfo | null;
+  onJumpToConversation?: (id: string) => void;
   onSwitchVersion: (id: string, versionIndex: number) => void;
   onGenerateImage: (id: string, existingPrompt?: string, replaceImageId?: string) => void;
   generatingImageMessageIds: ReadonlySet<string>;
@@ -217,6 +229,10 @@ function ChatMessageList(
     onDelete,
     onRegenerate,
     onRegenerateFromHere,
+    onFork,
+    isForking = false,
+    branchInfo = null,
+    onJumpToConversation,
     onSwitchVersion,
     onGenerateImage,
     generatingImageMessageIds,
@@ -406,6 +422,60 @@ function ChatMessageList(
 
   const isEmpty = visibleMessages.length === 0 && !streamingText && !isStreamingHere;
 
+  // 计算内联分支点标记的落点：
+  // 1) 优先紧跟在 seq === parentSeqEnd 的消息之后；
+  // 2) 若该条消息在父对话已被删除但仍有更早继承消息，则跟在最后一条 seq <= parentSeqEnd 的消息之后；
+  // 3) 若继承历史为空（parentSeqEnd === 0 或在全部加载完毕后没有任何 seq <= parentSeqEnd 的消息），渲染在消息流顶部。
+  const branchMarkerPlacement = useMemo(() => {
+    if (!branchInfo) return { atTop: false, afterMessageId: null as string | null };
+    if (branchInfo.parentSeqEnd <= 0) {
+      return { atTop: !hasOlderMessages, afterMessageId: null as string | null };
+    }
+    let lastInheritedId: string | null = null;
+    for (const msg of filtered) {
+      if (typeof msg.seq !== 'number') continue;
+      if (msg.seq === branchInfo.parentSeqEnd) {
+        return { atTop: false, afterMessageId: msg.id };
+      }
+      if (msg.seq < branchInfo.parentSeqEnd) {
+        lastInheritedId = msg.id;
+      }
+    }
+    if (lastInheritedId) {
+      return { atTop: false, afterMessageId: lastInheritedId };
+    }
+    return { atTop: !hasOlderMessages, afterMessageId: null as string | null };
+  }, [branchInfo, filtered, hasOlderMessages]);
+
+  const renderBranchMarker = () => {
+    if (!branchInfo) return null;
+    return (
+      <div
+        role="separator"
+        data-branch-marker="true"
+        className="my-4 flex items-center gap-3"
+      >
+        <div className="h-px flex-1 bg-accent/25" />
+        <div className="flex max-w-[85%] items-center gap-2 rounded-full border border-accent/25 bg-accent/8 px-3 py-1 text-xs text-accent-dark">
+          <GitBranchIcon className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            {formatTemplate(t('chat.branchFromParent'), { title: branchInfo.parentTitle })}
+          </span>
+          {branchInfo.parentExists && onJumpToConversation && (
+            <button
+              type="button"
+              onClick={() => onJumpToConversation(branchInfo.parentId)}
+              className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 font-medium text-accent-dark transition-colors hover:bg-accent/25"
+            >
+              {t('chat.jumpToParent')}
+            </button>
+          )}
+        </div>
+        <div className="h-px flex-1 bg-accent/25" />
+      </div>
+    );
+  };
+
   return (
     <div
       ref={scrollContainerRef}
@@ -440,6 +510,8 @@ function ChatMessageList(
           </button>
         </div>
       )}
+
+      {branchMarkerPlacement.atTop && renderBranchMarker()}
 
       {/* virtualizer inner：高度为所有 row 之和，row 用绝对定位摆放。
           只有 visibleMessages 非空才渲染，避免空容器抢占空间。 */}
@@ -500,6 +572,8 @@ function ChatMessageList(
                         onDelete={onDelete}
                         onRegenerate={onRegenerate}
                         onRegenerateFromHere={onRegenerateFromHere}
+                        onFork={onFork}
+                        isForking={isForking}
                         onSwitchVersion={onSwitchVersion}
                         onGenerateImage={onGenerateImage}
                         isGeneratingImage={generatingImageMessageIds.has(message.id)}
@@ -542,6 +616,7 @@ function ChatMessageList(
                     && !streamingTargetId
                     && streamingInsertAfterUserId === message.id
                     && streamingBubble}
+                  {branchMarkerPlacement.afterMessageId === message.id && renderBranchMarker()}
                 </div>
               </div>
             );

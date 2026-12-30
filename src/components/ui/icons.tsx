@@ -318,3 +318,23 @@ export function PinIcon(props: IconProps) {
     </BaseIcon>
   );
 }
+
+export function GitBranchIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <path d="M6 8.5v7" />
+      <path d="M18 8.5a6.5 6.5 0 0 1-6.5 6.5H8.5" />
+    </BaseIcon>
+  );
+}
+
+export function ChevronRightIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M9 6l6 6-6 6" />
+    </BaseIcon>
+  );
+}

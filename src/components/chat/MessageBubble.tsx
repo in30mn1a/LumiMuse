@@ -10,7 +10,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { splitByHighlightRanges, type TextHighlightRange } from '@/lib/text-highlight';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersion } from '@/lib/generated-image-assets';
-import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
+import { CheckIcon, ClockIcon, CopyIcon, GitBranchIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
 import MessageMarkdown from '@/components/chat/MessageMarkdown';
@@ -39,6 +39,8 @@ interface Props {
   onDelete?: (id: string) => void;
   onRegenerate?: (id: string) => void;
   onRegenerateFromHere?: (id: string) => void;
+  onFork?: (id: string) => void;
+  isForking?: boolean;
   onSwitchVersion?: (id: string, versionIndex: number) => void;
   onGenerateImage?: (id: string, existingPrompt?: string, replaceImageId?: string) => void;
   isGeneratingImage?: boolean;
@@ -334,6 +336,8 @@ function MessageBubbleInner({
   onDelete,
   onRegenerate,
   onRegenerateFromHere,
+  onFork,
+  isForking,
   onSwitchVersion,
   onGenerateImage,
   isGeneratingImage,
@@ -522,6 +526,20 @@ function MessageBubbleInner({
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
+
+              {/* 从此消息分支 */}
+              {onFork && message.id !== 'temp-user' && (
+                <button
+                  onClick={() => onFork(message.id)}
+                  disabled={isForking}
+                  aria-busy={isForking || undefined}
+                  className={`${isUser ? btnUser : btnAssistant} disabled:cursor-wait disabled:opacity-50`}
+                  title={t('message.forkFromHere')}
+                  aria-label={t('message.forkFromHere')}
+                >
+                  <GitBranchIcon className="h-3.5 w-3.5" />
+                </button>
+              )}
 
               {/* 用户消息：重新回答 */}
               {isUser && (

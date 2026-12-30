@@ -4,7 +4,7 @@ import type { ComponentProps, ComponentType, ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import type { Conversation } from '@/types';
 import RenameConvModal from './RenameConvModal';
-import DeleteConvModal from './DeleteConvModal';
+import DeleteConvModal, { type DeleteConvStrategy, type LinkedChildSummary } from './DeleteConvModal';
 import DuplicateConvModal, { type DuplicateMode } from './DuplicateConvModal';
 import type ResetExtractionModalType from './ResetExtractionModal';
 
@@ -18,8 +18,11 @@ export interface ChatModalsProps {
   onCloseRename: () => void;
   onConfirmRename: (newTitle: string) => void | Promise<void>;
   deleteOpen: boolean;
+  deleteBlockedChildren?: readonly LinkedChildSummary[] | null;
+  deleteBusy?: boolean;
   onCloseDelete: () => void;
-  onConfirmDelete: () => void | Promise<void>;
+  onConfirmDelete: (strategy?: DeleteConvStrategy) => void | Promise<void>;
+  onJumpToDeleteChild?: (childId: string) => void;
   duplicateOpen: boolean;
   onCloseDuplicate: () => void;
   onConfirmDuplicate: (mode: DuplicateMode) => void | Promise<void>;
@@ -43,8 +46,11 @@ export function ChatModals({
   onCloseRename,
   onConfirmRename,
   deleteOpen,
+  deleteBlockedChildren,
+  deleteBusy,
   onCloseDelete,
   onConfirmDelete,
+  onJumpToDeleteChild,
   duplicateOpen,
   onCloseDuplicate,
   onConfirmDuplicate,
@@ -75,8 +81,11 @@ export function ChatModals({
       {deleteOpen && (
         <DeleteConvModal
           open={deleteOpen}
+          blockedChildren={deleteBlockedChildren}
+          busy={deleteBusy}
           onClose={onCloseDelete}
           onConfirm={onConfirmDelete}
+          onJumpToChild={onJumpToDeleteChild}
         />
       )}
 

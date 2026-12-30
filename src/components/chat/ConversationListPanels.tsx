@@ -1,5 +1,6 @@
 'use client';
 
+import { useMemo, useState } from 'react';
 import {
   DndContext,
   type DragEndEvent,
@@ -21,19 +22,139 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import type { Conversation } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
+import { formatTemplate } from '@/lib/i18n';
 import { formatDateTime, formatShortDate } from '@/lib/chat-view-utils';
-import { ClockIcon, PlusIcon } from '@/components/ui/icons';
+import { buildConversationTree, type ConversationTreeNode } from '@/lib/conversation-tree';
+import { ChevronDownIcon, ChevronRightIcon, ClockIcon, GitBranchIcon, PlusIcon } from '@/components/ui/icons';
 import Modal from '@/components/ui/Modal';
 
-interface ConversationItemProps {
-  conversation: Conversation;
-  active: boolean;
-  reorderDisabled: boolean;
-  onClick: () => void;
+interface BranchNodeProps {
+  node: ConversationTreeNode;
+  activeConvId: string | null;
+  collapsedIds: ReadonlySet<string>;
+  onToggleCollapse: (id: string) => void;
+  onSelect: (id: string) => void;
 }
 
-/** 可拖拽的对话卡片：卡片本体即拖拽手柄（鼠标移动 5px / 触屏长按 220ms 才进入拖拽），轻点仍是切换对话 */
-function ConversationItem({ conversation, active, reorderDisabled, onClick }: ConversationItemProps) {
+/** 渲染子分支节点及其递归后代（带缩进连接线、激活谱系高亮与折叠开关） */
+function BranchChildItem({
+  node,
+  activeConvId,
+  collapsedIds,
+  onToggleCollapse,
+  onSelect,
+}: BranchNodeProps) {
+  const { t } = useTranslation();
+  const { conversation, children, descendantCount, isInActiveLineage } = node;
+  const isActive = activeConvId === conversation.id;
+  const hasChildren = children.length > 0;
+  const isCollapsed = collapsedIds.has(conversation.id);
+
+  return (
+    <div className="relative pl-4">
+      {/* 树形连接线 */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute bottom-0 left-1.5 top-0 w-px ${
+          isInActiveLineage ? 'bg-accent/55' : 'bg-border-light'
+        }`}
+      />
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute left-1.5 top-5 h-px w-2.5 ${
+          isInActiveLineage ? 'bg-accent/55' : 'bg-border-light'
+        }`}
+      />
+
+      <div className="flex items-start gap-1">
+        {hasChildren && (
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
+            aria-label={isCollapsed ? t('chat.expandBranches') : t('chat.collapseBranches')}
+            onClick={() => onToggleCollapse(conversation.id)}
+            className="mt-2.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-warm-100 hover:text-text-primary"
+          >
+            {isCollapsed
+              ? <ChevronRightIcon className="h-3.5 w-3.5" />
+              : <ChevronDownIcon className="h-3.5 w-3.5" />}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onSelect(conversation.id)}
+          className={`min-w-0 flex-1 select-none rounded-2xl border px-3 py-2.5 text-left transition-colors duration-200 ${
+            isActive
+              ? 'border-accent/40 bg-accent/12'
+              : isInActiveLineage
+                ? 'border-accent/25 bg-accent/5 hover:bg-accent/10'
+                : 'border-border-light bg-surface/65 hover:bg-surface'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <GitBranchIcon className={`h-3.5 w-3.5 shrink-0 ${isActive || isInActiveLineage ? 'text-accent-dark' : 'text-text-muted'}`} />
+              <span className="truncate text-sm font-medium text-text-primary">{conversation.title}</span>
+            </span>
+            <span className="shrink-0 text-xs text-text-muted">{formatShortDate(conversation.updated_at)}</span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <span className="inline-flex items-center gap-1">
+              <ClockIcon className="h-3 w-3" />
+              {formatDateTime(conversation.updated_at)}
+            </span>
+            {hasChildren && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent-dark">
+                <GitBranchIcon className="h-3 w-3" />
+                {formatTemplate(t('chat.branchChildrenCount'), { count: descendantCount })}
+              </span>
+            )}
+          </div>
+        </button>
+      </div>
+
+      {hasChildren && !isCollapsed && (
+        <div className="mt-1.5 space-y-1.5">
+          {children.map(child => (
+            <BranchChildItem
+              key={child.conversation.id}
+              node={child}
+              activeConvId={activeConvId}
+              collapsedIds={collapsedIds}
+              onToggleCollapse={onToggleCollapse}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface SortableRootBranchProps {
+  node: ConversationTreeNode;
+  activeConvId: string | null;
+  reorderDisabled: boolean;
+  collapsedIds: ReadonlySet<string>;
+  onToggleCollapse: (id: string) => void;
+  onSelect: (id: string) => void;
+}
+
+/** 可拖拽的根对话分支：卡片本体即拖拽手柄（鼠标移动 5px / 触屏长按 220ms 才进入拖拽），轻点仍是切换对话 */
+function SortableRootBranch({
+  node,
+  activeConvId,
+  reorderDisabled,
+  collapsedIds,
+  onToggleCollapse,
+  onSelect,
+}: SortableRootBranchProps) {
+  const { t } = useTranslation();
+  const { conversation, children, descendantCount, missingParent, isInActiveLineage } = node;
+  const active = activeConvId === conversation.id;
+  const hasChildren = children.length > 0;
+  const isCollapsed = collapsedIds.has(conversation.id);
+
   const {
     attributes,
     listeners,
@@ -53,41 +174,88 @@ function ConversationItem({ conversation, active, reorderDisabled, onClick }: Co
   };
 
   return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...attributes}
-      {...listeners}
-      role="button"
-      tabIndex={0}
-      onClick={() => {
-        if (isDragging) return;
-        onClick();
-      }}
-      // Enter 保留切换语义；其余按键交给 dnd-kit 的 KeyboardSensor（Space 拿起/放下）
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          if (isDragging) return;
-          e.preventDefault();
-          onClick();
-          return;
-        }
-        listeners?.onKeyDown?.(e);
-      }}
-      className={`w-full select-none rounded-2xl border px-3 py-3 text-left transition-colors duration-200 ${
-        active
-          ? 'border-accent/25 bg-accent/10'
-          : 'border-border-light bg-surface/75 hover:bg-surface'
-      } ${isDragging ? 'cursor-grabbing shadow-lg' : reorderDisabled ? 'cursor-default' : 'cursor-grab'}`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium text-text-primary">{conversation.title}</span>
-        <span className="shrink-0 text-xs text-text-muted">{formatShortDate(conversation.updated_at)}</span>
+    <div ref={setNodeRef} style={style} className="space-y-1.5">
+      <div className="flex items-start gap-1">
+        {hasChildren && (
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
+            aria-label={isCollapsed ? t('chat.expandBranches') : t('chat.collapseBranches')}
+            onClick={() => onToggleCollapse(conversation.id)}
+            className="mt-3 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-warm-100 hover:text-text-primary"
+          >
+            {isCollapsed
+              ? <ChevronRightIcon className="h-3.5 w-3.5" />
+              : <ChevronDownIcon className="h-3.5 w-3.5" />}
+          </button>
+        )}
+
+        <div
+          {...attributes}
+          {...listeners}
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (isDragging) return;
+            onSelect(conversation.id);
+          }}
+          // Enter 保留切换语义；其余按键交给 dnd-kit 的 KeyboardSensor（Space 拿起/放下）
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              if (isDragging) return;
+              e.preventDefault();
+              onSelect(conversation.id);
+              return;
+            }
+            listeners?.onKeyDown?.(e);
+          }}
+          className={`min-w-0 flex-1 select-none rounded-2xl border px-3 py-3 text-left transition-colors duration-200 ${
+            active
+              ? 'border-accent/40 bg-accent/12'
+              : isInActiveLineage
+                ? 'border-accent/25 bg-accent/5 hover:bg-accent/10'
+                : 'border-border-light bg-surface/75 hover:bg-surface'
+          } ${isDragging ? 'cursor-grabbing shadow-lg' : reorderDisabled ? 'cursor-default' : 'cursor-grab'}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-medium text-text-primary">{conversation.title}</span>
+            <span className="shrink-0 text-xs text-text-muted">{formatShortDate(conversation.updated_at)}</span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <ClockIcon className="h-3.5 w-3.5" />
+              {formatDateTime(conversation.updated_at)}
+            </span>
+            {hasChildren && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent-dark">
+                <GitBranchIcon className="h-3 w-3" />
+                {formatTemplate(t('chat.branchChildrenCount'), { count: descendantCount })}
+              </span>
+            )}
+            {missingParent && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-border-light bg-warm-100/80 px-1.5 py-0.5 text-[11px] text-text-muted">
+                <GitBranchIcon className="h-3 w-3" />
+                {t('chat.missingParentBadge')}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
-      <div className="mt-1 flex items-center gap-1.5 text-xs text-text-muted">
-        <ClockIcon className="h-3.5 w-3.5" />
-        {formatDateTime(conversation.updated_at)}
-      </div>
+
+      {hasChildren && !isCollapsed && (
+        <div className="ml-2 space-y-1.5">
+          {children.map(child => (
+            <BranchChildItem
+              key={child.conversation.id}
+              node={child}
+              activeConvId={activeConvId}
+              collapsedIds={collapsedIds}
+              onToggleCollapse={onToggleCollapse}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -107,9 +275,37 @@ interface DrawerProps {
 /**
  * 对话切换抽屉（全断点）：
  * <lg 从底部滑出的抽屉；lg+ 居中弹窗（入口是 ChatHeader 的标题与侧栏的「全部 N 个对话」）。
+ * 按 parent_id 渲染可折叠分支树，同时保留根对话的拖拽排序能力。
  */
-export function ConversationDrawer({ open, conversations, activeConvId, onSelect, onNewChat, onReorder, reorderPending = false, onClose }: DrawerProps) {
+export function ConversationDrawer({
+  open,
+  conversations,
+  activeConvId,
+  onSelect,
+  onNewChat,
+  onReorder,
+  reorderPending = false,
+  onClose,
+}: DrawerProps) {
   const { t } = useTranslation();
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+
+  const { roots } = useMemo(
+    () => buildConversationTree(conversations, activeConvId),
+    [conversations, activeConvId],
+  );
+
+  const rootIds = useMemo(() => roots.map(node => node.conversation.id), [roots]);
+
+  const toggleCollapse = (id: string) => {
+    setCollapsedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 6 } }),
@@ -125,11 +321,19 @@ export function ConversationDrawer({ open, conversations, activeConvId, onSelect
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (reorderPending || !over || active.id === over.id || !onReorder) return;
-    const previousIds = conversations.map(c => c.id);
-    const oldIndex = previousIds.indexOf(String(active.id));
-    const newIndex = previousIds.indexOf(String(over.id));
+    const oldIndex = rootIds.indexOf(String(active.id));
+    const newIndex = rootIds.indexOf(String(over.id));
     if (oldIndex < 0 || newIndex < 0) return;
-    onReorder(arrayMove(previousIds, oldIndex, newIndex), previousIds);
+
+    const rootIdSet = new Set(rootIds);
+    const nonRootIds = conversations.filter(c => !rootIdSet.has(c.id)).map(c => c.id);
+    const nextRootIds = arrayMove(rootIds, oldIndex, newIndex);
+    onReorder([...nextRootIds, ...nonRootIds], [...rootIds, ...nonRootIds]);
+  };
+
+  const handleSelectConversation = (id: string) => {
+    onSelect(id);
+    onClose();
   };
 
   return (
@@ -173,18 +377,17 @@ export function ConversationDrawer({ open, conversations, activeConvId, onSelect
             </button>
           )}
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-            <SortableContext items={conversations.map(c => c.id)} strategy={verticalListSortingStrategy}>
+            <SortableContext items={rootIds} strategy={verticalListSortingStrategy}>
               <div className="space-y-2">
-                {conversations.map(c => (
-                  <ConversationItem
-                    key={c.id}
-                    conversation={c}
-                    active={activeConvId === c.id}
+                {roots.map(node => (
+                  <SortableRootBranch
+                    key={node.conversation.id}
+                    node={node}
+                    activeConvId={activeConvId}
                     reorderDisabled={reorderPending || !onReorder}
-                    onClick={() => {
-                      onSelect(c.id);
-                      onClose();
-                    }}
+                    collapsedIds={collapsedIds}
+                    onToggleCollapse={toggleCollapse}
+                    onSelect={handleSelectConversation}
                   />
                 ))}
               </div>

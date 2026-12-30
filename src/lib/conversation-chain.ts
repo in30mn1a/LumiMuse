@@ -199,3 +199,41 @@ export function findChildConversations(
     'SELECT id, title FROM conversations WHERE parent_id = ? ORDER BY created_at ASC',
   ).all(conversationId) as { id: string; title: string }[];
 }
+
+/** 直接引用该对话的子对话及其继承边界（供 reparent 事务使用） */
+export function findDirectChildConversationsWithBounds(
+  db: Database.Database,
+  conversationId: string,
+): { id: string; title: string; parent_seq_end: number | null }[] {
+  return db.prepare(
+    'SELECT id, title, parent_seq_end FROM conversations WHERE parent_id = ? ORDER BY created_at ASC',
+  ).all(conversationId) as { id: string; title: string; parent_seq_end: number | null }[];
+}
+
+/**
+ * 递归查找某个对话的全部后代对话 ID（不含自身）。
+ * 按 BFS 顺序返回（父在前、子在后）；级联删除时可反序删除以先清理最深子节点。
+ * 使用 visited 集合防止脏数据成环导致死循环。
+ */
+export function findDescendantConversationIds(
+  db: Database.Database,
+  conversationId: string,
+): string[] {
+  const stmt = db.prepare('SELECT id FROM conversations WHERE parent_id = ? ORDER BY created_at ASC');
+  const visited = new Set<string>([conversationId]);
+  const descendants: string[] = [];
+  const queue: string[] = [conversationId];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const rows = stmt.all(current) as { id: string }[];
+    for (const row of rows) {
+      if (visited.has(row.id)) continue;
+      visited.add(row.id);
+      descendants.push(row.id);
+      queue.push(row.id);
+    }
+  }
+
+  return descendants;
+}

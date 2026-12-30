@@ -18,6 +18,7 @@ import ChatMessageList from './ChatMessageList';
 import ChatModals from './ChatModals';
 import MessageSelectionBar from './MessageSelectionBar';
 import type { DuplicateMode } from './DuplicateConvModal';
+import type { DeleteConvStrategy, LinkedChildSummary } from './DeleteConvModal';
 import type { TokenBreakdownItem, RealUsage, MemoryInjectionInfo, WorksCatalogInjectionInfo } from './TokenBreakdownModal';
 import { ConversationDrawer } from './ConversationListPanels';
 import { useTranslation } from '@/lib/i18n-context';
@@ -54,7 +55,7 @@ const prefetchImageManagerModal = () => import('./ImageManagerModal');
 /** 绑定发起时所属 { characterId, convId } 的操作弹窗；切角色或切对话时自动失效，防止误操作新对话。 */
 type ScopedModal =
   | { kind: 'rename-conv'; characterId: string; convId: string; title: string }
-  | { kind: 'delete-conv'; characterId: string; convId: string }
+  | { kind: 'delete-conv'; characterId: string; convId: string; blockedChildren?: LinkedChildSummary[] }
   | { kind: 'duplicate-conv'; characterId: string; convId: string }
   | { kind: 'reset-extraction'; characterId: string; convId: string }
   | { kind: 'delete-message'; characterId: string; convId: string; messageId: string }
@@ -94,6 +95,7 @@ export default function ChatView({
   const [limitInject, setLimitInject] = useState(false);
 
   const [scopedModal, setScopedModal] = useState<ScopedModal>(null);
+  const [deletingConv, setDeletingConv] = useState(false);
   const [deletingMessage, setDeletingMessage] = useState(false);
   const [deletingWebSearch, setDeletingWebSearch] = useState(false);
   // 多选删除：选择集合绑定发起时的对话，切换对话后自动退出，无需 effect 清理
@@ -698,15 +700,50 @@ export default function ChatView({
           }
         }}
         deleteOpen={activeScopedModal?.kind === 'delete-conv'}
-        onCloseDelete={() => setScopedModal(null)}
-        onConfirmDelete={async () => {
+        deleteBlockedChildren={activeScopedModal?.kind === 'delete-conv' ? (activeScopedModal.blockedChildren ?? null) : null}
+        deleteBusy={deletingConv}
+        onCloseDelete={() => {
+          if (!deletingConv) setScopedModal(null);
+        }}
+        onJumpToDeleteChild={(childId) => {
+          setScopedModal(null);
+          requestConversationSelection(childId);
+        }}
+        onConfirmDelete={async (strategy?: DeleteConvStrategy) => {
           const targetCharId = activeScopedModal?.kind === 'delete-conv' ? activeScopedModal.characterId : characterId;
           const targetConvId = activeScopedModal?.kind === 'delete-conv' ? activeScopedModal.convId : activeConvId;
           if (!targetCharId || !targetConvId) return;
-          setScopedModal(null);
-          await actions.handleDeleteConv(targetCharId, targetConvId, {
-            onRollbackReopen: () => setScopedModal({ kind: 'delete-conv', characterId: targetCharId, convId: targetConvId }),
-          });
+          const effectiveStrategy: DeleteConvStrategy = strategy === 'cascade' || strategy === 'reparent'
+            ? strategy
+            : 'block';
+          if (effectiveStrategy === 'block') {
+            setScopedModal(null);
+            await actions.handleDeleteConv(targetCharId, targetConvId, {
+              strategy: 'block',
+              onRollbackReopen: () => setScopedModal({ kind: 'delete-conv', characterId: targetCharId, convId: targetConvId }),
+              onBlockedByChildren: (children) => setScopedModal({
+                kind: 'delete-conv',
+                characterId: targetCharId,
+                convId: targetConvId,
+                blockedChildren: children,
+              }),
+            });
+            return;
+          }
+
+          setDeletingConv(true);
+          try {
+            const ok = await actions.handleDeleteConv(targetCharId, targetConvId, {
+              strategy: effectiveStrategy,
+            });
+            if (ok) {
+              setScopedModal(prev => (
+                prev?.kind === 'delete-conv' && prev.convId === targetConvId ? null : prev
+              ));
+            }
+          } finally {
+            setDeletingConv(false);
+          }
         }}
         duplicateOpen={activeScopedModal?.kind === 'duplicate-conv'}
         onCloseDuplicate={() => setScopedModal(null)}

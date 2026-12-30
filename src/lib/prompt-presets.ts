@@ -208,6 +208,7 @@ export function deletePreset(id: string): void {
     db.prepare('DELETE FROM character_model_preset_bindings WHERE preset_id = ?').run(id);
     // prompt_preset_entries 由 REFERENCES ... ON DELETE CASCADE 处理；若因 PRAGMA foreign_keys=off 失效，手动兜底：
     db.prepare('DELETE FROM prompt_preset_entries WHERE preset_id = ?').run(id);
+    db.prepare("DELETE FROM regex_scripts WHERE scope = 'preset' AND target_id = ?").run(id);
     db.prepare('DELETE FROM prompt_presets WHERE id = ?').run(id);
   })();
 }

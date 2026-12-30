@@ -13,6 +13,7 @@ import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import RegexScriptsManager from '@/components/regex/RegexScriptsManager';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
@@ -23,7 +24,7 @@ interface Props {
   params: Promise<{ id: string }>;
 }
 
-type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image';
+type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image' | 'regex';
 
 const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'identity', label: 'editor.tabIdentity' },
@@ -31,6 +32,7 @@ const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'prompt', label: 'editor.tabPrompt' },
   { id: 'models', label: 'editor.tabModels' },
   { id: 'image', label: 'editor.tabImage' },
+  { id: 'regex', label: 'editor.tabRegex' },
 ];
 
 const ICON_BUTTON = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50';
@@ -933,6 +935,16 @@ export default function CharacterEditor({ params }: Props) {
               className="textarea-rich"
             />
           </div>
+        </section>
+
+        <section role="tabpanel" id="editor-panel-regex" aria-labelledby="editor-tab-regex" hidden={tab !== 'regex'} className={PANEL}>
+          <RegexScriptsManager
+            scope="character"
+            targetId={character.id}
+            charName={character.name}
+            title={t('editor.tabRegex')}
+            subtitle={t('regex.characterSubtitle')}
+          />
         </section>
       </main>
 

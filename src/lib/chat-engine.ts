@@ -1,6 +1,9 @@
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
-import { Character, Message, Settings, MessageAttachment, WebSearchSource } from '@/types';
+import { Character, Message, RegexScript, Settings, MessageAttachment, WebSearchSource } from '@/types';
+import { applyRegexScripts, type RegexMacroContext } from '@/lib/regex-engine';
+import { loadActiveRegexScripts } from '@/lib/regex-scripts-store';
+import { resolveActivePreset } from '@/lib/prompt-presets';
 import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
@@ -73,6 +76,8 @@ export function finalizeAssistantResponse(
     characterImageTags: string;
     userImageTags?: string;
     replySuggestionsEnabled?: boolean;
+    aiOutputRegexScripts?: readonly RegexScript[];
+    regexMacros?: RegexMacroContext;
   },
 ): { fullText: string; inlinePrompt: string; suggestions?: string[] } {
   const withoutTimestamp = stripTimestampPrefix(rawText);
@@ -94,9 +99,24 @@ export function finalizeAssistantResponse(
   const withoutInlinePrompt = /\[IMG\b/i.test(body)
     ? stripInlinePrompt(body)
     : body;
-  const fullText = options.storyPlotStrip && options.stripTags.length > 0
+  const strippedText = options.storyPlotStrip && options.stripTags.length > 0
     ? unwrapPresetBody(withoutInlinePrompt, options.stripTags, withoutTimestamp !== rawText)
     : withoutInlinePrompt;
+
+  let fullText = strippedText;
+  if (options.aiOutputRegexScripts && options.aiOutputRegexScripts.length > 0) {
+    const regexResult = applyRegexScripts(strippedText, options.aiOutputRegexScripts, {
+      placement: 'ai_output',
+      depth: 0,
+      macros: options.regexMacros,
+    });
+    if (regexResult.warnings.length > 0) {
+      for (const warning of regexResult.warnings) {
+        console.warn(`[regex:ai_output] ${warning.scriptName}: ${warning.message}`);
+      }
+    }
+    fullText = regexResult.text;
+  }
 
   return { fullText, inlinePrompt, ...(items && { suggestions: items }) };
 }
@@ -176,9 +196,28 @@ export async function runChat(
   // 而上下文是从 DB 重新读出来的，不从内存补回就永远到不了模型。
   let inlinePromptAttachments: { messageId: string; attachments: MessageAttachment[] } | undefined;
 
+  const activePreset = resolveActivePreset(character, chatSettings.model);
+  const regexMacros: RegexMacroContext = { charName: character.name, userName: '用户' };
+
   if (!options?.regenerateAssistantId && !options?.skipUserInsert) {
     const userMsgId = crypto.randomUUID().slice(0, 12);
     const now = new Date().toISOString();
+    const userInputScripts = loadActiveRegexScripts({
+      characterId: character.id,
+      presetId: activePreset?.id ?? null,
+      placement: 'user_input',
+    });
+    const userInputResult = applyRegexScripts(userContent, userInputScripts, {
+      placement: 'user_input',
+      depth: 0,
+      macros: regexMacros,
+    });
+    if (userInputResult.warnings.length > 0) {
+      for (const warning of userInputResult.warnings) {
+        console.warn(`[regex:user_input] ${warning.scriptName}: ${warning.message}`);
+      }
+    }
+    const persistedUserContent = userInputResult.text;
     const promptAttachments = options?.attachments || [];
     // 落库时要求 image 必须有 URL；无 URL 的 base64 仅作为内存中的 prompt 多模态输入，
     // 不写入 messages.metadata，避免 DB 体积爆炸 + 后续 SELECT * 拖慢。
@@ -197,7 +236,7 @@ export async function runChat(
     if (storedAttachments.length !== promptAttachments.length) {
       inlinePromptAttachments = { messageId: userMsgId, attachments: promptAttachments };
     }
-    const userTokenResult = createMessageTokenCount(userContent, 'user', storedAttachments);
+    const userTokenResult = createMessageTokenCount(persistedUserContent, 'user', storedAttachments);
     const userMeta = JSON.stringify(metadataWithTokenCountProvenance(
       storedAttachments.length > 0 ? { attachments: storedAttachments } : {},
       userTokenResult.provenance,
@@ -208,7 +247,7 @@ export async function runChat(
       db.prepare(`
         INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
         VALUES (?, ?, 'user', ?, ?, ?, ?, ?)
-      `).run(userMsgId, conversationId, userContent, userTokenResult.tokenCount, now, nextSeq, userMeta);
+      `).run(userMsgId, conversationId, persistedUserContent, userTokenResult.tokenCount, now, nextSeq, userMeta);
     })();
   }
 
@@ -497,6 +536,12 @@ export async function runChat(
   // abort 场景下可能未捕获到（usage 在流末尾），此时 metadata 不写入 last_usage。
   let capturedUsage: LlmUsage | undefined;
 
+  const aiOutputRegexScripts = loadActiveRegexScripts({
+    characterId: character.id,
+    presetId: activePreset?.id ?? null,
+    placement: 'ai_output',
+  });
+
   const saveAssistantMessage = async (rawText: string, failed = false) => {
     const { fullText, inlinePrompt, suggestions } = finalizeAssistantResponse(rawText, {
       storyPlotStrip,
@@ -504,6 +549,8 @@ export async function runChat(
       replySuggestionsEnabled: character.reply_suggestions_enabled,
       characterImageTags: character.image_tags,
       userImageTags: character.user_image_tags,
+      aiOutputRegexScripts,
+      regexMacros,
     });
     if (!fullText.trim()) {
       if (failed || options?.signal?.aborted) return;

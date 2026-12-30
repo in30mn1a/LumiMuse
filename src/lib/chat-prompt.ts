@@ -4,7 +4,14 @@ import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, typ
 import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
-import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeMemoryContextText } from '@/lib/prompt-messages';
+import {
+  applyPromptOnlyRegexScripts,
+  buildHistoryMessages,
+  buildPromptInstructions,
+  finishPrompt,
+  normalizeMemoryContextText,
+} from '@/lib/prompt-messages';
+import { loadActiveRegexScripts } from '@/lib/regex-scripts-store';
 import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
@@ -34,9 +41,18 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     storyPlotStrip: preset?.story_plot_strip === true,
     stripTags: preset?.strip_tags ?? [],
   };
+  const promptOnlyScripts = loadActiveRegexScripts({
+    characterId: character.id,
+    presetId: preset?.id ?? null,
+    placement: 'prompt_only',
+  });
+  const promptMessages = applyPromptOnlyRegexScripts(messages, promptOnlyScripts, {
+    charName: character.name,
+    userName: '用户',
+  });
   if (!preset) {
     const standard = await assemblePrompt(
-      character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
+      character, promptMessages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
     );
     return { ...strip, messages: standard, runPlugin: null };
   }
@@ -49,7 +65,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     : '';
   let staleUser: ChatMessage | undefined;
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
-    character, messages, settings, memoryText, timeContext, preset, entries,
+    character, promptMessages, settings, memoryText, timeContext, preset, entries,
     {
       generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
       onStaleUser: user => { staleUser = user; },

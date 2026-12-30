@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent, type Ref, type RefObject } from 'react';
 import { useVirtualizer, type VirtualItem, type Virtualizer } from '@tanstack/react-virtual';
-import type { Message, Character } from '@/types';
+import type { Message, Character, RegexScript } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatDateLabel, getVersionInfo, isSameDay } from '@/lib/chat-view-utils';
 import {
@@ -44,6 +44,7 @@ interface Props {
   loadingOlderMessages: boolean;
   showTimestamps: boolean;
   renderMarkdown: boolean;
+  displayScripts?: readonly RegexScript[];
   loadingThread?: boolean;
   loadFailed?: boolean;
   streamingText: string;
@@ -203,6 +204,7 @@ function ChatMessageList(
     loadingOlderMessages,
     showTimestamps,
     renderMarkdown,
+    displayScripts,
     loadingThread = false,
     loadFailed = false,
     streamingText,
@@ -494,6 +496,8 @@ function ChatMessageList(
                         avatarUrl={character.avatar_url}
                         showTimestamps={showTimestamps}
                         renderMarkdown={renderMarkdown}
+                        displayScripts={displayScripts}
+                        messageDepth={Math.max(0, filtered.length - 1 - virtualItem.index)}
                         versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
                         highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
                         onEdit={onEdit}

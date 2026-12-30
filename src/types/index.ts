@@ -604,6 +604,8 @@ export interface PresetImportReport {
   markers_disabled: number;
   warnings?: PresetImportWarning[];
   story_plot_strip: boolean;
+  regex_scripts_imported?: number;
+  regex_scripts_skipped?: number;
 }
 
 /** 导入兼容说明：code 由前端按当前语言渲染；纯字符串是旧版或外部来源的原文说明，按原样显示。 */
@@ -742,4 +744,82 @@ export interface ChatRequest {
   client_now_iso?: string;
   client_timezone?: string;
   client_utc_offset_minutes?: number;
+}
+
+export const REGEX_SCRIPT_SCOPES = ['global', 'character', 'preset'] as const;
+export type RegexScriptScope = typeof REGEX_SCRIPT_SCOPES[number];
+
+export const REGEX_SCRIPT_PLACEMENTS = [
+  'user_input',
+  'ai_output',
+  'prompt_only',
+  'display_only',
+] as const;
+export type RegexScriptPlacement = typeof REGEX_SCRIPT_PLACEMENTS[number];
+
+export interface RegexScript {
+  id: string;
+  scope: RegexScriptScope;
+  target_id: string | null;
+  name: string;
+  find_regex: string;
+  regex_flags: string;
+  replace_string: string;
+  trim_strings: string[];
+  placement: RegexScriptPlacement[];
+  enabled: boolean;
+  sort_order: number;
+  min_depth: number | null;
+  max_depth: number | null;
+  substitute_regex: 0 | 1 | 2;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RegexValidationResult {
+  valid: boolean;
+  error?: string;
+  code?: 'empty_pattern' | 'pattern_too_long' | 'invalid_flags' | 'syntax_error' | 'redos_risk';
+  normalizedFlags?: string;
+}
+
+export interface RegexExecutionWarning {
+  scriptId: string;
+  scriptName: string;
+  reason: 'invalid_pattern' | 'redos_risk' | 'timeout' | 'runtime_error';
+  message: string;
+}
+
+export interface RegexTestMatch {
+  start: number;
+  end: number;
+  text: string;
+  groups: string[];
+}
+
+export interface RegexTestResult {
+  valid: boolean;
+  error?: string;
+  code?: RegexValidationResult['code'];
+  output: string;
+  changed: boolean;
+  matches: RegexTestMatch[];
+  warnings: RegexExecutionWarning[];
+  durationMs: number;
+}
+
+export interface SillyTavernRegexScript {
+  id?: string;
+  scriptName: string;
+  findRegex: string;
+  replaceString: string;
+  trimStrings?: string[];
+  placement?: number[];
+  disabled?: boolean;
+  markdownOnly?: boolean;
+  promptOnly?: boolean;
+  runOnEdit?: boolean;
+  substituteRegex?: number;
+  minDepth?: number | null;
+  maxDepth?: number | null;
 }

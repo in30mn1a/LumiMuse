@@ -1321,6 +1321,28 @@ function migrate(db: Database.Database): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_character_works_update_tasks_status ON character_works_update_tasks(status, id);
+
+    -- 作用域正则脚本（global / character / preset）：支持 user_input / ai_output / prompt_only / display_only
+    -- 与深度范围 min_depth / max_depth。只新增表、不提升 CURRENT_SCHEMA_VERSION，旧镜像仍可回滚。
+    CREATE TABLE IF NOT EXISTS regex_scripts (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL CHECK(scope IN ('global', 'character', 'preset')),
+      target_id TEXT,
+      name TEXT NOT NULL,
+      find_regex TEXT NOT NULL,
+      regex_flags TEXT NOT NULL DEFAULT 'g',
+      replace_string TEXT NOT NULL DEFAULT '',
+      trim_strings TEXT NOT NULL DEFAULT '[]',
+      placement TEXT NOT NULL DEFAULT '[]',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      min_depth INTEGER,
+      max_depth INTEGER,
+      substitute_regex INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_regex_scripts_scope_target ON regex_scripts(scope, target_id, sort_order, id);
   `);
 
   const workCols = db.prepare('PRAGMA table_info(character_works)').all() as { name: string }[];

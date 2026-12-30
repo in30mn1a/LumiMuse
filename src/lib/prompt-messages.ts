@@ -1,5 +1,6 @@
-import type { Character, Message, Settings } from '@/types';
+import type { Character, Message, RegexScript, Settings } from '@/types';
 import type { ChatMessage, ChatMessageContent } from '@/lib/api-client';
+import { applyRegexScripts, type RegexMacroContext } from '@/lib/regex-engine';
 import { formatChatTimestamp, type ChatTimeContext } from '@/lib/chat-time';
 import { resolveAttachmentImageForModel } from '@/lib/model-attachment';
 import { renderWebSearchBlock } from '@/lib/search/web-search-context';
@@ -32,6 +33,67 @@ export function normalizeMemoryContextText(memoryText: string): string {
     bodyWithoutPrinciples,
     MEMORY_USAGE_PRINCIPLES,
   ].filter(Boolean).join('\n\n');
+}
+
+/**
+ * Non-destructively apply `prompt_only` regex scripts to an in-memory copy of chat messages
+ * prior to prompt history assembly.
+ *
+ * Message depth follows SillyTavern's convention over visible chat turns (ignoring non-summary
+ * system messages): depth 0 is the most recent message, depth 1 is the previous message, etc.
+ * Stored SQLite rows are never mutated.
+ */
+export function applyPromptOnlyRegexScripts(
+  messages: readonly Message[],
+  scripts: readonly RegexScript[],
+  macros?: RegexMacroContext,
+): Message[] {
+  if (messages.length === 0 || scripts.length === 0) return messages as Message[];
+  const activePromptScripts = scripts.filter(s => s.enabled && s.placement.includes('prompt_only'));
+  if (activePromptScripts.length === 0) return messages as Message[];
+
+  // Assign depth across chat messages (excluding non-summary system messages): newest = 0
+  const chatIndices: number[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg.role === 'system' && !msg.metadata?.isSummary) continue;
+    chatIndices.push(i);
+  }
+  const depthByIndex = new Map<number, number>();
+  const totalChat = chatIndices.length;
+  for (let pos = 0; pos < totalChat; pos += 1) {
+    depthByIndex.set(chatIndices[pos], totalChat - 1 - pos);
+  }
+
+  let anyChanged = false;
+  const transformed = messages.map((message, index) => {
+    const depth = depthByIndex.get(index);
+    if (depth === undefined || !message.content) return message;
+    const result = applyRegexScripts(message.content, activePromptScripts, {
+      placement: 'prompt_only',
+      depth,
+      macros,
+    });
+    if (result.warnings.length > 0) {
+      for (const warning of result.warnings) {
+        console.warn(`[regex:prompt_only] ${warning.scriptName}: ${warning.message}`);
+      }
+    }
+    if (!result.changed) return message;
+    anyChanged = true;
+    // Clear cached token provenance on the in-memory copy so buildHistoryMessages
+    // recalculates token budget from the scrubbed content.
+    const nextMeta = { ...message.metadata };
+    delete nextMeta.token_count_provenance;
+    return {
+      ...message,
+      content: result.text,
+      token_count: 0,
+      metadata: nextMeta,
+    };
+  });
+
+  return anyChanged ? transformed : (messages as Message[]);
 }
 
 /**

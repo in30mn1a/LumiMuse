@@ -4,7 +4,9 @@ import { Fragment, memo, useEffect, useId, useMemo, useRef, useState } from 'rea
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Message } from '@/types';
+import { Message, type RegexScript } from '@/types';
+import { applyRegexScripts } from '@/lib/regex-engine';
+import { parseDisplayBlocks } from '@/lib/display-blocks';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { splitByHighlightRanges, type TextHighlightRange } from '@/lib/text-highlight';
@@ -34,6 +36,10 @@ interface Props {
   versionInfo?: VersionInfo;
   /** 搜索跳转命中的精确正文坐标：匹配处套黄色高亮 */
   highlightRanges?: readonly TextHighlightRange[] | null;
+  /** 仅展示层生效的正则脚本（不改写 SQLite 原文） */
+  displayScripts?: readonly RegexScript[];
+  /** 消息深度（0=最新消息），用于 min_depth / max_depth 过滤 */
+  messageDepth?: number;
   /** 返回（或 resolve 为）false 表示保存失败，编辑框保持打开并保留草稿；不返回值视为成功 */
   onEdit?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete?: (id: string) => void;
@@ -330,6 +336,8 @@ function MessageBubbleInner({
   renderMarkdown,
   versionInfo,
   highlightRanges,
+  displayScripts,
+  messageDepth = 0,
   onEdit,
   onDelete,
   onRegenerate,
@@ -362,17 +370,41 @@ function MessageBubbleInner({
 
   const hasVersions = versionInfo && versionInfo.total > 1;
 
+  // 非破坏性应用 display_only 正则脚本：仅改变渲染文本，SQLite 中的 message.content 保持原样。
+  const displayResult = useMemo(() => {
+    if (!displayScripts || displayScripts.length === 0 || !message.content) {
+      return { text: message.content, changed: false };
+    }
+    const result = applyRegexScripts(message.content, displayScripts, {
+      placement: 'display_only',
+      depth: messageDepth,
+      macros: { charName: characterName, userName: t('message.you') },
+    });
+    return { text: result.text, changed: result.changed };
+  }, [message.content, displayScripts, messageDepth, characterName, t]);
+
+  const displayContent = displayResult.text;
+  // 正则改写正文长度后，后端基于原文计算的搜索高亮坐标会错位，安全停用高亮避免越界或错标。
+  const effectiveHighlightRanges = displayResult.changed ? null : highlightRanges;
+
+  const plainDisplaySegments = useMemo(() => {
+    if (renderMarkdown || isStreaming) return null;
+    const parsed = parseDisplayBlocks(displayContent);
+    const hasCollapsible = parsed.length > 1 || parsed[0]?.type === 'collapsible';
+    return hasCollapsible ? parsed : null;
+  }, [displayContent, renderMarkdown, isStreaming]);
+
   // 搜索跳转命中的关键词高亮。流式期间正文还在追加，跳过；无命中时返回 null 走原文渲染。
   const highlightedContent = useMemo(() => {
-    if (!highlightRanges || isStreaming || renderMarkdown) return null;
-    const segments = splitByHighlightRanges(message.content, highlightRanges);
+    if (!effectiveHighlightRanges || isStreaming || renderMarkdown || plainDisplaySegments) return null;
+    const segments = splitByHighlightRanges(displayContent, effectiveHighlightRanges);
     if (!segments.some(segment => segment.isMatch)) return null;
     return segments.map((segment, index) => (
       segment.isMatch
         ? <mark key={index} className="search-hit">{segment.text}</mark>
         : <Fragment key={index}>{segment.text}</Fragment>
     ));
-  }, [highlightRanges, isStreaming, renderMarkdown, message.content]);
+  }, [effectiveHighlightRanges, isStreaming, renderMarkdown, displayContent, plainDisplaySegments]);
 
   // 编辑框高度自适应内容：长消息进入编辑时不再被压成固定 3 行的小框，而是撑到原内容高度（与 ChatInput 同款 auto-grow），超长封顶 60vh 内部滚动
   useEffect(() => {
@@ -671,11 +703,38 @@ function MessageBubbleInner({
               {renderMarkdown ? (
                 <MessageMarkdown
                   // 编辑、切换版本后换掉整个实例，上一版正文渲染出错的状态不会留下来
-                  key={isStreaming ? 'streaming' : message.content}
-                  content={isStreaming ? message.content + '▍' : message.content}
-                  highlightRanges={isStreaming ? null : highlightRanges}
+                  key={isStreaming ? 'streaming' : displayContent}
+                  content={isStreaming ? displayContent + '▍' : displayContent}
+                  highlightRanges={isStreaming ? null : effectiveHighlightRanges}
                 />
-              ) : isStreaming ? message.content + '▍' : highlightedContent ?? message.content}
+              ) : isStreaming ? (
+                displayContent + '▍'
+              ) : plainDisplaySegments ? (
+                plainDisplaySegments.map((segment, idx) => (
+                  segment.type === 'collapsible' ? (
+                    <details
+                      key={idx}
+                      open={segment.defaultOpen}
+                      className={`my-2 rounded-xl border px-3 py-2 text-sm ${
+                        isUser
+                          ? 'border-white/25 bg-white/10 text-white'
+                          : 'border-border-light bg-surface-2/60 text-text-primary'
+                      }`}
+                    >
+                      <summary className="cursor-pointer select-none font-medium opacity-85 hover:opacity-100">
+                        {segment.summary}
+                      </summary>
+                      <div className="mt-2 border-t border-current/15 pt-2 whitespace-pre-wrap">
+                        {segment.content}
+                      </div>
+                    </details>
+                  ) : (
+                    <Fragment key={idx}>{segment.content}</Fragment>
+                  )
+                ))
+              ) : (
+                highlightedContent ?? displayContent
+              )}
             </div>
           </>
         )}

@@ -4,6 +4,7 @@ import { memo, useMemo } from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { rehypeChatText, remarkChat } from '@/lib/message-markdown';
+import { parseDisplayBlocks } from '@/lib/display-blocks';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 
@@ -19,15 +20,60 @@ interface Props {
   highlightRanges?: readonly TextHighlightRange[] | null;
 }
 
+function MarkdownSegment({
+  content,
+  rehypePlugins,
+}: {
+  content: string;
+  rehypePlugins: Options['rehypePlugins'];
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={COMPONENTS}>
+      {content.replace(/^\uFEFF/, '') /* 解析器不把 BOM 计入坐标，留着会让按源码还原的文字错位 */}
+    </ReactMarkdown>
+  );
+}
+
 function MessageMarkdown({ content, highlightRanges }: Props) {
-  const rehypePlugins = useMemo<Options['rehypePlugins']>(() => [[rehypeChatText, highlightRanges]], [highlightRanges]);
+  const segments = useMemo(() => parseDisplayBlocks(content), [content]);
+  const hasCollapsible = segments.length > 1 || segments[0]?.type === 'collapsible';
+  // Collapsible blocks split source text into multiple fragments, so raw source offsets
+  // only apply cleanly when rendering a single unbroken markdown segment.
+  const effectiveHighlights = hasCollapsible ? null : highlightRanges;
+  const rehypePlugins = useMemo<Options['rehypePlugins']>(
+    () => [[rehypeChatText, effectiveHighlights]],
+    [effectiveHighlights],
+  );
+  const plainRehypePlugins = useMemo<Options['rehypePlugins']>(() => [[rehypeChatText, null]], []);
+
   return (
     // 上千层嵌套引用这类内容会让解析爆栈：只让这一条退回原文，别拖垮整个消息列表
     <ErrorBoundary fallback={content}>
       <div className="message-markdown">
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={COMPONENTS}>
-          {content.replace(/^\uFEFF/, '') /* 解析器不把 BOM 计入坐标，留着会让按源码还原的文字错位 */}
-        </ReactMarkdown>
+        {!hasCollapsible ? (
+          <MarkdownSegment content={content} rehypePlugins={rehypePlugins} />
+        ) : (
+          segments.map((segment, index) => {
+            if (segment.type === 'collapsible') {
+              return (
+                <details
+                  key={index}
+                  open={segment.defaultOpen}
+                  className="my-2 rounded-xl border border-border-light bg-surface-2/60 px-3 py-2 text-sm"
+                >
+                  <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+                    {segment.summary}
+                  </summary>
+                  <div className="mt-2 border-t border-border-light/70 pt-2">
+                    <MarkdownSegment content={segment.content} rehypePlugins={plainRehypePlugins} />
+                  </div>
+                </details>
+              );
+            }
+            if (!segment.content.trim()) return null;
+            return <MarkdownSegment key={index} content={segment.content} rehypePlugins={plainRehypePlugins} />;
+          })
+        )}
       </div>
     </ErrorBoundary>
   );

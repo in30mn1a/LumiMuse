@@ -149,12 +149,17 @@ export async function DELETE(
         if (columns.some(column => column.name === 'character_id')
           && db.prepare(`SELECT 1 FROM ${quotedName} WHERE character_id = ? LIMIT 1`).get(id)) return -1;
       }
+      if (tables.some(t => t.name === 'regex_scripts')
+        && db.prepare("SELECT 1 FROM regex_scripts WHERE scope = 'character' AND target_id = ? LIMIT 1").get(id)) return -1;
     }
 
     // 级联删除：记忆任务、消息、对话、记忆、画像、向量索引
     // 注：这些表大多有 ON DELETE CASCADE 外键，理论上删 characters 行会自动级联。
     // 但显式删除更安全：避免未来某处临时关掉 foreign_keys 时留下孤儿数据，
     // 也让删除顺序清晰可控（先删依赖项，最后删 characters）。
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'regex_scripts'").get()) {
+      db.prepare("DELETE FROM regex_scripts WHERE scope = 'character' AND target_id = ?").run(id);
+    }
     db.prepare('DELETE FROM memory_tasks WHERE character_id = ? OR conversation_id IN (SELECT id FROM conversations WHERE character_id = ?)').run(id, id);
     db.prepare('DELETE FROM memory_embedding_tasks WHERE character_id = ?').run(id);
     db.prepare('DELETE FROM memory_embeddings WHERE character_id = ?').run(id);

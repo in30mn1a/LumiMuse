@@ -12,6 +12,7 @@ import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CheckIcon, PencilIcon, XIcon } from '@/components/ui/icons';
 import { LEGACY_STORY_PLOT_TAGS, usesLegacyStoryPlotRules } from '@/lib/story-plot-strip';
 import PresetCompatibilityReport from '@/components/ui/PresetCompatibilityReport';
+import RegexScriptsManager from '@/components/regex/RegexScriptsManager';
 import type { PromptPreset } from '@/types';
 
 interface PresetEntry {
@@ -709,6 +710,15 @@ export default function PresetDetailPage({ params }: Props) {
             </div>
           </div>
         )}
+
+        <section className="surface-panel p-5">
+          <RegexScriptsManager
+            scope="preset"
+            targetId={id}
+            title={t('regex.sectionTitle')}
+            subtitle={t('regex.presetSubtitle')}
+          />
+        </section>
       </div>
     </div>
   );

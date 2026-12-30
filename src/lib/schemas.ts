@@ -737,3 +737,81 @@ export const workUpdateSchema = z.object({
   dismissed: z.boolean().optional(),
 });
 export type WorkUpdate = z.infer<typeof workUpdateSchema>;
+
+// --------- /api/regex-scripts ---------
+export const regexScriptScopeSchema = z.enum(['global', 'character', 'preset']);
+export const regexScriptPlacementSchema = z.enum(['user_input', 'ai_output', 'prompt_only', 'display_only']);
+
+const regexDepthSchema = z.number().int().min(0).max(100_000).nullable().optional();
+
+export const regexScriptCreateSchema = z.object({
+  scope: regexScriptScopeSchema,
+  target_id: z.string().trim().min(1).max(128).nullable().optional(),
+  name: z.string().trim().min(1).max(200),
+  find_regex: z.string().min(1).max(10_000),
+  regex_flags: z.string().max(16).optional().default('g'),
+  replace_string: z.string().max(50_000).optional().default(''),
+  trim_strings: z.array(z.string().max(1000)).max(50).optional().default([]),
+  placement: z.array(regexScriptPlacementSchema).min(1).max(4),
+  enabled: z.boolean().optional().default(true),
+  sort_order: z.number().int().min(0).max(1_000_000).optional(),
+  min_depth: regexDepthSchema,
+  max_depth: regexDepthSchema,
+  substitute_regex: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional().default(0),
+}).superRefine((val, ctx) => {
+  if (val.scope === 'global' && val.target_id) {
+    ctx.addIssue({ code: 'custom', path: ['target_id'], message: 'Global regex scripts cannot have a target_id' });
+  }
+  if (val.scope !== 'global' && !val.target_id) {
+    ctx.addIssue({ code: 'custom', path: ['target_id'], message: 'Character and preset regex scripts require target_id' });
+  }
+  if (val.min_depth != null && val.max_depth != null && val.min_depth > val.max_depth) {
+    ctx.addIssue({ code: 'custom', path: ['min_depth'], message: 'min_depth cannot exceed max_depth' });
+  }
+});
+export type RegexScriptCreate = z.infer<typeof regexScriptCreateSchema>;
+
+export const regexScriptUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  find_regex: z.string().min(1).max(10_000).optional(),
+  regex_flags: z.string().max(16).optional(),
+  replace_string: z.string().max(50_000).optional(),
+  trim_strings: z.array(z.string().max(1000)).max(50).optional(),
+  placement: z.array(regexScriptPlacementSchema).min(1).max(4).optional(),
+  enabled: z.boolean().optional(),
+  sort_order: z.number().int().min(0).max(1_000_000).optional(),
+  min_depth: regexDepthSchema,
+  max_depth: regexDepthSchema,
+  substitute_regex: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
+}).superRefine((val, ctx) => {
+  if (val.min_depth != null && val.max_depth != null && val.min_depth > val.max_depth) {
+    ctx.addIssue({ code: 'custom', path: ['min_depth'], message: 'min_depth cannot exceed max_depth' });
+  }
+});
+export type RegexScriptUpdate = z.infer<typeof regexScriptUpdateSchema>;
+
+export const regexScriptReorderSchema = z.object({
+  scope: regexScriptScopeSchema,
+  target_id: z.string().trim().min(1).max(128).nullable().optional(),
+  ordered_ids: z.array(z.string().min(1).max(128)).min(1).max(500),
+}).superRefine((val, ctx) => {
+  if (val.scope === 'global' && val.target_id) {
+    ctx.addIssue({ code: 'custom', path: ['target_id'], message: 'Global scope cannot have target_id' });
+  }
+  if (val.scope !== 'global' && !val.target_id) {
+    ctx.addIssue({ code: 'custom', path: ['target_id'], message: 'Non-global scope requires target_id' });
+  }
+});
+
+export const regexScriptImportSchema = z.object({
+  scope: regexScriptScopeSchema,
+  target_id: z.string().trim().min(1).max(128).nullable().optional(),
+  data: z.unknown(),
+}).superRefine((val, ctx) => {
+  if (val.scope === 'global' && val.target_id) {
+    ctx.addIssue({ code: 'custom', path: ['target_id'], message: 'Global scope cannot have target_id' });
+  }
+  if (val.scope !== 'global' && !val.target_id) {
+    ctx.addIssue({ code: 'custom', path: ['target_id'], message: 'Non-global scope requires target_id' });
+  }
+});

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Message, ReasoningEffort, Settings } from '@/types';
+import { Message, ReasoningEffort, RegexScript, Settings } from '@/types';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -109,8 +109,54 @@ export default function ChatView({
   // 设置里启用了联网搜索，输入框才显示「联网」按钮
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
+  const [displayRegexState, setDisplayRegexState] = useState<{ key: string; scripts: RegexScript[] }>({
+    key: '',
+    scripts: [],
+  });
 
   const characterId = character?.id ?? null;
+
+  // 解析当前角色 + 当前模型命中的预设 ID，与服务端 resolveActivePreset 口径一致。
+  const activePresetIdForDisplay = useMemo(() => {
+    if (!character) return null;
+    const trimmedModel = currentModel.trim();
+    if (trimmedModel && Array.isArray(character.model_preset_bindings)) {
+      const matched = character.model_preset_bindings.find(b => b.model === trimmedModel);
+      if (matched) {
+        return matched.preset_id && matched.preset_id !== '__none__' ? matched.preset_id : null;
+      }
+    }
+    return character.active_preset_id && character.active_preset_id !== '__none__'
+      ? character.active_preset_id
+      : null;
+  }, [character, currentModel]);
+
+  const displayRegexKey = characterId ? `${characterId}:${activePresetIdForDisplay ?? ''}` : '';
+  const displayRegexScripts = displayRegexState.key === displayRegexKey ? displayRegexState.scripts : [];
+
+  useEffect(() => {
+    if (!characterId) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      active: '1',
+      characterId,
+      placement: 'display_only',
+    });
+    if (activePresetIdForDisplay) {
+      params.set('presetId', activePresetIdForDisplay);
+    }
+    const key = `${characterId}:${activePresetIdForDisplay ?? ''}`;
+    fetch(`/api/regex-scripts?${params.toString()}`, { signal: controller.signal })
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: { scripts?: RegexScript[] } | null) => {
+        if (controller.signal.aborted) return;
+        setDisplayRegexState({ key, scripts: Array.isArray(data?.scripts) ? data.scripts : [] });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDisplayRegexState({ key, scripts: [] });
+      });
+    return () => controller.abort();
+  }, [characterId, activePresetIdForDisplay]);
 
   // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache
   useEffect(() => {
@@ -572,6 +618,7 @@ export default function ChatView({
               {...messageList}
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
+              displayScripts={displayRegexScripts}
               character={character}
               streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}

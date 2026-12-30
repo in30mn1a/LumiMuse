@@ -6,6 +6,7 @@
 
 import { listEntries, getPreset } from '@/lib/prompt-presets';
 import { remapPresetExtensions } from '@/lib/preset-extensions';
+import { exportSillyTavernRegexScripts } from '@/lib/regex-scripts-store';
 import type { PresetImportWarning } from '@/types';
 
 /** LumiMuse native：完整保真（含 enabled/sort_order/story_plot_strip/strip_tags/MarkerKey/is_marker） */
@@ -44,6 +45,11 @@ export function buildLumiMusePresetExport(presetId: string): LumiMusePresetExpor
   const preset = getPreset(presetId);
   if (!preset) return null;
   const entries = listEntries(presetId);
+  const regexScripts = exportSillyTavernRegexScripts({ scope: 'preset', targetId: presetId });
+  const mergedExtensions: Record<string, unknown> = {
+    ...(preset.extensions ?? {}),
+    ...(regexScripts.length > 0 ? { regex_scripts: regexScripts } : {}),
+  };
   return {
     version: 1,
     format: 'lumimuse-prompt-preset',
@@ -53,8 +59,8 @@ export function buildLumiMusePresetExport(presetId: string): LumiMusePresetExpor
       story_plot_strip: preset.story_plot_strip,
       strip_tags: preset.strip_tags,
       import_warnings: preset.import_warnings ?? [],
-      ...(preset.extensions && Object.keys(preset.extensions).length > 0
-        ? { extensions: preset.extensions }
+      ...(Object.keys(mergedExtensions).length > 0
+        ? { extensions: mergedExtensions }
         : {}),
     },
     entries: entries.map(e => ({
@@ -148,6 +154,10 @@ export function buildSillyTavernPresetExport(presetId: string): StPresetExport |
   }
 
   const extensions = remapPresetExtensions(preset.extensions, identifierMap);
+  const regexScripts = exportSillyTavernRegexScripts({ scope: 'preset', targetId: presetId });
+  if (regexScripts.length > 0) {
+    extensions.regex_scripts = regexScripts;
+  }
   return {
     prompts,
     prompt_order: [{ character_id: 100001, order }],

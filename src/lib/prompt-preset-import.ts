@@ -30,6 +30,8 @@ import * as crypto from 'crypto';
 import { z } from 'zod';
 import { getDb } from '@/lib/db';
 import { remapPresetExtensions } from '@/lib/preset-extensions';
+import { convertSillyTavernRegexScript, validateRegexPattern } from '@/lib/regex-engine';
+import { createRegexScript } from '@/lib/regex-scripts-store';
 import {
   presetImportWarningsSchema,
   presetInjectionTriggerSchema,
@@ -229,6 +231,17 @@ function isActiveSetting(value: unknown): boolean {
   return object ? Object.keys(object).length > 0 : true;
 }
 
+function hasUnsupportedExtensions(rawExtensions: unknown): boolean {
+  const ext = asRecord(rawExtensions);
+  if (!ext) return false;
+  for (const [key, value] of Object.entries(ext)) {
+    if (!isActiveSetting(value)) continue;
+    if (key === 'regex_scripts' && Array.isArray(value)) continue;
+    return true;
+  }
+  return false;
+}
+
 function collectStWarnings(
   data: Record<string, unknown>,
   warn: WarnFn,
@@ -245,8 +258,11 @@ function collectStWarnings(
     .map(([key]) => key);
   if (unsupportedFields.length > 0) warn('unsupported_fields', { fields: unsupportedFields.join(', ') });
   if (isActiveSetting(data.extensions)) {
-    // 运行时预设的脚本会执行，由 spreset_runtime 说明，「未执行」的提示不再成立。
-    if (!options.spresetRuntime) warn('extensions_ignored');
+    // 只有非 SPreset 运行时预设且存在未支持的扩展键时才提示 extensions_ignored；
+    // regex_scripts 已原生支持。
+    if (!options.spresetRuntime && hasUnsupportedExtensions(data.extensions)) {
+      warn('extensions_ignored');
+    }
     // SPreset 预设的插件工具由兼容层接管（渲染期剥指令 + 追加兼容条目），
     // 此时逐条报「要求调用工具可能无法正常回复」只会误导。
     if (!options.spresetCompat) {
@@ -458,6 +474,8 @@ export function importSillyTavernPreset(
   let enabledCount = 0;
   let markersRecognized = 0;
   let markersDisabled = 0;
+  let regexScriptsImported = 0;
+  let regexScriptsSkipped = 0;
   // 酒馆 prompt identifier → 本次新建条目 id，用于把插件配置里的绑定键改写成本地 id。
   const identifierToEntryId = new Map<string, string>();
 
@@ -677,6 +695,47 @@ export function importSillyTavernPreset(
         .run(JSON.stringify(extensions), presetId);
     }
 
+    // 解析并注册 extensions.regex_scripts 到 preset 作用域
+    const rawRegexScripts = asRecord(data.extensions)?.regex_scripts;
+    if (Array.isArray(rawRegexScripts) && rawRegexScripts.length > 0) {
+      for (let index = 0; index < rawRegexScripts.length; index += 1) {
+        const converted = convertSillyTavernRegexScript(rawRegexScripts[index]);
+        if (!converted) {
+          regexScriptsSkipped += 1;
+          warn('regex_script_skipped', { name: `#${index + 1}`, reason: 'Malformed regex script object' });
+          continue;
+        }
+        const validation = validateRegexPattern(converted.find_regex, converted.regex_flags);
+        if (!validation.valid) {
+          regexScriptsSkipped += 1;
+          warn('regex_script_skipped', {
+            name: converted.name,
+            reason: validation.error ?? 'Invalid or unsafe regex pattern',
+          });
+          continue;
+        }
+        createRegexScript({
+          scope: 'preset',
+          target_id: presetId,
+          name: converted.name,
+          find_regex: converted.find_regex,
+          regex_flags: validation.normalizedFlags ?? converted.regex_flags,
+          replace_string: converted.replace_string,
+          trim_strings: converted.trim_strings,
+          placement: converted.placement,
+          enabled: converted.enabled,
+          sort_order: index * 10,
+          min_depth: converted.min_depth,
+          max_depth: converted.max_depth,
+          substitute_regex: converted.substitute_regex,
+        });
+        regexScriptsImported += 1;
+      }
+      if (regexScriptsImported > 0) {
+        warn('regex_scripts_imported', { count: String(regexScriptsImported) });
+      }
+    }
+
     // 0 启用由界面按实时条目状态提示，不写进导入快照，免得启用条目后仍显示过时说明。
     db.prepare('UPDATE prompt_presets SET import_warnings = ? WHERE id = ?')
       .run(JSON.stringify([...warnings.values()]), presetId);
@@ -691,6 +750,8 @@ export function importSillyTavernPreset(
     markers_disabled: markersDisabled,
     story_plot_strip: storyPlotStrip,
     warnings: [...warnings.values()],
+    ...(regexScriptsImported > 0 ? { regex_scripts_imported: regexScriptsImported } : {}),
+    ...(regexScriptsSkipped > 0 ? { regex_scripts_skipped: regexScriptsSkipped } : {}),
   };
 }
 
@@ -762,6 +823,31 @@ function importLumiMusePreset(
       total += 1;
       if (raw.enabled) enabledCount += 1;
       if (raw.enabled && raw.is_marker) markersRecognized += 1;
+    }
+
+    const rawPresetRegex = asRecord(data.preset.extensions)?.regex_scripts;
+    if (Array.isArray(rawPresetRegex)) {
+      for (let index = 0; index < rawPresetRegex.length; index += 1) {
+        const converted = convertSillyTavernRegexScript(rawPresetRegex[index]);
+        if (!converted) continue;
+        const validation = validateRegexPattern(converted.find_regex, converted.regex_flags);
+        if (!validation.valid) continue;
+        createRegexScript({
+          scope: 'preset',
+          target_id: presetId,
+          name: converted.name,
+          find_regex: converted.find_regex,
+          regex_flags: validation.normalizedFlags ?? converted.regex_flags,
+          replace_string: converted.replace_string,
+          trim_strings: converted.trim_strings,
+          placement: converted.placement,
+          enabled: converted.enabled,
+          sort_order: index * 10,
+          min_depth: converted.min_depth,
+          max_depth: converted.max_depth,
+          substitute_regex: converted.substitute_regex,
+        });
+      }
     }
   })();
 

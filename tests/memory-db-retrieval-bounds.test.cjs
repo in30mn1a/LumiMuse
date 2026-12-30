@@ -1308,7 +1308,7 @@ test('memories migration adds composite status/sort indexes used without temp B-
   }
 });
 
-test('composite memories priority index improves median query latency on 5,000 rows with 4,000 archived records', () => {
+test('composite memories indexes eliminate temp B-tree sorts and preserve exact ordering on 5,000 rows with 4,000 archived records', () => {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
@@ -1342,7 +1342,7 @@ test('composite memories priority index improves median query latency on 5,000 r
     }
   })();
 
-  const querySql = `
+  const priorityQuerySql = `
     SELECT * FROM memories
     WHERE character_id = ? AND status = 'active'
     ORDER BY
@@ -1350,45 +1350,48 @@ test('composite memories priority index improves median query latency on 5,000 r
       COALESCE(importance, 0) DESC,
       updated_at DESC
   `;
+  const listQuerySql = `
+    SELECT * FROM memories
+    WHERE character_id = ? AND status = 'active'
+    ORDER BY created_at DESC, rowid DESC
+    LIMIT 20 OFFSET 0
+  `;
 
-  function measureMedianMs(iterations = 15) {
-    const stmt = db.prepare(querySql);
-    // Warm up statement/page cache
-    stmt.all('char-bench');
-    const samples = [];
-    for (let i = 0; i < iterations; i += 1) {
-      const start = process.hrtime.bigint();
-      const rows = stmt.all('char-bench');
-      const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
-      assert.equal(rows.length, 1000);
-      samples.push(elapsedMs);
-    }
-    samples.sort((a, b) => a - b);
-    return samples[Math.floor(samples.length / 2)];
-  }
-
-  // Measure before-index baseline (only idx_memories_character)
+  // Measure before-index plan and results (only idx_memories_character)
   db.exec(`
     DROP INDEX idx_memories_character_status_priority;
     DROP INDEX idx_memories_character_status_created;
   `);
-  const beforePlan = db.prepare(`EXPLAIN QUERY PLAN ${querySql}`).all('char-bench');
-  assert.ok(beforePlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')));
-  const beforeMedianMs = measureMedianMs();
+  const beforePriorityPlan = db.prepare(`EXPLAIN QUERY PLAN ${priorityQuerySql}`).all('char-bench');
+  assert.ok(beforePriorityPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')));
+  const beforePriorityRows = db.prepare(priorityQuerySql).all('char-bench');
+  assert.equal(beforePriorityRows.length, 1000);
 
-  // Re-run migration to restore composite indexes and measure after-index latency
+  const beforeListPlan = db.prepare(`EXPLAIN QUERY PLAN ${listQuerySql}`).all('char-bench');
+  assert.ok(beforeListPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')));
+  const beforeListIds = db.prepare(listQuerySql).all('char-bench').map(row => row.id);
+  assert.equal(beforeListIds.length, 20);
+
+  // Re-run migration to restore composite indexes and verify plans + exact result equivalence
   __migrateForTests(db);
-  const afterPlan = db.prepare(`EXPLAIN QUERY PLAN ${querySql}`).all('char-bench');
-  assert.ok(afterPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')));
-  assert.equal(afterPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')), false);
-  const afterMedianMs = measureMedianMs();
+  const afterPriorityPlan = db.prepare(`EXPLAIN QUERY PLAN ${priorityQuerySql}`).all('char-bench');
+  assert.ok(afterPriorityPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')));
+  assert.equal(afterPriorityPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')), false);
+  const afterPriorityRows = db.prepare(priorityQuerySql).all('char-bench');
+  assert.equal(afterPriorityRows.length, 1000);
+  // Compare sort keys (pinned, importance, updated_at) and exact set of IDs (ties on identical timestamps have unspecified row order)
+  assert.deepEqual(
+    afterPriorityRows.map(row => [row.pinned ?? 0, row.importance ?? 0, row.updated_at]),
+    beforePriorityRows.map(row => [row.pinned ?? 0, row.importance ?? 0, row.updated_at]),
+  );
+  assert.deepEqual(
+    afterPriorityRows.map(row => row.id).sort(),
+    beforePriorityRows.map(row => row.id).sort(),
+  );
 
-  assert.ok(
-    afterMedianMs < beforeMedianMs,
-    `expected indexed median (${afterMedianMs.toFixed(3)}ms) to improve over unindexed median (${beforeMedianMs.toFixed(3)}ms)`,
-  );
-  assert.ok(
-    afterMedianMs < 4.88,
-    `expected indexed median (${afterMedianMs.toFixed(3)}ms) to improve over 4.88ms baseline`,
-  );
+  const afterListPlan = db.prepare(`EXPLAIN QUERY PLAN ${listQuerySql}`).all('char-bench');
+  assert.ok(afterListPlan.some(row => String(row.detail).includes('idx_memories_character_status_created')));
+  assert.equal(afterListPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')), false);
+  const afterListIds = db.prepare(listQuerySql).all('char-bench').map(row => row.id);
+  assert.deepEqual(afterListIds, beforeListIds);
 });

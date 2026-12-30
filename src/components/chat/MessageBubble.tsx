@@ -10,7 +10,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { splitByHighlightRanges, type TextHighlightRange } from '@/lib/text-highlight';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersion } from '@/lib/generated-image-assets';
-import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
+import { BranchIcon, CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
 import MessageMarkdown from '@/components/chat/MessageMarkdown';
@@ -36,7 +36,12 @@ interface Props {
   highlightRanges?: readonly TextHighlightRange[] | null;
   /** 返回（或 resolve 为）false 表示保存失败，编辑框保持打开并保留草稿；不返回值视为成功 */
   onEdit?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
+  /** 仅用户消息：保存编辑并立即重新生成回复；返回 false 表示保存失败并保留草稿 */
+  onEditAndRegenerate?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete?: (id: string) => void;
+  onBranchFromHere?: (id: string) => void;
+  branchDisabled?: boolean;
+  regenerateDisabled?: boolean;
   onRegenerate?: (id: string) => void;
   onRegenerateFromHere?: (id: string) => void;
   onSwitchVersion?: (id: string, versionIndex: number) => void;
@@ -331,7 +336,11 @@ function MessageBubbleInner({
   versionInfo,
   highlightRanges,
   onEdit,
+  onEditAndRegenerate,
   onDelete,
+  onBranchFromHere,
+  branchDisabled = false,
+  regenerateDisabled = false,
   onRegenerate,
   onRegenerateFromHere,
   onSwitchVersion,
@@ -409,14 +418,17 @@ function MessageBubbleInner({
     setEditing(true);
   };
 
-  const handleEditSave = async () => {
+  const handleEditSave = async (regenerate = false) => {
     if (savingEdit) return;
+    if (regenerate && (!isUser || !onEditAndRegenerate || regenerateDisabled)) return;
     if (editContent.trim() || editAttachments.length > 0) {
       setSavingEdit(true);
       try {
         // 始终传 editAttachments（即使是空数组），让 API 能清除旧附件
         // 等保存结果：明确得到 false 才算失败，留在编辑态保住草稿
-        const saved = await onEdit?.(message.id, editContent.trim(), editAttachments);
+        const saved = regenerate
+          ? await onEditAndRegenerate?.(message.id, editContent.trim(), editAttachments)
+          : await onEdit?.(message.id, editContent.trim(), editAttachments);
         if (saved === false) return;
       } finally {
         setSavingEdit(false);
@@ -428,7 +440,11 @@ function MessageBubbleInner({
   const handleEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      handleEditSave();
+      if (e.shiftKey && isUser && onEditAndRegenerate) {
+        if (!regenerateDisabled) void handleEditSave(true);
+        return;
+      }
+      void handleEditSave(false);
     }
     if (e.key === 'Escape') {
       setEditing(false);
@@ -523,6 +539,19 @@ function MessageBubbleInner({
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
 
+              {/* 从此处分支 */}
+              {onBranchFromHere && (
+                <button
+                  onClick={() => onBranchFromHere(message.id)}
+                  disabled={branchDisabled}
+                  className={`${isUser ? btnUser : btnAssistant} disabled:cursor-not-allowed disabled:opacity-40`}
+                  title={t('message.branchFromHere')}
+                  aria-label={t('message.branchFromHere')}
+                >
+                  <BranchIcon className="h-3.5 w-3.5" />
+                </button>
+              )}
+
               {/* 用户消息：重新回答 */}
               {isUser && (
                 <button
@@ -604,11 +633,12 @@ function MessageBubbleInner({
               rows={3}
               autoFocus
             />
-            <div className="mt-2 flex items-center justify-end gap-2">
-              <span className={`text-xs ${isUser ? 'text-white/40' : 'text-text-muted/60'}`}>
-                {t('message.editKeyHint')}
+            <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+              <span className={`text-xs ${isUser ? 'text-white/50' : 'text-text-muted/60'}`}>
+                {t(isUser && onEditAndRegenerate ? 'message.editKeyHintUser' : 'message.editKeyHint')}
               </span>
               <button
+                type="button"
                 onClick={() => setEditing(false)}
                 className={`rounded-lg px-3 py-1 text-xs transition-colors ${
                   isUser ? 'text-white/70 hover:bg-white/20' : 'text-text-muted hover:bg-surface/60 dark:hover:bg-white/10'
@@ -617,7 +647,8 @@ function MessageBubbleInner({
                 {t('common.cancel')}
               </button>
               <button
-                onClick={handleEditSave}
+                type="button"
+                onClick={() => void handleEditSave(false)}
                 disabled={savingEdit}
                 className={`rounded-lg px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   isUser ? 'bg-white/25 text-white hover:bg-white/35' : 'bg-accent-solid text-white hover:bg-accent-dark'
@@ -625,6 +656,16 @@ function MessageBubbleInner({
               >
                 {t('common.save')}
               </button>
+              {isUser && onEditAndRegenerate && (
+                <button
+                  type="button"
+                  onClick={() => void handleEditSave(true)}
+                  disabled={savingEdit || regenerateDisabled}
+                  className="rounded-lg bg-white px-3 py-1 text-xs font-medium text-[var(--bubble-user-bg)] transition-colors hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {t('message.saveAndRegenerate')}
+                </button>
+              )}
             </div>
           </div>
         ) : isLoading ? (

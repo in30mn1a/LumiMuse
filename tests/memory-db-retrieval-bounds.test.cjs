@@ -1206,3 +1206,189 @@ test('vector retrieval 可召回默认第 5000 条之后低 importance 但精确
   assert.ok(result.selectedMemories.some(memory => memory.id === 'semantic-exact'));
   assert.match(result.text, /青柠气泡水/);
 });
+
+test('memories migration adds composite status/sort indexes used without temp B-tree sorts and upgrades legacy tables', () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  db.exec(`
+    CREATE TABLE characters (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+      updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+    );
+
+    CREATE TABLE memories (
+      id TEXT PRIMARY KEY,
+      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      content TEXT NOT NULL,
+      confidence REAL NOT NULL DEFAULT 0.8,
+      tags TEXT NOT NULL DEFAULT '[]',
+      source_msg_ids TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝');
+    INSERT INTO memories (id, character_id, category, content, created_at, updated_at)
+    VALUES ('legacy-mem-1', 'char-a', '话题历史', '旧表遗留记忆', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+  `);
+
+  const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
+  __migrateForTests(db);
+  __migrateForTests(db);
+
+  const indexNames = db.prepare('PRAGMA index_list(memories)').all().map(row => row.name);
+  assert.ok(indexNames.includes('idx_memories_character'));
+  assert.ok(indexNames.includes('idx_memories_character_status_priority'));
+  assert.ok(indexNames.includes('idx_memories_character_status_created'));
+
+  const priorityPlan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT * FROM memories
+    WHERE character_id = ?
+      AND status = 'active'
+      AND (
+        COALESCE(pinned, 0) > 0
+        OR COALESCE(importance, 0) >= 0.85
+        OR memory_kind = 'character_promise'
+      )
+    ORDER BY
+      COALESCE(pinned, 0) DESC,
+      COALESCE(importance, 0) DESC,
+      updated_at DESC
+  `).all('char-a');
+  assert.ok(
+    priorityPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')),
+    `expected priority query to use idx_memories_character_status_priority, got ${JSON.stringify(priorityPlan)}`,
+  );
+  assert.equal(
+    priorityPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')),
+    false,
+    `expected priority query to avoid temp B-tree sort, got ${JSON.stringify(priorityPlan)}`,
+  );
+
+  const activeRetrievalPlan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT * FROM memories
+    WHERE character_id = ? AND status = 'active'
+    ORDER BY
+      COALESCE(pinned, 0) DESC,
+      COALESCE(importance, 0) DESC,
+      updated_at DESC
+  `).all('char-a');
+  assert.ok(
+    activeRetrievalPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')),
+    `expected active retrieval query to use idx_memories_character_status_priority, got ${JSON.stringify(activeRetrievalPlan)}`,
+  );
+  assert.equal(
+    activeRetrievalPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')),
+    false,
+    `expected active retrieval query to avoid temp B-tree sort, got ${JSON.stringify(activeRetrievalPlan)}`,
+  );
+
+  for (const orderClause of ['ORDER BY created_at DESC, rowid DESC', 'ORDER BY created_at ASC, rowid ASC']) {
+    const listPlan = db.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT * FROM memories
+      WHERE 1=1 AND character_id = ? AND status = ?
+      ${orderClause}
+      LIMIT ? OFFSET ?
+    `).all('char-a', 'active', 20, 0);
+    assert.ok(
+      listPlan.some(row => String(row.detail).includes('idx_memories_character_status_created')),
+      `expected list query (${orderClause}) to use idx_memories_character_status_created, got ${JSON.stringify(listPlan)}`,
+    );
+    assert.equal(
+      listPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')),
+      false,
+      `expected list query (${orderClause}) to avoid temp B-tree sort, got ${JSON.stringify(listPlan)}`,
+    );
+  }
+});
+
+test('composite memories priority index improves median query latency on 5,000 rows with 4,000 archived records', () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
+  __migrateForTests(db);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-bench', '基准角色')").run();
+
+  const insert = db.prepare(`
+    INSERT INTO memories (
+      id, character_id, category, content, confidence, tags, source_msg_ids,
+      memory_kind, importance, emotional_weight, status, pinned, last_used_at,
+      usage_count, metadata, created_at, updated_at
+    )
+    VALUES (?, 'char-bench', '话题历史', ?, 0.9, '[]', '[]', 'general', ?, 0, ?, ?, NULL, 0, '{}', ?, ?)
+  `);
+  db.transaction(() => {
+    for (let i = 0; i < 5000; i += 1) {
+      const isArchived = i < 4000;
+      const day = String((i % 28) + 1).padStart(2, '0');
+      const hour = String(i % 24).padStart(2, '0');
+      const minute = String(i % 60).padStart(2, '0');
+      const tsValue = `2026-03-${day}T${hour}:${minute}:00.000Z`;
+      insert.run(
+        `bench-mem-${i}`,
+        `基准测试记忆内容 ${i}，用于验证复合索引与排序性能。`,
+        (i % 100) / 100,
+        isArchived ? 'archived' : 'active',
+        i % 50 === 0 ? 1 : 0,
+        tsValue,
+        tsValue,
+      );
+    }
+  })();
+
+  const querySql = `
+    SELECT * FROM memories
+    WHERE character_id = ? AND status = 'active'
+    ORDER BY
+      COALESCE(pinned, 0) DESC,
+      COALESCE(importance, 0) DESC,
+      updated_at DESC
+  `;
+
+  function measureMedianMs(iterations = 15) {
+    const stmt = db.prepare(querySql);
+    // Warm up statement/page cache
+    stmt.all('char-bench');
+    const samples = [];
+    for (let i = 0; i < iterations; i += 1) {
+      const start = process.hrtime.bigint();
+      const rows = stmt.all('char-bench');
+      const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+      assert.equal(rows.length, 1000);
+      samples.push(elapsedMs);
+    }
+    samples.sort((a, b) => a - b);
+    return samples[Math.floor(samples.length / 2)];
+  }
+
+  // Measure before-index baseline (only idx_memories_character)
+  db.exec(`
+    DROP INDEX idx_memories_character_status_priority;
+    DROP INDEX idx_memories_character_status_created;
+  `);
+  const beforePlan = db.prepare(`EXPLAIN QUERY PLAN ${querySql}`).all('char-bench');
+  assert.ok(beforePlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')));
+  const beforeMedianMs = measureMedianMs();
+
+  // Re-run migration to restore composite indexes and measure after-index latency
+  __migrateForTests(db);
+  const afterPlan = db.prepare(`EXPLAIN QUERY PLAN ${querySql}`).all('char-bench');
+  assert.ok(afterPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')));
+  assert.equal(afterPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')), false);
+  const afterMedianMs = measureMedianMs();
+
+  assert.ok(
+    afterMedianMs < beforeMedianMs,
+    `expected indexed median (${afterMedianMs.toFixed(3)}ms) to improve over unindexed median (${beforeMedianMs.toFixed(3)}ms)`,
+  );
+  assert.ok(
+    afterMedianMs < 4.88,
+    `expected indexed median (${afterMedianMs.toFixed(3)}ms) to improve over 4.88ms baseline`,
+  );
+});

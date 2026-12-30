@@ -1,7 +1,7 @@
 import { MEMORY_KINDS, MEMORY_STATUSES } from '@/types';
 import { presetImportWarningsSchema, presetInjectionTriggerSchema } from '@/lib/schemas';
 import {
-  asArray, asRecord, asRecordArray, asString, EXPORT_VERSION, normalizeCharacterCard,
+  asArray, asRecord, asRecordArray, asString, EXPORT_VERSION, extractEmbeddedCharacterBook, normalizeCharacterCard,
   type BackupParts, type CharacterDraft,
 } from '@/lib/character-portability/format';
 
@@ -28,6 +28,11 @@ interface ImportPayload {
   character_model_preset_bindings?: Record<string, unknown>[];
   prompt_presets?: Record<string, unknown>[];
   prompt_preset_entries?: Record<string, unknown>[];
+  // 世界书及绑定（可选兼容扩展字段；单角色导出仅包含该角色绑定的世界书）
+  lorebooks?: Record<string, unknown>[];
+  lorebook_entries?: Record<string, unknown>[];
+  character_lorebook_bindings?: Record<string, unknown>[];
+  lorebook_bindings?: Record<string, unknown>[];
   // 作品片单（v4 起，两种格式字段名相同，每行带 character_id）；旧备份没有此字段
   works?: Record<string, unknown>[];
   // 全局按模型共享的任务系统提示词（可选兼容扩展字段）
@@ -275,6 +280,20 @@ export function prepareImport(input: unknown, parts: BackupParts, targetId: stri
     ...asRecordArray<Record<string, unknown>>([payload.character_memory_config]),
   ];
   const modelPresetBindingsToImport = collectModelPresetBindingsFromPayload(payload);
+  const embeddedCharacterBook = includeCharacter ? extractEmbeddedCharacterBook(payload) : null;
+  const lorebooksToImport = includeCharacter ? asRecordArray<Record<string, unknown>>(payload.lorebooks) : [];
+  const lorebookEntriesToImport = includeCharacter ? asRecordArray<Record<string, unknown>>(payload.lorebook_entries) : [];
+  const lorebookBindingsToImport = includeCharacter
+    ? [
+        ...asRecordArray<Record<string, unknown>>(payload.character_lorebook_bindings),
+        ...asRecordArray<Record<string, unknown>>(payload.lorebook_bindings).map(row => {
+          const impliedCharacterId = asString(asRecord(payload.character)?.id);
+          return impliedCharacterId && !asString(row.character_id)
+            ? { ...row, character_id: impliedCharacterId }
+            : row;
+        }),
+      ]
+    : [];
   const includePresets = includeCharacter || modelPresetBindingsToImport.length > 0;
   const presetsToImport = includePresets ? asRecordArray<Record<string, unknown>>(payload.prompt_presets).map(row => ({ ...row })) : [];
   const presetEntriesToImport = includePresets ? asRecordArray<Record<string, unknown>>(payload.prompt_preset_entries).map(row => ({ ...row })) : [];
@@ -342,7 +361,9 @@ export function prepareImport(input: unknown, parts: BackupParts, targetId: stri
     embeddingsToImport.length === 0 &&
     worksToImport.length === 0 &&
     configsToImport.length === 0 &&
-    modelPresetBindingsToImport.length === 0
+    modelPresetBindingsToImport.length === 0 &&
+    lorebooksToImport.length === 0 &&
+    !embeddedCharacterBook
   ) {
     return invalid({ error: '没有可导入的内容' });
   }
@@ -362,5 +383,9 @@ export function prepareImport(input: unknown, parts: BackupParts, targetId: stri
     modelPresetBindingsToImport,
     presetsToImport,
     presetEntriesToImport,
+    embeddedCharacterBook,
+    lorebooksToImport,
+    lorebookEntriesToImport,
+    lorebookBindingsToImport,
   };
 }

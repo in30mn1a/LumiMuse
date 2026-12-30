@@ -7,8 +7,8 @@
  * 映射规则：
  *   - 条目 identifier 是 uuid → 普通文本条目（is_marker=false）
  *   - identifier 是酒馆内建 marker（如 'charDescription'）：
- *       * charDescription/charPersonality/scenario/dialogueExamples/chatHistory → 6 条核心 marker
- *       * 其余 marker 条目（worldInfoBefore/After、personaDescription、agentTask 等）→ 墓碑
+ *       * charDescription/charPersonality/scenario/dialogueExamples/chatHistory/memoryPackage/worldInfoBefore/worldInfoAfter → 8 条核心 marker
+ *       * 其余 marker 条目（personaDescription、agentTask 等）→ 墓碑
  *         （is_marker=false, content='', enabled=false, name 保留）
  *   - marker 判据取条目自带的 `marker` 字段：酒馆的 marker 是无正文占位符，而 main/nsfw/
  *     jailbreak/enhanceDefinitions 是**有正文的普通内建条目**，按普通文本条目导入
@@ -45,7 +45,7 @@ import {
 } from '@/lib/spreset-protocol';
 import { PresetImportReport, PresetImportWarning, PresetMarkerKey } from '@/types';
 
-/** 酒馆内建 marker → LumiMuse 6 条核心 marker 的映射（Q3）。 */
+/** 酒馆内建 marker → LumiMuse 核心 marker 映射（含世界书 worldInfoBefore / worldInfoAfter）。 */
 const CORE_MARKER_MAP: Record<string, PresetMarkerKey> = {
   charDescription: 'charDescription',
   charPersonality: 'charPersonality',
@@ -54,6 +54,8 @@ const CORE_MARKER_MAP: Record<string, PresetMarkerKey> = {
   chatHistory: 'chatHistory',
   // LumiMuse 特有；纳入映射以保证 SillyTavern 兼容格式导出后仍能回导。
   memoryPackage: 'memoryPackage',
+  worldInfoBefore: 'worldInfoBefore',
+  worldInfoAfter: 'worldInfoAfter',
 };
 
 interface RawPrompt {

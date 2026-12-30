@@ -12,9 +12,13 @@
  */
 import { z } from 'zod';
 import {
+  LOREBOOK_ENTRY_ROLES,
+  LOREBOOK_POSITIONS,
+  LOREBOOK_SELECTIVE_LOGICS,
   MEMORY_CHAT_INJECTION_MODES,
   MEMORY_KINDS,
   MEMORY_STATUSES,
+  PRESET_MARKER_KEYS,
   type Settings,
   WEB_SEARCH_PROVIDER_IDS,
   WORK_STATUSES,
@@ -22,6 +26,7 @@ import {
 } from '@/types';
 import { isValidClientTimezone } from '@/lib/chat-time';
 import { isUsableWorkTitle, WORK_FIELD_LIMITS } from '@/lib/works-catalog';
+import { HARD_MAX_RECURSION_DEPTH, validateLorebookRegex } from '@/lib/lorebooks-engine';
 
 // --------- 通用尺寸常量 ---------
 export const MAX_NAME = 100;
@@ -418,6 +423,7 @@ export const characterCreateSchema = z.object({
       seen.add(item.model);
     });
   }).optional(),
+  lorebook_ids: z.array(z.string().trim().min(1).max(64)).max(64).optional(),
 });
 export type CharacterCreate = z.infer<typeof characterCreateSchema>;
 
@@ -426,14 +432,7 @@ export const characterUpdateSchema = characterCreateSchema;
 export type CharacterUpdate = z.infer<typeof characterUpdateSchema>;
 
 // --------- /api/prompt-presets ---------
-export const presetMarkerKeySchema = z.enum([
-  'charDescription',
-  'charPersonality',
-  'scenario',
-  'dialogueExamples',
-  'chatHistory',
-  'memoryPackage',
-]);
+export const presetMarkerKeySchema = z.enum(PRESET_MARKER_KEYS);
 
 const stripTagRuleSchema = z.string()
   .max(64)
@@ -737,3 +736,91 @@ export const workUpdateSchema = z.object({
   dismissed: z.boolean().optional(),
 });
 export type WorkUpdate = z.infer<typeof workUpdateSchema>;
+
+// --------- /api/lorebooks 世界书 ---------
+const lorebookKeywordsSchema = z.array(z.string().trim().max(500)).max(200);
+
+export const lorebookCreateSchema = z.object({
+  name: z.string().trim().min(1).max(MAX_NAME),
+  description: z.string().max(MAX_MEDIUM_TEXT).optional(),
+  enabled: z.boolean().optional(),
+  scan_depth: z.number().int().min(0).max(100).optional(),
+  token_budget: z.number().int().min(0).max(1_000_000).optional(),
+  recursive_scanning: z.boolean().optional(),
+  max_recursion_depth: z.number().int().min(0).max(HARD_MAX_RECURSION_DEPTH).optional(),
+  case_sensitive: z.boolean().optional(),
+  match_whole_words: z.boolean().optional(),
+  character_ids: z.array(z.string().trim().min(1).max(64)).max(256).optional(),
+});
+export type LorebookCreate = z.infer<typeof lorebookCreateSchema>;
+
+export const lorebookUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(MAX_NAME).optional(),
+  description: z.string().max(MAX_MEDIUM_TEXT).optional(),
+  enabled: z.boolean().optional(),
+  scan_depth: z.number().int().min(0).max(100).optional(),
+  token_budget: z.number().int().min(0).max(1_000_000).optional(),
+  recursive_scanning: z.boolean().optional(),
+  max_recursion_depth: z.number().int().min(0).max(HARD_MAX_RECURSION_DEPTH).optional(),
+  case_sensitive: z.boolean().optional(),
+  match_whole_words: z.boolean().optional(),
+  character_ids: z.array(z.string().trim().min(1).max(64)).max(256).optional(),
+});
+export type LorebookUpdate = z.infer<typeof lorebookUpdateSchema>;
+
+const lorebookEntryBaseFields = {
+  name: z.string().max(MAX_TITLE).optional(),
+  content: z.string().max(MAX_MESSAGE_CONTENT).optional(),
+  keys: lorebookKeywordsSchema.optional(),
+  secondary_keys: lorebookKeywordsSchema.optional(),
+  selective: z.boolean().optional(),
+  selective_logic: z.enum(LOREBOOK_SELECTIVE_LOGICS).optional(),
+  constant: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  use_regex: z.boolean().optional(),
+  case_sensitive: z.boolean().nullable().optional(),
+  match_whole_words: z.boolean().nullable().optional(),
+  position: z.enum(LOREBOOK_POSITIONS).optional(),
+  depth: z.number().int().min(0).max(1000).optional(),
+  role: z.enum(LOREBOOK_ENTRY_ROLES).optional(),
+  priority: z.number().int().min(-100_000).max(100_000).optional(),
+  exclude_recursion: z.boolean().optional(),
+  prevent_recursion: z.boolean().optional(),
+  sort_order: z.number().int().min(-1_000_000).max(1_000_000).optional(),
+};
+
+function validateLorebookEntryRegexFields(
+  data: { use_regex?: boolean; keys?: string[]; secondary_keys?: string[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (!data.use_regex) return;
+  for (const field of ['keys', 'secondary_keys'] as const) {
+    const list = data[field];
+    if (!list) continue;
+    list.forEach((rawKey, index) => {
+      if (!rawKey.trim()) return;
+      const result = validateLorebookRegex(rawKey);
+      if (!result.ok) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [field, index],
+          message: result.error || 'Invalid or unsafe regular expression',
+        });
+      }
+    });
+  }
+}
+
+export const lorebookEntryCreateSchema = z.object(lorebookEntryBaseFields)
+  .superRefine(validateLorebookEntryRegexFields);
+export type LorebookEntryCreate = z.infer<typeof lorebookEntryCreateSchema>;
+
+export const lorebookEntryUpdateSchema = z.object(lorebookEntryBaseFields)
+  .superRefine(validateLorebookEntryRegexFields);
+export type LorebookEntryUpdate = z.infer<typeof lorebookEntryUpdateSchema>;
+
+export const lorebookImportSchema = z.object({
+  name: z.string().trim().max(MAX_NAME).optional(),
+  json: z.string().min(1).max(20 * 1024 * 1024),
+});
+export type LorebookImportBody = z.infer<typeof lorebookImportSchema>;

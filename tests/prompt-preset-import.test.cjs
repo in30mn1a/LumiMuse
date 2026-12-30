@@ -361,12 +361,12 @@ test('核心 6 marker 全部识别', () => {
 test('墓碑 marker：marker=true 的内建占位条目自动 disabled + content 为空', () => {
   const report = importLib.importSillyTavernPreset(JSON.stringify({
     prompts: [
-      { identifier: 'worldInfoBefore', name: 'World Info (before)', role: 'user', enabled: true, marker: true },
+      { identifier: 'agentSystemPrompt', name: 'Agent System Prompt', role: 'user', enabled: true, marker: true },
       { identifier: 'personaDescription', name: 'Persona Description', role: 'user', enabled: true, marker: true },
       { identifier: 'agentTask', name: 'Agent Task', role: 'user', enabled: true, marker: true },
     ],
     prompt_order: [{ character_id: 100001, order: [
-      { identifier: 'worldInfoBefore', enabled: true },
+      { identifier: 'agentSystemPrompt', enabled: true },
       { identifier: 'personaDescription', enabled: true },
       { identifier: 'agentTask', enabled: true },
     ]}],
@@ -379,6 +379,28 @@ test('墓碑 marker：marker=true 的内建占位条目自动 disabled + content
     assert.equal(e.is_marker, false);
     assert.equal(e.marker_key, null);
   }
+});
+
+test('核心 marker 识别：worldInfoBefore / worldInfoAfter 保持启用且无 missing_data_marker 告警', () => {
+  const report = importLib.importSillyTavernPreset(JSON.stringify({
+    prompts: [
+      { identifier: 'worldInfoBefore', name: 'World Info (before)', role: 'system', enabled: true, marker: true },
+      { identifier: 'worldInfoAfter', name: 'World Info (after)', role: 'system', enabled: true, marker: true },
+    ],
+    prompt_order: [{ character_id: 100001, order: [
+      { identifier: 'worldInfoBefore', enabled: true },
+      { identifier: 'worldInfoAfter', enabled: true },
+    ]}],
+  }));
+  assert.equal(report.markers_recognized, 2);
+  assert.equal(report.markers_disabled, 0);
+  const missingWarnings = (report.warnings || []).filter(w => w.code === 'missing_data_marker');
+  assert.equal(missingWarnings.length, 0);
+  const entries = presetLib.listEntries(report.preset_id);
+  const wiBefore = entries.find(e => e.marker_key === 'worldInfoBefore');
+  const wiAfter = entries.find(e => e.marker_key === 'worldInfoAfter');
+  assert.ok(wiBefore && wiBefore.is_marker && wiBefore.enabled);
+  assert.ok(wiAfter && wiAfter.is_marker && wiAfter.enabled);
 });
 
 test('marker=false 的内建 regular 条目（main/jailbreak 等）保留内容并按 order.enabled 启用', () => {

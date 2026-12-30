@@ -28,6 +28,7 @@ import {
 } from '@/lib/st-macros';
 import { stripSpresetControl } from '@/lib/spreset-protocol';
 import { parseSpresetConfig } from '@/lib/spreset/config';
+import type { LorebookEvaluationResult } from '@/lib/lorebooks-engine';
 import {
   Character,
   Message,
@@ -125,6 +126,10 @@ function renderEntry(
     character: Character;
     /** 记忆槽位的最终文本：规范化后的记忆包 + 作品片单，均为空时为 ''。 */
     memorySlotText: string;
+    /** 世界书 before_char 注入文本；未命中时为 ''。 */
+    worldInfoBeforeText: string;
+    /** 世界书 after_char 注入文本；未命中时为 ''。 */
+    worldInfoAfterText: string;
     macro: MacroContext;
     renderContent: (content: string) => string;
   },
@@ -162,6 +167,16 @@ function renderEntry(
     }
     case 'memoryPackage': {
       const text = ctx.memorySlotText;
+      if (!text) return [];
+      return [{ role: entry.role, content: text }];
+    }
+    case 'worldInfoBefore': {
+      const text = ctx.worldInfoBeforeText ? ctx.renderContent(ctx.worldInfoBeforeText).trim() : '';
+      if (!text) return [];
+      return [{ role: entry.role, content: text }];
+    }
+    case 'worldInfoAfter': {
+      const text = ctx.worldInfoAfterText ? ctx.renderContent(ctx.worldInfoAfterText).trim() : '';
       if (!text) return [];
       return [{ role: entry.role, content: text }];
     }
@@ -267,6 +282,8 @@ export interface AssemblePresetPromptOptions {
   behaviorPillText?: string;
   /** 预设脚本执行后才附加的建议指令，这里只计入上下文用量。 */
   deferredReplyInstruction?: string;
+  /** 世界书评估结果；缺省或无命中时与改造前逐字节一致。 */
+  lorebookResult?: LorebookEvaluationResult;
   /** 把宏搬移后留下的旧 user 交给请求层辨认，不向脚本传入内部标记。 */
   onStaleUser?: (user: ChatMessage | undefined) => void;
 }
@@ -387,9 +404,14 @@ export async function assemblePresetPrompt(
     return rendered.content;
   };
   const segments: RelativeSegment[] = [];
+  const lorebookResult = options?.lorebookResult;
+  const worldInfoBeforeText = lorebookResult?.beforeChar ?? '';
+  const worldInfoAfterText = lorebookResult?.afterChar ?? '';
   const renderCtx = {
     character,
     memorySlotText,
+    worldInfoBeforeText,
+    worldInfoAfterText,
     macro,
     renderContent,
   };
@@ -409,8 +431,45 @@ export async function assemblePresetPrompt(
       if (currentEntryCarriesLastUser) inChatLastUserEntries.add(entry.id);
     }
   }
-  for (const entry of relativeEntries) {
+  const hasWorldInfoBeforeMarker = relativeEntries.some(e => e.marker_key === 'worldInfoBefore');
+  const hasWorldInfoAfterMarker = relativeEntries.some(e => e.marker_key === 'worldInfoAfter');
+  const fallbackBeforeMsg: ChatMessage | null = !hasWorldInfoBeforeMarker && worldInfoBeforeText
+    ? (() => {
+        const text = renderContent(worldInfoBeforeText).trim();
+        return text ? { role: 'system', content: text } : null;
+      })()
+    : null;
+  const fallbackAfterMsg: ChatMessage | null = !hasWorldInfoAfterMarker && worldInfoAfterText
+    ? (() => {
+        const text = renderContent(worldInfoAfterText).trim();
+        return text ? { role: 'system', content: text } : null;
+      })()
+    : null;
+  let fallbackBeforeInserted = false;
+  let fallbackAfterInserted = false;
+  const lastCharMarkerIndex = (() => {
+    const charKeys = new Set(['charDescription', 'charPersonality', 'scenario', 'dialogueExamples']);
+    for (let i = relativeEntries.length - 1; i >= 0; i -= 1) {
+      if (relativeEntries[i].marker_key && charKeys.has(relativeEntries[i].marker_key!)) return i;
+    }
+    return -1;
+  })();
+
+  for (let i = 0; i < relativeEntries.length; i += 1) {
+    const entry = relativeEntries[i];
+    if (fallbackBeforeMsg && !fallbackBeforeInserted && entry.marker_key === 'charDescription') {
+      segments.push({ kind: 'messages', messages: [fallbackBeforeMsg], isStoryHistoryBoundary: false, isolate: false });
+      fallbackBeforeInserted = true;
+    }
     if (entry.marker_key === 'chatHistory') {
+      if (fallbackBeforeMsg && !fallbackBeforeInserted) {
+        segments.push({ kind: 'messages', messages: [fallbackBeforeMsg], isStoryHistoryBoundary: false, isolate: false });
+        fallbackBeforeInserted = true;
+      }
+      if (fallbackAfterMsg && !fallbackAfterInserted) {
+        segments.push({ kind: 'messages', messages: [fallbackAfterMsg], isStoryHistoryBoundary: false, isolate: false });
+        fallbackAfterInserted = true;
+      }
       segments.push({ kind: 'history', role: entry.role });
       continue;
     }
@@ -425,9 +484,45 @@ export async function assemblePresetPrompt(
         isolate: entry.marker_key === 'dialogueExamples',
       });
     }
+    if (fallbackAfterMsg && !fallbackAfterInserted && i === lastCharMarkerIndex) {
+      segments.push({ kind: 'messages', messages: [fallbackAfterMsg], isStoryHistoryBoundary: false, isolate: false });
+      fallbackAfterInserted = true;
+    }
   }
+  if (fallbackBeforeMsg && !fallbackBeforeInserted) {
+    segments.unshift({ kind: 'messages', messages: [fallbackBeforeMsg], isStoryHistoryBoundary: false, isolate: false });
+  }
+  if (fallbackAfterMsg && !fallbackAfterInserted) {
+    segments.push({ kind: 'messages', messages: [fallbackAfterMsg], isStoryHistoryBoundary: false, isolate: false });
+  }
+
+  const lorebookInChatEntries: PresetEntry[] = (lorebookResult?.inChat ?? []).map((item, index) => ({
+    id: `__lorebook_in_chat_${index}`,
+    preset_id: preset.id,
+    name: `Lorebook in-chat #${index}`,
+    role: item.role,
+    content: item.content,
+    is_marker: false,
+    marker_key: null,
+    is_system_prompt: false,
+    injection_position: 1,
+    injection_depth: item.depth,
+    injection_order: item.order,
+    forbid_overrides: false,
+    injection_trigger: [],
+    enabled: true,
+    sort_order: index,
+    created_at: '',
+    updated_at: '',
+  }));
+  for (const lbEntry of lorebookInChatEntries) {
+    inChatContent.set(lbEntry.id, renderContent(lbEntry.content));
+  }
+  const allInChatEntries = lorebookInChatEntries.length > 0
+    ? [...inChatEntries, ...lorebookInChatEntries]
+    : inChatEntries;
   const injectionGroups = prepareInjectionGroups(
-    inChatEntries,
+    allInChatEntries,
     entry => inChatContent.get(entry.id) ?? '',
     (message, sourceEntries) => {
       if (sourceEntries.some(entry => inChatLastUserEntries.has(entry.id))) {
@@ -473,7 +568,7 @@ export async function assemblePresetPrompt(
     && hasStoryHistoryOpen
     && hasStoryHistoryClose
     && usesLastUserMessageMacro
-    && inChatEntries.length === 0
+    && allInChatEntries.length === 0
     && !hasAttachments(messages)
     && history.every(message => typeof message.content === 'string')
     && history.at(-1)?.role === 'user';

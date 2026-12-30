@@ -1321,6 +1321,62 @@ function migrate(db: Database.Database): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_character_works_update_tasks_status ON character_works_update_tasks(status, id);
+
+    -- 世界书（Lorebooks / World Info）：独立实体 + 条目 + 角色多对多绑定。
+    -- 只新增表、不提升 CURRENT_SCHEMA_VERSION，旧镜像不读这些表，仍可回滚启动。
+    CREATE TABLE IF NOT EXISTS lorebooks (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      scan_depth INTEGER NOT NULL DEFAULT 4,
+      token_budget INTEGER NOT NULL DEFAULT 2048,
+      recursive_scanning INTEGER NOT NULL DEFAULT 0,
+      max_recursion_depth INTEGER NOT NULL DEFAULT 2,
+      case_sensitive INTEGER NOT NULL DEFAULT 0,
+      match_whole_words INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS lorebook_entries (
+      id TEXT PRIMARY KEY,
+      lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+      name TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      keys TEXT NOT NULL DEFAULT '[]',
+      secondary_keys TEXT NOT NULL DEFAULT '[]',
+      selective INTEGER NOT NULL DEFAULT 0,
+      selective_logic TEXT NOT NULL DEFAULT 'and_any',
+      constant INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      use_regex INTEGER NOT NULL DEFAULT 0,
+      case_sensitive INTEGER,
+      match_whole_words INTEGER,
+      position TEXT NOT NULL DEFAULT 'before_char',
+      depth INTEGER NOT NULL DEFAULT 4,
+      role TEXT NOT NULL DEFAULT 'system',
+      priority INTEGER NOT NULL DEFAULT 100,
+      exclude_recursion INTEGER NOT NULL DEFAULT 0,
+      prevent_recursion INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_lorebook_entries_book
+      ON lorebook_entries(lorebook_id, sort_order, id);
+
+    CREATE TABLE IF NOT EXISTS character_lorebook_bindings (
+      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+      lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (character_id, lorebook_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_character_lorebook_bindings_character
+      ON character_lorebook_bindings(character_id, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_character_lorebook_bindings_lorebook
+      ON character_lorebook_bindings(lorebook_id);
   `);
 
   const workCols = db.prepare('PRAGMA table_info(character_works)').all() as { name: string }[];

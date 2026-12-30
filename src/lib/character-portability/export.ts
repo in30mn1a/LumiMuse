@@ -63,8 +63,9 @@ export function exportBackup(db: Database, scope: 'all' | { id: string }, parts:
         `).all(...params) as Row[]
       : [];
 
-    // 单角色只携带实际引用的预设和任务提示词。未选择角色卡时，也排除其依赖。
+    // 单角色只携带实际引用的预设、世界书和任务提示词。未选择角色卡时，也排除其依赖。
     const referencedIds = character ? [character.active_preset_id, ...bindings.map(row => row.preset_id)] : undefined;
+    const lorebookData = loadLorebookData(db, parts.includeCharacter, single ? scope.id : undefined);
     const common = {
       version: EXPORT_VERSION,
       exported_at: new Date().toISOString(),
@@ -77,6 +78,7 @@ export function exportBackup(db: Database, scope: 'all' | { id: string }, parts:
         ? { background: {}, image_prompt: {} }
         : character ? loadTaskModelPromptsForCharacter(db, character) : loadAllTaskModelPrompts(db),
       ...loadPresetData(db, parts.includeCharacter ? referencedIds : []),
+      ...lorebookData,
     };
 
     if (single) {
@@ -120,6 +122,37 @@ function loadPresetData(db: Database, referencedIds?: unknown[]) {
   const entries = (db.prepare('SELECT * FROM prompt_preset_entries ORDER BY preset_id, sort_order, id').all() as Row[])
     .filter(row => exportedIds.has(row.preset_id));
   return { prompt_presets: presets, prompt_preset_entries: entries };
+}
+
+function loadLorebookData(db: Database, includeCharacter: boolean, singleCharacterId?: string) {
+  if (!includeCharacter) {
+    return { lorebooks: [], lorebook_entries: [], character_lorebook_bindings: [] };
+  }
+  const bindings = (singleCharacterId
+    ? db.prepare(`
+        SELECT character_id, lorebook_id, sort_order, created_at
+        FROM character_lorebook_bindings
+        WHERE character_id = ?
+        ORDER BY sort_order ASC, lorebook_id ASC
+      `).all(singleCharacterId)
+    : db.prepare(`
+        SELECT character_id, lorebook_id, sort_order, created_at
+        FROM character_lorebook_bindings
+        ORDER BY character_id ASC, sort_order ASC, lorebook_id ASC
+      `).all()) as Row[];
+
+  const referencedBookIds = singleCharacterId ? new Set(bindings.map(b => b.lorebook_id)) : null;
+  const lorebooks = (db.prepare('SELECT * FROM lorebooks ORDER BY created_at ASC, id ASC').all() as Row[])
+    .filter(row => !referencedBookIds || referencedBookIds.has(row.id));
+  const exportedBookIds = new Set(lorebooks.map(row => row.id));
+  const lorebookEntries = (db.prepare('SELECT * FROM lorebook_entries ORDER BY lorebook_id ASC, sort_order ASC, id ASC').all() as Row[])
+    .filter(row => exportedBookIds.has(row.lorebook_id));
+
+  return {
+    lorebooks,
+    lorebook_entries: lorebookEntries,
+    character_lorebook_bindings: bindings,
+  };
 }
 
 function serializeMemory(m: Row) {

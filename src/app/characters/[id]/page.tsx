@@ -10,6 +10,7 @@ import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import TagChipInput from '@/components/ui/TagChipInput';
 import PresetSelectField from '@/components/ui/PresetSelectField';
+import LorebookBindingsField from '@/components/ui/LorebookBindingsField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
@@ -46,6 +47,8 @@ interface ImportResponse {
   profilesImported?: number;
   profileVersionsImported?: number;
   embeddingsImported?: number;
+  lorebooksImported?: number;
+  lorebookEntriesImported?: number;
   characterDraft?: Partial<Character>;
   warnings?: Array<{ message?: string }>;
 }
@@ -514,6 +517,8 @@ export default function CharacterEditor({ params }: Props) {
       if (data.profilesImported) parts.push(`${data.profilesImported} ${t('import.profilesUnit')}`);
       if (data.profileVersionsImported) parts.push(`${data.profileVersionsImported} ${t('import.profileVersionsUnit')}`);
       if (data.embeddingsImported) parts.push(`${data.embeddingsImported} ${t('import.embeddingsUnit')}`);
+      if (data.lorebooksImported) parts.push(`${data.lorebooksImported} ${t('import.lorebooksUnit')}`);
+      if (data.lorebookEntriesImported) parts.push(`${data.lorebookEntriesImported} ${t('import.lorebookEntriesUnit')}`);
       const summary = parts.length > 0 ? parts.join('，') : t('import.nothingImported');
       const warnings = data.warnings?.flatMap(warning => warning.message ? [warning.message] : []) ?? [];
       setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${warnings.length ? ` ${warnings.join(' ')}` : ''}` });
@@ -869,6 +874,13 @@ export default function CharacterEditor({ params }: Props) {
               </p>
             </div>
           </div>
+          <LorebookBindingsField
+            value={character.lorebook_ids ?? []}
+            refreshKey={presetRefreshKey}
+            onChange={(lorebookIds) => {
+              update('lorebook_ids', lorebookIds);
+            }}
+          />
           <ModelPresetBindingsField
             value={character.model_preset_bindings ?? []}
             refreshKey={presetRefreshKey}

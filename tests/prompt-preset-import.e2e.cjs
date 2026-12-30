@@ -51,9 +51,9 @@ const dbModulePath = require.resolve(path.join(root, 'src', 'lib', 'db.ts'));
 const importModulePath = require.resolve(path.join(root, 'src', 'lib', 'prompt-preset-import.ts'));
 const presetModulePath = require.resolve(path.join(root, 'src', 'lib', 'prompt-presets.ts'));
 
-const CORE_MARKERS = ['charDescription', 'charPersonality', 'scenario', 'dialogueExamples', 'chatHistory'];
+const CORE_MARKERS = ['charDescription', 'charPersonality', 'scenario', 'dialogueExamples', 'chatHistory', 'worldInfoBefore', 'worldInfoAfter'];
 // 酒馆里 marker=true 的占位条目才会转墓碑；main/nsfw/jailbreak/enhanceDefinitions 是 marker=false 的普通内建条目（保留正文）
-const TOMBSTONES = ['worldInfoBefore', 'worldInfoAfter', 'personaDescription', 'agentSystemPrompt', 'agentResults', 'agentTask'];
+const TOMBSTONES = ['personaDescription', 'agentSystemPrompt', 'agentResults', 'agentTask'];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function syntheticUuid(index) {
@@ -204,6 +204,8 @@ test('导入公开合成预设：78 条全部入库 + marker 识别正确 + sort
   assert.ok(markerNames.includes('scenario'), 'scenario 应识别');
   assert.ok(markerNames.includes('charPersonality'), 'charPersonality 应识别');
   assert.ok(markerNames.includes('dialogueExamples'), 'dialogueExamples 应识别');
+  assert.ok(markerNames.includes('worldInfoBefore'), 'worldInfoBefore 应识别');
+  assert.ok(markerNames.includes('worldInfoAfter'), 'worldInfoAfter 应识别');
 
   // 5) 墓碑（marker=true 的内建占位条目）已自动禁用；marker=false 的 main 保留正文并启用
   const tomb = entries.filter(e => !e.is_marker && e.marker_key === null && !e.enabled && e.content === '');

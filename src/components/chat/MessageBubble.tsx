@@ -319,6 +319,62 @@ function WebSearchSources({ sources, onDelete }: {
   );
 }
 
+function LorebookTriggeredBadge({
+  injection,
+}: {
+  injection: Message['metadata']['last_lorebook_injection'];
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const entries = Array.isArray(injection?.entries) ? injection.entries : [];
+  if (!injection || entries.length === 0) return null;
+
+  const formatReason = (entry: NonNullable<typeof injection>['entries'][number]) => {
+    if (entry.matched_by === 'constant') return t('lorebook.matchConstant');
+    if (entry.matched_by === 'recursion') {
+      return formatTemplate(t('lorebook.matchRecursive'), { key: entry.matched_key ?? '' });
+    }
+    return formatTemplate(t('lorebook.matchKeyword'), { key: entry.matched_key ?? '' });
+  };
+
+  return (
+    <div className="mt-1.5 max-w-full text-xs text-text-muted md:ml-13" data-testid="lorebook-triggered-badge">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setOpen(prev => !prev)}
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          className="inline-flex min-h-8 select-none items-center gap-1.5 rounded-lg px-2 hover:bg-accent/8 hover:text-accent-dark"
+        >
+          <span>{t('lorebook.triggeredTitle')}</span>
+          <span aria-hidden="true">·</span>
+          <span>{formatTemplate(t('lorebook.triggeredSummary'), { count: String(entries.length) })}</span>
+          <span aria-hidden="true">·</span>
+          <span>{formatTemplate(t('lorebook.triggeredTokens'), { tokens: String(injection.tokens ?? 0) })}</span>
+        </button>
+      </div>
+      {open && (
+        <ul id={listId} className="mt-1 space-y-1 rounded-xl border border-border-light bg-surface/80 px-3 py-2">
+          {entries.map((entry) => (
+            <li key={`${entry.lorebook_id}-${entry.entry_id}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+              <span className="font-medium text-text-primary">{entry.name}</span>
+              <span className="text-text-muted">({entry.lorebook_name})</span>
+              <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-secondary">
+                {formatReason(entry)}
+              </span>
+              <span className="text-[11px] text-text-muted">
+                {entry.position}{entry.position === 'in_chat' ? ` @${entry.depth ?? 0}` : ''} · {entry.tokens}t
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function MessageBubbleInner({
   message,
   characterName,
@@ -714,6 +770,9 @@ function MessageBubbleInner({
             ? () => onDeleteWebSearch(message.id, message.metadata?.web_search_id || null)
             : undefined}
         />
+      )}
+      {!isUser && !isStreaming && (
+        <LorebookTriggeredBadge injection={message.metadata?.last_lorebook_injection} />
       )}
       {/* ── 生成的图片（气泡正下方，缩进对齐气泡） ── */}
       {!isUser && (() => {

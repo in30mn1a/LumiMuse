@@ -468,7 +468,7 @@ export async function runChat(
     signal: options?.signal,
   });
   if (!prompt) return;
-  const { storyPlotStrip, stripTags, runPlugin } = prompt;
+  const { storyPlotStrip, stripTags, runPlugin, lorebookInjection } = prompt;
   let upstreamMarker = false;
   const logSuggestions = (status: string, messageId?: string) => {
     structuredLog('info', 'chat.reply_suggestions', {
@@ -576,6 +576,11 @@ export async function runChat(
       } else {
         delete meta.last_works_catalog_injection;
       }
+      if (lorebookInjection) {
+        meta.last_lorebook_injection = lorebookInjection;
+      } else {
+        delete meta.last_lorebook_injection;
+      }
       if (webSearchSources?.length) {
         meta.web_search_sources = webSearchSources;
       } else {
@@ -620,6 +625,9 @@ export async function runChat(
       }
       if (lastWorksCatalogInjection) {
         meta.last_works_catalog_injection = lastWorksCatalogInjection;
+      }
+      if (lorebookInjection) {
+        meta.last_lorebook_injection = lorebookInjection;
       }
       if (webSearchSources?.length) {
         meta.web_search_sources = webSearchSources;

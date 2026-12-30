@@ -60,6 +60,20 @@ export const WRITE_COLUMNS = {
   character_model_preset_bindings: [
     'character_id', 'model', 'preset_id', 'sort_order', 'created_at', 'updated_at',
   ],
+  lorebooks: [
+    'id', 'name', 'description', 'enabled', 'scan_depth', 'token_budget',
+    'recursive_scanning', 'max_recursion_depth', 'case_sensitive', 'match_whole_words',
+    'created_at', 'updated_at',
+  ],
+  lorebook_entries: [
+    'id', 'lorebook_id', 'name', 'keys', 'secondary_keys', 'content', 'enabled', 'constant',
+    'selective', 'selective_logic', 'use_regex', 'case_sensitive', 'match_whole_words',
+    'position', 'depth', 'role', 'priority', 'sort_order',
+    'exclude_recursion', 'prevent_recursion', 'created_at', 'updated_at',
+  ],
+  character_lorebook_bindings: [
+    'character_id', 'lorebook_id', 'sort_order', 'created_at',
+  ],
 } as const;
 
 type Table = keyof typeof WRITE_COLUMNS;

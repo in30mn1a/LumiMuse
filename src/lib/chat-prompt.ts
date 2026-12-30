@@ -9,6 +9,13 @@ import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
 import { estimateTokens } from '@/lib/token-counter';
+import {
+  EMPTY_LOREBOOK_EVALUATION,
+  evaluateLorebooks,
+  toLorebookInjectionInfo,
+  type LorebookEvaluationResult,
+  type LorebookInChatInjection,
+} from '@/lib/lorebooks-engine';
 
 interface ChatPromptInput {
   character: Character;
@@ -34,11 +41,25 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     storyPlotStrip: preset?.story_plot_strip === true,
     stripTags: preset?.strip_tags ?? [],
   };
+
+  // 仅当角色绑定了已启用世界书时才扫描，确保无世界书角色零额外开销且提示词逐字节不变。
+  const { loadActiveLorebooksForCharacter } = await import('@/lib/lorebooks');
+  const activeLorebooks = loadActiveLorebooksForCharacter(character.id);
+  const remainingContextTokens = Math.max(
+    0,
+    (settings.context_window ?? 128000) - (settings.max_tokens ?? 4096) - estimateStaticCharacterTokens(character),
+  );
+  const lorebookResult = activeLorebooks.length > 0
+    ? evaluateLorebooks(activeLorebooks, messages, { remainingContextTokens })
+    : EMPTY_LOREBOOK_EVALUATION;
+  const lorebookInjection = toLorebookInjectionInfo(lorebookResult);
+
   if (!preset) {
     const standard = await assemblePrompt(
-      character, messages, settings, input.memories, timeContext, input.memoryIsStable, worksCatalogText, behaviorPillText,
+      character, messages, settings, input.memories, timeContext, input.memoryIsStable,
+      worksCatalogText, behaviorPillText, lorebookResult,
     );
-    return { ...strip, messages: standard, runPlugin: null };
+    return { ...strip, messages: standard, runPlugin: null, lorebookInjection };
   }
 
   const entries = loadEnabledEntries(preset.id);
@@ -52,12 +73,13 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     character, messages, settings, memoryText, timeContext, preset, entries,
     {
       generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
+      lorebookResult,
       onStaleUser: user => { staleUser = user; },
     },
   );
   const assembled = await assemble(false);
   if (!useRuntime) {
-    return { ...strip, messages: assembled, runPlugin: null };
+    return { ...strip, messages: assembled, runPlugin: null, lorebookInjection };
   }
 
   const { initializeSandbox } = await import('@/lib/spreset/sandbox');
@@ -65,7 +87,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
   if (input.signal?.aborted) return null;
   const runtime = createPresetRuntime(preset, entries);
-  if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null };
+  if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null, lorebookInjection };
   try {
     const result = runtime.buildRequest(assembled, settings);
     let request = result.request;
@@ -77,7 +99,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     // 含协议控制符的中间消息不暴露给回合层，只交付一次性工具循环。
     const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete' | 'onRawReply'>) =>
       runPresetChat({ runtime, request, replyInstruction, staleUser, ...params });
-    return { ...strip, runPlugin };
+    return { ...strip, runPlugin, lorebookInjection };
   } catch (error) {
     // 正常返回后由工具循环负责释放；组装中断时仍由这里持有沙箱。
     runtime.dispose();
@@ -117,14 +139,61 @@ function renderLegacyMemoryContext(memories: string[], settings: Settings): stri
   return `### 本轮相关回忆\n${selected.map(item => `- ${item}`).join('\n')}`;
 }
 
+function estimateStaticCharacterTokens(character: Character): number {
+  const staticText = [
+    character.name,
+    character.system_prompt,
+    character.basic_info,
+    character.personality,
+    character.scenario,
+    character.other_info,
+    character.example_dialogue,
+  ].filter(Boolean).join('\n');
+  return staticText ? estimateTokens(staticText) : 0;
+}
+
+function injectLorebookInChat(history: ChatMessage[], inChat: LorebookInChatInjection[]): ChatMessage[] {
+  if (inChat.length === 0) return history;
+  const depths = Array.from(new Set(inChat.map(item => Math.max(0, item.depth)))).sort((a, b) => a - b);
+  const reversed = [...history].reverse();
+  let totalInserted = 0;
+
+  for (const depth of depths) {
+    const atDepth = inChat.filter(item => Math.max(0, item.depth) === depth);
+    const orders = Array.from(new Set(atDepth.map(item => item.order))).sort((a, b) => b - a);
+    const messagesToInsert: ChatMessage[] = [];
+    for (const order of orders) {
+      const group = atDepth.filter(item => item.order === order);
+      for (const role of ['system', 'user', 'assistant'] as const) {
+        const byRole = group.filter(item => item.role === role);
+        if (byRole.length === 0) continue;
+        const body = byRole.map(item => item.content.trim()).filter(Boolean).join('\n');
+        if (body) messagesToInsert.push({ role, content: body });
+      }
+    }
+    if (messagesToInsert.length > 0) {
+      reversed.splice(depth + totalInserted, 0, ...messagesToInsert);
+      totalInserted += messagesToInsert.length;
+    }
+  }
+
+  return reversed.reverse();
+}
+
 function buildSystemPrompt(
   character: Character,
   exampleDialogue: string,
   memoryText: string,
   worksCatalogText: string,
   instructions: string,
+  worldInfoBefore = '',
+  worldInfoAfter = '',
 ): string {
   let prompt = '';
+
+  if (worldInfoBefore) {
+    prompt += `${worldInfoBefore}\n\n`;
+  }
 
   if (character.name) {
     prompt += `## 角色名称\n${character.name}\n\n`;
@@ -152,6 +221,10 @@ function buildSystemPrompt(
 
   if (exampleDialogue) {
     prompt += `${exampleDialogue}\n\n`;
+  }
+
+  if (worldInfoAfter) {
+    prompt += `${worldInfoAfter}\n\n`;
   }
 
   if (memoryText) {
@@ -209,6 +282,8 @@ export async function assemblePrompt(
   worksCatalogText = '',
   /** 已渲染的行为药丸；不挂时为空串，请求与没有药丸时逐字节相同。 */
   behaviorPillText = '',
+  /** 世界书评估结果；缺省或无命中时请求与没有世界书时逐字节相同。 */
+  lorebookResult?: LorebookEvaluationResult,
 ): Promise<ChatMessage[]> {
   const memoryText = resolveMemoryText(memories, settings);
 
@@ -237,6 +312,8 @@ export async function assemblePrompt(
     memoryIsStable ? memoryText : '',
     worksCatalogText,
     instructions.system,
+    lorebookResult?.beforeChar ?? '',
+    lorebookResult?.afterChar ?? '',
   );
   const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
 
@@ -247,9 +324,13 @@ export async function assemblePrompt(
       : '',
   ].filter(Boolean).join('\n\n');
 
+  const inChatLorebook = lorebookResult?.inChat ?? [];
+  const inChatLorebookTokens = inChatLorebook.reduce((sum, item) => sum + estimateTokens(item.content), 0);
   const baseTokens = estimateTokens(systemPrompt) + instructions.tailTokens
-    + (tailBlock ? estimateTokens(tailBlock) : 0);
+    + (tailBlock ? estimateTokens(tailBlock) : 0)
+    + inChatLorebookTokens;
   const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
-  result.push(...history);
+  const finalHistory = inChatLorebook.length > 0 ? injectLorebookInChat(history, inChatLorebook) : history;
+  result.push(...finalHistory);
   return finishPrompt(result, instructions, { kind: 'standard', tailBlock });
 }

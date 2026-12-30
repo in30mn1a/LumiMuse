@@ -31,6 +31,8 @@ import {
 import { minTopLevelSortOrder } from '@/lib/character-group-store';
 import { mergeImportedTaskModelPrompts } from '@/lib/task-model-prompts';
 import { parseProfileSourceMessageIds, remapProfileSourceMessageIds } from '@/lib/profile-source-message-ids';
+import { getCharacterLorebookIds } from '@/lib/lorebooks';
+import { persistParsedLorebook } from '@/lib/lorebook-portability';
 
 /**
  * 导入消息时按稳定顺序重建连续 1..N 的 seq。
@@ -145,6 +147,8 @@ function createEmptyResults() {
     memoryConfigsImported: 0,
     modelPresetBindingsImported: 0,
     worksImported: 0,
+    lorebooksImported: 0,
+    lorebookEntriesImported: 0,
     // 同名冲突重命名后的角色列表，便于前端提示用户「这些角色已重命名导入」。
     warnings: [] as Array<
       { type: 'character_renamed'; originalName: string; newName: string }
@@ -181,6 +185,10 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     modelPresetBindingsToImport,
     presetsToImport,
     presetEntriesToImport,
+    embeddedCharacterBook,
+    lorebooksToImport,
+    lorebookEntriesToImport,
+    lorebookBindingsToImport,
   } = prepared;
 
   const db = openDb();
@@ -295,6 +303,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     }
   }
 
+  const importedCharacterIds: string[] = [];
   function restoreCharacters() {
     const findCharacterByName = db.prepare('SELECT id FROM characters WHERE name = ?');
     const characterExistsByName = (name: string) => Boolean(findCharacterByName.get(name));
@@ -335,6 +344,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
 
       const newId = crypto.randomUUID().slice(0, 12);
       if (charId) idMap.set(charId, newId);
+      importedCharacterIds.push(newId);
 
       insertCharacter.run({
         id: newId,
@@ -792,6 +802,94 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     }
   }
 
+  function restoreLorebooks() {
+    // 1. 恢复备份包携带的独立世界书、条目与角色绑定
+    if (lorebooksToImport.length > 0) {
+      const lorebookIdMap = new Map<string, string>();
+      const insertLorebook = prepareWrite(db, 'lorebooks');
+      for (const book of lorebooksToImport) {
+        const oldId = asString(book.id);
+        const name = asString(book.name).trim();
+        if (!oldId || !name) continue;
+        const newId = crypto.randomUUID();
+        lorebookIdMap.set(oldId, newId);
+        insertLorebook.run({
+          id: newId,
+          name,
+          description: asString(book.description),
+          enabled: book.enabled === undefined ? 1 : asFlag(book.enabled),
+          scan_depth: asNumber(book.scan_depth) ?? 4,
+          token_budget: asNumber(book.token_budget) ?? 2048,
+          recursive_scanning: asFlag(book.recursive_scanning),
+          max_recursion_depth: asNumber(book.max_recursion_depth) ?? 2,
+          case_sensitive: asFlag(book.case_sensitive),
+          match_whole_words: asFlag(book.match_whole_words),
+          created_at: asString(book.created_at) || now,
+          updated_at: asString(book.updated_at) || now,
+        });
+        results.lorebooksImported++;
+      }
+
+      const insertEntry = prepareWrite(db, 'lorebook_entries');
+      for (const entry of lorebookEntriesToImport) {
+        const mappedBookId = lorebookIdMap.get(asString(entry.lorebook_id));
+        if (!mappedBookId) continue;
+        insertEntry.run({
+          id: crypto.randomUUID(),
+          lorebook_id: mappedBookId,
+          name: asString(entry.name),
+          content: asString(entry.content),
+          keys: jsonStringArray(entry.keys),
+          secondary_keys: jsonStringArray(entry.secondary_keys),
+          selective: asFlag(entry.selective),
+          selective_logic: asString(entry.selective_logic) || 'and_any',
+          constant: asFlag(entry.constant),
+          enabled: entry.enabled === undefined ? 1 : asFlag(entry.enabled),
+          use_regex: asFlag(entry.use_regex),
+          case_sensitive: entry.case_sensitive === null || entry.case_sensitive === undefined ? null : asFlag(entry.case_sensitive),
+          match_whole_words: entry.match_whole_words === null || entry.match_whole_words === undefined ? null : asFlag(entry.match_whole_words),
+          position: asString(entry.position) || 'before_char',
+          depth: asNumber(entry.depth) ?? 4,
+          role: asString(entry.role) || 'system',
+          priority: asNumber(entry.priority) ?? 100,
+          exclude_recursion: asFlag(entry.exclude_recursion),
+          prevent_recursion: asFlag(entry.prevent_recursion),
+          sort_order: asNumber(entry.sort_order) ?? 0,
+          created_at: asString(entry.created_at) || now,
+          updated_at: asString(entry.updated_at) || now,
+        });
+        results.lorebookEntriesImported++;
+      }
+
+      const insertBinding = prepareWrite(db, 'character_lorebook_bindings', `
+        ON CONFLICT(character_id, lorebook_id) DO UPDATE SET
+          sort_order = excluded.sort_order
+      `);
+      for (const binding of lorebookBindingsToImport) {
+        const newBookId = lorebookIdMap.get(asString(binding.lorebook_id));
+        if (!newBookId) continue;
+        const newCharId = destination(asString(binding.character_id));
+        if (!characterExists(newCharId)) continue;
+        insertBinding.run({
+          character_id: newCharId,
+          lorebook_id: newBookId,
+          sort_order: asNumber(binding.sort_order) ?? 0,
+          created_at: asString(binding.created_at) || now,
+        });
+      }
+    }
+
+    // 2. SillyTavern V2 / V3 角色卡内嵌 character_book：自动创建关联世界书并绑定到目标/新角色
+    if (embeddedCharacterBook) {
+      const targetCharId = targetId || importedCharacterIds[0];
+      if (targetCharId && characterExists(targetCharId)) {
+        const { entryCount } = persistParsedLorebook(embeddedCharacterBook, db, { characterId: targetCharId });
+        results.lorebooksImported++;
+        results.lorebookEntriesImported += entryCount;
+      }
+    }
+  }
+
   // 消息与记忆互相引用：先分配记忆编号，再写入消息和记忆。
   withMemoryIndexTransaction(db, index => {
     restorePresets();
@@ -804,6 +902,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     restoreEmbeddings();
     index.queueMissing(active, 'imported');
     restoreSettings();
+    restoreLorebooks();
   });
 
   const draftSource = asRecord(payload.character) ?? asArray<Record<string, unknown>>(payload.characters)[0];
@@ -817,6 +916,9 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         return presetId ? [{ ...binding, preset_id: presetId }] : [];
       }),
     } : {}),
+    ...(targetId && results.lorebooksImported > 0
+      ? { lorebook_ids: getCharacterLorebookIds(targetId, db) }
+      : {}),
   } : null;
   return {
     ok: true as const,

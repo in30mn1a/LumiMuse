@@ -464,6 +464,24 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
         }
       }
 
+      const lorebookBindings = db.prepare(`
+        SELECT lorebook_id, sort_order
+        FROM character_lorebook_bindings
+        WHERE character_id = ?
+        ORDER BY sort_order ASC, lorebook_id ASC
+      `).all(id) as Array<{ lorebook_id: string; sort_order: number }>;
+      if (lorebookBindings.length > 0) {
+        const insertLorebookBinding = prepareWrite(db, 'character_lorebook_bindings');
+        for (const binding of lorebookBindings) {
+          insertLorebookBinding.run({
+            character_id: newCharacterId,
+            lorebook_id: binding.lorebook_id,
+            sort_order: binding.sort_order,
+            created_at: now,
+          });
+        }
+      }
+
       if (memoryConfig) {
         prepareWrite(db, 'character_memory_configs').run({
           ...memoryConfig,

@@ -1,4 +1,5 @@
 import { EMPTY_CHARACTER_STORED_TASK_MODELS, normalizeCharacterStoredTaskModels } from '@/lib/character-task-models';
+import { parseSillyTavernWorldInfo, type ParsedLorebookDraft } from '@/lib/lorebook-portability';
 import type { Character } from '@/types';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 
@@ -76,6 +77,7 @@ export type CharacterDraft = Pick<Character,
   'user_image_tags' |
   'image_prompt_other_requirements' |
   'model_preset_bindings' |
+  'lorebook_ids' |
   'memory_chat_injection_mode' |
   'reply_suggestions_enabled' |
   'background_provider_id' |
@@ -84,6 +86,20 @@ export type CharacterDraft = Pick<Character,
   'background_reasoning_by_model' |
   'image_prompt_reasoning_by_model'
 >;
+
+/**
+ * 从 SillyTavern V2 / V3 角色卡提取内嵌的 `data.character_book`。
+ * 非角色卡或未包含有效 character_book 时返回 null。
+ */
+export function extractEmbeddedCharacterBook(payload: unknown): ParsedLorebookDraft | null {
+  const root = asRecord(payload);
+  if (!root) return null;
+  const data = asRecord(root.data);
+  if (!data || !asRecord(data.character_book)) return null;
+  const charName = asString(data.name).trim();
+  const fallbackName = charName ? `${charName} Lorebook` : 'Imported Lorebook';
+  return parseSillyTavernWorldInfo(data.character_book, fallbackName);
+}
 
 function firstText(...values: unknown[]): string {
   return values.map(value => asString(value)).find(value => value.trim()) ?? '';

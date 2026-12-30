@@ -23,11 +23,12 @@ export interface Character {
    * 新建角色默认 `'__none__'`。
    */
   active_preset_id: string | null;
-  /**
-   * 按聊天模型覆盖默认预设。缺省或空数组表示没有覆盖。
+  /** 按聊天模型覆盖默认预设。缺省或空数组表示没有覆盖。
    * `preset_id` 为具体预设 id 或 `'__none__'`。
    */
   model_preset_bindings?: CharacterModelPresetBinding[];
+  /** 角色绑定的世界书 ID 列表（按绑定顺序）。缺省或空数组表示未绑定世界书。 */
+  lorebook_ids?: string[];
   /**
    * 该角色聊天时使用的记忆注入模式。角色值是运行时权威来源；
    * 新建角色默认 `full`，不继承全局聊天模式。
@@ -157,6 +158,8 @@ export interface MessageMetadata {
   web_search_id?: string;
   /** 助手消息：本轮注入的作品片单条数与 token 数；本轮没注入片单时不写。 */
   last_works_catalog_injection?: { count: number; tokens: number };
+  /** 助手消息：本轮触发注入的世界书条目与 token 统计；本轮未触发时不写。 */
+  last_lorebook_injection?: LorebookInjectionInfo;
   [key: string]: unknown;
 }
 
@@ -530,7 +533,7 @@ export const DEFAULT_MEMORY_ENGINE_SETTINGS: MemoryEngineSettings = {
   total_retrieval_timeout_ms: 2500,
 };
 
-/** SillyTavern 预设提示词核心 marker（Q3 决策：6 条核心集） */
+/** SillyTavern 预设提示词核心 marker（含世界书 worldInfoBefore / worldInfoAfter） */
 export const PRESET_MARKER_KEYS = [
   'charDescription',
   'charPersonality',
@@ -538,8 +541,102 @@ export const PRESET_MARKER_KEYS = [
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'worldInfoBefore',
+  'worldInfoAfter',
 ] as const;
 export type PresetMarkerKey = typeof PRESET_MARKER_KEYS[number];
+
+export const LOREBOOK_POSITIONS = ['before_char', 'after_char', 'in_chat'] as const;
+export type LorebookPosition = typeof LOREBOOK_POSITIONS[number];
+
+export const LOREBOOK_SELECTIVE_LOGICS = ['and_any', 'not_all', 'not_any', 'and_all'] as const;
+export type LorebookSelectiveLogic = typeof LOREBOOK_SELECTIVE_LOGICS[number];
+
+export const LOREBOOK_ENTRY_ROLES = ['system', 'user', 'assistant'] as const;
+export type LorebookEntryRole = typeof LOREBOOK_ENTRY_ROLES[number];
+
+export interface Lorebook {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  /** 扫描最近 N 条对话消息（不含 summary） */
+  scan_depth: number;
+  /** 本世界书最大 token 预算；0 表示不单独限制（仍受剩余上下文窗口约束） */
+  token_budget: number;
+  /** 是否允许命中条目正文继续触发其他条目 */
+  recursive_scanning: boolean;
+  /** 递归扫描最大轮数（硬上限 5） */
+  max_recursion_depth: number;
+  /** 默认是否区分大小写 */
+  case_sensitive: boolean;
+  /** 默认是否全词匹配 */
+  match_whole_words: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LorebookWithCounts extends Lorebook {
+  entry_count: number;
+  enabled_count: number;
+  character_ids: string[];
+}
+
+export interface LorebookEntry {
+  id: string;
+  lorebook_id: string;
+  name: string;
+  content: string;
+  keys: string[];
+  secondary_keys: string[];
+  selective: boolean;
+  selective_logic: LorebookSelectiveLogic;
+  constant: boolean;
+  enabled: boolean;
+  use_regex: boolean;
+  /** null 表示继承所属世界书默认设置 */
+  case_sensitive: boolean | null;
+  /** null 表示继承所属世界书默认设置 */
+  match_whole_words: boolean | null;
+  position: LorebookPosition;
+  /** 仅 position='in_chat' 生效：从最新消息往前数的深度 */
+  depth: number;
+  /** 仅 position='in_chat' 生效：插入消息角色 */
+  role: LorebookEntryRole;
+  /** 优先级：数值越大越优先保留 */
+  priority: number;
+  /** 为 true 时不参与递归轮次匹配 */
+  exclude_recursion: boolean;
+  /** 为 true 时该条目正文不作为后续递归扫描文本 */
+  prevent_recursion: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CharacterLorebookBinding {
+  character_id: string;
+  lorebook_id: string;
+  sort_order: number;
+}
+
+export interface LorebookTriggeredEntry {
+  entry_id: string;
+  lorebook_id: string;
+  lorebook_name: string;
+  name: string;
+  position: LorebookPosition;
+  depth?: number;
+  tokens: number;
+  matched_by: 'constant' | 'keyword' | 'recursion';
+  matched_key?: string;
+}
+
+export interface LorebookInjectionInfo {
+  count: number;
+  tokens: number;
+  entries: LorebookTriggeredEntry[];
+}
 
 export type PresetRole = 'system' | 'user' | 'assistant';
 

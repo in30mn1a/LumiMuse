@@ -10,6 +10,11 @@ import {
   PRESET_ID_NONE,
   replaceCharacterModelPresetBindings,
 } from '@/lib/prompt-presets';
+import {
+  attachCharacterLorebookIds,
+  findMissingLorebookId,
+  replaceCharacterLorebookBindings,
+} from '@/lib/lorebooks';
 
 export async function GET(
   _request: NextRequest,
@@ -19,7 +24,7 @@ export async function GET(
   const db = getDb();
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as { id: string } | undefined;
   if (!character) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  return NextResponse.json(presentCharacter(attachCharacterPresetBindings(character) as Record<string, unknown>));
+  return NextResponse.json(presentCharacter(attachCharacterLorebookIds(attachCharacterPresetBindings(character)) as Record<string, unknown>));
 }
 
 export async function PUT(
@@ -51,6 +56,16 @@ export async function PUT(
     if (missingPresetId) {
       return NextResponse.json(
         { error: 'Invalid request body', fieldErrors: { model_preset_bindings: `preset not found: ${missingPresetId}` } },
+        { status: 400 },
+      );
+    }
+  }
+
+  if (body.lorebook_ids !== undefined) {
+    const missingLorebookId = findMissingLorebookId(body.lorebook_ids);
+    if (missingLorebookId) {
+      return NextResponse.json(
+        { error: 'Invalid request body', fieldErrors: { lorebook_ids: `lorebook not found: ${missingLorebookId}` } },
         { status: 400 },
       );
     }
@@ -104,11 +119,14 @@ export async function PUT(
     if (body.model_preset_bindings !== undefined) {
       replaceCharacterModelPresetBindings(id, body.model_preset_bindings);
     }
+    if (body.lorebook_ids !== undefined) {
+      replaceCharacterLorebookBindings(id, body.lorebook_ids);
+    }
   });
   saveCharacter();
 
   const updated = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as { id: string };
-  return NextResponse.json(presentCharacter(attachCharacterPresetBindings(updated) as Record<string, unknown>));
+  return NextResponse.json(presentCharacter(attachCharacterLorebookIds(attachCharacterPresetBindings(updated)) as Record<string, unknown>));
 }
 
 export async function DELETE(
@@ -158,6 +176,9 @@ export async function DELETE(
     db.prepare('DELETE FROM memory_tasks WHERE character_id = ? OR conversation_id IN (SELECT id FROM conversations WHERE character_id = ?)').run(id, id);
     db.prepare('DELETE FROM memory_embedding_tasks WHERE character_id = ?').run(id);
     db.prepare('DELETE FROM memory_embeddings WHERE character_id = ?').run(id);
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'character_lorebook_bindings'").get()) {
+      db.prepare('DELETE FROM character_lorebook_bindings WHERE character_id = ?').run(id);
+    }
     db.prepare('DELETE FROM memory_extraction_candidates WHERE character_id = ?').run(id);
     db.prepare('DELETE FROM character_memory_profile_update_tasks WHERE character_id = ?').run(id);
     db.prepare('DELETE FROM character_memory_profile_versions WHERE character_id = ?').run(id);

@@ -6,6 +6,11 @@ import {
   PRESET_ID_NONE,
   replaceCharacterModelPresetBindings,
 } from '@/lib/prompt-presets';
+import {
+  attachCharacterLorebookIds,
+  findMissingLorebookId,
+  replaceCharacterLorebookBindings,
+} from '@/lib/lorebooks';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
@@ -58,6 +63,16 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  if (body.lorebook_ids !== undefined) {
+    const missingLorebookId = findMissingLorebookId(body.lorebook_ids);
+    if (missingLorebookId) {
+      return NextResponse.json(
+        { error: 'Invalid request body', fieldErrors: { lorebook_ids: `lorebook not found: ${missingLorebookId}` } },
+        { status: 400 },
+      );
+    }
+  }
+
   const db = getDb();
   // 新建角色排到列表最前（未分组）：取顶层角色与分组的最小 sort_order - 1（首条则为 0）
   const nextSort = nextTopLevelSortOrder(db);
@@ -101,7 +116,13 @@ export async function POST(request: NextRequest) {
   if (body.model_preset_bindings && body.model_preset_bindings.length > 0) {
     replaceCharacterModelPresetBindings(id, body.model_preset_bindings);
   }
+  if (body.lorebook_ids && body.lorebook_ids.length > 0) {
+    replaceCharacterLorebookBindings(id, body.lorebook_ids, db);
+  }
 
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as Record<string, unknown>;
-  return NextResponse.json(presentCharacter(character), { status: 201 });
+  const lorebookIds = body.lorebook_ids && body.lorebook_ids.length > 0
+    ? Array.from(new Set(body.lorebook_ids.map(item => item.trim()).filter(Boolean)))
+    : [];
+  return NextResponse.json(presentCharacter({ ...character, lorebook_ids: lorebookIds }), { status: 201 });
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Character } from '@/types';
+import { Character, CharacterSummary } from '@/types';
 import Sidebar from '@/components/sidebar/Sidebar';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import ChatView from '@/components/chat/ChatView';
@@ -43,6 +43,23 @@ function readLastChat(): { characterId: string; conversationId: string | null } 
   } catch {
     return null;
   }
+}
+
+function toTransientCharacter(snapshot: CharacterSummary | Character): Character {
+  return {
+    basic_info: '',
+    personality: '',
+    scenario: '',
+    greeting: '',
+    example_dialogue: '',
+    system_prompt: '',
+    other_info: '',
+    image_tags: '',
+    user_image_tags: '',
+    active_preset_id: null,
+    memory_chat_injection_mode: 'full',
+    ...snapshot,
+  };
 }
 
 export default function Home() {
@@ -136,13 +153,13 @@ export default function Home() {
     },
   };
 
-  const handleCharacterSelect = (id: string, characterSnapshot?: Character) => {
+  const handleCharacterSelect = (id: string, characterSnapshot?: CharacterSummary | Character) => {
     const generation = ++selectionGenerationRef.current;
     setSidebarOpen(false);
     if (characterSnapshot) {
       setSelection({
         characterId: id,
-        character: characterSnapshot,
+        character: toTransientCharacter(characterSnapshot),
         conversationId: null,
         targetMessageId: null,
         targetRequestId: null,

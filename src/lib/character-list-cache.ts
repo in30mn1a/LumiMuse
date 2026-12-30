@@ -1,8 +1,8 @@
-import type { Character, CharacterGroup } from '@/types';
+import type { CharacterGroup, CharacterSummary } from '@/types';
 import { applyCharacterLayout, buildCharacterLayout, sameCharacterLayout, type CharacterLayoutEntry } from '@/lib/character-groups';
 import { parseJsonResponse } from '@/lib/http';
 
-type CharacterListData = { characters: Character[]; groups: CharacterGroup[] };
+type CharacterListData = { characters: CharacterSummary[]; groups: CharacterGroup[] };
 
 /**
  * 模块级角色列表缓存：
@@ -13,20 +13,20 @@ type CharacterListData = { characters: Character[]; groups: CharacterGroup[] };
  * writeEpoch：本地写入（乐观 create/reorder）递增；在飞 GET 仅当 epoch 未变时才写回，
  * 避免慢请求覆盖用户刚完成的乐观更新。
  */
-let cache: Character[] | null = null;
+let cache: CharacterSummary[] | null = null;
 let groupCache: CharacterGroup[] | null = null;
 // 保留最近一次已确认的状态，失败时不会回到上一笔尚未保存的乐观布局。
 let savedLayout: CharacterListData = { characters: [], groups: [] };
-let inflight: Promise<Character[]> | null = null;
+let inflight: Promise<CharacterSummary[]> | null = null;
 let layoutWriteQueue: Promise<unknown> | null = null;
 let writeEpoch = 0;
-const listeners = new Set<(characters: Character[]) => void>();
+const listeners = new Set<(characters: CharacterSummary[]) => void>();
 const groupListeners = new Set<(groups: CharacterGroup[]) => void>();
 
 /** 侧栏读取地址：带上分组 */
 export const CHARACTER_LIST_URL = '/api/characters?include=groups';
 
-export function getCharacterListCache(): Character[] | null {
+export function getCharacterListCache(): CharacterSummary[] | null {
   return cache;
 }
 
@@ -45,7 +45,7 @@ export function enqueueCharacterLayoutWrite<T>(write: () => Promise<T>): Promise
   return result;
 }
 
-function publish(characters: Character[], groups: CharacterGroup[] | null): void {
+function publish(characters: CharacterSummary[], groups: CharacterGroup[] | null): void {
   cache = characters;
   for (const listener of listeners) {
     listener(characters);
@@ -58,7 +58,7 @@ function publish(characters: Character[], groups: CharacterGroup[] | null): void
   }
 }
 
-export function setCharacterListCache(next: Character[]): void {
+export function setCharacterListCache(next: CharacterSummary[]): void {
   // 创建和删除已经保存。同步角色集合，同时保留排序操作各自的确认状态。
   const nextById = new Map(next.map(character => [character.id, character]));
   const savedCharacters = savedLayout.characters.flatMap(saved => {
@@ -124,7 +124,7 @@ export async function saveCharacterGroupName(groupId: string, name: string, pers
   });
 }
 
-export function subscribeCharacterList(listener: (characters: Character[]) => void): () => void {
+export function subscribeCharacterList(listener: (characters: CharacterSummary[]) => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -146,10 +146,10 @@ function isCharacterGroup(value: unknown): value is CharacterGroup {
 
 /** 兼容两种返回：{ characters, groups }（带分组）与旧的纯数组 */
 function readListPayload(data: unknown): CharacterListData {
-  if (Array.isArray(data)) return { characters: data as Character[], groups: [] };
+  if (Array.isArray(data)) return { characters: data as CharacterSummary[], groups: [] };
   const payload = (data ?? {}) as { characters?: unknown; groups?: unknown };
   return {
-    characters: Array.isArray(payload.characters) ? payload.characters as Character[] : [],
+    characters: Array.isArray(payload.characters) ? payload.characters as CharacterSummary[] : [],
     groups: Array.isArray(payload.groups)
       ? payload.groups.filter(isCharacterGroup).map(group => ({ ...group, sort_order: Number(group.sort_order) || 0 }))
       : [],
@@ -157,14 +157,14 @@ function readListPayload(data: unknown): CharacterListData {
 }
 
 /** 拉取角色列表；并发请求合并为同一 inflight，成功后写入缓存并通知订阅者。 */
-export function loadCharacterList(): Promise<Character[]> {
+export function loadCharacterList(): Promise<CharacterSummary[]> {
   // 抽屉重挂载和其他角色变更触发的 GET 都等本地写入结算，避免把中途读取的数据库状态覆盖到乐观布局。
   if (layoutWriteQueue) return layoutWriteQueue.then(loadCharacterList);
   if (inflight) return inflight;
 
   const epochAtStart = writeEpoch;
 
-  const request: Promise<Character[]> = fetch(CHARACTER_LIST_URL)
+  const request: Promise<CharacterSummary[]> = fetch(CHARACTER_LIST_URL)
     .then((response) => parseJsonResponse<unknown>(response))
     .then((data) => {
       const loaded = readListPayload(data);
@@ -187,7 +187,7 @@ export function loadCharacterList(): Promise<Character[]> {
 }
 
 /** 服务端角色变更后重新读取；批准前的在飞请求不能覆盖这次结果。 */
-export function refreshCharacterList(): Promise<Character[]> {
+export function refreshCharacterList(): Promise<CharacterSummary[]> {
   writeEpoch += 1;
   inflight = null;
   return loadCharacterList();

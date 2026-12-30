@@ -60,6 +60,12 @@ export interface Character {
   updated_at: string;
 }
 
+/** 角色列表与侧栏缓存使用的轻量摘要字段（GET /api/characters 投影列）。 */
+export type CharacterSummary = Pick<
+  Character,
+  'id' | 'name' | 'avatar_url' | 'sort_order' | 'group_id' | 'created_at' | 'updated_at'
+>;
+
 /** 侧边栏角色分组。只影响列表展示，不影响角色本身的任何设定。 */
 export interface CharacterGroup {
   id: string;

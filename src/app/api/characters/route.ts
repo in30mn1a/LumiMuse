@@ -6,7 +6,14 @@ import {
   PRESET_ID_NONE,
   replaceCharacterModelPresetBindings,
 } from '@/lib/prompt-presets';
-import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
+import {
+  DEFAULT_PROACTIVE_DAILY_CAP,
+  DEFAULT_PROACTIVE_IDLE_MINUTES,
+  DEFAULT_PROACTIVE_QUIET_END,
+  DEFAULT_PROACTIVE_QUIET_START,
+  presentCharacter,
+  serializeReasoningMap,
+} from '@/lib/character-task-models';
 import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
 import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
@@ -15,7 +22,12 @@ export async function GET(request?: NextRequest) {
   const db = getDb();
   // 按 sort_order 升序（越小越靠前），相同则按 updated_at 降序保持稳定；
   // 再按侧栏布局展平，分组成员排在分组的位置上，记忆页等平铺列表与侧栏顺序一致
-  const rows = db.prepare('SELECT * FROM characters ORDER BY sort_order ASC, updated_at DESC').all() as Array<Record<string, unknown> & LayoutCharacter>;
+  const rows = db.prepare(`
+    SELECT c.*,
+           COALESCE((SELECT SUM(unread_count) FROM conversations WHERE character_id = c.id), 0) AS unread_count
+    FROM characters c
+    ORDER BY c.sort_order ASC, c.updated_at DESC
+  `).all() as Array<Record<string, unknown> & LayoutCharacter>;
   const groups = listCharacterGroups(db);
   const characters = orderCharactersByLayout(rows, groups).map(presentCharacter);
   // 侧边栏要同时拿到分组；同一次读取保证角色归属与分组列表一致。默认仍返回数组，兼容其他调用方
@@ -68,9 +80,11 @@ export async function POST(request: NextRequest) {
       system_prompt, other_info, image_tags, user_image_tags, image_prompt_other_requirements, active_preset_id,
       memory_chat_injection_mode, reply_suggestions_enabled, sort_order, created_at, updated_at,
       background_model, image_prompt_model, background_provider_id,
-      background_reasoning_by_model, image_prompt_reasoning_by_model
+      background_reasoning_by_model, image_prompt_reasoning_by_model,
+      proactive_enabled, proactive_idle_minutes, proactive_quiet_start, proactive_quiet_end,
+      proactive_daily_cap, proactive_trigger_idle, proactive_trigger_open_threads
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     body.name || 'New Character',
@@ -96,6 +110,13 @@ export async function POST(request: NextRequest) {
     body.background_provider_id || '',
     serializeReasoningMap(body.background_reasoning_by_model),
     serializeReasoningMap(body.image_prompt_reasoning_by_model),
+    body.proactive_enabled ? 1 : 0,
+    body.proactive_idle_minutes ?? DEFAULT_PROACTIVE_IDLE_MINUTES,
+    body.proactive_quiet_start ?? DEFAULT_PROACTIVE_QUIET_START,
+    body.proactive_quiet_end ?? DEFAULT_PROACTIVE_QUIET_END,
+    body.proactive_daily_cap ?? DEFAULT_PROACTIVE_DAILY_CAP,
+    body.proactive_trigger_idle === undefined ? 1 : (body.proactive_trigger_idle ? 1 : 0),
+    body.proactive_trigger_open_threads === undefined ? 1 : (body.proactive_trigger_open_threads ? 1 : 0),
   );
 
   if (body.model_preset_bindings && body.model_preset_bindings.length > 0) {
@@ -103,5 +124,5 @@ export async function POST(request: NextRequest) {
   }
 
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as Record<string, unknown>;
-  return NextResponse.json(presentCharacter(character), { status: 201 });
+  return NextResponse.json(presentCharacter({ ...character, unread_count: 0 }), { status: 201 });
 }

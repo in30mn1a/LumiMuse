@@ -202,13 +202,14 @@ export async function runChat(
       storedAttachments.length > 0 ? { attachments: storedAttachments } : {},
       userTokenResult.provenance,
     ));
-    // 用事务包裹 SELECT MAX(seq) + INSERT，避免并发写入产生重复 seq
+    // 用事务包裹 SELECT MAX(seq) + INSERT，避免并发写入产生重复 seq；同时将当前对话标为已读
     db.transaction(() => {
       const nextSeq = nextChainSeq(db, conversationId);
       db.prepare(`
         INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
         VALUES (?, ?, 'user', ?, ?, ?, ?, ?)
       `).run(userMsgId, conversationId, userContent, userTokenResult.tokenCount, now, nextSeq, userMeta);
+      db.prepare('UPDATE conversations SET unread_count = 0, last_read_at = ? WHERE id = ?').run(now, conversationId);
     })();
   }
 

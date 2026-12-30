@@ -80,10 +80,28 @@ export function normalizeCharacterTaskModels(row: unknown): CharacterTaskModelFi
   };
 }
 
+export const DEFAULT_PROACTIVE_IDLE_MINUTES = 240;
+export const DEFAULT_PROACTIVE_QUIET_START = '23:00';
+export const DEFAULT_PROACTIVE_QUIET_END = '08:00';
+export const DEFAULT_PROACTIVE_DAILY_CAP = 2;
+
 export function presentCharacter<T extends Record<string, unknown>>(row: T) {
+  const rawIdle = Number(row.proactive_idle_minutes);
+  const rawCap = Number(row.proactive_daily_cap);
+  const rawUnread = Number(row.unread_count);
   return {
     ...row,
     reply_suggestions_enabled: Boolean(row.reply_suggestions_enabled),
+    proactive_enabled: Boolean(row.proactive_enabled),
+    proactive_idle_minutes: Number.isInteger(rawIdle) && rawIdle >= 1 ? rawIdle : DEFAULT_PROACTIVE_IDLE_MINUTES,
+    proactive_quiet_start: typeof row.proactive_quiet_start === 'string' ? row.proactive_quiet_start : DEFAULT_PROACTIVE_QUIET_START,
+    proactive_quiet_end: typeof row.proactive_quiet_end === 'string' ? row.proactive_quiet_end : DEFAULT_PROACTIVE_QUIET_END,
+    proactive_daily_cap: Number.isInteger(rawCap) && rawCap >= 1 ? rawCap : DEFAULT_PROACTIVE_DAILY_CAP,
+    proactive_trigger_idle: row.proactive_trigger_idle === undefined ? true : Boolean(row.proactive_trigger_idle),
+    proactive_trigger_open_threads: row.proactive_trigger_open_threads === undefined ? true : Boolean(row.proactive_trigger_open_threads),
+    ...(row.unread_count !== undefined
+      ? { unread_count: Number.isFinite(rawUnread) && rawUnread > 0 ? Math.floor(rawUnread) : 0 }
+      : {}),
     ...normalizeCharacterStoredTaskModels(row),
   };
 }

@@ -304,6 +304,81 @@ export function currentYearInZone(timeZone?: string): number {
   return now.getFullYear();
 }
 
+export interface LocalDateTimeParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  weekdayShort: string;
+  weekdayLong: string;
+}
+
+/**
+ * 解析指定时刻在目标时区（留空或非法时回退服务器本地时区）的年月日与时分。
+ * 供后台定时评估免打扰时段与本地日界线使用。
+ */
+export function getLocalDateTimeParts(date: Date, timeZone?: string): LocalDateTimeParts {
+  const safeZone = timeZone && isValidClientTimezone(timeZone) ? timeZone : undefined;
+  let parts: TimeParts;
+  try {
+    parts = getTimeParts(date, safeZone ? { timeZone: safeZone } : undefined);
+  } catch {
+    parts = formatLocalParts(date);
+  }
+  return {
+    year: Number(parts.year),
+    month: Number(parts.month),
+    day: Number(parts.day),
+    hour: Number(parts.hour) % 24,
+    minute: Number(parts.minute),
+    weekdayShort: parts.weekdayShort,
+    weekdayLong: parts.weekdayLong,
+  };
+}
+
+function parseHHMMToMinutes(value: string): number | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+/**
+ * 判断 date 在目标时区是否落入 [quietStart, quietEnd) 免打扰窗口。
+ * 支持跨午夜窗口（如 23:00 -> 08:00）与同日窗口（如 13:00 -> 15:00）。
+ * 起止任一为空、格式无效或起止相同则视为未启用免打扰（返回 false）。
+ */
+export function isWithinQuietHours(
+  date: Date,
+  quietStart: string | null | undefined,
+  quietEnd: string | null | undefined,
+  timeZone?: string,
+): boolean {
+  if (!quietStart || !quietEnd) return false;
+  const startMin = parseHHMMToMinutes(quietStart);
+  const endMin = parseHHMMToMinutes(quietEnd);
+  if (startMin === null || endMin === null || startMin === endMin) return false;
+
+  const local = getLocalDateTimeParts(date, timeZone);
+  const currentMin = local.hour * 60 + local.minute;
+  if (startMin < endMin) {
+    return currentMin >= startMin && currentMin < endMin;
+  }
+  // 跨午夜：例如 23:00 到 08:00
+  return currentMin >= startMin || currentMin < endMin;
+}
+
+/** 获取指定时刻在目标时区对应「当日」的 UTC 起止 ISO 范围。 */
+export function getLocalDayRangeToUtc(date: Date, timeZone?: string): [string, string] {
+  const safeZone = timeZone && isValidClientTimezone(timeZone) ? timeZone : undefined;
+  const local = getLocalDateTimeParts(date, safeZone);
+  const range = zonedDayRangeToUtc(local.year, local.month, local.day, safeZone);
+  if (range) return range;
+  const fallbackStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
+  const fallbackEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+  return [fallbackStart.toISOString(), fallbackEnd.toISOString()];
+}
+
 /**
  * 稳定版当前时间说明：只声明时区与「以最后一条用户消息的时间戳为现在」的规则，
  * **不写入具体时刻**——具体时间由每条消息的 `[YYYY-MM-DD Day HH:MM]` 前缀承载。

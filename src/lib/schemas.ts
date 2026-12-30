@@ -349,6 +349,9 @@ export const messageMetadataSchema: z.ZodType<Record<string, unknown>> = z.loose
   versions: z.array(messageVersionSchema).max(100).optional(),
   activeVersion: z.number().int().nonnegative().optional(),
   generatedImages: z.array(generatedImageSchema).max(MAX_MESSAGE_GENERATED_IMAGES).optional(),
+  proactive: z.boolean().optional(),
+  proactive_trigger: z.string().max(64).optional(),
+  proactive_task_id: z.number().int().positive().optional(),
 });
 
 // --------- /api/chat ---------
@@ -375,6 +378,11 @@ const characterModelPresetBindingSchema = z.object({
   preset_id: z.string().min(1).max(64),
 });
 
+const quietTimeSchema = z.string().trim().refine(
+  value => value === '' || /^([01]\d|2[0-3]):([0-5]\d)$/.test(value),
+  'must be empty or HH:MM (00:00–23:59)',
+);
+
 export const characterCreateSchema = z.object({
   name: z.string().max(MAX_NAME).optional(),
   avatar_url: z.string().max(MAX_URL).nullable().optional(),
@@ -394,6 +402,13 @@ export const characterCreateSchema = z.object({
   // 角色级聊天记忆注入模式；创建未传时服务端默认 full。
   memory_chat_injection_mode: z.enum(MEMORY_CHAT_INJECTION_MODES).optional(),
   reply_suggestions_enabled: z.boolean().optional(),
+  proactive_enabled: z.boolean().optional(),
+  proactive_idle_minutes: z.number().int().min(1).max(10080).optional(),
+  proactive_quiet_start: quietTimeSchema.optional(),
+  proactive_quiet_end: quietTimeSchema.optional(),
+  proactive_daily_cap: z.number().int().min(1).max(20).optional(),
+  proactive_trigger_idle: z.boolean().optional(),
+  proactive_trigger_open_threads: z.boolean().optional(),
   background_provider_id: z.string().trim().max(64).optional(),
   background_model: z.string().trim().max(MAX_MODEL_NAME).optional(),
   image_prompt_model: z.string().trim().max(MAX_MODEL_NAME).optional(),

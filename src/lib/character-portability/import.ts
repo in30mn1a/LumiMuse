@@ -359,6 +359,13 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         background_provider_id: asString(char.background_provider_id),
         background_reasoning_by_model: serializeReasoningMap(char.background_reasoning_by_model),
         image_prompt_reasoning_by_model: serializeReasoningMap(char.image_prompt_reasoning_by_model),
+        proactive_enabled: asFlag(char.proactive_enabled),
+        proactive_idle_minutes: asNumber(char.proactive_idle_minutes) ?? 240,
+        proactive_quiet_start: asString(char.proactive_quiet_start),
+        proactive_quiet_end: asString(char.proactive_quiet_end),
+        proactive_daily_cap: asNumber(char.proactive_daily_cap) ?? 2,
+        proactive_trigger_idle: char.proactive_trigger_idle === undefined ? 1 : asFlag(char.proactive_trigger_idle),
+        proactive_trigger_open_threads: char.proactive_trigger_open_threads === undefined ? 1 : asFlag(char.proactive_trigger_open_threads),
         active_preset_id: resolvePresetId(char.active_preset_id),
         sort_order: firstImportedSort + (characterSortRank.get(char) ?? 0),
         group_id: null,
@@ -395,6 +402,8 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         sort_order: Number.isSafeInteger(conv.sort_order) ? conv.sort_order as number : 0,
         parent_id: null,
         parent_seq_end: null,
+        unread_count: 0,
+        last_read_at: null,
       });
       results.conversationsImported++;
 

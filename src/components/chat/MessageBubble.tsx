@@ -474,9 +474,17 @@ function MessageBubbleInner({
         }}
       >
 
-        {/* ── 顶部 meta 行：角色名 + 时间 + 操作按钮 ── */}
+        {/* ── 顶部 meta 行：角色名 + 主动标记 + 时间 + 操作按钮 ── */}
         <div className={`message-meta flex items-center gap-2 whitespace-nowrap ${isUser ? 'text-white/75' : 'text-text-muted'}`}>
           <span className="font-medium">{roleLabel}</span>
+          {!isUser && Boolean(msgMeta.proactive) && (
+            <span
+              data-proactive-badge="true"
+              className="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[0.6875rem] font-medium leading-tight text-accent-dark"
+            >
+              {t('message.proactive')}
+            </span>
+          )}
           {showTimestamps && message.created_at && (
             <span className="inline-flex items-center gap-1">
               <ClockIcon className="h-3 w-3" />

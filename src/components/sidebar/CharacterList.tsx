@@ -112,6 +112,21 @@ interface Props {
 
 const CONVERSATION_ROW = 'flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors';
 
+function UnreadBadge({ count }: { count: number }) {
+  const { t } = useTranslation();
+  if (!count || count <= 0) return null;
+  const display = count > 99 ? '99+' : String(count);
+  return (
+    <span
+      data-unread-badge="true"
+      className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-accent-solid px-1.5 py-0.5 text-[0.6875rem] font-semibold leading-none text-white"
+      aria-label={formatTemplate(t('sidebar.unreadCount'), { count })}
+    >
+      {display}
+    </span>
+  );
+}
+
 /**
  * 选中角色卡下方的对话入口：默认收起，只露出一条紧贴角色卡底边、居中一个箭头的长条，
  * 点开才列出对话。长条固定在角色卡下面，展开后不移位，原地再点即收起。
@@ -172,6 +187,9 @@ function ConversationRows({ id, chat }: { id: string; chat: SidebarChat }) {
           }`}
         >
           <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+          {(conversation.unread_count ?? 0) > 0 && (
+            <UnreadBadge count={conversation.unread_count ?? 0} />
+          )}
           <time className="shrink-0 text-xs font-normal text-text-muted">{formatShortDate(conversation.updated_at)}</time>
         </button>
       ))}
@@ -269,6 +287,10 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
       <div className="min-w-0 flex-1">
         <span className={`block truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
       </div>
+
+      {(character.unread_count ?? 0) > 0 && (
+        <UnreadBadge count={character.unread_count ?? 0} />
+      )}
 
       <Link
         href={`/characters/${character.id}`}
@@ -407,6 +429,10 @@ function SortableGroupRow({ group, members, containsSelected, joinTarget, onOpen
         <span className={`truncate text-[0.9375rem] text-text-primary ${containsSelected ? 'font-semibold' : ''}`}>{group.name}</span>
         <MemberCount count={members.length} />
       </div>
+      {(() => {
+        const groupUnread = members.reduce((sum, member) => sum + (member.unread_count ?? 0), 0);
+        return groupUnread > 0 ? <UnreadBadge count={groupUnread} /> : null;
+      })()}
       <span aria-hidden="true" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center text-text-muted">
         <ChevronDownIcon className="h-4 w-4 -rotate-90" />
       </span>

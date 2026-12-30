@@ -375,6 +375,13 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
         background_provider_id: original.background_provider_id || '',
         background_reasoning_by_model: serializeReasoningMap(original.background_reasoning_by_model),
         image_prompt_reasoning_by_model: serializeReasoningMap(original.image_prompt_reasoning_by_model),
+        proactive_enabled: 0,
+        proactive_idle_minutes: original.proactive_idle_minutes ?? 240,
+        proactive_quiet_start: original.proactive_quiet_start ?? '',
+        proactive_quiet_end: original.proactive_quiet_end ?? '',
+        proactive_daily_cap: original.proactive_daily_cap ?? 2,
+        proactive_trigger_idle: original.proactive_trigger_idle === false ? 0 : 1,
+        proactive_trigger_open_threads: original.proactive_trigger_open_threads === false ? 0 : 1,
         created_at: now,
         updated_at: now,
         group_id: null,
@@ -398,6 +405,8 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
             : null,
           parent_seq_end: conversation.parentSeqEnd,
           sort_order: conversation.sortOrder,
+          unread_count: 0,
+          last_read_at: null,
         });
       }
 

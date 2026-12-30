@@ -271,6 +271,25 @@ const BACKGROUND_QUEUE_BOOT: Array<{
       }, err);
     },
   },
+  {
+    run: async (onError) => {
+      const {
+        recoverStaleProactiveTasks,
+        triggerProactiveQueue,
+        startProactiveScheduler,
+      } = await import('@/lib/proactive-checkin');
+      recoverAndWakeAtLeaseExpiry(getDb(), 'proactive_checkin_tasks', {
+        recover: recoverStaleProactiveTasks,
+        trigger: triggerProactiveQueue,
+      }, onError);
+      startProactiveScheduler();
+    },
+    onError: (err) => {
+      structuredLog('error', 'proactive.checkin.boot_failed', {
+        operation: 'recover_and_schedule', status: 'failed',
+      }, err);
+    },
+  },
 ];
 
 export function ensureMemoryProfileTables(db: Database.Database): void {
@@ -968,11 +987,79 @@ function migrate(db: Database.Database): void {
   });
   migrateConversationSortOrder();
 
-  // 增量迁移：conversations 表补 ignore_memory 列（忽略记忆提取）
+  // 增量迁移：conversations 表补 ignore_memory、unread_count、last_read_at 列
   const convCols = db.prepare("PRAGMA table_info(conversations)").all() as { name: string }[];
   if (!convCols.some(c => c.name === 'ignore_memory')) {
     db.exec(`ALTER TABLE conversations ADD COLUMN ignore_memory INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!convCols.some(c => c.name === 'unread_count')) {
+    db.exec(`ALTER TABLE conversations ADD COLUMN unread_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!convCols.some(c => c.name === 'last_read_at')) {
+    db.exec(`ALTER TABLE conversations ADD COLUMN last_read_at TEXT`);
+  }
+
+  // 增量迁移：characters 表补主动关心配置列（默认全部关闭，严格 opt-in）
+  const proactiveCharCols = db.prepare("PRAGMA table_info(characters)").all() as { name: string }[];
+  if (!proactiveCharCols.some(c => c.name === 'proactive_enabled')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_enabled INTEGER NOT NULL DEFAULT 0 CHECK(proactive_enabled IN (0, 1))`);
+  }
+  if (!proactiveCharCols.some(c => c.name === 'proactive_idle_minutes')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_idle_minutes INTEGER NOT NULL DEFAULT 240`);
+  }
+  if (!proactiveCharCols.some(c => c.name === 'proactive_quiet_start')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_quiet_start TEXT NOT NULL DEFAULT '23:00'`);
+  }
+  if (!proactiveCharCols.some(c => c.name === 'proactive_quiet_end')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_quiet_end TEXT NOT NULL DEFAULT '08:00'`);
+  }
+  if (!proactiveCharCols.some(c => c.name === 'proactive_daily_cap')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_daily_cap INTEGER NOT NULL DEFAULT 2`);
+  }
+  if (!proactiveCharCols.some(c => c.name === 'proactive_trigger_idle')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_trigger_idle INTEGER NOT NULL DEFAULT 1 CHECK(proactive_trigger_idle IN (0, 1))`);
+  }
+  if (!proactiveCharCols.some(c => c.name === 'proactive_trigger_open_threads')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN proactive_trigger_open_threads INTEGER NOT NULL DEFAULT 1 CHECK(proactive_trigger_open_threads IN (0, 1))`);
+  }
+
+  // 主动关心任务队列（租约锁，支持崩溃恢复与幂等）+ PWA Web Push 订阅表
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS proactive_checkin_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      trigger_reason TEXT NOT NULL,
+      trigger_summary TEXT NOT NULL DEFAULT '',
+      dedupe_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'processing', 'done', 'failed')),
+      claim_token TEXT,
+      lease_expires_at TEXT,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      result_message_id TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_proactive_checkin_tasks_status
+      ON proactive_checkin_tasks(status, id);
+    CREATE INDEX IF NOT EXISTS idx_proactive_checkin_tasks_character_status
+      ON proactive_checkin_tasks(character_id, status);
+    CREATE INDEX IF NOT EXISTS idx_proactive_checkin_tasks_dedupe
+      ON proactive_checkin_tasks(dedupe_key, status);
+    CREATE INDEX IF NOT EXISTS idx_proactive_checkin_tasks_claim
+      ON proactive_checkin_tasks(claim_token)
+      WHERE claim_token IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
 
   // 增量迁移：预设提示词（SillyTavern preset prompts 移植）
   // 设计：单层启用（entries.enabled 直接决定启用）+ sort_order 排序

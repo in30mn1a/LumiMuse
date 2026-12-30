@@ -20,7 +20,7 @@ import {
 import { parseSseStream } from '@/lib/sse-parser';
 import { safeFetch } from '@/lib/ssrf-guard';
 
-type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary';
+type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary' | 'proactive';
 
 type TaskInput = {
   db: Database.Database;

@@ -5,7 +5,8 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
-import { updateCharacterMemories } from '@/lib/character-context-cache';
+import { patchCharacterConversation, readCharacterContext, updateCharacterMemories } from '@/lib/character-context-cache';
+import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
 import { useConversationRuntime } from './useConversationRuntime';
 import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
 import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
@@ -54,6 +55,50 @@ export function useChatSession({
   const loader = useConversationLoader({ character, conversationId, targetRequestId });
   const { activeConvId, selectActiveConvId } = loader;
   const runtime = useConversationRuntime(activeConvId);
+
+  // 打开含未读主动消息的会话且标签页可见时，自动清零未读并同步侧栏角色缓存
+  const activeUnreadCount = loader.activeConversation?.unread_count ?? 0;
+  useEffect(() => {
+    if (!characterId || !activeConvId || activeUnreadCount <= 0) return;
+
+    let cancelled = false;
+    const markReadIfVisible = () => {
+      if (cancelled || typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+      void fetch(`/api/conversations/${activeConvId}/read`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+        .then(async (res) => {
+          if (!res.ok || cancelled) return;
+          const data = (await res.json()) as { last_read_at?: string };
+          patchCharacterConversation(characterId, activeConvId, {
+            unread_count: 0,
+            last_read_at: data.last_read_at ?? new Date().toISOString(),
+          });
+          const ctx = readCharacterContext(characterId);
+          const nextCharUnread = ctx
+            ? ctx.conversations.reduce((sum, item) => sum + (item.id === activeConvId ? 0 : (item.unread_count ?? 0)), 0)
+            : 0;
+          const cachedChars = getCharacterListCache();
+          if (cachedChars) {
+            setCharacterListCache(cachedChars.map((item) => (
+              item.id === characterId ? { ...item, unread_count: nextCharUnread } : item
+            )));
+          }
+        })
+        .catch(() => {
+          /* 静默忽略网络抖动，下次切回或轮询会继续对齐 */
+        });
+    };
+
+    markReadIfVisible();
+    document.addEventListener('visibilitychange', markReadIfVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', markReadIfVisible);
+    };
+  }, [characterId, activeConvId, activeUnreadCount]);
 
   // 行为药丸：挂在当前对话上，只管下一条回复
   const pillKey = behaviorPillKey(activeConvId, characterId ?? undefined);

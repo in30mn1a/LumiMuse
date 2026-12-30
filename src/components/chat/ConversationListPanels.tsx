@@ -21,6 +21,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import type { Conversation } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
+import { formatTemplate } from '@/lib/i18n';
 import { formatDateTime, formatShortDate } from '@/lib/chat-view-utils';
 import { ClockIcon, PlusIcon } from '@/components/ui/icons';
 import Modal from '@/components/ui/Modal';
@@ -34,6 +35,7 @@ interface ConversationItemProps {
 
 /** 可拖拽的对话卡片：卡片本体即拖拽手柄（鼠标移动 5px / 触屏长按 220ms 才进入拖拽），轻点仍是切换对话 */
 function ConversationItem({ conversation, active, reorderDisabled, onClick }: ConversationItemProps) {
+  const { t } = useTranslation();
   const {
     attributes,
     listeners,
@@ -81,7 +83,16 @@ function ConversationItem({ conversation, active, reorderDisabled, onClick }: Co
       } ${isDragging ? 'cursor-grabbing shadow-lg' : reorderDisabled ? 'cursor-default' : 'cursor-grab'}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium text-text-primary">{conversation.title}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-text-primary">{conversation.title}</span>
+        {(conversation.unread_count ?? 0) > 0 && (
+          <span
+            data-unread-badge="true"
+            className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-accent-solid px-1.5 py-0.5 text-[0.6875rem] font-semibold leading-none text-white"
+            aria-label={formatTemplate(t('sidebar.unreadCount'), { count: conversation.unread_count ?? 0 })}
+          >
+            {(conversation.unread_count ?? 0) > 99 ? '99+' : conversation.unread_count}
+          </span>
+        )}
         <span className="shrink-0 text-xs text-text-muted">{formatShortDate(conversation.updated_at)}</span>
       </div>
       <div className="mt-1 flex items-center gap-1.5 text-xs text-text-muted">

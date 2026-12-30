@@ -9,6 +9,7 @@ import GlobalSearch from '@/components/search/GlobalSearch';
 import Modal from '@/components/ui/Modal';
 import { parseJsonResponse } from '@/lib/http';
 import type { TextHighlightRange } from '@/lib/text-highlight';
+import { useProactivePresence } from '@/hooks/useProactivePresence';
 
 interface HomeSelection {
   characterId: string | null;
@@ -78,6 +79,31 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    // 推送/浏览器通知点击跳转：?characterId=...&conversationId=...(&messageId=...)
+    const params = new URLSearchParams(window.location.search);
+    const urlCharacterId = params.get('characterId');
+    const urlConversationId = params.get('conversationId');
+    const urlMessageId = params.get('messageId');
+    if (urlCharacterId && urlConversationId) {
+      window.history.replaceState(null, '', window.location.pathname);
+      const generation = ++selectionGenerationRef.current;
+      fetch(`/api/characters/${urlCharacterId}`)
+        .then(response => parseJsonResponse<Character>(response))
+        .then((full: Character) => {
+          if (selectionGenerationRef.current !== generation) return;
+          setSelection({
+            characterId: full.id,
+            character: full,
+            conversationId: urlConversationId,
+            targetMessageId: urlMessageId || null,
+            targetRequestId: urlMessageId ? generation : null,
+            searchHighlightRanges: [],
+          });
+        })
+        .catch(() => {/* 角色已删除或离线：留在首页 */});
+      return;
+    }
+
     // 抽屉布局（手机/平板竖屏）启动停在首页，由用户从角色列表自己挑；
     // 桌面侧栏常驻，回到上次对话不会挡住选择别的角色。
     if (!isDesktopLayout()) return;
@@ -212,6 +238,14 @@ export default function Home() {
       /* 请求失败时保留上一组完整 selection */
     }
   };
+
+  useProactivePresence({
+    activeCharacterId: selectedCharacterId,
+    activeConversationId: selectedConversationId,
+    onFocusConversation: (characterId, conversationId, messageId) => {
+      void handleConversationSelect(characterId, conversationId, messageId);
+    },
+  });
 
   const handleSearchTargetConsumed = useCallback((requestId: number) => {
     setSelection(current => {

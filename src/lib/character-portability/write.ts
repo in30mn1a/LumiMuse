@@ -10,11 +10,13 @@ export const WRITE_COLUMNS = {
     'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',
     'memory_chat_injection_mode', 'reply_suggestions_enabled', 'created_at', 'updated_at', 'background_model', 'image_prompt_model',
     'background_provider_id', 'background_reasoning_by_model', 'image_prompt_reasoning_by_model',
+    'proactive_enabled', 'proactive_idle_minutes', 'proactive_quiet_start', 'proactive_quiet_end',
+    'proactive_daily_cap', 'proactive_trigger_idle', 'proactive_trigger_open_threads',
     'active_preset_id', 'sort_order', 'group_id',
   ],
   conversations: [
     'id', 'character_id', 'title', 'ignore_memory', 'created_at', 'updated_at', 'sort_order',
-    'parent_id', 'parent_seq_end',
+    'parent_id', 'parent_seq_end', 'unread_count', 'last_read_at',
   ],
   messages: [
     'id', 'conversation_id', 'role', 'content', 'token_count', 'created_at', 'metadata', 'seq',

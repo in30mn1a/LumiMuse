@@ -50,6 +50,22 @@ export interface Character {
   background_reasoning_by_model?: Record<string, ReasoningEffort>;
   /** 生图提示词模型各自记住的思考强度。键是模型名。 */
   image_prompt_reasoning_by_model?: Record<string, ReasoningEffort>;
+  /** 是否开启角色主动关心（默认关闭，严格 opt-in）。 */
+  proactive_enabled?: boolean;
+  /** 触发主动关心的最小空闲间隔（分钟）。默认 240（4 小时）。 */
+  proactive_idle_minutes?: number;
+  /** 免打扰开始时间（本地时间 HH:MM，留空表示不限）。默认 23:00。 */
+  proactive_quiet_start?: string;
+  /** 免打扰结束时间（本地时间 HH:MM，留空表示不限）。默认 08:00。 */
+  proactive_quiet_end?: string;
+  /** 每日主动关心次数上限。默认 2。 */
+  proactive_daily_cap?: number;
+  /** 允许在长时间空闲后发起主动关心。默认开启（需同时开启总开关）。 */
+  proactive_trigger_idle?: boolean;
+  /** 允许围绕未完结话题/约定发起主动关心。默认开启（需同时开启总开关）。 */
+  proactive_trigger_open_threads?: boolean;
+  /** 聚合该角色所有对话的未读消息总数（由接口实时汇总）。 */
+  unread_count?: number;
   /**
    * 侧边栏位置：未分组时与分组共用一套顶层顺序；分组内则是组内顺序。越小越靠前。
    */
@@ -84,6 +100,10 @@ export interface Conversation {
   parent_seq_end?: number | null;
   /** 同角色内的列表顺序，越小越靠前（拖拽排序） */
   sort_order?: number;
+  /** 该对话的未读主动消息数 */
+  unread_count?: number;
+  /** 用户最近一次已读时间（ISO） */
+  last_read_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -157,6 +177,12 @@ export interface MessageMetadata {
   web_search_id?: string;
   /** 助手消息：本轮注入的作品片单条数与 token 数；本轮没注入片单时不写。 */
   last_works_catalog_injection?: { count: number; tokens: number };
+  /** 助手消息：是否为角色主动发起的关心/跟进消息。 */
+  proactive?: boolean;
+  /** 主动消息的触发来源（idle / open_thread / idle_and_open_thread）。 */
+  proactive_trigger?: string;
+  /** 关联的主动关心任务 ID（用于幂等追踪）。 */
+  proactive_task_id?: number;
   [key: string]: unknown;
 }
 

@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { Character } from '@/types';
 import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
-import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
+import {
+  DEFAULT_PROACTIVE_DAILY_CAP,
+  DEFAULT_PROACTIVE_IDLE_MINUTES,
+  DEFAULT_PROACTIVE_QUIET_END,
+  DEFAULT_PROACTIVE_QUIET_START,
+  presentCharacter,
+  serializeReasoningMap,
+} from '@/lib/character-task-models';
 import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import {
   attachCharacterPresetBindings,
@@ -17,7 +24,12 @@ export async function GET(
 ) {
   const { id } = await params;
   const db = getDb();
-  const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as { id: string } | undefined;
+  const character = db.prepare(`
+    SELECT c.*,
+           COALESCE((SELECT SUM(unread_count) FROM conversations WHERE character_id = c.id), 0) AS unread_count
+    FROM characters c
+    WHERE c.id = ?
+  `).get(id) as { id: string } | undefined;
   if (!character) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   return NextResponse.json(presentCharacter(attachCharacterPresetBindings(character) as Record<string, unknown>));
 }
@@ -67,6 +79,9 @@ export async function PUT(
         active_preset_id = ?, memory_chat_injection_mode = ?, reply_suggestions_enabled = ?,
         background_model = ?, image_prompt_model = ?, background_provider_id = ?,
         background_reasoning_by_model = ?, image_prompt_reasoning_by_model = ?,
+        proactive_enabled = ?, proactive_idle_minutes = ?, proactive_quiet_start = ?,
+        proactive_quiet_end = ?, proactive_daily_cap = ?, proactive_trigger_idle = ?,
+        proactive_trigger_open_threads = ?,
         updated_at = ?
       WHERE id = ?
     `).run(
@@ -97,6 +112,25 @@ export async function PUT(
       body.image_prompt_reasoning_by_model !== undefined
         ? serializeReasoningMap(body.image_prompt_reasoning_by_model)
         : serializeReasoningMap(existing.image_prompt_reasoning_by_model),
+      (body.proactive_enabled !== undefined ? body.proactive_enabled : Boolean(existing.proactive_enabled)) ? 1 : 0,
+      body.proactive_idle_minutes !== undefined
+        ? body.proactive_idle_minutes
+        : (existing.proactive_idle_minutes ?? DEFAULT_PROACTIVE_IDLE_MINUTES),
+      body.proactive_quiet_start !== undefined
+        ? (body.proactive_quiet_start ?? '')
+        : (existing.proactive_quiet_start ?? DEFAULT_PROACTIVE_QUIET_START),
+      body.proactive_quiet_end !== undefined
+        ? (body.proactive_quiet_end ?? '')
+        : (existing.proactive_quiet_end ?? DEFAULT_PROACTIVE_QUIET_END),
+      body.proactive_daily_cap !== undefined
+        ? body.proactive_daily_cap
+        : (existing.proactive_daily_cap ?? DEFAULT_PROACTIVE_DAILY_CAP),
+      (body.proactive_trigger_idle !== undefined
+        ? body.proactive_trigger_idle
+        : (existing.proactive_trigger_idle === undefined ? true : Boolean(existing.proactive_trigger_idle))) ? 1 : 0,
+      (body.proactive_trigger_open_threads !== undefined
+        ? body.proactive_trigger_open_threads
+        : (existing.proactive_trigger_open_threads === undefined ? true : Boolean(existing.proactive_trigger_open_threads))) ? 1 : 0,
       now,
       id,
     );
@@ -107,7 +141,12 @@ export async function PUT(
   });
   saveCharacter();
 
-  const updated = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as { id: string };
+  const updated = db.prepare(`
+    SELECT c.*,
+           COALESCE((SELECT SUM(unread_count) FROM conversations WHERE character_id = c.id), 0) AS unread_count
+    FROM characters c
+    WHERE c.id = ?
+  `).get(id) as { id: string };
   return NextResponse.json(presentCharacter(attachCharacterPresetBindings(updated) as Record<string, unknown>));
 }
 
@@ -139,6 +178,7 @@ export async function DELETE(
         || mapFields.some(field => existing[field] !== '{}')
         || existing.active_preset_id !== PRESET_ID_NONE
         || existing.reply_suggestions_enabled !== 0
+        || (existing.proactive_enabled !== undefined && existing.proactive_enabled !== 0)
         || existing.memory_chat_injection_mode !== 'full') return -1;
 
       // 在同一事务内检查全部角色关联表；未来新增关联数据也默认保留而非误删。
@@ -155,6 +195,9 @@ export async function DELETE(
     // 注：这些表大多有 ON DELETE CASCADE 外键，理论上删 characters 行会自动级联。
     // 但显式删除更安全：避免未来某处临时关掉 foreign_keys 时留下孤儿数据，
     // 也让删除顺序清晰可控（先删依赖项，最后删 characters）。
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proactive_checkin_tasks'").get()) {
+      db.prepare('DELETE FROM proactive_checkin_tasks WHERE character_id = ?').run(id);
+    }
     db.prepare('DELETE FROM memory_tasks WHERE character_id = ? OR conversation_id IN (SELECT id FROM conversations WHERE character_id = ?)').run(id, id);
     db.prepare('DELETE FROM memory_embedding_tasks WHERE character_id = ?').run(id);
     db.prepare('DELETE FROM memory_embeddings WHERE character_id = ?').run(id);

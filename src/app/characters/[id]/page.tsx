@@ -18,12 +18,18 @@ import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import { dismissVirtualKeyboard } from '@/lib/virtual-keyboard';
+import {
+  disableProactiveNotifications,
+  enableProactiveNotifications,
+  readNotificationStatus,
+  type NotificationStatus,
+} from '@/lib/notifications-client';
 
 interface Props {
   params: Promise<{ id: string }>;
 }
 
-type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image';
+type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image' | 'proactive';
 
 const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'identity', label: 'editor.tabIdentity' },
@@ -31,6 +37,7 @@ const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'prompt', label: 'editor.tabPrompt' },
   { id: 'models', label: 'editor.tabModels' },
   { id: 'image', label: 'editor.tabImage' },
+  { id: 'proactive', label: 'editor.tabProactive' },
 ];
 
 const ICON_BUTTON = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50';
@@ -153,6 +160,8 @@ export default function CharacterEditor({ params }: Props) {
   const deleteInFlightRef = useRef(false);
   const operationRef = useRef(false);
   const [leaving, setLeaving] = useState(false);
+  const [notifStatus, setNotifStatus] = useState<NotificationStatus | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
   const [creationMarker] = useState(() => typeof window !== 'undefined'
     ? window.sessionStorage.getItem('lumimuse_new_character_id') : null);
   const cleanupEligibleRef = useRef<string | null>(null);
@@ -217,6 +226,17 @@ export default function CharacterEditor({ params }: Props) {
       cancelled = true;
     };
   }, [id, loadAttempt, showToast, t]);
+
+  useEffect(() => {
+    if (tab !== 'proactive') return;
+    let cancelled = false;
+    void readNotificationStatus().then((status) => {
+      if (!cancelled) setNotifStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -932,6 +952,186 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.imagePromptOtherRequirementsPlaceholder')}
               className="textarea-rich"
             />
+          </div>
+        </section>
+
+        <section role="tabpanel" id="editor-panel-proactive" aria-labelledby="editor-tab-proactive" hidden={tab !== 'proactive'} className={PANEL}>
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
+            <span>
+              <span id="editor-proactive-enable" className="block text-sm font-medium text-text-secondary">{t('editor.proactiveEnable')}</span>
+              <span id="editor-proactive-enable-hint" className="mt-1 block text-xs leading-relaxed text-text-muted">{t('editor.proactiveEnableHint')}</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-labelledby="editor-proactive-enable"
+              aria-describedby="editor-proactive-enable-hint"
+              checked={character.proactive_enabled ?? false}
+              onChange={event => update('proactive_enabled', event.target.checked)}
+              className="peer sr-only"
+            />
+            <span aria-hidden="true" className="h-6 w-11 shrink-0 rounded-full bg-text-muted/50 p-1 transition-colors after:block after:size-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-accent-solid peer-checked:after:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+          </label>
+
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div>
+              <label htmlFor="editor-proactive-idle-minutes" className={FIELD_LABEL}>
+                {t('editor.proactiveIdleMinutes')}
+              </label>
+              <p id="editor-proactive-idle-minutes-hint" className="mb-2 text-xs leading-relaxed text-text-muted">
+                {t('editor.proactiveIdleMinutesHint')}
+              </p>
+              <input
+                id="editor-proactive-idle-minutes"
+                type="number"
+                min={1}
+                max={10080}
+                aria-describedby="editor-proactive-idle-minutes-hint"
+                value={character.proactive_idle_minutes ?? 240}
+                onChange={(event) => {
+                  const parsed = Number.parseInt(event.target.value, 10);
+                  update('proactive_idle_minutes', Number.isFinite(parsed) ? Math.max(1, Math.min(10080, parsed)) : 240);
+                }}
+                className="input-rich w-full"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="editor-proactive-daily-cap" className={FIELD_LABEL}>
+                {t('editor.proactiveDailyCap')}
+              </label>
+              <p id="editor-proactive-daily-cap-hint" className="mb-2 text-xs leading-relaxed text-text-muted">
+                {t('editor.proactiveDailyCapHint')}
+              </p>
+              <input
+                id="editor-proactive-daily-cap"
+                type="number"
+                min={1}
+                max={20}
+                aria-describedby="editor-proactive-daily-cap-hint"
+                value={character.proactive_daily_cap ?? 2}
+                onChange={(event) => {
+                  const parsed = Number.parseInt(event.target.value, 10);
+                  update('proactive_daily_cap', Number.isFinite(parsed) ? Math.max(1, Math.min(20, parsed)) : 2);
+                }}
+                className="input-rich w-full"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-border-light bg-surface/70 p-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-sm font-medium text-text-secondary">{t('editor.proactiveQuietHours')}</span>
+              {(character.proactive_quiet_start || character.proactive_quiet_end) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    update('proactive_quiet_start', '');
+                    update('proactive_quiet_end', '');
+                  }}
+                  className="text-xs font-medium text-accent-dark hover:underline"
+                >
+                  {t('editor.proactiveQuietClear')}
+                </button>
+              )}
+            </div>
+            <p className="mb-3 text-xs leading-relaxed text-text-muted">{t('editor.proactiveQuietHoursHint')}</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="editor-proactive-quiet-start" className="mb-1 block text-xs font-medium text-text-muted">
+                  {t('editor.proactiveQuietStart')}
+                </label>
+                <input
+                  id="editor-proactive-quiet-start"
+                  type="time"
+                  value={character.proactive_quiet_start ?? ''}
+                  onChange={event => update('proactive_quiet_start', event.target.value)}
+                  className="input-rich w-full"
+                />
+              </div>
+              <div>
+                <label htmlFor="editor-proactive-quiet-end" className="mb-1 block text-xs font-medium text-text-muted">
+                  {t('editor.proactiveQuietEnd')}
+                </label>
+                <input
+                  id="editor-proactive-quiet-end"
+                  type="time"
+                  value={character.proactive_quiet_end ?? ''}
+                  onChange={event => update('proactive_quiet_end', event.target.value)}
+                  className="input-rich w-full"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div>
+              <span className="block text-sm font-medium text-text-secondary">{t('editor.proactiveTriggers')}</span>
+              <p className="mt-0.5 text-xs leading-relaxed text-text-muted">{t('editor.proactiveTriggersHint')}</p>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
+              <span>
+                <span className="block text-sm font-medium text-text-secondary">{t('editor.proactiveTriggerIdle')}</span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-text-muted">{t('editor.proactiveTriggerIdleHint')}</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={character.proactive_trigger_idle ?? true}
+                onChange={event => update('proactive_trigger_idle', event.target.checked)}
+                className="h-4 w-4 accent-accent-solid"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
+              <span>
+                <span className="block text-sm font-medium text-text-secondary">{t('editor.proactiveTriggerOpenThreads')}</span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-text-muted">{t('editor.proactiveTriggerOpenThreadsHint')}</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={character.proactive_trigger_open_threads ?? true}
+                onChange={event => update('proactive_trigger_open_threads', event.target.checked)}
+                className="h-4 w-4 accent-accent-solid"
+              />
+            </label>
+          </div>
+
+          <div className="rounded-2xl border border-border-light bg-surface/70 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <span className="block text-sm font-medium text-text-secondary">{t('editor.proactiveNotificationsTitle')}</span>
+                <p className="mt-0.5 text-xs leading-relaxed text-text-muted">{t('editor.proactiveNotificationsHint')}</p>
+                <p className="mt-1.5 text-xs font-medium text-text-secondary">
+                  {!notifStatus || !notifStatus.supported
+                    ? t('editor.proactiveNotificationsStatusUnsupported')
+                    : notifStatus.permission === 'denied'
+                      ? t('editor.proactiveNotificationsStatusDenied')
+                      : notifStatus.enabled
+                        ? (notifStatus.pushSubscribed
+                          ? t('editor.proactiveNotificationsStatusPush')
+                          : t('editor.proactiveNotificationsStatusEnabled'))
+                        : t('editor.proactiveNotificationsStatusOff')}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={notifBusy || !notifStatus?.supported || notifStatus?.permission === 'denied'}
+                onClick={async () => {
+                  if (notifBusy) return;
+                  setNotifBusy(true);
+                  try {
+                    const next = notifStatus?.enabled
+                      ? await disableProactiveNotifications()
+                      : await enableProactiveNotifications();
+                    setNotifStatus(next);
+                  } finally {
+                    setNotifBusy(false);
+                  }
+                }}
+                className="soft-button soft-button-secondary shrink-0 px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {notifStatus?.enabled ? t('editor.proactiveNotificationsDisable') : t('editor.proactiveNotificationsEnable')}
+              </button>
+            </div>
           </div>
         </section>
       </main>

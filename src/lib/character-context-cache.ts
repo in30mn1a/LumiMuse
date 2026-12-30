@@ -149,11 +149,11 @@ export function prependCharacterConversation(characterId: string, conversation: 
   });
 }
 
-/** 就地修补单个会话字段（重命名 / ignore_memory 等），不改变排序；会话不在缓存中则 no-op。 */
+/** 就地修补单个会话字段（重命名 / ignore_memory / 未读状态等），不改变排序；会话不在缓存中则 no-op。 */
 export function patchCharacterConversation(
   characterId: string,
   conversationId: string,
-  patch: Partial<Pick<Conversation, 'title' | 'ignore_memory' | 'updated_at'>>,
+  patch: Partial<Pick<Conversation, 'title' | 'ignore_memory' | 'updated_at' | 'unread_count' | 'last_read_at'>>,
 ): void {
   characterContextStore.update(characterId, previous => {
     if (!previous || !previous.conversations.some(item => item.id === conversationId)) return null;

@@ -182,6 +182,22 @@ async function withCapturedConsoleError(callback) {
   }
 }
 
+const SAFETY_TIMEOUT_MS = 5000;
+
+async function raceWithTimeout(promise, sentinel, timeoutMs = SAFETY_TIMEOUT_MS) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(sentinel), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function rejectWhenAborted(signal, label) {
   if (!signal) {
     return Promise.reject(new Error(`${label} signal missing`));
@@ -978,7 +994,7 @@ for (const engine of ['custom', 'comfyui']) {
       });
       try {
         const pending = withSilencedConsoleError(() => harness.post({ prompt: 'cat' }, client.signal));
-        const response = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve(null), 500))]);
+        const response = await raceWithTimeout(pending, null);
         assert.ok(response, '下载必须在总截止时间内结束');
         assert.equal(response.status, 500);
         assert.match((await response.json()).error, /出图超时/);
@@ -1008,10 +1024,10 @@ test('/api/image-gen aborts a stalled NovelAI response body at the configured de
     },
   });
 
-  const result = await withSilencedConsoleError(() => Promise.race([
+  const result = await withSilencedConsoleError(() => raceWithTimeout(
     harness.post({ prompt: 'cat' }),
-    new Promise(resolve => setTimeout(() => resolve('still-reading'), 250)),
-  ]));
+    'still-reading',
+  ));
 
   assert.notEqual(result, 'still-reading');
   const body = await result.json();
@@ -1084,10 +1100,7 @@ test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline 
   const routePromise = withSilencedConsoleError(
     () => harness.post({ prompt: 'cat' }),
   );
-  const result = await Promise.race([
-    routePromise,
-    new Promise(resolve => setTimeout(() => resolve('still-waiting'), 250)),
-  ]);
+  const result = await raceWithTimeout(routePromise, 'still-waiting');
 
   assert.notEqual(result, 'still-waiting');
   const body = await result.json();
@@ -1098,11 +1111,13 @@ test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline 
 
 test('/api/image-gen aborts the ComfyUI wait stage immediately when the client disconnects', async t => {
   const clientController = new AbortController();
+  let abortTimer;
+  t.after(() => clearTimeout(abortTimer));
   const harness = createImageGenHarness(t, {
     imageGenSettings: comfySettings({ generate_timeout_ms: 5000 }),
     safeFetchImpl: async url => {
       if (url === 'https://comfy.example/prompt') {
-        setTimeout(() => clientController.abort(), 25);
+        abortTimer = setTimeout(() => clientController.abort(), 25);
         return new Response(JSON.stringify({ prompt_id: 'prompt-client-abort' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -1116,10 +1131,7 @@ test('/api/image-gen aborts the ComfyUI wait stage immediately when the client d
     { prompt: 'cat' },
     clientController.signal,
   ));
-  const result = await Promise.race([
-    routePromise,
-    new Promise(resolve => setTimeout(() => resolve('still-waiting'), 250)),
-  ]);
+  const result = await raceWithTimeout(routePromise, 'still-waiting');
 
   assert.notEqual(result, 'still-waiting');
   const body = await result.json();

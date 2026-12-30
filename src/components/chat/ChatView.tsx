@@ -68,6 +68,9 @@ interface Props extends ChatSessionOptions {
   onJumpToImage?: (conversationId: string, messageId: string, imageId: string) => void;
   /** 把当前角色的对话列表与操作交给侧栏展示；没有角色时回传 null。必须是稳定引用。 */
   onSidebarChatChange?: (chat: SidebarChat | null) => void;
+  /** 从图库复用提示词跳回聊天时预填输入框 */
+  prefillPrompt?: { text: string; requestId: number } | null;
+  onPrefillPromptConsumed?: (requestId: number) => void;
 }
 
 export default function ChatView({
@@ -75,6 +78,8 @@ export default function ChatView({
   onOpenSearch,
   onJumpToImage,
   onSidebarChatChange,
+  prefillPrompt,
+  onPrefillPromptConsumed,
   ...sessionOptions
 }: Props) {
   const { character } = sessionOptions;
@@ -606,6 +611,8 @@ export default function ChatView({
               armedPill={pill.armed}
               onOpenPills={() => setPillsOpen(true)}
               onRemovePill={() => pill.onArm(null)}
+              prefillPrompt={prefillPrompt}
+              onPrefillPromptConsumed={onPrefillPromptConsumed}
               currentModel={currentModel}
               onModelChange={(model: string) => {
                 if (model === currentModel) return;

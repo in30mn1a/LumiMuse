@@ -54,6 +54,18 @@ function loadComponent(relPath, extraMocks = {}) {
     if (Object.prototype.hasOwnProperty.call(extraMocks, request)) {
       return extraMocks[request];
     }
+    if (request === 'react-markdown') {
+      return {
+        __esModule: true,
+        default: ({ children }) => React.createElement('div', null, children),
+      };
+    }
+    if (request === 'remark-gfm') {
+      return {
+        __esModule: true,
+        default: () => {},
+      };
+    }
     if (request === '@/lib/i18n-context') {
       return { useTranslation: () => ({ t: key => key }) };
     }

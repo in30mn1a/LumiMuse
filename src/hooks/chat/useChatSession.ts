@@ -122,7 +122,6 @@ export function useChatSession({
     hasOlderMessages: paging.hasOlderMessages,
     scrollSignal: paging.scrollSignal,
     loadOlderMessages: paging.loadOlderMessages,
-    streamingText: runtime.streamingText,
     streamingTargetId: runtime.regenerateAssistantId,
     streamingInsertAfterUserId: runtime.insertAfterUserId,
     streamingConvId: runtime.streaming ? activeConvId : null,
@@ -221,6 +220,7 @@ export function useChatSession({
       initialMessagesError: paging.initialMessagesError,
     },
     messageList: {
+      activeConvId,
       visibleMessages: paging.visibleMessages,
       quickReplies,
       onQuickReply: (text: string) => {
@@ -233,7 +233,7 @@ export function useChatSession({
       loadingThread: loader.loadingThread || paging.initialMessagesLoading || loader.creating,
       loadFailed: Boolean(loader.conversationLoadError || paging.initialMessagesError),
       isStreamingHere: runtime.streaming,
-      streamingText: runtime.streamingText,
+      webSearching: runtime.webSearching,
       hiddenMessageId: runtime.regenerateAssistantId,
       streamingTargetId: runtime.regenerateAssistantId,
       streamingInsertAfterUserId: runtime.insertAfterUserId,

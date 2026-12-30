@@ -8,6 +8,7 @@ import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
+import DropdownMenu from '@/components/ui/DropdownMenu';
 import TagChipInput from '@/components/ui/TagChipInput';
 import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
@@ -173,9 +174,6 @@ export default function CharacterEditor({ params }: Props) {
   const [dirty, setDirty] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'discard' | 'reset' | 'delete' | 'duplicate' | null>(null);
   const [tab, setTab] = useState<EditorTab>('identity');
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const hasUnsavedChanges = dirty || Boolean(tagDrafts.image_tags || tagDrafts.user_image_tags);
 
   useEffect(() => {
@@ -217,25 +215,6 @@ export default function CharacterEditor({ params }: Props) {
       cancelled = true;
     };
   }, [id, loadAttempt, showToast, t]);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) setMoreOpen(false);
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-        moreTriggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [moreOpen]);
 
   // beforeunload：dirty 时拦截浏览器关闭/刷新/前进后退，避免误丢修改。
   // 注意：现代浏览器会忽略我们设置的提示文案，统一显示其原生提示，但仍需调用以触发拦截。
@@ -633,43 +612,27 @@ export default function CharacterEditor({ params }: Props) {
             <p className="truncate text-xs text-text-muted">{character.name}</p>
           </div>
           <input ref={characterImportRef} type="file" accept=".json,application/json" onChange={handleImportCharacterCard} className="hidden" />
-          <div ref={moreMenuRef} data-role="headerActions" className="relative">
-            <button
-              ref={moreTriggerRef}
-              type="button"
-              onClick={() => setMoreOpen(prev => !prev)}
-              className={ICON_BUTTON}
-              title={t('common.more')}
-              aria-label={t('common.more')}
-              aria-haspopup="menu"
-              aria-expanded={moreOpen}
-            >
-              <span aria-hidden="true" className="text-xl leading-none">⋯</span>
+          <DropdownMenu
+            wrapperDataRole="headerActions"
+            triggerClassName={ICON_BUTTON}
+            triggerTitle={t('common.more')}
+            triggerLabel={t('common.more')}
+            triggerContent={<span aria-hidden="true" className="text-xl leading-none">⋯</span>}
+          >
+            <button type="button" role="menuitem" onClick={handleDuplicate} disabled={duplicating} className={MENU_ITEM}>
+              {duplicating ? t('editor.duplicating') : t('editor.duplicate')}
             </button>
-            {moreOpen && (
-              <div
-                role="menu"
-                // 菜单项点完即卸载：先把焦点交还触发按钮，随后打开的弹窗才有可恢复的焦点目标。
-                onClickCapture={() => moreTriggerRef.current?.focus()}
-                onClick={() => setMoreOpen(false)}
-                className="absolute right-0 top-full z-50 mt-1 min-w-[12rem] overflow-hidden rounded-2xl border border-border-light bg-surface py-1 shadow-lg"
-              >
-                <button type="button" role="menuitem" onClick={handleDuplicate} disabled={duplicating} className={MENU_ITEM}>
-                  {duplicating ? t('editor.duplicating') : t('editor.duplicate')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => characterImportRef.current?.click()} className={MENU_ITEM}>
-                  {t('editor.importTitle')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => setExportOpen(true)} className={MENU_ITEM}>
-                  {t('editor.export')}
-                </button>
-                <div role="separator" className="my-1 border-t border-border-light" />
-                <button type="button" role="menuitem" onClick={handleDelete} disabled={deleting} className={`${MENU_ITEM} !text-danger`}>
-                  {deleting ? t('editor.deleting') : t('editor.delete')}
-                </button>
-              </div>
-            )}
-          </div>
+            <button type="button" role="menuitem" onClick={() => characterImportRef.current?.click()} className={MENU_ITEM}>
+              {t('editor.importTitle')}
+            </button>
+            <button type="button" role="menuitem" onClick={() => setExportOpen(true)} className={MENU_ITEM}>
+              {t('editor.export')}
+            </button>
+            <div role="separator" className="my-1 border-t border-border-light" />
+            <button type="button" role="menuitem" onClick={handleDelete} disabled={deleting} className={`${MENU_ITEM} !text-danger`}>
+              {deleting ? t('editor.deleting') : t('editor.delete')}
+            </button>
+          </DropdownMenu>
         </div>
         <div role="tablist" className="mx-auto flex max-w-3xl gap-1 overflow-x-auto px-2 sm:px-4">
           {EDITOR_TABS.map(item => (

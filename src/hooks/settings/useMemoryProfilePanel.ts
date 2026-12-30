@@ -1,26 +1,21 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { HttpResponseError, expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import type { ToastType } from '@/components/ui/Toast';
+import type { CharacterMemoryProfile } from '@/lib/memory-profile';
+
+export interface MemoryProfileVersionItem {
+  id: number;
+  version_number: number;
+  snapshot: CharacterMemoryProfile;
+  reason: string;
+  created_at: string;
+  source_time?: string | null;
+  superseded?: number;
+}
 
 export interface MemoryProfileResponse {
-  profile: {
-    character_id: string;
-    profile_name: string;
-    relationship_state: string;
-    recent_story_state: string;
-    emotional_baseline: string;
-    open_threads: string[];
-    user_profile_summary: string;
-    pinned_summary: string;
-    updated_at: string;
-  } | null;
-  versions: Array<{
-    id: number;
-    version_number: number;
-    snapshot: { profile_name?: string };
-    reason: string;
-    created_at: string;
-  }>;
+  profile: CharacterMemoryProfile | null;
+  versions: MemoryProfileVersionItem[];
   tasks: Array<{ id: number; reason: string; status: string; retry_count: number; error_message: string | null }>;
 }
 

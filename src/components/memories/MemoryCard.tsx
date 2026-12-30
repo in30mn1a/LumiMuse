@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Memory, MEMORY_CATEGORIES, MEMORY_KINDS, MEMORY_STATUSES } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { PencilIcon, PinIcon, TrashIcon } from '@/components/ui/icons';
+import { EmotionalWeightBadge, MemoryKindBadge } from './MemoryBadges';
 
 interface Props {
   memory: Memory;
@@ -211,9 +212,13 @@ export default function MemoryCard({ memory, onUpdate, onDelete, initialEditing 
                     </label>
                   </div>
                 ) : (
-                  <span className="chip chip-active text-xs">
-                    {memory.category}
-                  </span>
+                  <>
+                    <span className="chip chip-active text-xs">
+                      {memory.category}
+                    </span>
+                    <MemoryKindBadge kind={memory.memory_kind} />
+                    <EmotionalWeightBadge weight={memory.emotional_weight} />
+                  </>
                 )}
                 {memory.pinned && !editing && (
                   <span className="chip chip-pinned text-xs" title={t('memory.pin')}>

@@ -4,6 +4,8 @@ import { useState, useEffect, useSyncExternalStore } from 'react';
 import { Character } from '@/types';
 import MemoryList from '@/components/memories/MemoryList';
 import WorksCatalogPanel from '@/components/memories/WorksCatalogPanel';
+import RelationshipTimelineView from '@/components/memories/RelationshipTimelineView';
+import RelationshipProfileView from '@/components/memories/RelationshipProfileView';
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
 import { getErrorMessage, parseJsonArrayResponse } from '@/lib/http';
@@ -11,10 +13,10 @@ import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, MemoryIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 
-type MemoriesView = 'memories' | 'works';
+type MemoriesView = 'memories' | 'timeline' | 'profile' | 'works';
 const VIEW_CHANGE_EVENT = 'lumimuse:memories-view';
 
-// 视图记在 URL 的 view 参数里（view=works），刷新后仍停在片单。
+// 视图记在 URL 的 view 参数里（view=timeline|profile|works），刷新后仍停在对应视图。
 // 用 history API 而不是 next/navigation：useSearchParams 要求整页包一层 Suspense，这里没必要。
 function subscribeView(onChange: () => void): () => void {
   window.addEventListener('popstate', onChange);
@@ -26,7 +28,9 @@ function subscribeView(onChange: () => void): () => void {
 }
 
 function readView(): MemoriesView {
-  return new URLSearchParams(window.location.search).get('view') === 'works' ? 'works' : 'memories';
+  const param = new URLSearchParams(window.location.search).get('view');
+  if (param === 'timeline' || param === 'profile' || param === 'works') return param;
+  return 'memories';
 }
 
 function readServerView(): MemoriesView {
@@ -35,8 +39,8 @@ function readServerView(): MemoriesView {
 
 function writeView(view: MemoriesView): void {
   const url = new URL(window.location.href);
-  if (view === 'works') url.searchParams.set('view', 'works');
-  else url.searchParams.delete('view');
+  if (view === 'memories') url.searchParams.delete('view');
+  else url.searchParams.set('view', view);
   window.history.replaceState(window.history.state, '', url);
   window.dispatchEvent(new Event(VIEW_CHANGE_EVENT));
 }
@@ -99,7 +103,7 @@ export default function MemoriesPage() {
                   <option key={character.id} value={character.id}>{character.name}</option>
                 ))}
               </select>
-              <div role="group" aria-label={t('works.viewLabel')} className="flex gap-1.5">
+              <div role="group" aria-label={t('works.viewLabel')} className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   aria-pressed={view === 'memories'}
@@ -107,6 +111,22 @@ export default function MemoriesPage() {
                   className={`chip min-h-11 cursor-pointer px-4 text-sm ${view === 'memories' ? 'chip-active font-medium' : 'hover:text-text-primary'}`}
                 >
                   {t('works.viewMemories')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={view === 'timeline'}
+                  onClick={() => writeView('timeline')}
+                  className={`chip min-h-11 cursor-pointer px-4 text-sm ${view === 'timeline' ? 'chip-active font-medium' : 'hover:text-text-primary'}`}
+                >
+                  {t('works.viewTimeline')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={view === 'profile'}
+                  onClick={() => writeView('profile')}
+                  className={`chip min-h-11 cursor-pointer px-4 text-sm ${view === 'profile' ? 'chip-active font-medium' : 'hover:text-text-primary'}`}
+                >
+                  {t('works.viewProfile')}
                 </button>
                 <button
                   type="button"
@@ -133,6 +153,10 @@ export default function MemoriesPage() {
                 characterId={selectedCharId}
                 characterName={characters.find(character => character.id === selectedCharId)?.name ?? ''}
               />
+            ) : view === 'timeline' ? (
+              <RelationshipTimelineView characterId={selectedCharId} />
+            ) : view === 'profile' ? (
+              <RelationshipProfileView characterId={selectedCharId} />
             ) : (
               <MemoryList characterId={selectedCharId} />
             )

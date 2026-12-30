@@ -1,5 +1,8 @@
+import { useState } from 'react';
+import Link from 'next/link';
 import { formatTemplate } from '@/lib/i18n';
 import { RefreshIcon, TrashIcon } from '@/components/ui/icons';
+import MemoryProfileVersionDiff from '@/components/memories/MemoryProfileVersionDiff';
 import type { UseMemoryManagementCharactersResult } from '@/hooks/settings/useMemoryManagementCharacters';
 import type { UseMemoryProfilePanelResult } from '@/hooks/settings/useMemoryProfilePanel';
 
@@ -16,6 +19,7 @@ export function MemoryProfilePanel({
   profile,
   onCharacterChange,
 }: MemoryProfilePanelProps) {
+  const [showVersionDiff, setShowVersionDiff] = useState(false);
   const memoryProfile = profile.memoryProfile;
   const memoryManagementCharacterId = management.memoryManagementCharacterId;
   const memoryProfileLoading = profile.memoryProfileLoading;
@@ -75,71 +79,103 @@ export function MemoryProfilePanel({
         <p className="mt-3 text-xs text-red-500">{profile.memoryProfileError}</p>
       )}
       {memoryProfile && !profile.editingProfile && (
-        <div className="mt-3 grid gap-3 md:grid-cols-3">
-          <div className="rounded-xl border border-border-light bg-surface/60 px-3 py-2 text-xs text-text-secondary md:col-span-2">
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="font-medium text-text-primary">{t('settings.memoryProfileCurrent')}</span>
-                <span className="ml-2 text-text-muted">
-                  {memoryProfile.profile?.profile_name?.trim() || memoryProfile.profile?.character_id || t('common.empty')}
-                </span>
+        <div className="mt-3 space-y-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="rounded-xl border border-border-light bg-surface/60 px-3 py-2 text-xs text-text-secondary md:col-span-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="font-medium text-text-primary">{t('settings.memoryProfileCurrent')}</span>
+                  <span className="ml-2 text-text-muted">
+                    {memoryProfile.profile?.profile_name?.trim() || memoryProfile.profile?.character_id || t('common.empty')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={profile.startEditingProfile}
+                  disabled={memoryProfileActionLoading || !memoryProfile.profile}
+                  className="soft-button soft-button-secondary text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {t('common.edit')}
+                </button>
               </div>
+              <p className="mt-1 whitespace-pre-wrap leading-relaxed">
+                {[
+                  memoryProfile.profile?.relationship_state && formatTemplate(t('settings.memoryProfileDisplayRelationship'), { value: memoryProfile.profile.relationship_state }),
+                  memoryProfile.profile?.recent_story_state && formatTemplate(t('settings.memoryProfileDisplayStory'), { value: memoryProfile.profile.recent_story_state }),
+                  memoryProfile.profile?.emotional_baseline && formatTemplate(t('settings.memoryProfileDisplayEmotion'), { value: memoryProfile.profile.emotional_baseline }),
+                  (() => { const p = memoryProfile.profile; const threads = p?.open_threads; return threads && threads.length > 0 ? formatTemplate(t('settings.memoryProfileDisplayThreads'), { value: threads.join('；') }) : ''; })(),
+                  memoryProfile.profile?.user_profile_summary && formatTemplate(t('settings.memoryProfileDisplayUser'), { value: memoryProfile.profile.user_profile_summary }),
+                  memoryProfile.profile?.pinned_summary && formatTemplate(t('settings.memoryProfileDisplayPinned'), { value: memoryProfile.profile.pinned_summary }),
+                ].filter(Boolean).join('\n') || t('settings.memoryProfileEmpty')}
+              </p>
+            </div>
+            <div className="rounded-xl border border-border-light bg-surface/60 px-3 py-2 text-xs text-text-secondary">
+              <div className="space-y-1">
+                {memoryProfile.versions.map(version => {
+                  const versionName = version.snapshot?.profile_name?.trim();
+                  const versionLabel = versionName || `v${version.version_number}`;
+                  return (
+                    <div
+                      key={version.id}
+                      className="flex items-stretch gap-1 rounded-lg border border-border-light bg-surface/70"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void profile.handleMemoryProfileRollback(version.id)}
+                        disabled={memoryProfileActionLoading}
+                        className="min-w-0 flex-1 px-2 py-1 text-left text-xs text-text-secondary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <span className="block truncate">{t('settings.memoryProfileRollback')} {versionLabel}</span>
+                        <span className="block truncate text-xs text-text-muted">
+                          {versionName ? `v${version.version_number} · ${version.reason}` : version.reason}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        title={t('settings.memoryProfileDeleteVersion')}
+                        aria-label={t('settings.memoryProfileDeleteVersion')}
+                        onClick={() => void profile.handleMemoryProfileDeleteVersion(version.id)}
+                        disabled={memoryProfileActionLoading}
+                        className="flex w-8 shrink-0 items-center justify-center border-l border-border-light text-red-500 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <TrashIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {memoryProfile.versions.length > 0 && (
               <button
                 type="button"
-                onClick={profile.startEditingProfile}
-                disabled={memoryProfileActionLoading || !memoryProfile.profile}
-                className="soft-button soft-button-secondary text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => setShowVersionDiff(prev => !prev)}
+                className="soft-button soft-button-secondary text-xs"
               >
-                {t('common.edit')}
+                {showVersionDiff ? t('profileView.hideDiff') : t('profileView.showDiff')}
               </button>
-            </div>
-            <p className="mt-1 whitespace-pre-wrap leading-relaxed">
-              {[
-                memoryProfile.profile?.relationship_state && formatTemplate(t('settings.memoryProfileDisplayRelationship'), { value: memoryProfile.profile.relationship_state }),
-                memoryProfile.profile?.recent_story_state && formatTemplate(t('settings.memoryProfileDisplayStory'), { value: memoryProfile.profile.recent_story_state }),
-                memoryProfile.profile?.emotional_baseline && formatTemplate(t('settings.memoryProfileDisplayEmotion'), { value: memoryProfile.profile.emotional_baseline }),
-                (() => { const p = memoryProfile.profile; const threads = p?.open_threads; return threads && threads.length > 0 ? formatTemplate(t('settings.memoryProfileDisplayThreads'), { value: threads.join('；') }) : ''; })(),
-                memoryProfile.profile?.user_profile_summary && formatTemplate(t('settings.memoryProfileDisplayUser'), { value: memoryProfile.profile.user_profile_summary }),
-                memoryProfile.profile?.pinned_summary && formatTemplate(t('settings.memoryProfileDisplayPinned'), { value: memoryProfile.profile.pinned_summary }),
-              ].filter(Boolean).join('\n') || t('settings.memoryProfileEmpty')}
-            </p>
+            )}
+            <Link
+              href="/memories?view=profile"
+              className="soft-button soft-button-secondary text-xs"
+            >
+              {t('profileView.openInMemories')}
+            </Link>
           </div>
-          <div className="rounded-xl border border-border-light bg-surface/60 px-3 py-2 text-xs text-text-secondary">
-            <div className="space-y-1">
-              {memoryProfile.versions.map(version => {
-                const versionName = version.snapshot?.profile_name?.trim();
-                const versionLabel = versionName || `v${version.version_number}`;
-                return (
-                  <div
-                    key={version.id}
-                    className="flex items-stretch gap-1 rounded-lg border border-border-light bg-surface/70"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void profile.handleMemoryProfileRollback(version.id)}
-                      disabled={memoryProfileActionLoading}
-                      className="min-w-0 flex-1 px-2 py-1 text-left text-xs text-text-secondary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <span className="block truncate">{t('settings.memoryProfileRollback')} {versionLabel}</span>
-                      <span className="block truncate text-xs text-text-muted">
-                        {versionName ? `v${version.version_number} · ${version.reason}` : version.reason}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      title={t('settings.memoryProfileDeleteVersion')}
-                      aria-label={t('settings.memoryProfileDeleteVersion')}
-                      onClick={() => void profile.handleMemoryProfileDeleteVersion(version.id)}
-                      disabled={memoryProfileActionLoading}
-                      className="flex w-8 shrink-0 items-center justify-center border-l border-border-light text-red-500 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <TrashIcon className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+
+          {showVersionDiff && (
+            <MemoryProfileVersionDiff
+              t={t}
+              currentProfile={memoryProfile.profile}
+              versions={memoryProfile.versions}
+              actionLoading={memoryProfileActionLoading}
+              onRollback={profile.handleMemoryProfileRollback}
+              onDeleteVersion={profile.handleMemoryProfileDeleteVersion}
+              compact
+            />
+          )}
         </div>
       )}
       {memoryProfile && profile.editingProfile && (

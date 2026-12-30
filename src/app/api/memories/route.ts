@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { Memory, MEMORY_STATUSES, MemoryStatus } from '@/types';
+import { Memory, MEMORY_KINDS, MEMORY_STATUSES, MemoryKind, MemoryStatus } from '@/types';
 import { normalizeMemoryCategory } from '@/lib/memory-category';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { memoryCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
@@ -20,6 +20,42 @@ function parseMemoryStatusFilter(value: string | null): MemoryStatus[] {
     .filter((status): status is MemoryStatus => (MEMORY_STATUSES as readonly string[]).includes(status));
 }
 
+function parseMemoryKindFilter(value: string | null): { kinds: MemoryKind[]; error?: string } {
+  if (value === null) return { kinds: [] };
+  const trimmed = value.trim();
+  if (!trimmed) return { kinds: [] };
+  const parts = trimmed.split(',').map(part => part.trim());
+  const kinds: MemoryKind[] = [];
+  for (const part of parts) {
+    if (!part || !(MEMORY_KINDS as readonly string[]).includes(part)) {
+      return { kinds: [], error: `Invalid memory_kind filter: ${part || '(empty)'}` };
+    }
+    const kind = part as MemoryKind;
+    if (!kinds.includes(kind)) kinds.push(kind);
+  }
+  return { kinds };
+}
+
+function parseMinEmotionalWeight(value: string | null): { value: number | null; error?: string } {
+  if (value === null) return { value: null };
+  const trimmed = value.trim();
+  if (!trimmed) return { value: null };
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    return { value: null, error: 'min_emotional_weight must be a number between 0 and 1' };
+  }
+  return { value: parsed };
+}
+
+function parsePinnedFilter(value: string | null): { value: 0 | 1 | null; error?: string } {
+  if (value === null) return { value: null };
+  const trimmed = value.trim();
+  if (!trimmed) return { value: null };
+  if (trimmed === '1') return { value: 1 };
+  if (trimmed === '0') return { value: 0 };
+  return { value: null, error: 'pinned must be 0 or 1' };
+}
+
 export async function GET(request: NextRequest) {
   const db = getDb();
   const characterId = request.nextUrl.searchParams.get('character_id');
@@ -27,6 +63,18 @@ export async function GET(request: NextRequest) {
   const keyword = request.nextUrl.searchParams.get('keyword');
   const tags = [...new Set(request.nextUrl.searchParams.getAll('tag').map(tag => tag.trim()).filter(Boolean))];
   const statusFilter = parseMemoryStatusFilter(request.nextUrl.searchParams.get('status'));
+  const kindFilterResult = parseMemoryKindFilter(request.nextUrl.searchParams.get('memory_kind'));
+  if (kindFilterResult.error) {
+    return NextResponse.json({ error: kindFilterResult.error }, { status: 400 });
+  }
+  const minWeightResult = parseMinEmotionalWeight(request.nextUrl.searchParams.get('min_emotional_weight'));
+  if (minWeightResult.error) {
+    return NextResponse.json({ error: minWeightResult.error }, { status: 400 });
+  }
+  const pinnedResult = parsePinnedFilter(request.nextUrl.searchParams.get('pinned'));
+  if (pinnedResult.error) {
+    return NextResponse.json({ error: pinnedResult.error }, { status: 400 });
+  }
   const excludeArchiveSummary = request.nextUrl.searchParams.get('exclude_archive_summary') === '1';
   const limitParam = request.nextUrl.searchParams.get('limit');
   const offsetParam = request.nextUrl.searchParams.get('offset');
@@ -62,6 +110,21 @@ export async function GET(request: NextRequest) {
     sql += ` AND status IN (${statusFilter.map(() => '?').join(',')})`;
     params.push(...statusFilter);
   }
+  if (kindFilterResult.kinds.length === 1) {
+    sql += ' AND memory_kind = ?';
+    params.push(kindFilterResult.kinds[0]);
+  } else if (kindFilterResult.kinds.length > 1) {
+    sql += ` AND memory_kind IN (${kindFilterResult.kinds.map(() => '?').join(',')})`;
+    params.push(...kindFilterResult.kinds);
+  }
+  if (minWeightResult.value !== null) {
+    sql += ' AND emotional_weight >= ?';
+    params.push(minWeightResult.value);
+  }
+  if (pinnedResult.value !== null) {
+    sql += ' AND pinned = ?';
+    params.push(pinnedResult.value);
+  }
   if (excludeArchiveSummary) {
     sql += ` AND COALESCE(json_extract(metadata, '$.archiveRole'), '') != 'summary'`;
   }
@@ -77,7 +140,13 @@ export async function GET(request: NextRequest) {
     ? db.prepare(`SELECT COUNT(*) as count FROM (${sql})`).get(...params) as { count: number }
     : null;
 
-  sql += sort === 'oldest' ? ' ORDER BY created_at ASC, rowid ASC' : ' ORDER BY created_at DESC, rowid DESC';
+  if (sort === 'oldest') {
+    sql += ' ORDER BY created_at ASC, rowid ASC';
+  } else if (sort === 'emotional_weight') {
+    sql += ' ORDER BY emotional_weight DESC, created_at DESC, rowid DESC';
+  } else {
+    sql += ' ORDER BY created_at DESC, rowid DESC';
+  }
   if (shouldPaginate) {
     sql += ' LIMIT ? OFFSET ?';
     params.push(limit, offset);

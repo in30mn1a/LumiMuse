@@ -4,10 +4,11 @@ import { Memory } from '@/types';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { memoryUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { applyMemoryUpdate } from '@/lib/memory-mutations';
+import { loadMemorySources } from '../memory-route-helpers';
 
 /**
  * 取出请求方可能声明的 character_id 归属（query param 或 body field），
- * 用于在 PUT/DELETE 时与 DB 记录交叉校验，避免误操作其它角色的记忆。
+ * 用于在 GET/PUT/DELETE 时与 DB 记录交叉校验，避免误操作或越权读取其它角色的记忆。
  */
 function pickClaimedCharacterId(
   request: NextRequest,
@@ -19,6 +20,34 @@ function pickClaimedCharacterId(
     return body.character_id;
   }
   return null;
+}
+
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id } = await params;
+  const claimed = pickClaimedCharacterId(request);
+  if (claimed === null) {
+    return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as Memory | undefined;
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (existing.character_id !== claimed) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
+  const normalized = normalizeMemoryRow(existing);
+  if (request.nextUrl.searchParams.get('include_sources') !== '1') {
+    return NextResponse.json(normalized);
+  }
+
+  return NextResponse.json({
+    ...normalized,
+    sources: loadMemorySources(db, normalized),
+  });
 }
 
 export async function PUT(

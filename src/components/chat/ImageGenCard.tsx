@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import type { GeneratedImage, GeneratedImageVersion } from '@/lib/generated-image-assets';
 import { PencilIcon, RefreshIcon, TrashIcon } from '@/components/ui/icons';
+import FormField from '@/components/ui/FormField';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageLightbox from '@/components/chat/ImageLightbox';
 
@@ -45,13 +46,17 @@ export function ImageGenCard({
   if (editingPrompt) {
     return (
       <div className="editor-surface-wide rounded-xl border border-border-light bg-surface/90 p-3 shadow-sm dark:bg-[rgba(30,25,45,0.9)]">
-        <div className="mb-2 text-xs font-medium text-text-secondary">{t('message.promptEditTitle')}</div>
-        <textarea
-          value={promptValue}
-          onChange={e => setPromptValue(e.target.value)}
-          rows={4}
-          className="w-full resize-none rounded-lg border border-border-light bg-surface/70 px-3 py-2 text-xs leading-relaxed text-text-primary focus:outline-none focus:ring-1 focus:ring-accent/30 dark:bg-white/5"
-        />
+        <FormField
+          label={t('message.promptEditTitle')}
+          labelClassName="mb-2 block text-xs font-medium text-text-secondary"
+        >
+          <textarea
+            value={promptValue}
+            onChange={e => setPromptValue(e.target.value)}
+            rows={4}
+            className="w-full resize-none rounded-lg border border-border-light bg-surface/70 px-3 py-2 text-xs leading-relaxed text-text-primary focus:outline-none focus:ring-1 focus:ring-accent/30 dark:bg-white/5"
+          />
+        </FormField>
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           <button onClick={() => setEditingPrompt(false)} className="rounded-lg px-3 py-1.5 text-xs text-text-muted hover:bg-black/5 dark:hover:bg-white/10">{t('message.promptEditCancel')}</button>
           <button onClick={handleSavePrompt} className="rounded-lg bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent-dark hover:bg-accent/20">{t('message.promptEditSave')}</button>

@@ -91,6 +91,7 @@ export default function Sidebar({ selectedCharacterId, onCharacterSelect, onConv
           <SearchIcon className="h-3.5 w-3.5 shrink-0 text-text-muted" />
           <input
             ref={inputRef}
+            aria-label={t('search.inputLabel')}
             value={query}
             onChange={handleQueryChange}
             onFocus={handleQueryFocus}

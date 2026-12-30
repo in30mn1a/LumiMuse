@@ -140,6 +140,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
           <div className="col-span-3 min-w-0 px-1.5 pt-0.5 md:px-2 md:pt-1">
             <textarea
               ref={textareaRef}
+              aria-label={t('input.messageLabel')}
               value={text}
               onChange={e => setText(e.target.value)}
               onCompositionStart={() => { composingRef.current = true; }}

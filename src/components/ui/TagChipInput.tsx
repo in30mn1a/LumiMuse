@@ -1,11 +1,14 @@
 'use client';
 
-import { useRef, useState, type KeyboardEvent, type ClipboardEvent } from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type ClipboardEvent } from 'react';
 import { XIcon } from '@/components/ui/icons';
 import { useTranslation } from '@/lib/i18n-context';
 
 interface TagChipInputProps {
   id?: string;
+  ariaLabel?: string;
+  rawLabel?: string;
+  'aria-describedby'?: string;
   value: string;
   onChange: (nextValue: string) => void;
   onDraftChange?: (value: string) => void;
@@ -64,12 +67,17 @@ function joinTags(tags: string[]): string {
 
 export default function TagChipInput({
   id,
+  ariaLabel,
+  rawLabel,
+  'aria-describedby': ariaDescribedBy,
   value,
   onChange,
   onDraftChange,
   placeholder,
 }: TagChipInputProps) {
   const { t } = useTranslation();
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const [inputValue, setInputValue] = useState('');
   const composingRef = useRef(false);
   const tags = parseTags(value);
@@ -157,8 +165,10 @@ export default function TagChipInput({
           </span>
         ))}
         <input
-          id={id}
+          id={inputId}
           type="text"
+          aria-label={ariaLabel}
+          aria-describedby={ariaDescribedBy}
           value={inputValue}
           onChange={e => updateDraft(e.target.value)}
           onCompositionStart={() => { composingRef.current = true; }}
@@ -174,6 +184,7 @@ export default function TagChipInput({
         value={value}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
+        aria-label={rawLabel || t('editor.rawTagInputLabel')}
         rows={2}
         className="textarea-rich text-xs text-text-secondary"
       />

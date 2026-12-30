@@ -1388,6 +1388,17 @@ const translations: Record<Lang, Record<string, string>> = {
     'agent.proposal.undo': '撤销',
     'agent.proposal.undoing': '撤销中…',
     'agent.proposal.undoFailed': '无法撤销：{reason}',
+
+    'a11y.skipToMain': '跳到主要内容',
+    'title.home': '聊天',
+    'title.agent': 'Agent',
+    'title.characterEdit': '编辑角色',
+    'title.memories': '记忆管理',
+    'title.works': '作品片单',
+    'title.settings': '设置',
+    'title.login': '登录',
+    'title.promptPresets': '预设提示词',
+    'title.promptPresetDetail': '预设详情',
   },
   en: {
     'sidebar.tagline': 'Warm light · companionship · long-term memory',
@@ -2776,6 +2787,17 @@ const translations: Record<Lang, Record<string, string>> = {
     'agent.proposal.undo': 'Undo',
     'agent.proposal.undoing': 'Undoing…',
     'agent.proposal.undoFailed': 'Cannot undo: {reason}',
+
+    'a11y.skipToMain': 'Skip to main content',
+    'title.home': 'Chat',
+    'title.agent': 'Agent',
+    'title.characterEdit': 'Edit character',
+    'title.memories': 'Memories',
+    'title.works': 'Works catalog',
+    'title.settings': 'Settings',
+    'title.login': 'Sign in',
+    'title.promptPresets': 'Prompt presets',
+    'title.promptPresetDetail': 'Prompt preset',
   },
 };
 

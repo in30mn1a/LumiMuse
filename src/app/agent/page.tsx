@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import type { AgentSession } from '@/lib/agent/store';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { getErrorMessage } from '@/lib/http';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, ChatIcon, MenuIcon, SettingsIcon, SparkIcon } from '@/components/ui/icons';
@@ -105,6 +106,7 @@ function AgentPageInner() {
     setStatusKey(key => key + 1);
   }, [refreshSessions]);
   const chat = useAgentChat(activeId, { onTurnFinished: handleTurnFinished });
+  useDocumentTitle('title.agent', chat.detail?.session.title);
   // 输入框里换模型后刷新状态和占用；正在运行时保持本轮的实时数值。
   const refreshStatus = () => {
     setStatusKey(key => key + 1);
@@ -336,7 +338,7 @@ function AgentPageInner() {
         {sessionList}
       </Modal>
 
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <main id="main-content" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex h-14 flex-none items-center gap-1 border-b border-border-light bg-surface px-1 lg:px-4">
           <Link href="/" className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-text-secondary hover:bg-surface-2 lg:hidden" aria-label={t('common.back')}>
             <ArrowLeftIcon className="h-5 w-5" />
@@ -446,7 +448,13 @@ function AgentPageInner() {
 export default function AgentPage() {
   const { t } = useTranslation();
   return (
-    <Suspense fallback={<ContentState mode="loading" title={t('common.loading')} />}>
+    <Suspense
+      fallback={(
+        <main id="main-content" tabIndex={-1} className="app-shell flex min-h-dvh items-center justify-center px-4 py-6">
+          <ContentState mode="loading" title={t('common.loading')} />
+        </main>
+      )}
+    >
       <AgentPageInner />
     </Suspense>
   );

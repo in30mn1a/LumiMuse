@@ -9,6 +9,7 @@ import GlobalSearch from '@/components/search/GlobalSearch';
 import Modal from '@/components/ui/Modal';
 import { parseJsonResponse } from '@/lib/http';
 import type { TextHighlightRange } from '@/lib/text-highlight';
+import { useDocumentTitle } from '@/lib/use-document-title';
 
 interface HomeSelection {
   characterId: string | null;
@@ -69,6 +70,8 @@ export default function Home() {
     targetRequestId,
     searchHighlightRanges,
   } = selection;
+
+  useDocumentTitle('title.home', selectedCharacter?.name);
 
   useEffect(() => {
     if (sessionStorage.getItem('lumimuse_open_sidebar') !== '1') return;
@@ -324,7 +327,7 @@ export default function Home() {
       </Modal>
 
       {/* 与侧栏同用父级 h-dvh，避免 100vh/100dvh 混用导致底边错位 */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <main id="main-content" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <ChatView
           character={selectedCharacter}
           conversationId={selectedConversationId}

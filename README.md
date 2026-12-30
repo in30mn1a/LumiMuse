@@ -112,7 +112,7 @@ LumiMuse 适合想和一个角色**长期相处**的人。你写下角色的性�
 
 ## 快速开始
 
-需要 Node.js **20.18.1 或更新**，以及一个兼容 OpenAI Chat Completions 格式的模型接口。
+需要 Node.js **24 或更新**，以及一个兼容 OpenAI Chat Completions 格式的模型接口。
 
 ```bash
 git clone https://github.com/in30mn1a/LumiMuse.git
@@ -345,7 +345,7 @@ npm run build        # 生产构建
 npm run lint && npm test && npm run regression && npm run build
 ```
 
-CI 在 Ubuntu（Node 20.18 / Node 24）和 Windows（Node 20.18）上运行，并构建 Docker 镜像做冒烟测试。
+CI 在 Ubuntu（Node 24）和 Windows（Node 24）上运行，并构建 Docker 镜像做冒烟测试。
 
 `package.json` 目前未配置 PostCSS override，PostCSS 的版本由 Next.js 和锁文件决定。升级 Next 之后可以用 `npm explain postcss` 查看实际依赖树，用 `npm prune --dry-run` 核对依赖清理计划。
 

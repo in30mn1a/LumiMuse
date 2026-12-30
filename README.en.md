@@ -112,7 +112,7 @@ It takes three things seriously:
 
 ## Quick start
 
-You need Node.js **20.18.1 or newer** and a model endpoint that speaks the OpenAI Chat Completions format.
+You need Node.js **24 or newer** and a model endpoint that speaks the OpenAI Chat Completions format.
 
 ```bash
 git clone https://github.com/in30mn1a/LumiMuse.git
@@ -345,7 +345,7 @@ Run the full sequence before committing; it matches CI:
 npm run lint && npm test && npm run regression && npm run build
 ```
 
-CI runs on Ubuntu (Node 20.18 / Node 24) and Windows (Node 20.18), and builds the Docker image for a smoke test.
+CI runs on Ubuntu (Node 24) and Windows (Node 24), and builds the Docker image for a smoke test.
 
 `package.json` currently has no PostCSS override; the PostCSS version is decided by Next.js and the lockfile. After upgrading Next, `npm explain postcss` shows the actual dependency tree and `npm prune --dry-run` previews the cleanup plan.
 

@@ -1,9 +1,10 @@
 'use client';
 
 import ContentState from '@/components/ui/ContentState';
+import Modal from '@/components/ui/Modal';
 import NumberInput from '@/components/ui/NumberInput';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { use } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
@@ -156,6 +157,7 @@ export default function PresetDetailPage({ params }: Props) {
   const [editingEntry, setEditingEntry] = useState<PresetEntry | null>(null);
   const [draft, setDraft] = useState<Partial<PresetEntry>>({});
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const editEntryTitleId = useId();
   const loadRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
   const loadSequenceRef = useRef(0);
   const pendingActionRef = useRef<string | null>(null);
@@ -255,7 +257,7 @@ export default function PresetDetailPage({ params }: Props) {
 
   // 统一的"保留视口位置"工具：执行任何会触发整列重渲染的 setState，需要包住它
   // 防止浏览器自动跳到顶部（内容长度变化导致 scroll 被重置）。
-  const withScrollPreserved = <T,>(fn: () => Promise<T> | T): Promise<T> | T => {
+  const withScrollPreserved = useCallback(<T,>(fn: () => Promise<T> | T): Promise<T> | T => {
     const scrollY = window.scrollY;
     const result = fn();
     const restore = () => {
@@ -268,7 +270,12 @@ export default function PresetDetailPage({ params }: Props) {
     }
     restore();
     return result;
-  };
+  }, []);
+
+  const closeEntryEditor = useCallback(() => {
+    if (pendingActionRef.current !== null) return;
+    withScrollPreserved(() => setEditingEntry(null));
+  }, [withScrollPreserved]);
 
   const load = useCallback(async () => {
     const sequence = loadSequenceRef.current + 1;
@@ -608,106 +615,113 @@ export default function PresetDetailPage({ params }: Props) {
         </section>
 
         {editingEntry && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl bg-surface p-6 shadow-xl">
-              <h3 className="text-lg font-semibold text-text-primary">
-                {formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
-              </h3>
+          <Modal
+            open
+            onClose={closeEntryEditor}
+            ariaLabelledBy={editEntryTitleId}
+            closeOnBackdrop={pendingAction === null}
+            padded={false}
+            dialogClassName="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-2xl bg-surface p-6 shadow-xl outline-none"
+          >
+            <h3 id={editEntryTitleId} className="text-lg font-semibold text-text-primary">
+              {formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
+            </h3>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryName')}</label>
+              <input
+                className="input-rich"
+                value={draft.name ?? ''}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                disabled={pendingAction !== null}
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryName')}</label>
-                <input
+                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryRole')}</label>
+                <select
                   className="input-rich"
-                  value={draft.name ?? ''}
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  value={draft.role ?? 'user'}
+                  onChange={(e) => setDraft({ ...draft, role: e.target.value as 'system' | 'user' | 'assistant' })}
+                  disabled={pendingAction !== null}
+                >
+                  <option value="system">system</option>
+                  <option value="user">user</option>
+                  <option value="assistant">assistant</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryPos')}</label>
+                <select
+                  className="input-rich"
+                  value={draft.injection_position ?? 0}
+                  onChange={(e) => setDraft({ ...draft, injection_position: Number(e.target.value) === 1 ? 1 : 0 })}
+                  disabled={pendingAction !== null}
+                >
+                  <option value={0}>{t('preset.posRelative')}</option>
+                  <option value={1}>{t('preset.posInChat')}</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entrySortOrder')}</label>
+                <NumberInput
+                  className="input-rich"
+                  value={draft.sort_order ?? 0}
+                  onValueChange={v => setDraft({ ...draft, sort_order: v })}
                   disabled={pendingAction !== null}
                 />
               </div>
-              <div className="grid grid-cols-3 gap-3">
+            </div>
+            {(draft.injection_position ?? 0) === 1 && (
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryRole')}</label>
-                  <select
-                    className="input-rich"
-                    value={draft.role ?? 'user'}
-                    onChange={(e) => setDraft({ ...draft, role: e.target.value as 'system' | 'user' | 'assistant' })}
-                    disabled={pendingAction !== null}
-                  >
-                    <option value="system">system</option>
-                    <option value="user">user</option>
-                    <option value="assistant">assistant</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryPos')}</label>
-                  <select
-                    className="input-rich"
-                    value={draft.injection_position ?? 0}
-                    onChange={(e) => setDraft({ ...draft, injection_position: Number(e.target.value) === 1 ? 1 : 0 })}
-                    disabled={pendingAction !== null}
-                  >
-                    <option value={0}>{t('preset.posRelative')}</option>
-                    <option value={1}>{t('preset.posInChat')}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entrySortOrder')}</label>
+                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryDepth')}</label>
                   <NumberInput
                     className="input-rich"
-                    value={draft.sort_order ?? 0}
-                    onValueChange={v => setDraft({ ...draft, sort_order: v })}
+                    value={draft.injection_depth ?? 4}
+                    onValueChange={v => setDraft({ ...draft, injection_depth: v })}
+                    disabled={pendingAction !== null}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryOrder')}</label>
+                  <NumberInput
+                    className="input-rich"
+                    value={draft.injection_order ?? 100}
+                    onValueChange={v => setDraft({ ...draft, injection_order: v })}
                     disabled={pendingAction !== null}
                   />
                 </div>
               </div>
-              {(draft.injection_position ?? 0) === 1 && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryDepth')}</label>
-                    <NumberInput
-                      className="input-rich"
-                      value={draft.injection_depth ?? 4}
-                      onValueChange={v => setDraft({ ...draft, injection_depth: v })}
-                      disabled={pendingAction !== null}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryOrder')}</label>
-                    <NumberInput
-                      className="input-rich"
-                      value={draft.injection_order ?? 100}
-                      onValueChange={v => setDraft({ ...draft, injection_order: v })}
-                      disabled={pendingAction !== null}
-                    />
-                  </div>
-                </div>
-              )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryContent')}</label>
-                <textarea
-                  rows={12}
-                  className="textarea-rich font-mono text-sm"
-                  value={draft.content ?? ''}
-                  onChange={(e) => setDraft({ ...draft, content: e.target.value })}
-                  disabled={pendingAction !== null}
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => withScrollPreserved(() => setEditingEntry(null))}
-                  className="soft-button soft-button-secondary"
-                  disabled={pendingAction !== null}
-                >
-                  {t('preset.cancel')}
-                </button>
-                <button
-                  onClick={handleSaveDraft}
-                  className="soft-button soft-button-primary"
-                  disabled={pendingAction !== null}
-                >
-                  {t('preset.save')}
-                </button>
-              </div>
+            )}
+            <div>
+              <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryContent')}</label>
+              <textarea
+                rows={12}
+                className="textarea-rich font-mono text-sm"
+                value={draft.content ?? ''}
+                onChange={(e) => setDraft({ ...draft, content: e.target.value })}
+                disabled={pendingAction !== null}
+              />
             </div>
-          </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeEntryEditor}
+                className="soft-button soft-button-secondary"
+                disabled={pendingAction !== null}
+              >
+                {t('preset.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveDraft}
+                className="soft-button soft-button-primary"
+                disabled={pendingAction !== null}
+              >
+                {t('preset.save')}
+              </button>
+            </div>
+          </Modal>
         )}
       </div>
     </div>

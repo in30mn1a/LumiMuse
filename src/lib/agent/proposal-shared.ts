@@ -236,34 +236,120 @@ export function checkEvidence(
 /** 顺着合并结果、归档摘要往下找的层数上限；正常只有一两层，上限和 seen 集合只防坏数据成环。 */
 const MAX_MEMORY_CHAIN_DEPTH = 8;
 
+export interface MemoryChainState {
+  status: string;
+  metadata: string | null;
+}
+
+/**
+ * 批量检查多角色、多条记忆是否已不成立：按跳数分批查库，顺着合并结果/归档摘要链最多追踪 MAX_MEMORY_CHAIN_DEPTH 跳。
+ * preloaded 可传入第 0 跳已查出的记忆状态（含已确认不存在的 undefined），避免列表水合时重复查库。
+ */
+export function batchNoLongerTrueMemoryIds(
+  db: Database.Database,
+  requestsByCharacter: ReadonlyMap<string, ReadonlySet<string>>,
+  preloaded?: ReadonlyMap<string, ReadonlyMap<string, MemoryChainState | undefined>>,
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
+  const cache = new Map<string, Map<string, MemoryChainState | undefined>>();
+  if (preloaded) {
+    for (const [characterId, rows] of preloaded) {
+      cache.set(characterId, new Map(rows));
+    }
+  }
+
+  interface ActiveChain {
+    characterId: string;
+    originId: string;
+    currentId: string;
+    seen: Set<string>;
+  }
+
+  let frontier: ActiveChain[] = [];
+  for (const [characterId, ids] of requestsByCharacter) {
+    for (const id of ids) {
+      frontier.push({ characterId, originId: id, currentId: id, seen: new Set() });
+    }
+  }
+
+  for (let depth = 0; depth <= MAX_MEMORY_CHAIN_DEPTH && frontier.length > 0; depth++) {
+    const missingChars = new Set<string>();
+    const missingIds = new Set<string>();
+    const missingPairs: Array<{ characterId: string; id: string }> = [];
+    for (const chain of frontier) {
+      const charCache = cache.get(chain.characterId);
+      if (!charCache || !charCache.has(chain.currentId)) {
+        missingChars.add(chain.characterId);
+        missingIds.add(chain.currentId);
+        missingPairs.push({ characterId: chain.characterId, id: chain.currentId });
+      }
+    }
+
+    if (missingPairs.length > 0) {
+      for (const { characterId, id } of missingPairs) {
+        let charCache = cache.get(characterId);
+        if (!charCache) {
+          charCache = new Map();
+          cache.set(characterId, charCache);
+        }
+        charCache.set(id, undefined);
+      }
+      const rows = db.prepare(`
+        SELECT character_id, id, status, metadata FROM memories
+        WHERE character_id IN (SELECT value FROM json_each(?))
+          AND id IN (SELECT value FROM json_each(?))
+      `).all(JSON.stringify([...missingChars]), JSON.stringify([...missingIds])) as Array<{
+        character_id: string;
+        id: string;
+        status: string;
+        metadata: string | null;
+      }>;
+      for (const row of rows) {
+        let charCache = cache.get(row.character_id);
+        if (!charCache) {
+          charCache = new Map();
+          cache.set(row.character_id, charCache);
+        }
+        charCache.set(row.id, { status: row.status, metadata: row.metadata });
+      }
+    }
+
+    const nextFrontier: ActiveChain[] = [];
+    for (const chain of frontier) {
+      if (chain.seen.has(chain.currentId)) continue;
+      chain.seen.add(chain.currentId);
+      const row = cache.get(chain.characterId)?.get(chain.currentId);
+      if (!row) continue;
+      if (isMemoryNoLongerTrue(row.status, row.metadata)) {
+        let charResult = result.get(chain.characterId);
+        if (!charResult) {
+          charResult = new Set();
+          result.set(chain.characterId, charResult);
+        }
+        charResult.add(chain.originId);
+        continue;
+      }
+      const nextId = memoryFactCarrier(row.status, row.metadata);
+      if (nextId !== null && !chain.seen.has(nextId)) {
+        chain.currentId = nextId;
+        nextFrontier.push(chain);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return result;
+}
+
 /**
  * ids 里说的事现在已不成立的记忆（片单提案的依据检查和卡片标注共用）。
  * 合并、归档的原始记忆本身仍算成立，但事实已交给合并结果或摘要：它们后来被提取取代或被退场时，
  * 原始记忆同样不成立。查不到的记忆、链断在已删除的结果上，都不算在内（已删除的依据由调用方另行处理）。
  */
 export function noLongerTrueMemoryIds(db: Database.Database, characterId: string, ids: readonly string[]): Set<string> {
-  const select = db.prepare('SELECT status, metadata FROM memories WHERE id = ? AND character_id = ?');
-  const cache = new Map<string, { status: string; metadata: string | null } | undefined>();
-  const load = (id: string) => {
-    if (!cache.has(id)) cache.set(id, select.get(id, characterId) as { status: string; metadata: string | null } | undefined);
-    return cache.get(id);
-  };
-  const result = new Set<string>();
-  for (const id of new Set(ids)) {
-    const seen = new Set<string>();
-    let current: string | null = id;
-    while (current !== null && !seen.has(current) && seen.size <= MAX_MEMORY_CHAIN_DEPTH) {
-      seen.add(current);
-      const row = load(current);
-      if (!row) break;
-      if (isMemoryNoLongerTrue(row.status, row.metadata)) {
-        result.add(id);
-        break;
-      }
-      current = memoryFactCarrier(row.status, row.metadata);
-    }
-  }
-  return result;
+  if (ids.length === 0) return new Set();
+  const requests = new Map<string, Set<string>>([[characterId, new Set(ids)]]);
+  return batchNoLongerTrueMemoryIds(db, requests).get(characterId) ?? new Set();
 }
 
 /** 原提取任务的实时状态。候选记录状态只决定能否处理，不代表任务是否已经重试成功。 */

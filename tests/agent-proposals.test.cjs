@@ -14,7 +14,7 @@ const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 const { MAX_MEMORY_CONTENT } = require('../src/lib/schemas.ts');
 const { AGENT_TOOLS, AGENT_WRITE_TOOLS } = require('../src/lib/agent/tools/index.ts');
 const { parseToolArguments, toolDefinitions } = require('../src/lib/agent/tools/registry.ts');
-const { getProposalView, NO_EVIDENCE_NOTE } = require('../src/lib/agent/proposals.ts');
+const { getProposalView, listProposalViews, NO_EVIDENCE_NOTE } = require('../src/lib/agent/proposals.ts');
 const { appendAgentMessage, createAgentSession, listAgentMessages } = require('../src/lib/agent/store.ts');
 const { runAgentTurn } = require('../src/lib/agent/loop.ts');
 
@@ -715,4 +715,296 @@ test('update accepts archived and summarized memories while retire, merge, archi
     assert.equal(rejected.result.ok, false);
     assert.match(rejected.result.error, pattern);
   }
+});
+
+test('listProposalViews: 批量水合保持 O(1) 预处理查询数，不随分页大小线性增长', t => {
+  const ctx = setup(t);
+  const { db } = ctx;
+
+  for (let i = 0; i < 50; i++) {
+    const msgId = `batch-msg-${i}`;
+    insertRow(db, 'messages', {
+      id: msgId,
+      conversation_id: 'conv-a',
+      role: 'user',
+      content: `批量测试消息 ${i}`,
+      created_at: `2026-10-01T00:00:${String(i).padStart(2, '0')}.000Z`,
+    });
+    const proposalId = Number(db.prepare(`
+      INSERT INTO agent_proposals (session_id, character_id, summary, status, created_at)
+      VALUES (NULL, ?, ?, 'pending', ?)
+    `).run('char-a', `批量提案 ${i}`, T0).lastInsertRowid);
+    insertRow(db, 'agent_proposal_items', {
+      proposal_id: proposalId,
+      seq: 1,
+      op: 'create',
+      reason: '批量水合回归测试',
+      evidence_json: JSON.stringify({ message_ids: [msgId] }),
+      confidence: 0.9,
+      before_json: JSON.stringify({ memories: [] }),
+      after_json: JSON.stringify({ content: `事实 ${i}`, category: '基础信息' }),
+      state: 'pending',
+    });
+  }
+
+  const countPreparedQueries = fn => {
+    let count = 0;
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = function patchedPrepare(...args) {
+      count++;
+      return origPrepare(...args);
+    };
+    try {
+      const value = fn();
+      return { count, value };
+    } finally {
+      db.prepare = origPrepare;
+    }
+  };
+
+  const smallPage = countPreparedQueries(() => listProposalViews(db, null, 5, 0));
+  const fullPage = countPreparedQueries(() => listProposalViews(db, null, 50, 0));
+
+  assert.equal(smallPage.value.proposals.length, 5);
+  assert.equal(smallPage.value.has_more, true);
+  assert.equal(fullPage.value.proposals.length, 50);
+  assert.equal(fullPage.value.has_more, false);
+  assert.ok(fullPage.count <= 10, `expected <= 10 prepared queries, got ${fullPage.count}`);
+  assert.equal(
+    fullPage.count,
+    smallPage.count,
+    `prepared query count should stay constant across page sizes (5 -> ${smallPage.count}, 50 -> ${fullPage.count})`,
+  );
+  for (const view of fullPage.value.proposals) {
+    assert.equal(view.items.length, 1);
+    assert.equal(view.evidence_messages.length, 1);
+  }
+});
+
+test('listProposalViews: 角色筛选通过表达式索引查 character_creation，不扫描 agent_proposal_items', t => {
+  const ctx = setup(t);
+  const { db } = ctx;
+
+  const createdPropId = Number(db.prepare(`
+    INSERT INTO agent_proposals (session_id, character_id, summary, status, created_at)
+    VALUES (NULL, NULL, '新建角色星野', 'decided', ?)
+  `).run(T0).lastInsertRowid);
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: createdPropId,
+    seq: 1,
+    op: 'create',
+    reason: '新建角色',
+    evidence_json: JSON.stringify({ message_ids: [] }),
+    confidence: 0.9,
+    before_json: JSON.stringify({ character_creation: { id: 'char-a' } }),
+    after_json: JSON.stringify({ name: '星野' }),
+    state: 'applied',
+  });
+
+  const directPropId = Number(db.prepare(`
+    INSERT INTO agent_proposals (session_id, character_id, summary, status, created_at)
+    VALUES (NULL, 'char-a', '星野记忆提案', 'pending', ?)
+  `).run(T0).lastInsertRowid);
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: directPropId,
+    seq: 1,
+    op: 'create',
+    reason: '记录事实',
+    evidence_json: JSON.stringify({ message_ids: ['msg-a1'] }),
+    confidence: 0.9,
+    before_json: JSON.stringify({ memories: [] }),
+    after_json: JSON.stringify({ content: '测试', category: '基础信息' }),
+    state: 'pending',
+  });
+
+  const plan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT id, session_id, character_id, summary, status, created_at, decided_at FROM agent_proposals
+    WHERE character_id = ? OR id IN (
+      SELECT proposal_id FROM agent_proposal_items WHERE json_extract(before_json, '$.character_creation.id') = ?
+    )
+    ORDER BY id DESC LIMIT ? OFFSET ?
+  `).all('char-a', 'char-a', 21, 0);
+
+  const details = plan.map(row => row.detail);
+  assert.ok(
+    details.some(detail => /SEARCH agent_proposal_items USING (?:COVERING )?INDEX idx_agent_proposal_items_character_creation/.test(detail)),
+    `expected index search on agent_proposal_items, got:\n${details.join('\n')}`,
+  );
+  assert.ok(
+    !details.some(detail => /^SCAN agent_proposal_items\b/.test(detail)),
+    `unexpected full table scan on agent_proposal_items:\n${details.join('\n')}`,
+  );
+
+  const filtered = listProposalViews(db, 'char-a', 20, 0);
+  assert.deepEqual(filtered.proposals.map(p => p.id), [directPropId, createdPropId]);
+});
+
+test('listProposalViews: 混合角色页严格隔离依据消息、依据记忆链与候选任务，且与 getProposalView 完全一致', t => {
+  const ctx = setup(t);
+  const { db } = ctx;
+
+  // 8 跳合并/归档链（第 8 跳已退场 → 原始记忆应标为 no_longer_true）
+  addMemory(db, 'chain-0', '链起点', { status: 'archived', metadata: { summarizedBy: 'chain-1' } });
+  for (let hop = 1; hop <= 7; hop++) {
+    addMemory(db, `chain-${hop}`, `链节点 ${hop}`, {
+      status: 'superseded',
+      metadata: { mergedInto: `chain-${hop + 1}` },
+    });
+  }
+  addMemory(db, 'chain-8', '链终点已退场', { status: 'superseded', metadata: { retiredByProposalItem: 99 } });
+
+  // 9 跳链超过 MAX_MEMORY_CHAIN_DEPTH(8) 截断，不应标为 no_longer_true
+  addMemory(db, 'deep-0', '深链起点', { status: 'archived', metadata: { summarizedBy: 'deep-1' } });
+  for (let hop = 1; hop <= 8; hop++) {
+    addMemory(db, `deep-${hop}`, `深链节点 ${hop}`, {
+      status: 'superseded',
+      metadata: { mergedInto: `deep-${hop + 1}` },
+    });
+  }
+  addMemory(db, 'deep-9', '第9跳已退场', { status: 'superseded', metadata: { retiredByProposalItem: 99 } });
+
+  // 成环链不死循环，且不算 no_longer_true
+  addMemory(db, 'loop-a', '环A', { status: 'superseded', metadata: { mergedInto: 'loop-b' } });
+  addMemory(db, 'loop-b', '环B', { status: 'superseded', metadata: { mergedInto: 'loop-a' } });
+
+  // 候选原任务：11 属于 char-a，13 属于 char-b
+  insertRow(db, 'memory_tasks', {
+    id: 11, character_id: 'char-a', conversation_id: 'conv-a', status: 'done',
+    result_committed: 1, result_insert_count: 2, created_at: T0, updated_at: T0,
+  });
+  insertRow(db, 'memory_tasks', {
+    id: 13, character_id: 'char-b', conversation_id: 'conv-b', status: 'failed',
+    result_committed: 0, result_insert_count: 0, created_at: T0, updated_at: T0,
+  });
+
+  // 提案 1（char-a）：引用本角色与跨角色消息/记忆 + 本角色候选任务 + task_id=null 候选任务 + 跨角色 task_id=13
+  const propA = Number(db.prepare(`
+    INSERT INTO agent_proposals (session_id, character_id, summary, status, created_at)
+    VALUES (NULL, 'char-a', '角色A混合提案', 'pending', ?)
+  `).run(T0).lastInsertRowid);
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: propA,
+    seq: 1,
+    op: 'repair_candidate',
+    reason: '补回候选',
+    evidence_json: JSON.stringify({
+      message_ids: ['msg-a2', 'msg-a1', 'msg-b1'],
+      memory_ids: ['chain-0', 'deep-0', 'loop-a', 'm-other'],
+    }),
+    confidence: 0.8,
+    before_json: JSON.stringify({
+      candidate: { id: 1, status: 'repairable', task_id: 11, conversation_id: 'conv-a', error_reason: 'parse_failed', task: null, task_succeeded: false },
+    }),
+    after_json: JSON.stringify({ memories: [{ content: '补回', category: '基础信息' }] }),
+    state: 'pending',
+  });
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: propA,
+    seq: 2,
+    op: 'discard_candidate',
+    reason: '丢弃无任务ID候选',
+    evidence_json: JSON.stringify({ message_ids: [] }),
+    confidence: 0.8,
+    before_json: JSON.stringify({
+      candidate: { id: 2, status: 'repairable', task_id: null, conversation_id: 'conv-a', error_reason: null, task: null, task_succeeded: false },
+    }),
+    after_json: JSON.stringify({}),
+    state: 'pending',
+  });
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: propA,
+    seq: 3,
+    op: 'discard_candidate',
+    reason: '引用他角色任务ID不得泄漏',
+    evidence_json: JSON.stringify({ message_ids: [] }),
+    confidence: 0.8,
+    before_json: JSON.stringify({
+      candidate: { id: 99, status: 'repairable', task_id: 13, conversation_id: 'conv-a', error_reason: null, task: null, task_succeeded: false },
+    }),
+    after_json: JSON.stringify({}),
+    state: 'pending',
+  });
+
+  // 提案 2（char-b）：引用本角色消息/记忆/任务，并混入 char-a 的 ID
+  const propB = Number(db.prepare(`
+    INSERT INTO agent_proposals (session_id, character_id, summary, status, created_at)
+    VALUES (NULL, 'char-b', '角色B混合提案', 'pending', ?)
+  `).run(T0).lastInsertRowid);
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: propB,
+    seq: 1,
+    op: 'discard_candidate',
+    reason: '丢弃角色B候选',
+    evidence_json: JSON.stringify({
+      message_ids: ['msg-b1', 'msg-a1'],
+      memory_ids: ['m-other', 'chain-0'],
+    }),
+    confidence: 0.8,
+    before_json: JSON.stringify({
+      candidate: { id: 3, status: 'repairable', task_id: 13, conversation_id: 'conv-b', error_reason: null, task: null, task_succeeded: false },
+    }),
+    after_json: JSON.stringify({}),
+    state: 'pending',
+  });
+
+  // 提案 3（character_id = NULL）：不应加载任何角色消息或记忆
+  const propNull = Number(db.prepare(`
+    INSERT INTO agent_proposals (session_id, character_id, summary, status, created_at)
+    VALUES (NULL, NULL, '无角色新建提案', 'pending', ?)
+  `).run(T0).lastInsertRowid);
+  insertRow(db, 'agent_proposal_items', {
+    proposal_id: propNull,
+    seq: 1,
+    op: 'create',
+    reason: '新建角色',
+    evidence_json: JSON.stringify({ message_ids: ['msg-a1'], memory_ids: ['chain-0'] }),
+    confidence: 0.8,
+    before_json: JSON.stringify({ character_creation: { id: 'char-c' } }),
+    after_json: JSON.stringify({ name: '新角色' }),
+    state: 'pending',
+  });
+
+  const { proposals } = listProposalViews(db, null, 20, 0);
+  assert.deepEqual(proposals.map(p => p.id), [propNull, propB, propA]);
+
+  // 与单条 getProposalView 结果逐字一致
+  for (const view of proposals) {
+    assert.deepEqual(view, getProposalView(db, view.id));
+  }
+
+  const viewA = proposals.find(p => p.id === propA);
+  assert.deepEqual(viewA.evidence_messages.map(m => m.id), ['msg-a1', 'msg-a2']);
+  assert.deepEqual(
+    viewA.evidence_memories.map(m => ({ id: m.id, no_longer_true: m.no_longer_true })),
+    [
+      { id: 'chain-0', no_longer_true: true },
+      { id: 'deep-0', no_longer_true: false },
+      { id: 'loop-a', no_longer_true: false },
+    ],
+  );
+  assert.deepEqual(viewA.items[0].current_candidate_task, {
+    status: 'done',
+    result_committed: true,
+    result_insert_count: 2,
+  });
+  assert.equal('current_candidate_task' in viewA.items[1], true);
+  assert.equal(viewA.items[1].current_candidate_task, null);
+  assert.equal(viewA.items[2].current_candidate_task, null);
+
+  const viewB = proposals.find(p => p.id === propB);
+  assert.deepEqual(viewB.evidence_messages.map(m => m.id), ['msg-b1']);
+  assert.deepEqual(viewB.evidence_memories.map(m => ({ id: m.id, no_longer_true: m.no_longer_true })), [
+    { id: 'm-other', no_longer_true: false },
+  ]);
+  assert.deepEqual(viewB.items[0].current_candidate_task, {
+    status: 'failed',
+    result_committed: false,
+    result_insert_count: 0,
+  });
+
+  const viewNull = proposals.find(p => p.id === propNull);
+  assert.deepEqual(viewNull.evidence_messages, []);
+  assert.deepEqual(viewNull.evidence_memories, []);
+  assert.equal('current_candidate_task' in viewNull.items[0], false);
 });

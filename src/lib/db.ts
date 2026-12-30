@@ -1265,6 +1265,9 @@ function migrate(db: Database.Database): void {
       applied_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_agent_proposal_items_proposal ON agent_proposal_items(proposal_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_agent_proposal_items_character_creation
+      ON agent_proposal_items(json_extract(before_json, '$.character_creation.id'), proposal_id)
+      WHERE json_extract(before_json, '$.character_creation.id') IS NOT NULL;
     -- 每次批准、撤销对每条受影响的记忆各记一条；memory_id 不设外键，记忆删除后历史仍在
     CREATE TABLE IF NOT EXISTS memory_revisions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

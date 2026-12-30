@@ -1202,3 +1202,219 @@ test('片单计入预设的 baseTokens：片单很大时裁掉旧历史，但保
     assert.ok(withCatalog.includes(bigCatalog), '片单本身不被截断');
   }
 });
+
+// ============================================================
+// charOtherInfo marker / fallback / token 预算 & dialogueExamples 统一渲染
+// ============================================================
+
+test('无 charOtherInfo 标记时：自动在 charDescription 后兜底注入 other_info 并替换宏', async () => {
+  const preset = lib.createPreset({ name: 'other-info-fallback-after-desc' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Scen', role: 'user', sort_order: 20, is_marker: true, marker_key: 'scenario' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 30, is_marker: true, marker_key: 'chatHistory' });
+
+  const character = makeCharacter({
+    other_info: '【历史后置指令】\n{{char}}绝不能对{{user}}说谎。',
+  });
+  const result = await assembler.assemblePresetPrompt(
+    character,
+    [makeMessage(1, 'user', '你好')],
+    presetSettings(),
+    '',
+    undefined,
+    preset,
+    lib.listEntries(preset.id),
+    { userName: '林晚' },
+  );
+
+  const descIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('一位两百岁的吸血鬼'));
+  const otherIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
+  const scenIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 场景设定'));
+  assert.ok(descIdx >= 0 && otherIdx > descIdx && otherIdx < scenIdx, '兜底 other_info 应紧跟在 charDescription 之后、后续条目之前');
+  assert.equal(result[otherIdx].role, 'system');
+  assert.equal(result[otherIdx].content, '## 其他补充信息\n【历史后置指令】\n露米绝不能对林晚说谎。');
+});
+
+test('无 charOtherInfo 且无 charDescription 时：兜底注入在 chatHistory 之前', async () => {
+  const preset = lib.createPreset({ name: 'other-info-fallback-before-history' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Intro', role: 'user', content: '开篇指令', sort_order: 10 });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 20, is_marker: true, marker_key: 'chatHistory' });
+
+  const result = await assembler.assemblePresetPrompt(
+    makeCharacter({ other_info: '{{char}}的禁忌：不要提及白天。' }),
+    [makeMessage(1, 'user', 'CURRENT_INPUT')],
+    presetSettings(),
+    '### 本轮相关回忆\n- 记忆片段',
+    undefined,
+    preset,
+    lib.listEntries(preset.id),
+  );
+
+  const otherIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
+  const historyIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('CURRENT_INPUT'));
+  assert.ok(otherIdx >= 0 && otherIdx < historyIdx, '无 charDescription 时 other_info 应在历史之前');
+  assert.match(result[otherIdx].content, /## 其他补充信息\n露米的禁忌：不要提及白天。/);
+});
+
+test('启用 charOtherInfo 标记时：按标记位置和 role 渲染并保留段间隔离，不重复兜底', async () => {
+  const preset = lib.createPreset({ name: 'other-info-marker-enabled' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Scen', role: 'user', sort_order: 20, is_marker: true, marker_key: 'scenario' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Other', role: 'user', sort_order: 30, is_marker: true, marker_key: 'charOtherInfo' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Tail', role: 'user', content: '尾部规则', sort_order: 40 });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 50, is_marker: true, marker_key: 'chatHistory' });
+
+  const result = await assembler.assemblePresetPrompt(
+    makeCharacter({ other_info: '{{char}}要照顾{{user}}的情绪。' }),
+    [makeMessage(1, 'user', 'CURRENT_INPUT')],
+    presetSettings(),
+    '',
+    undefined,
+    preset,
+    lib.listEntries(preset.id),
+    { userName: '小满' },
+  );
+
+  const otherHits = result.filter(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
+  assert.equal(otherHits.length, 1, '有标记时只注入一次，不触发兜底');
+  assert.equal(otherHits[0].role, 'user', '沿用 charOtherInfo 标记条目的 role');
+  assert.equal(otherHits[0].content, '## 其他补充信息\n露米要照顾小满的情绪。');
+
+  const scenIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 场景设定'));
+  const otherIdx = result.indexOf(otherHits[0]);
+  const tailIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('尾部规则'));
+  assert.ok(scenIdx < otherIdx && otherIdx < tailIdx, '按 sort_order 放在 scenario 与尾部规则之间');
+  assert.equal(result[otherIdx - 1].content, assembler.PRESET_SEGMENT_SEAM, '与前一条同 role 的 user 段之间保留隔离缝');
+  assert.equal(result[otherIdx + 1].content, assembler.PRESET_SEGMENT_SEAM, '与后一条同 role 的 user 段之间保留隔离缝');
+});
+
+test('显式禁用 charOtherInfo 标记时：省略 other_info 且不触发兜底（含 assembleChatPrompt 端到端）', async () => {
+  const { assembleChatPrompt } = require('@/lib/chat-prompt');
+  const preset = lib.createPreset({ name: 'other-info-marker-disabled' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Other', role: 'system', sort_order: 20, is_marker: true, marker_key: 'charOtherInfo', enabled: false });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 30, is_marker: true, marker_key: 'chatHistory' });
+
+  const character = makeCharacter({
+    active_preset_id: preset.id,
+    other_info: '不应注入的补充规则',
+  });
+  const messages = [makeMessage(1, 'user', '你好')];
+
+  const direct = await assembler.assemblePresetPrompt(
+    character, messages, presetSettings(), '', undefined, preset, lib.listEntries(preset.id),
+  );
+  assert.ok(!direct.some(m => typeof m.content === 'string' && m.content.includes('不应注入的补充规则')));
+
+  const e2e = await assembleChatPrompt({
+    character,
+    messages,
+    settings: presetSettings(),
+    memories: '',
+    memoryIsStable: true,
+    worksCatalogText: '',
+    generationType: 'normal',
+  });
+  assert.ok(!e2e.messages.some(m => typeof m.content === 'string' && m.content.includes('不应注入的补充规则')));
+});
+
+test('other_info 为空或纯空白时：不产生多余消息，输出逐字节一致', async () => {
+  for (const withMarker of [true, false]) {
+    const preset = lib.createPreset({ name: `other-info-empty-${withMarker}` });
+    lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
+    if (withMarker) {
+      lib.upsertEntry({ preset_id: preset.id, name: 'Other', role: 'system', sort_order: 20, is_marker: true, marker_key: 'charOtherInfo' });
+    }
+    lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 30, is_marker: true, marker_key: 'chatHistory' });
+    const entries = lib.listEntries(preset.id);
+    const messages = [makeMessage(1, 'user', '你好')];
+
+    const empty = await assembler.assemblePresetPrompt(makeCharacter({ other_info: '' }), messages, presetSettings(), '', undefined, preset, entries);
+    const spaces = await assembler.assemblePresetPrompt(makeCharacter({ other_info: '  \n\t  ' }), messages, presetSettings(), '', undefined, preset, entries);
+    assert.deepEqual(spaces, empty);
+    assert.ok(!empty.some(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息')));
+  }
+});
+
+test('兜底 other_info 计入 baseTokens：内容很大时裁掉旧历史并保留当前 user', async () => {
+  const bigOtherInfo = '【重要约束】保持角色设定。\n'.repeat(400);
+  const preset = lib.createPreset({ name: 'other-info-budget' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 20, is_marker: true, marker_key: 'chatHistory' });
+  const entries = lib.listEntries(preset.id);
+  const messages = [
+    makeMessage(1, 'user', `OLD_QUESTION ${'内容 '.repeat(100)}`),
+    makeMessage(2, 'assistant', `OLD_REPLY ${'内容 '.repeat(100)}`),
+    makeMessage(3, 'user', 'CURRENT_INPUT'),
+  ];
+  const settings = presetSettings({ context_window: 3000, max_tokens: 100 });
+  const flatten = result => result.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
+
+  const without = flatten(await assembler.assemblePresetPrompt(makeCharacter({ other_info: '' }), messages, settings, '', undefined, preset, entries));
+  assert.match(without, /OLD_QUESTION/, '无 other_info 时旧历史应放得下');
+
+  const withOther = flatten(await assembler.assemblePresetPrompt(makeCharacter({ other_info: bigOtherInfo }), messages, settings, '', undefined, preset, entries));
+  assert.doesNotMatch(withOther, /OLD_QUESTION|OLD_REPLY/, '兜底 other_info 未计入 baseTokens');
+  assert.match(withOther, /CURRENT_INPUT/);
+  assert.ok(withOther.includes('## 其他补充信息'));
+});
+
+test('dialogueExamples 标记与 {{mesExamples}} 走 renderExampleDialogue，{{mesExamplesRaw}} 保持原文', async () => {
+  const preset = lib.createPreset({ name: 'dialogue-examples-unified' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Examples', role: 'user', sort_order: 10, is_marker: true, marker_key: 'dialogueExamples' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'MacroFormatted', role: 'system', content: 'FORMATTED={{mesExamples}}', sort_order: 20 });
+  lib.upsertEntry({ preset_id: preset.id, name: 'MacroRaw', role: 'system', content: 'RAW={{mesExamplesRaw}}', sort_order: 30 });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 40, is_marker: true, marker_key: 'chatHistory' });
+
+  const rawExamples = '<START>\n{{user}}: 今晚喝什么？\n{{char}}: 红茶。\n<START>\n{{user}}: 晚安。\n{{char}}: 好梦，{{user}}。';
+  const result = await assembler.assemblePresetPrompt(
+    makeCharacter({ example_dialogue: rawExamples }),
+    [makeMessage(1, 'user', '你好')],
+    presetSettings(),
+    '',
+    undefined,
+    preset,
+    lib.listEntries(preset.id),
+    { userName: '小满' },
+  );
+
+  const exampleMsg = result.find(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('## 示例对话'));
+  assert.ok(exampleMsg, 'dialogueExamples 应以标记 role 渲染');
+  assert.doesNotMatch(exampleMsg.content, /<START>/i, '应剥离 <START> 分隔行');
+  assert.match(exampleMsg.content, /不是本次对话中已经发生的内容/, '应包含防泄露提示');
+  assert.match(
+    exampleMsg.content,
+    /<example_dialogue>\n小满: 今晚喝什么？\n露米: 红茶。\n\n小满: 晚安。\n露米: 好梦，小满。\n<\/example_dialogue>$/,
+  );
+
+  const systemText = result.filter(m => m.role === 'system').map(m => m.content).join('\n');
+  assert.match(systemText, /FORMATTED=## 示例对话[\s\S]*<example_dialogue>/, '{{mesExamples}} 应走 renderExampleDialogue');
+  assert.match(systemText, /RAW=<START>\n小满: 今晚喝什么？\n露米: 红茶。\n<START>/, '{{mesExamplesRaw}} 应保持原文宏替换');
+});
+
+test('SPreset 协议下 dialogueExamples 与 charOtherInfo 剥离控制指令', async () => {
+  const preset = lib.createPreset({ name: 'spreset-char-sections' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Control', role: 'system', content: '<<<|catgodml|deepthink>>>\n系统规则', sort_order: 10 });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Other', role: 'system', sort_order: 20, is_marker: true, marker_key: 'charOtherInfo' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'Examples', role: 'system', sort_order: 30, is_marker: true, marker_key: 'dialogueExamples' });
+  lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 40, is_marker: true, marker_key: 'chatHistory' });
+
+  const result = await assembler.assemblePresetPrompt(
+    makeCharacter({
+      other_info: '<<<|catgodml|setLastMessage:{{lastUserMessage}}>>>\n真正的禁忌<|sep|>',
+      example_dialogue: '<START>\n{{user}}: 嗨<|merge|>\n{{char}}: <<<|catgodml|foo>>>你好',
+    }),
+    [makeMessage(1, 'user', '当前输入')],
+    presetSettings(),
+    '',
+    undefined,
+    preset,
+    lib.listEntries(preset.id),
+  );
+
+  const combined = result.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
+  assert.doesNotMatch(combined, /<<<\|catgodml\||<\|sep\|>|<\|merge\|>/, '控制指令应被剥离');
+  assert.match(combined, /## 其他补充信息\n真正的禁忌/);
+  assert.match(combined, /<example_dialogue>\n用户: 嗨\n露米: 你好\n<\/example_dialogue>/);
+  assert.ok(result.some(m => m.role === 'user' && m.content === '当前输入'), '当前 user 消息不应被误摘');
+});

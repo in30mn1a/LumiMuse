@@ -12,6 +12,10 @@
 
 import type { ChatMessage } from '@/lib/api-client';
 import {
+  renderCharacterOtherInfo,
+  renderExampleDialogue,
+} from '@/lib/character-prompt-sections';
+import {
   buildHistoryMessages,
   buildPromptInstructions,
   finishPrompt,
@@ -125,6 +129,10 @@ function renderEntry(
     character: Character;
     /** 记忆槽位的最终文本：规范化后的记忆包 + 作品片单，均为空时为 ''。 */
     memorySlotText: string;
+    /** 渲染后的其他补充信息段落；为空时为 ''。 */
+    otherInfoSlotText: string;
+    /** 渲染后的示例对话段落（已剥离 <START> 并带防泄露说明）；为空时为 ''。 */
+    exampleDialogueText: string;
     macro: MacroContext;
     renderContent: (content: string) => string;
   },
@@ -155,10 +163,12 @@ function renderEntry(
       return text ? [{ role: entry.role, content: `## 场景设定\n${text}` }] : [];
     }
     case 'dialogueExamples': {
-      const raw = c.example_dialogue?.trim();
-      if (!raw) return [];
-      const body = substitutePresetMacros(raw, ctx.macro);
-      return [{ role: entry.role, content: `## 示例对话\n\n${body}` }];
+      if (!ctx.exampleDialogueText) return [];
+      return [{ role: entry.role, content: ctx.exampleDialogueText }];
+    }
+    case 'charOtherInfo': {
+      if (!ctx.otherInfoSlotText) return [];
+      return [{ role: entry.role, content: ctx.otherInfoSlotText }];
     }
     case 'memoryPackage': {
       const text = ctx.memorySlotText;
@@ -285,6 +295,7 @@ function estimateMessageContentTokens(message: ChatMessage): number {
 
 type RelativeSegment =
   | { kind: 'messages'; messages: ChatMessage[]; isStoryHistoryBoundary: boolean; isolate: boolean }
+  | { kind: 'otherInfoFallback' }
   | { kind: 'history'; role: PresetRole };
 
 /**
@@ -319,6 +330,21 @@ export async function assemblePresetPrompt(
     .filter(e => e.injection_position === 0)
     .sort((a, b) => a.sort_order - b.sort_order);
   const inChatEntries = enabledEntries.filter(e => e.injection_position === 1);
+  // SPreset（类脑）预设把「工具调用」当输出通道，控制指令 `<<<|catgodml|...>>>` 与
+  // `<|sep|>` / `<|merge|>` / `<run_tool_replacement>` 都是插件语法。
+  //   - 有 FinalRequestProcessing 时必须原样保留：
+  //     脚本要靠这些指令解析 registerPart、判断要不要走工具改写；
+  //   - 输出过滤器或工具绑定不解析请求指令，仍须在渲染期剥掉，否则它们会进入 system prompt，而且
+  //     `setLastMessage:{{lastUserMessage}}` 会让「宏已提供当前输入」成立，
+  //     stripMacroUser 把真正的 user 消息从历史里摘掉（模型收到 0 条 user，只能拒答）。
+  const usesRequestProcessor = !options?.ignoreRequestProcessor
+    && Boolean(parseSpresetConfig(preset.extensions)?.finalRequest);
+  const usesSpresetProtocol = !usesRequestProcessor
+    && enabledEntries.some(entry => entry.content.includes('<<<|catgodml|'));
+  const sanitizePresetText = (content: string): string => (
+    usesSpresetProtocol ? stripSpresetControl(content) : content
+  );
+
   // 记忆槽位 = 记忆包 + 作品片单（片单在后）。记忆为空时片单单独占这个位置；
   // 两者都为空时为 ''，不产生任何消息，请求与没有片单时逐字节相同。
   const memorySlotText = [normalizeMemoryContextText(memoryText), options?.worksCatalogText ?? '']
@@ -327,6 +353,17 @@ export async function assemblePresetPrompt(
   const hasMemoryPackageMarker = relativeEntries.some(e => e.marker_key === 'memoryPackage');
   const memoryMessages: ChatMessage[] = !hasMemoryPackageMarker && memorySlotText
     ? [{ role: 'system', content: memorySlotText }]
+    : [];
+
+  // 检查全部条目（含已禁用）：用户显式禁用 charOtherInfo 标记时不触发兜底注入。
+  const hasCharOtherInfoMarker = entries.some(e => e.marker_key === 'charOtherInfo');
+  const otherInfoSlotText = renderCharacterOtherInfo(
+    sanitizePresetText(character.other_info ?? ''),
+    character.name,
+    userName,
+  );
+  const otherInfoMessages: ChatMessage[] = !hasCharOtherInfoMarker && otherInfoSlotText
+    ? [{ role: 'system', content: otherInfoSlotText }]
     : [];
 
   // 取当前 user 正文及文本附件供 {{lastUserMessage}} 替换，不含展示层时间戳。
@@ -339,15 +376,17 @@ export async function assemblePresetPrompt(
     }
     return '';
   })();
-  const examples = substitutePresetMacros(character.example_dialogue ?? '', macro);
+  const sanitizedExampleDialogue = sanitizePresetText(character.example_dialogue ?? '');
+  const exampleDialogueText = renderExampleDialogue(sanitizedExampleDialogue, character.name, userName);
+  const rawExampleDialogue = substitutePresetMacros(sanitizedExampleDialogue, macro);
   const macroValues: StMacroContext = {
     user: userName,
     char: character.name,
     description: substitutePresetMacros([character.system_prompt, character.basic_info].filter(text => text?.trim()).join('\n\n'), macro),
     personality: substitutePresetMacros(character.personality ?? '', macro),
     scenario: substitutePresetMacros(character.scenario ?? '', macro),
-    mesExamples: examples,
-    mesExamplesRaw: examples,
+    mesExamples: exampleDialogueText,
+    mesExamplesRaw: rawExampleDialogue,
     lastUserMessage: lastUserRaw,
     lastCharMessage: messages.findLast(message => message.role === 'assistant')?.content ?? '',
     lastMessage: messages.at(-1)?.content ?? '',
@@ -360,23 +399,10 @@ export async function assemblePresetPrompt(
   let currentEntryCarriesLastUser = false;
   const macroUserCarriers = new Set<ChatMessage>();
   const inChatLastUserEntries = new Set<string>();
-  // SPreset（类脑）预设把「工具调用」当输出通道，控制指令 `<<<|catgodml|...>>>` 与
-  // `<|sep|>` / `<|merge|>` / `<run_tool_replacement>` 都是插件语法。
-  //   - 有 FinalRequestProcessing 时必须原样保留：
-  //     脚本要靠这些指令解析 registerPart、判断要不要走工具改写；
-  //   - 输出过滤器或工具绑定不解析请求指令，仍须在渲染期剥掉，否则它们会进入 system prompt，而且
-  //     `setLastMessage:{{lastUserMessage}}` 会让「宏已提供当前输入」成立，
-  //     stripMacroUser 把真正的 user 消息从历史里摘掉（模型收到 0 条 user，只能拒答）。
-  const usesRequestProcessor = !options?.ignoreRequestProcessor
-    && Boolean(parseSpresetConfig(preset.extensions)?.finalRequest);
-  const usesSpresetProtocol = !usesRequestProcessor
-    && enabledEntries.some(entry => entry.content.includes('<<<|catgodml|'));
-  const behaviorPillText = usesSpresetProtocol
-    ? stripSpresetControl(options?.behaviorPillText ?? '')
-    : options?.behaviorPillText ?? '';
+  const behaviorPillText = sanitizePresetText(options?.behaviorPillText ?? '');
   const renderContent = (content: string): string => {
     const rendered = renderStMacros(
-      usesSpresetProtocol ? stripSpresetControl(content) : content,
+      sanitizePresetText(content),
       stMacroState,
       macroValues,
     );
@@ -390,6 +416,8 @@ export async function assemblePresetPrompt(
   const renderCtx = {
     character,
     memorySlotText,
+    otherInfoSlotText,
+    exampleDialogueText,
     macro,
     renderContent,
   };
@@ -409,6 +437,7 @@ export async function assemblePresetPrompt(
       if (currentEntryCarriesLastUser) inChatLastUserEntries.add(entry.id);
     }
   }
+  let otherInfoFallbackScheduled = false;
   for (const entry of relativeEntries) {
     if (entry.marker_key === 'chatHistory') {
       segments.push({ kind: 'history', role: entry.role });
@@ -422,8 +451,12 @@ export async function assemblePresetPrompt(
         messages: rendered,
         isStoryHistoryBoundary: entry.marker_key == null
           && (trimmedContent === '<story_history>' || trimmedContent === '</story_history>'),
-        isolate: entry.marker_key === 'dialogueExamples',
+        isolate: entry.marker_key === 'dialogueExamples' || entry.marker_key === 'charOtherInfo',
       });
+    }
+    if (entry.marker_key === 'charDescription' && otherInfoMessages.length > 0 && !otherInfoFallbackScheduled) {
+      segments.push({ kind: 'otherInfoFallback' });
+      otherInfoFallbackScheduled = true;
     }
   }
   const injectionGroups = prepareInjectionGroups(
@@ -459,6 +492,8 @@ export async function assemblePresetPrompt(
   }
   // memoryPackage 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
   if (memoryMessages.length > 0) baseTokens += estimateTokens(memorySlotText);
+  // charOtherInfo 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
+  if (otherInfoMessages.length > 0) baseTokens += estimateTokens(otherInfoSlotText);
 
   const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
 
@@ -487,15 +522,31 @@ export async function assemblePresetPrompt(
 
   const result: ChatMessage[] = [];
   let chatHistoryInserted = false;
+  let otherInfoInserted = false;
+  let prevIsolated = false;
   for (const segment of segments) {
     if (segment.kind === 'messages') {
       if (useRongSingleBlockHistory && segment.isStoryHistoryBoundary) continue;
-      if (segment.isolate) appendSegment(result, segment.messages);
+      if (segment.isolate || prevIsolated) appendSegment(result, segment.messages);
       else result.push(...segment.messages);
+      prevIsolated = segment.isolate;
+      continue;
+    }
+    if (segment.kind === 'otherInfoFallback') {
+      if (!otherInfoInserted && otherInfoMessages.length > 0) {
+        appendSegment(result, otherInfoMessages);
+        otherInfoInserted = true;
+      }
+      prevIsolated = false;
       continue;
     }
     if (chatHistoryInserted) continue;
     chatHistoryInserted = true;
+    prevIsolated = false;
+    if (!otherInfoInserted && otherInfoMessages.length > 0) {
+      appendSegment(result, otherInfoMessages);
+      otherInfoInserted = true;
+    }
     appendSegment(result, memoryMessages);
     if (useRongSingleBlockHistory) {
       const block = renderHistoryForChatHistoryMarker(history);
@@ -509,6 +560,10 @@ export async function assemblePresetPrompt(
   }
 
   if (!chatHistoryInserted) {
+    if (!otherInfoInserted && otherInfoMessages.length > 0) {
+      appendSegment(result, otherInfoMessages);
+      otherInfoInserted = true;
+    }
     appendSegment(result, memoryMessages);
     appendSegment(result, historyForPrompt);
   }

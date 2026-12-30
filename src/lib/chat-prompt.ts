@@ -4,6 +4,7 @@ import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, typ
 import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
+import { OTHER_INFO_SECTION_TITLE, renderExampleDialogue } from '@/lib/character-prompt-sections';
 import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeMemoryContextText } from '@/lib/prompt-messages';
 import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
@@ -28,7 +29,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const { character, messages, settings, timeContext, worksCatalogText, generationType } = input;
   // 到组装前才渲染，检索、联网和落库都拿不到行为药丸。
   const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName: '用户' });
-  const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
+  const { resolveActivePreset, listEntries } = await import('@/lib/prompt-presets');
   const preset = resolveActivePreset(character, settings.model);
   const strip = {
     storyPlotStrip: preset?.story_plot_strip === true,
@@ -41,7 +42,8 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     return { ...strip, messages: standard, runPlugin: null };
   }
 
-  const entries = loadEnabledEntries(preset.id);
+  // 传入完整条目列表（含已禁用条目），以便组装器区分「无 charOtherInfo 标记（走兜底）」与「显式禁用 charOtherInfo 标记（不注入）」。
+  const entries = listEntries(preset.id);
   const memoryText = resolveMemoryText(input.memories, settings);
   const useRuntime = hasSpresetRuntime(parseSpresetConfig(preset.extensions));
   const replyInstruction = useRuntime && character.reply_suggestions_enabled
@@ -147,7 +149,7 @@ function buildSystemPrompt(
   }
 
   if (character.other_info) {
-    prompt += `## 其他补充信息\n${character.other_info}\n\n`;
+    prompt += `${OTHER_INFO_SECTION_TITLE}\n${character.other_info}\n\n`;
   }
 
   if (exampleDialogue) {
@@ -167,36 +169,7 @@ function buildSystemPrompt(
   return prompt + instructions;
 }
 
-const EXAMPLE_MACRO_RE = /\{\{(user|char)\}\}/gi;
-const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
-
-/**
- * 把角色示例对话渲染成 system 里一段带标注的文本，而不是拆成 user/assistant 轮次。
- *
- * 拆成轮次时，模型会把示例当成本次对话已经发生的内容：示例里的事件、情绪和用户的话
- * （如"别碰我""今天很烦"）会延续到正式聊天里。示例又多以 {{char}} 结尾，开场白是第一条
- * assistant 消息，mergeConsecutiveRoles 会把两者合成一条，示例和正式对话之间完全没有边界。
- *
- * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
- */
-export function renderExampleDialogue(raw: string, charName: string): string {
-  const speakerChar = charName.trim() || '角色';
-  const body = raw
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : '用户'));
-  if (!body) return '';
-
-  return [
-    '## 示例对话',
-    `以下示例只用于示范${speakerChar}的说话风格和互动方式，各组相互独立，不是本次对话中已经发生的内容。示例里的事件、动作和用户说过的话都不能当作真实经历或已知信息，回复时也不要照搬原句。`,
-    `<example_dialogue>\n${body}\n</example_dialogue>`,
-  ].join('\n\n');
-}
+export { renderExampleDialogue } from '@/lib/character-prompt-sections';
 
 export async function assemblePrompt(
   character: Character,

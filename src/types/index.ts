@@ -530,7 +530,7 @@ export const DEFAULT_MEMORY_ENGINE_SETTINGS: MemoryEngineSettings = {
   total_retrieval_timeout_ms: 2500,
 };
 
-/** SillyTavern 预设提示词核心 marker（Q3 决策：6 条核心集） */
+/** SillyTavern 预设提示词核心 marker（含 LumiMuse 扩展 marker） */
 export const PRESET_MARKER_KEYS = [
   'charDescription',
   'charPersonality',
@@ -538,6 +538,7 @@ export const PRESET_MARKER_KEYS = [
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'charOtherInfo',
 ] as const;
 export type PresetMarkerKey = typeof PRESET_MARKER_KEYS[number];
 

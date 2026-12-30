@@ -433,6 +433,7 @@ export const presetMarkerKeySchema = z.enum([
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'charOtherInfo',
 ]);
 
 const stripTagRuleSchema = z.string()

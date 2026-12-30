@@ -1,5 +1,6 @@
 import { formatTemplate } from '@/lib/i18n';
 import { RefreshIcon, TrashIcon } from '@/components/ui/icons';
+import InlineNotice from '@/components/ui/InlineNotice';
 import type { UseMemoryManagementCharactersResult } from '@/hooks/settings/useMemoryManagementCharacters';
 import type { UseMemoryProfilePanelResult } from '@/hooks/settings/useMemoryProfilePanel';
 
@@ -44,9 +45,9 @@ export function MemoryProfilePanel({
             <option key={character.id} value={character.id}>{character.name || character.id}</option>
           ))}
         </select>
-        {management.memoryManagementError && (
-          <p className="mt-2 text-xs text-red-500">{t('common.loadFailed')}: {management.memoryManagementError}</p>
-        )}
+        <InlineNotice tone="error" as="p" className="mt-2 text-xs text-red-500">
+          {management.memoryManagementError ? `${t('common.loadFailed')}: ${management.memoryManagementError}` : null}
+        </InlineNotice>
       </div>
       <div className="grid gap-3 md:grid-cols-[1fr_auto]">
         <button
@@ -71,9 +72,9 @@ export function MemoryProfilePanel({
           {t('settings.memoryProfileInitFromMemories')}
         </button>
       </div>
-      {profile.memoryProfileError && (
-        <p className="mt-3 text-xs text-red-500">{profile.memoryProfileError}</p>
-      )}
+      <InlineNotice tone="error" as="p" className="mt-3 text-xs text-red-500">
+        {profile.memoryProfileError || null}
+      </InlineNotice>
       {memoryProfile && !profile.editingProfile && (
         <div className="mt-3 grid gap-3 md:grid-cols-3">
           <div className="rounded-xl border border-border-light bg-surface/60 px-3 py-2 text-xs text-text-secondary md:col-span-2">

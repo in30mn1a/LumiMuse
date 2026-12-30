@@ -22,6 +22,7 @@ import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, ChevronDownIcon } from '@/components/ui/icons';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import NumberInput from '@/components/ui/NumberInput';
+import InlineNotice from '@/components/ui/InlineNotice';
 import { useMemoryIndexPanel } from '@/hooks/settings/useMemoryIndexPanel';
 import { useMemoryManagementCharacters } from '@/hooks/settings/useMemoryManagementCharacters';
 import { useMemoryProfilePanel } from '@/hooks/settings/useMemoryProfilePanel';
@@ -1056,29 +1057,36 @@ function MaintenanceSection({ t }: { t: (key: string) => string }) {
           </button>
         )}
 
-        {msg && (
-          <span className={`text-sm ${
+        <InlineNotice
+          tone={
+            status === 'error' ? 'error'
+              : status === 'done' && totalCleaned > 0 ? 'success'
+              : status === 'previewed' && totalOrphans > 0 ? 'warning'
+              : 'status'
+          }
+          as="span"
+          className={`text-sm ${
             status === 'error' ? 'text-red-600'
             : status === 'done' && totalCleaned > 0 ? 'text-green-600'
             : status === 'previewed' && totalOrphans > 0 ? 'text-amber-600'
             : 'text-text-muted'
-          }`}>
-            {msg}
-          </span>
-        )}
+          }`}
+        >
+          {msg || null}
+        </InlineNotice>
       </div>
 
-      {status === 'previewed' && orphanFiles && fileOrphanCount > 0 && (
-        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+      <InlineNotice tone="status" as="div" className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+        {status === 'previewed' && orphanFiles && fileOrphanCount > 0 ? (
           <span>{t('settings.cleanupFilePreview').replace('{a}', `${orphanFiles.avatars.orphanCount}/${orphanFiles.avatars.total}`).replace('{at}', `${orphanFiles.attachments.orphanCount}/${orphanFiles.attachments.total}`).replace('{g}', `${orphanFiles.generated.orphanCount}/${orphanFiles.generated.total}`)}</span>
-        </div>
-      )}
+        ) : null}
+      </InlineNotice>
 
-      {status === 'done' && fileResults && fileCleanedCount > 0 && (
-        <div className="mt-3 text-xs text-green-600">
-          {t('settings.cleanupFileResult').replace('{a}', String(fileResults.avatars?.deleted ?? 0)).replace('{at}', String(fileResults.attachments?.deleted ?? 0)).replace('{g}', String(fileResults.generated?.deleted ?? 0))}
-        </div>
-      )}
+      <InlineNotice tone="success" as="div" className="mt-3 text-xs text-green-600">
+        {status === 'done' && fileResults && fileCleanedCount > 0
+          ? t('settings.cleanupFileResult').replace('{a}', String(fileResults.avatars?.deleted ?? 0)).replace('{at}', String(fileResults.attachments?.deleted ?? 0)).replace('{g}', String(fileResults.generated?.deleted ?? 0))
+          : null}
+      </InlineNotice>
     </section>
   );
 }

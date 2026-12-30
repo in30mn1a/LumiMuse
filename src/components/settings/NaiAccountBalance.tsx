@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { NaiAccountSummary } from '@/types';
 import { API_KEY_MASK } from '@/lib/constants';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import InlineNotice from '@/components/ui/InlineNotice';
 
 const TIER_NAMES = ['Paper', 'Tablet', 'Scroll', 'Opus'];
 
@@ -114,7 +115,9 @@ export function NaiAccountBalance({ apiKey, t }: { apiKey: string; t: (key: stri
         <p className="mt-1.5 leading-relaxed text-text-muted">{t('settings.naiAccountHint')}</p>
       )}
 
-      {error && <p className="mt-1.5 text-red-500">{error}</p>}
+      <InlineNotice tone="error" as="p" className="mt-1.5 text-red-500">
+        {error || null}
+      </InlineNotice>
     </div>
   );
 }

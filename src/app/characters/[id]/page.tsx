@@ -8,6 +8,7 @@ import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
+import InlineNotice from '@/components/ui/InlineNotice';
 import TagChipInput from '@/components/ui/TagChipInput';
 import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
@@ -694,11 +695,13 @@ export default function CharacterEditor({ params }: Props) {
       </header>
 
       <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-4 sm:px-4 sm:py-5">
-        {importMsg && (
-          <div className={`mb-4 rounded-2xl px-4 py-3 text-sm ${importMsg.type === 'ok' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
-            {importMsg.text}
-          </div>
-        )}
+        <InlineNotice
+          tone={importMsg?.type === 'ok' ? 'success' : 'error'}
+          as="div"
+          className={`mb-4 rounded-2xl px-4 py-3 text-sm ${importMsg?.type === 'ok' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}
+        >
+          {importMsg?.text || null}
+        </InlineNotice>
         {/* 非当前页签只隐藏不卸载：标签输入框的草稿、预设下拉的加载状态都留在原处 */}
         <section role="tabpanel" id="editor-panel-identity" aria-labelledby="editor-tab-identity" hidden={tab !== 'identity'} className={PANEL}>
           <div className="flex items-center gap-4">

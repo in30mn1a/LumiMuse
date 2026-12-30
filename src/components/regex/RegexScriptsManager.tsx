@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { RegexScript, RegexScriptPlacement, RegexScriptScope } from '@/types';
 import {
   normalizeRegexFlags,
@@ -14,8 +14,9 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
-import MessageMarkdown from '@/components/chat/MessageMarkdown';
 import { CheckIcon, PencilIcon, TrashIcon } from '@/components/ui/icons';
+
+const LazyMessageMarkdown = lazy(() => import('@/components/chat/MessageMarkdown'));
 
 const PLACEMENT_OPTIONS: Array<{ value: RegexScriptPlacement; labelKey: string; badgeClass: string }> = [
   {
@@ -802,7 +803,9 @@ export default function RegexScriptsManager({
                     {t('regex.renderedPreview')}
                   </span>
                   <div className="rounded-xl border border-border-light bg-surface px-3 py-2 text-sm text-text-primary">
-                    <MessageMarkdown content={liveTestResult.output} />
+                    <Suspense fallback={<div className="whitespace-pre-wrap break-words text-sm">{liveTestResult.output}</div>}>
+                      <LazyMessageMarkdown content={liveTestResult.output} />
+                    </Suspense>
                   </div>
                 </div>
               )}

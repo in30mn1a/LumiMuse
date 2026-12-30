@@ -7,7 +7,10 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader();
 
-const { filterUnreferencedLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
+const {
+  deleteUnreferencedLocalAssets,
+  filterUnreferencedLocalAssetUrls,
+} = require('../src/lib/local-asset-store.ts');
 
 const {
   collectLocalAssetUrlsFromContent,
@@ -327,5 +330,183 @@ test('copying a generated asset can target the duplicated character directory', 
     assert.equal(fs.readFileSync(copied.filePath, 'utf8'), 'image');
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('unreferenced asset filtering handles escaped JSON slashes, underscores, percent signs, cross-directory names, and external URLs', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE characters (avatar_url TEXT);
+      CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+    `);
+
+    // JSON-escaped slashes (\/) inside metadata versions
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+      JSON.stringify({
+        versions: [
+          {
+            content: 'history /api/files/generated/char-1/escaped-slash.png',
+            attachments: [{ url: '/api/files/attachments/percent_100%25_file.png' }],
+          },
+        ],
+      }).replaceAll('/', '\\/'),
+      'https://cdn.example/generated/char-1/external-only.png',
+    );
+    // Literal underscore/percent in agent_messages and non-matching wildcard lookalike
+    db.prepare('INSERT INTO agent_messages VALUES (?, ?)').run(
+      'sess-1',
+      JSON.stringify([{ type: 'image', url: '/api/files/attachments/agent_50%25_keep.png' }]),
+    );
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+      JSON.stringify({ generatedImages: [{ url: '/api/files/generated/char-1/shared-leaf.png' }] }),
+      '/api/files/attachments/agentX5025Xkeep.png',
+    );
+
+    const orphans = filterUnreferencedLocalAssetUrls(db, [
+      '/api/files/generated/char-1/escaped-slash.png',
+      '/api/files/attachments/percent_100%25_file.png',
+      '/api/files/attachments/agent_50%25_keep.png',
+      '/api/files/generated/char-1/shared-leaf.png',
+      // Same leaf filename in a different directory must NOT be protected
+      '/api/files/avatars/shared-leaf.png',
+      // Only referenced inside an external URL must NOT be protected
+      '/api/files/generated/char-1/external-only.png',
+      // Unreferenced underscore/percent filename must NOT be protected by wildcard-like lookalikes
+      '/api/files/attachments/agent_50%_orphan.png',
+    ]);
+
+    assert.deepEqual(orphans, [
+      '/api/files/avatars/shared-leaf.png',
+      '/api/files/generated/char-1/external-only.png',
+      '/api/files/attachments/agent_50%_orphan.png',
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('unreferenced asset filtering executes a filtered WHERE query with instr on messages', () => {
+  const executedSql = [];
+  const db = new Database(':memory:', {
+    verbose(sql) {
+      executedSql.push(sql.replace(/\s+/g, ' ').trim());
+    },
+  });
+
+  try {
+    db.exec(`
+      CREATE TABLE characters (avatar_url TEXT);
+      CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+      INSERT INTO messages VALUES ('{}', 'ordinary text');
+    `);
+    executedSql.length = 0;
+
+    const orphans = filterUnreferencedLocalAssetUrls(db, ['/api/files/generated/char-1/orphan.png']);
+    assert.deepEqual(orphans, ['/api/files/generated/char-1/orphan.png']);
+
+    const messageQueries = executedSql.filter(sql => /^SELECT .* FROM messages\b/i.test(sql));
+    assert.equal(messageQueries.length, 1, executedSql.join('\n'));
+    assert.match(messageQueries[0], /\bWHERE\b/i, messageQueries[0]);
+    assert.match(messageQueries[0], /\binstr\s*\(/i, messageQueries[0]);
+  } finally {
+    db.close();
+  }
+});
+
+test('unreferenced asset filtering falls back to a single filtered query per table above SQL bind limits', () => {
+  const executedSql = [];
+  const db = new Database(':memory:', {
+    verbose(sql) {
+      executedSql.push(sql.replace(/\s+/g, ' ').trim());
+    },
+  });
+
+  try {
+    db.exec(`
+      CREATE TABLE characters (avatar_url TEXT);
+      CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+    `);
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+      JSON.stringify({ generatedImages: [{ url: '/api/files/generated/char-a/item-510.png' }] }),
+      'ordinary message',
+    );
+    executedSql.length = 0;
+
+    const candidates = Array.from(
+      { length: 520 },
+      (_, index) => `/api/files/generated/char-a/item-${index}.png`,
+    );
+    const orphans = filterUnreferencedLocalAssetUrls(db, candidates);
+
+    assert.equal(orphans.length, 519);
+    assert.equal(orphans.includes('/api/files/generated/char-a/item-510.png'), false);
+    const messageQueries = executedSql.filter(sql => /^SELECT .* FROM messages\b/i.test(sql));
+    assert.equal(messageQueries.length, 1, executedSql.join('\n'));
+    assert.match(messageQueries[0], /\bWHERE\b/i, messageQueries[0]);
+    assert.equal(executedSql.length, 3, executedSql.join('\n'));
+  } finally {
+    db.close();
+  }
+});
+
+test('deleteUnreferencedLocalAssets re-checks only candidate rows with filtered SQL on concurrent writes', async t => {
+  const tempRoot = path.resolve(__dirname, '../.tmp-tests');
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const workspace = fs.mkdtempSync(path.join(tempRoot, 'watch-new-refs-'));
+  const publicRoot = path.join(workspace, 'public');
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+
+  const keepPath = path.join(publicRoot, 'generated', 'char-1', 'keep.png');
+  const removePath = path.join(publicRoot, 'generated', 'char-1', 'remove.png');
+  fs.mkdirSync(path.dirname(keepPath), { recursive: true });
+  fs.writeFileSync(keepPath, 'keep');
+  fs.writeFileSync(removePath, 'remove');
+
+  const executedSql = [];
+  const db = new Database(':memory:', {
+    verbose(sql) {
+      executedSql.push(sql.replace(/\s+/g, ' ').trim());
+    },
+  });
+  t.after(() => db.close());
+
+  db.exec(`
+    CREATE TABLE characters (avatar_url TEXT);
+    CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+    INSERT INTO messages VALUES ('{}', 'unrelated message');
+  `);
+  executedSql.length = 0;
+
+  const pending = deleteUnreferencedLocalAssets(
+    db,
+    ['/api/files/generated/char-1/keep.png', '/api/files/generated/char-1/remove.png'],
+    publicRoot,
+  );
+
+  // Concurrent write occurs while async file checks are pending
+  db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+    JSON.stringify({ generatedImages: [{ url: '/api/files/generated/char-1/keep.png' }] }),
+    'newly referenced',
+  );
+
+  const deleted = await pending;
+  assert.equal(fs.existsSync(keepPath), true);
+  assert.equal(fs.existsSync(removePath), false);
+  assert.deepEqual(deleted.sort(), [
+    '/api/files/generated/char-1/remove.png',
+    '/generated/char-1/remove.png',
+  ]);
+
+  const messageSelects = executedSql.filter(sql => /^SELECT .* FROM messages\b/i.test(sql));
+  // Initial filterUnreferencedLocalAssetUrls + 1 concurrent re-check
+  assert.equal(messageSelects.length, 2, executedSql.join('\n'));
+  for (const sql of messageSelects) {
+    assert.match(sql, /\bWHERE\b/i, sql);
+    assert.match(sql, /\binstr\s*\(/i, sql);
   }
 });

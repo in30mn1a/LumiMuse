@@ -194,6 +194,66 @@ test('createDrainGate is mutually exclusive and stops when claimed is 0', async 
   assert.equal(gate.isActive(), false);
 });
 
+test('createDrainGate with concurrency > 1 runs overlapping batches up to cap and tracks isActive', async () => {
+  const { createDbTaskQueue } = loadQueueModule();
+  const queue = createDbTaskQueue({ table: 'sample_tasks' });
+
+  let remaining = 5;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let completed = 0;
+  const resolvers = [];
+
+  const gate = queue.createDrainGate(async () => {
+    if (remaining <= 0) return { claimed: 0 };
+    remaining -= 1;
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(resolve => {
+      resolvers.push(resolve);
+    });
+    inFlight -= 1;
+    completed += 1;
+    return { claimed: 1 };
+  }, { concurrency: 3, maxRounds: 20 });
+
+  assert.equal(gate.isActive(), false);
+  gate.trigger();
+  gate.trigger(); // 并发上限为 3，重复触发不应超出上限
+
+  // 等待 3 个 worker 进入 runBatch
+  assert.equal(gate.isActive(), true);
+  assert.equal(inFlight, 3);
+  assert.equal(maxInFlight, 3);
+  assert.equal(resolvers.length, 3);
+
+  // 完成第 1 个任务：该 worker 立刻领取第 4 个任务，仍保持 3 并发
+  resolvers.shift()();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(completed, 1);
+  assert.equal(inFlight, 3);
+  assert.equal(maxInFlight, 3);
+  assert.equal(gate.isActive(), true);
+
+  // 完成第 2 和第 3 个任务：只剩第 5 个任务与 1 个在途任务，isActive 仍为 true
+  resolvers.shift()();
+  resolvers.shift()();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(completed, 3);
+  assert.equal(inFlight, 2);
+  assert.equal(gate.isActive(), true);
+
+  // 释放剩余任务，所有 worker 退出后 isActive 归零
+  while (resolvers.length > 0) {
+    resolvers.shift()();
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(completed, 5);
+  assert.equal(inFlight, 0);
+  assert.equal(maxInFlight, 3);
+  assert.equal(gate.isActive(), false);
+});
+
 test.after(() => {
   Module._resolveFilename = originalResolveFilename;
 });

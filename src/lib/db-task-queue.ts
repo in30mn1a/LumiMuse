@@ -391,36 +391,65 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
   }
 
   /**
-   * 简单互斥 drain：已在跑则跳过；循环 runBatch 直到 claimed===0 或触顶。
+   * 有界并发 drain：默认 concurrency=1（单 worker 互斥）；并发 >1 时最多同时运行
+   * concurrency 个 worker，各自循环 runBatch 直到 claimed===0 或触顶。
    * embedding 的 delay/stop/config 复杂调度不要用这个。
    */
   function createDrainGate(
     runBatch: () => Promise<{ claimed: number }>,
     options: {
       maxRounds?: number;
+      concurrency?: number;
       onError?: (error: unknown) => void;
     } = {},
   ): DbTaskQueueDrainGate {
-    let active = false;
+    let activeWorkers = 0;
+    let triggerSeq = 0;
     const maxRounds = Math.max(1, Math.floor(options.maxRounds ?? 1000));
+    const rawConcurrency = options.concurrency ?? 1;
+    const concurrency = Number.isFinite(rawConcurrency)
+      ? Math.max(1, Math.floor(rawConcurrency))
+      : 1;
+
+    function fillWorkers() {
+      const toSpawn = concurrency - activeWorkers;
+      for (let i = 0; i < toSpawn; i += 1) {
+        if (activeWorkers >= concurrency) break;
+        spawnWorker();
+      }
+    }
+
+    function spawnWorker() {
+      activeWorkers += 1;
+      void (async () => {
+        let shouldRefill = false;
+        try {
+          for (let i = 0; i < maxRounds; i += 1) {
+            const seenSeq = triggerSeq;
+            const result = await runBatch();
+            if (!result || result.claimed === 0) {
+              if (triggerSeq > seenSeq) {
+                shouldRefill = true;
+              }
+              break;
+            }
+          }
+        } catch (error) {
+          options.onError?.(error);
+        } finally {
+          activeWorkers -= 1;
+          if (shouldRefill) {
+            fillWorkers();
+          }
+        }
+      })();
+    }
 
     return {
-      isActive: () => active,
+      isActive: () => activeWorkers > 0,
       trigger: () => {
-        if (active) return;
-        active = true;
-        void (async () => {
-          try {
-            for (let i = 0; i < maxRounds; i += 1) {
-              const result = await runBatch();
-              if (!result || result.claimed === 0) break;
-            }
-          } catch (error) {
-            options.onError?.(error);
-          } finally {
-            active = false;
-          }
-        })();
+        triggerSeq += 1;
+        fillWorkers();
       },
     };
   }

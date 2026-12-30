@@ -1174,3 +1174,204 @@ test('记忆提取、生命周期判定与归档提示词统一要求角色自�
   assert.ok(AI_ARCHIVE_PROMPT.includes('角色自称「我」，称呼用户为「你」'));
   assert.equal(AI_ARCHIVE_PROMPT.includes('沿用原记忆的人称与称呼方式'), false);
 });
+
+function createQueueConcurrencyDb() {
+  const db = new Database(':memory:');
+  db.exec(`
+    CREATE TABLE memory_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      message_ids TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending',
+      merge_count INTEGER NOT NULL DEFAULT 0,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      claim_token TEXT,
+      lease_expires_at TEXT,
+      started_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE conversations (
+      id TEXT PRIMARY KEY,
+      character_id TEXT NOT NULL,
+      ignore_memory INTEGER NOT NULL DEFAULT 0,
+      parent_id TEXT,
+      parent_seq_end INTEGER
+    );
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      metadata TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      seq INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE characters (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL
+    );
+  `);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝')").run();
+  return db;
+}
+
+async function waitUntil(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('timed out waiting for condition');
+}
+
+test('memory-queue 跨对话并发提取，同对话仍严格串行且不搁浅后续任务', async t => {
+  const db = createQueueConcurrencyDb();
+  t.after(() => db.close());
+
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, metadata, created_at, seq)
+    VALUES
+      ('msg-a1', 'conv-a', 'user', '对话 A 第一条待提取消息，内容足够长。', '{}', '2026-06-05T00:00:01.000Z', 1),
+      ('msg-a2', 'conv-a', 'user', '对话 A 第二条待提取消息，内容足够长。', '{}', '2026-06-05T00:00:02.000Z', 2),
+      ('msg-b1', 'conv-b', 'user', '对话 B 第一条待提取消息，内容足够长。', '{}', '2026-06-05T00:00:03.000Z', 1)
+  `).run();
+
+  const inFlightByConv = new Map();
+  let activeTotal = 0;
+  let maxConcurrentTotal = 0;
+  const startedOrder = [];
+  const gates = new Map();
+
+  const queue = requireFreshWithMocks('../src/lib/memory-queue.ts', {
+    '@/lib/db': { getDb: () => db },
+    '@/lib/settings': { loadSettings: () => settings() },
+    '@/lib/memory-engine': {
+      getCommittedExtractionResult: () => null,
+      extractMemories: async (_characterId, _convText, _settings, options) => {
+        const key = `${options.conversationId}:${options.messageIds[0]}`;
+        const convCount = (inFlightByConv.get(options.conversationId) || 0) + 1;
+        inFlightByConv.set(options.conversationId, convCount);
+        assert.equal(convCount, 1, `同对话 ${options.conversationId} 不得并发提取`);
+
+        activeTotal += 1;
+        maxConcurrentTotal = Math.max(maxConcurrentTotal, activeTotal);
+        startedOrder.push(key);
+
+        try {
+          if (key === 'conv-a:msg-a1' || key === 'conv-b:msg-b1') {
+            await new Promise(resolve => {
+              gates.set(key, resolve);
+            });
+          }
+          return { insertCount: 0, mergeCount: 0 };
+        } finally {
+          activeTotal -= 1;
+          inFlightByConv.set(options.conversationId, (inFlightByConv.get(options.conversationId) || 1) - 1);
+        }
+      },
+    },
+    '@/lib/memory-profile': {
+      enqueueMemoryProfilePatchExtraction: () => {},
+      triggerMemoryProfileQueue: () => {},
+    },
+  });
+
+  // 先入队 conv-a 的两条任务和 conv-b 的一条任务
+  queue.enqueueExtraction('char-a', 'conv-a', [{ id: 'msg-a1' }]);
+  queue.enqueueExtraction('char-a', 'conv-a', [{ id: 'msg-a2' }]);
+  queue.enqueueExtraction('char-a', 'conv-b', [{ id: 'msg-b1' }]);
+
+  // conv-a:msg-a1 与 conv-b:msg-b1 应并发在途；conv-a:msg-a2 必须等待
+  await waitUntil(() => gates.has('conv-a:msg-a1') && gates.has('conv-b:msg-b1'));
+  assert.equal(maxConcurrentTotal, 2);
+  assert.equal(startedOrder.includes('conv-a:msg-a2'), false);
+  assert.equal(queue.isProcessing(), true);
+
+  // 先完成 conv-b，确认此时其他 worker 退出后 conv-a:msg-a2 仍未提前启动
+  gates.get('conv-b:msg-b1')();
+  await waitUntil(() => {
+    const row = db.prepare("SELECT status FROM memory_tasks WHERE conversation_id = 'conv-b'").get();
+    return row?.status === 'done';
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(startedOrder.includes('conv-a:msg-a2'), false);
+
+  // 释放 conv-a:msg-a1，验证 conv-a:msg-a2 自动衔接执行，不会被搁浅
+  gates.get('conv-a:msg-a1')();
+  await waitUntil(() => {
+    const pendingOrProcessing = db.prepare(
+      "SELECT COUNT(*) AS count FROM memory_tasks WHERE status IN ('pending', 'processing')"
+    ).get().count;
+    return pendingOrProcessing === 0 && !queue.isProcessing();
+  });
+
+  assert.equal(startedOrder.includes('conv-a:msg-a2'), true);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM memory_tasks WHERE status = 'done'").get().count, 3);
+  assert.equal(queue.getQueueLength(), 0);
+  assert.equal(queue.isProcessing(), false);
+});
+
+test('memory-queue 一个 300ms 慢对话不会阻塞两个 20ms 快对话提前完成', async t => {
+  const db = createQueueConcurrencyDb();
+  t.after(() => db.close());
+
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, metadata, created_at, seq)
+    VALUES
+      ('msg-slow', 'conv-slow', 'user', '慢对话内容，用来模拟上游模型请求耗时较长。', '{}', '2026-06-05T00:00:01.000Z', 1),
+      ('msg-fast-1', 'conv-fast-1', 'user', '快对话 1 内容，应在慢对话完成前结束。', '{}', '2026-06-05T00:00:02.000Z', 1),
+      ('msg-fast-2', 'conv-fast-2', 'user', '快对话 2 内容，应在慢对话完成前结束。', '{}', '2026-06-05T00:00:03.000Z', 1)
+  `).run();
+
+  const delays = {
+    'conv-slow': 300,
+    'conv-fast-1': 20,
+    'conv-fast-2': 20,
+  };
+  const finishedAt = new Map();
+  const finishedOrder = [];
+  const startedAt = performance.now();
+
+  const queue = requireFreshWithMocks('../src/lib/memory-queue.ts', {
+    '@/lib/db': { getDb: () => db },
+    '@/lib/settings': { loadSettings: () => settings() },
+    '@/lib/memory-engine': {
+      getCommittedExtractionResult: () => null,
+      extractMemories: async (_characterId, _convText, _settings, options) => {
+        const delayMs = delays[options.conversationId] ?? 0;
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+        finishedAt.set(options.conversationId, performance.now() - startedAt);
+        finishedOrder.push(options.conversationId);
+        return { insertCount: 0, mergeCount: 0 };
+      },
+    },
+    '@/lib/memory-profile': {
+      enqueueMemoryProfilePatchExtraction: () => {},
+      triggerMemoryProfileQueue: () => {},
+    },
+  });
+
+  queue.enqueueExtraction('char-a', 'conv-slow', [{ id: 'msg-slow' }]);
+  queue.enqueueExtraction('char-a', 'conv-fast-1', [{ id: 'msg-fast-1' }]);
+  queue.enqueueExtraction('char-a', 'conv-fast-2', [{ id: 'msg-fast-2' }]);
+
+  await waitUntil(() => {
+    const doneCount = db.prepare("SELECT COUNT(*) AS count FROM memory_tasks WHERE status = 'done'").get().count;
+    return doneCount === 3 && !queue.isProcessing();
+  });
+
+  assert.equal(finishedOrder.at(-1), 'conv-slow', '慢对话应最后完成');
+  assert.ok(
+    finishedAt.get('conv-fast-1') < finishedAt.get('conv-slow'),
+    `conv-fast-1 (${finishedAt.get('conv-fast-1')}ms) 应早于 conv-slow (${finishedAt.get('conv-slow')}ms) 完成`,
+  );
+  assert.ok(
+    finishedAt.get('conv-fast-2') < finishedAt.get('conv-slow'),
+    `conv-fast-2 (${finishedAt.get('conv-fast-2')}ms) 应早于 conv-slow (${finishedAt.get('conv-slow')}ms) 完成`,
+  );
+  assert.equal(queue.getQueueLength(), 0);
+  assert.equal(queue.isProcessing(), false);
+});

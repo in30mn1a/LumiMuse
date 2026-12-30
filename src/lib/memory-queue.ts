@@ -537,9 +537,12 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
   return { claimed: 1 };
 }
 
+const EXTRACTION_DRAIN_CONCURRENCY = 3;
+
 const extractionDrainGate = extractionTaskQueue.createDrainGate(
   () => processOneExtractionTask(),
   {
+    concurrency: EXTRACTION_DRAIN_CONCURRENCY,
     maxRounds: 100_000,
     onError: (err) => {
       structuredLog('error', 'memory.extraction.queue_failed', {

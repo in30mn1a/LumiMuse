@@ -81,10 +81,20 @@ export interface WorkingMemoryPackage {
    * - local: 增强记忆本地检索（无 embedding）或 legacy 限制注入（limit_inject=true）
    * - hybrid: 增强记忆混合检索（向量 + 本地）
    * - vector: 增强记忆纯向量检索
-   * - full: 显式全量注入：不看 query、不检索、不设任何上限，注入全部 active 记忆。active 集合仍可能跨轮变化。
+   * - full: 显式全量注入：不看 query、不检索、在静态上下文安全预算内整包注入全部 active 记忆与角色记忆画像。
    */
   mode: 'local' | 'hybrid' | 'vector' | 'full';
   usedFallback: boolean;
+  /** 本轮是否注入了非空的角色记忆画像。 */
+  profileIncluded?: boolean;
+  /** 角色记忆画像段占用的 token 数。 */
+  profileTokens?: number;
+  /** 是否因超出静态上下文安全预算而从 full 模式自动溢出至分层/混合检索。 */
+  spilledOverFromFull?: boolean;
+  /** 角色原本配置的注入模式（溢出时为 'full'）。 */
+  configuredMode?: 'local' | 'hybrid' | 'vector' | 'full';
+  /** 触发溢出前 full 全量包的估算 token 数（仅溢出时填充）。 */
+  fullModeTokenCount?: number;
   diagnostics: {
     embeddingFailed?: string;
     rerankerFailed?: string;
@@ -106,6 +116,15 @@ interface RetrievalDeps {
   markMemoriesUsed?: (ids: string[]) => Promise<void> | void;
 }
 
+export interface FullModeBudgetOptions {
+  /** 扣除基础系统提示词和保底历史后，留给「记忆包 + 作品片单」的总静态预算。 */
+  staticContextBudget: number;
+  /** 未裁剪时作品片单占用的 token 数。 */
+  worksCatalogTokens: number;
+  /** 当「全量记忆包 + 全量片单」超出静态预算时调用，按专用上限裁剪片单并返回裁剪后的 token 数。 */
+  capWorksCatalog?: (worksBudgetCap: number) => number;
+}
+
 export interface RetrieveWorkingMemoryOptions {
   characterId: string;
   queryText: string;
@@ -121,6 +140,11 @@ export interface RetrieveWorkingMemoryOptions {
    * 正常聊天不传，读当前画像。
    */
   profileCutoff?: MemoryProfileCutoff;
+  /**
+   * 可选的全量模式安全预算保护：传入后仅在「画像 + 全量记忆 + 片单」超限时触发片单裁剪与分层溢出；
+   * 不传时保持原有直接全量注入语义。
+   */
+  fullModeBudget?: FullModeBudgetOptions;
 }
 
 function loadDefaultMemoryProfile(characterId: string, cutoff?: MemoryProfileCutoff): CharacterMemoryProfile | null {
@@ -405,24 +429,51 @@ function parseCreatedAtForPresentation(value: string): number | null {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
+function formatProfileSection(profileText: string): string {
+  const body = profileText.replace(/^记忆画像：\n?/u, '').trim();
+  return body ? `### 记忆画像\n${body}` : '';
+}
+
+function countProfileSectionTokens(
+  profileText: string,
+  tokenCounter: (text: string) => number,
+): number {
+  const section = formatProfileSection(profileText);
+  return section ? tokenCounter(section) : 0;
+}
+
 function trimProfileText(
   profileText: string,
   config: MemoryEngineConfig,
   tokenCounter: (text: string) => number,
+  packageBudget?: number,
 ): string {
   const trimmed = profileText.trim();
   if (!trimmed) return '';
 
-  const profileBudget = Math.min(config.profile_token_budget, config.memory_package_token_budget);
+  const hasPackageBudget = packageBudget !== undefined && Number.isFinite(packageBudget);
+  const profileBudget = hasPackageBudget
+    ? Math.min(config.profile_token_budget, Math.max(0, packageBudget))
+    : config.profile_token_budget;
+  if (profileBudget <= 0) return '';
+
   const selected: string[] = [];
   for (const line of trimmed.split('\n')) {
     const candidate = [...selected, line].join('\n');
-    if (tokenCounter(candidate) <= profileBudget) {
-      selected.push(line);
+    if (tokenCounter(candidate) > profileBudget) continue;
+    // 有整包预算约束时同时校验「骨架 + 画像」不超过整包预算，避免后续整包检查把整段画像丢弃。
+    if (hasPackageBudget && selected.length > 0 && tokenCounter(renderPackage([], candidate)) > packageBudget) {
+      continue;
     }
+    selected.push(line);
   }
 
-  return selected.length > 1 ? selected.join('\n') : '';
+  if (selected.length <= 1) return '';
+  const result = selected.join('\n');
+  if (hasPackageBudget && tokenCounter(renderPackage([], result)) > packageBudget) {
+    return '';
+  }
+  return result;
 }
 
 function orderMemoriesForPresentation(memories: Memory[]): Memory[] {
@@ -592,7 +643,7 @@ function trimByTokenBudget(
   tokenCounter: (text: string) => number,
   profileText = '',
   maxMemoryCount = Math.max(1, config.final_top_k),
-): { text: string; selected: Memory[]; tokenCount: number } {
+): { text: string; selected: Memory[]; tokenCount: number; profileIncluded: boolean; profileTokens: number } {
   const budget = config.memory_package_token_budget;
   const exactTokenCache = new Map<string, number>();
   const countTokens = (text: string): number => {
@@ -660,13 +711,16 @@ function trimByTokenBudget(
     tokenCount = text ? countTokens(text) : 0;
   }
 
+  const profileIncluded = Boolean(effectiveProfile);
+  const profileTokens = profileIncluded ? countProfileSectionTokens(effectiveProfile, countTokens) : 0;
+
   const presentationText = renderPackage(selected, effectiveProfile, true);
   const presentationTokenCount = presentationText ? countTokens(presentationText) : 0;
   if (presentationTokenCount <= budget) {
-    return { text: presentationText, selected, tokenCount: presentationTokenCount };
+    return { text: presentationText, selected, tokenCount: presentationTokenCount, profileIncluded, profileTokens };
   }
 
-  return { text, selected, tokenCount };
+  return { text, selected, tokenCount, profileIncluded, profileTokens };
 }
 
 async function applyReranker(
@@ -818,6 +872,28 @@ function withTotalTimeout<T>(work: (signal: AbortSignal) => Promise<T>, timeoutM
   });
 }
 
+const WORKS_CATALOG_OVERFLOW_RATIO = 0.2;
+const WORKS_CATALOG_OVERFLOW_MAX_TOKENS = 2000;
+
+/** 当静态上下文溢出时，为作品片单分配的专用 token 上限。 */
+export function computeWorksCatalogOverflowCap(staticContextBudget: number): number {
+  const safeBudget = Math.max(0, Math.floor(staticContextBudget));
+  return Math.min(WORKS_CATALOG_OVERFLOW_MAX_TOKENS, Math.floor(safeBudget * WORKS_CATALOG_OVERFLOW_RATIO));
+}
+
+/**
+ * full 模式触发溢出时选择实际的分层检索模式：
+ * 允许外发且已启用/配置 embedding 时走 hybrid（向量 + 本地，失败自动回退 local）；
+ * 否则走纯本地 layered packing，不发起任何外部请求。
+ */
+export function resolveFullModeSpilloverMode(config: MemoryEngineConfig): 'hybrid' | 'local' {
+  const externalAllowed = config.allow_external_memory_payloads !== false;
+  const embeddingConfigured = Boolean(config.embedding_api_base?.trim())
+    && Boolean(config.embedding_model?.trim())
+    && (config.index_enabled || config.embedding_enabled);
+  return externalAllowed && embeddingConfigured ? 'hybrid' : 'local';
+}
+
 function buildEmptyPackage(): WorkingMemoryPackage {
   return {
     text: '',
@@ -825,6 +901,8 @@ function buildEmptyPackage(): WorkingMemoryPackage {
     tokenCount: 0,
     mode: 'local',
     usedFallback: false,
+    profileIncluded: false,
+    profileTokens: 0,
     diagnostics: { candidateCount: 0 },
   };
 }
@@ -837,21 +915,26 @@ function buildLegacyFullMemoryPackage(
   const tokenCounter = deps.tokenCounter || estimateTokens;
   const loadedLegacyMemories = (deps.loadLegacyMemories || loadDefaultLegacyMemories)(options.characterId);
   const legacyMemories = options.memoryFilter ? loadedLegacyMemories.filter(options.memoryFilter) : loadedLegacyMemories;
+  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter, options.profileCutoff);
   const ranked = legacyMemories.map((memory, index) => ({
     memory,
     relevance: 1,
     finalScore: 1 - index / 100_000,
     source: 'local' as const,
   }));
-  // 真·全量注入：显式 full 优先于 legacy limit_inject，不做任何 token 预算裁剪、
-  // 条数限制或单条截断，全部 active 记忆整包注入。
-  const text = renderPackage(legacyMemories, '', true);
+  // 全量注入：包含角色记忆画像与全部 active 记忆，按层确定性呈现以利前缀缓存。
+  const text = renderPackage(legacyMemories, profileText, true);
+  const profileIncluded = Boolean(profileText);
   return {
     text,
     selectedMemories: legacyMemories,
     tokenCount: text ? tokenCounter(text) : 0,
     mode: 'full',
     usedFallback: false,
+    profileIncluded,
+    profileTokens: profileIncluded ? countProfileSectionTokens(profileText, tokenCounter) : 0,
+    spilledOverFromFull: false,
+    configuredMode: 'full',
     diagnostics: { candidateCount: ranked.length },
   };
 }
@@ -862,10 +945,18 @@ function resolveProfileText(
   deps: RetrievalDeps,
   tokenCounter: (text: string) => number,
   cutoff?: MemoryProfileCutoff,
+  packageBudget?: number,
 ): string {
   const loadProfile = deps.loadMemoryProfile || loadDefaultMemoryProfile;
+  let profile: CharacterMemoryProfile | null = null;
+  try {
+    profile = loadProfile(characterId, cutoff);
+  } catch (error) {
+    console.warn('[memory-retrieval] 加载角色记忆画像失败，本轮跳过画像:', error);
+    return '';
+  }
   return trimProfileText(
-    renderMemoryProfile(loadProfile(characterId, cutoff) || {
+    renderMemoryProfile(profile || {
       character_id: characterId,
       profile_name: '',
       relationship_state: '',
@@ -878,6 +969,7 @@ function resolveProfileText(
     }),
     config,
     tokenCounter,
+    packageBudget,
   );
 }
 
@@ -891,7 +983,14 @@ async function buildLocalFallbackPackage(
   const loadedPriorityMemories = (deps.loadPriorityMemories || loadDefaultPriorityMemories)(options.characterId);
   const priorityMemories = options.memoryFilter ? loadedPriorityMemories.filter(options.memoryFilter) : loadedPriorityMemories;
   const tokenCounter = deps.tokenCounter || estimateTokens;
-  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter, options.profileCutoff);
+  const profileText = resolveProfileText(
+    options.characterId,
+    config,
+    deps,
+    tokenCounter,
+    options.profileCutoff,
+    config.memory_package_token_budget,
+  );
   const candidates = new Map<string, RetrievedMemory>();
 
   for (const memory of priorityMemories) {
@@ -919,6 +1018,8 @@ async function buildLocalFallbackPackage(
     tokenCount: trimmed.tokenCount,
     mode: 'local',
     usedFallback: true,
+    profileIncluded: trimmed.profileIncluded,
+    profileTokens: trimmed.profileTokens,
     diagnostics: { ...diagnostics, candidateCount: ranked.length },
   };
 }
@@ -941,7 +1042,14 @@ async function buildWorkingMemoryPackage(
   const loadedPriorityMemories = (deps.loadPriorityMemories || loadDefaultPriorityMemories)(options.characterId);
   const priorityMemories = options.memoryFilter ? loadedPriorityMemories.filter(options.memoryFilter) : loadedPriorityMemories;
   const tokenCounter = deps.tokenCounter || estimateTokens;
-  const profileText = resolveProfileText(options.characterId, config, deps, tokenCounter, options.profileCutoff);
+  const profileText = resolveProfileText(
+    options.characterId,
+    config,
+    deps,
+    tokenCounter,
+    options.profileCutoff,
+    config.memory_package_token_budget,
+  );
   const candidates = new Map<string, RetrievedMemory>();
   const diagnostics: WorkingMemoryPackage['diagnostics'] = { candidateCount: 0 };
   let mode: WorkingMemoryPackage['mode'] = 'local';
@@ -994,8 +1102,32 @@ async function buildWorkingMemoryPackage(
     tokenCount: trimmed.tokenCount,
     mode,
     usedFallback,
+    profileIncluded: trimmed.profileIncluded,
+    profileTokens: trimmed.profileTokens,
     diagnostics,
   };
+}
+
+async function runBoundedWorkingMemoryPackage(
+  options: RetrieveWorkingMemoryOptions,
+  config: MemoryEngineConfig,
+  deps: RetrievalDeps,
+): Promise<WorkingMemoryPackage> {
+  try {
+    return await withTotalTimeout(
+      signal => buildWorkingMemoryPackage(options, config, signal),
+      config.total_retrieval_timeout_ms,
+    );
+  } catch (error) {
+    if (!(error instanceof Error) || !/memory retrieval timed out/.test(error.message)) {
+      throw error;
+    }
+
+    return buildLocalFallbackPackage(options, config, deps, {
+      candidateCount: 0,
+      totalRetrievalTimedOut: true,
+    });
+  }
 }
 
 export async function retrieveWorkingMemoryPackage(options: RetrieveWorkingMemoryOptions): Promise<WorkingMemoryPackage> {
@@ -1011,27 +1143,68 @@ export async function retrieveWorkingMemoryPackage(options: RetrieveWorkingMemor
 
   let result: WorkingMemoryPackage;
   if (policy.chatInjectionMode === 'full') {
-    result = buildLegacyFullMemoryPackage(options, config, deps);
+    const fullPackage = buildLegacyFullMemoryPackage(options, config, deps);
+    const budgetGuard = options.fullModeBudget;
+    if (!budgetGuard) {
+      markSelectedMemoriesUsed(fullPackage.selectedMemories, deps);
+      return fullPackage;
+    }
+
+    const staticBudget = Math.max(0, Math.floor(budgetGuard.staticContextBudget));
+    const initialWorksTokens = Math.max(0, Math.floor(budgetGuard.worksCatalogTokens));
+    if (fullPackage.tokenCount + initialWorksTokens <= staticBudget) {
+      markSelectedMemoriesUsed(fullPackage.selectedMemories, deps);
+      return fullPackage;
+    }
+
+    // 组合体积超出静态安全预算：先按专用上限裁剪作品片单，再检查全量记忆包是否已经放得下。
+    const worksCap = computeWorksCatalogOverflowCap(staticBudget);
+    const effectiveWorksTokens = Math.max(
+      0,
+      Math.floor(budgetGuard.capWorksCatalog ? budgetGuard.capWorksCatalog(worksCap) : initialWorksTokens),
+    );
+    const remainingMemoryBudget = Math.max(0, staticBudget - effectiveWorksTokens);
+    if (fullPackage.tokenCount <= remainingMemoryBudget) {
+      markSelectedMemoriesUsed(fullPackage.selectedMemories, deps);
+      return fullPackage;
+    }
+
+    // 裁剪片单后全量记忆仍超限：本轮平滑溢出到分层/混合工作记忆装箱，不改动角色持久化配置。
+    const spilloverMode = resolveFullModeSpilloverMode(config);
+    const spilloverBudget = Math.min(config.memory_package_token_budget, remainingMemoryBudget);
+    if (spilloverBudget <= 0) {
+      return {
+        text: '',
+        selectedMemories: [],
+        tokenCount: 0,
+        mode: spilloverMode,
+        usedFallback: spilloverMode === 'local',
+        profileIncluded: false,
+        profileTokens: 0,
+        spilledOverFromFull: true,
+        configuredMode: 'full',
+        fullModeTokenCount: fullPackage.tokenCount,
+        diagnostics: { candidateCount: fullPackage.diagnostics.candidateCount },
+      };
+    }
+
+    const spilloverConfig: MemoryEngineConfig = {
+      ...config,
+      chat_injection_mode: spilloverMode,
+      memory_package_token_budget: spilloverBudget,
+    };
+    const spilloverResult = await runBoundedWorkingMemoryPackage(options, spilloverConfig, deps);
+    result = {
+      ...spilloverResult,
+      spilledOverFromFull: true,
+      configuredMode: 'full',
+      fullModeTokenCount: fullPackage.tokenCount,
+    };
     markSelectedMemoriesUsed(result.selectedMemories, deps);
     return result;
   }
 
-  try {
-    result = await withTotalTimeout(
-      signal => buildWorkingMemoryPackage(options, config, signal),
-      config.total_retrieval_timeout_ms,
-    );
-  } catch (error) {
-    if (!(error instanceof Error) || !/memory retrieval timed out/.test(error.message)) {
-      throw error;
-    }
-
-    result = await buildLocalFallbackPackage(options, config, deps, {
-      candidateCount: 0,
-      totalRetrievalTimedOut: true,
-    });
-  }
-
+  result = await runBoundedWorkingMemoryPackage(options, config, deps);
   markSelectedMemoriesUsed(result.selectedMemories, deps);
   return result;
 }

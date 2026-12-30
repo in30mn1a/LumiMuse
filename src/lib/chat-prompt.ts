@@ -198,6 +198,84 @@ export function renderExampleDialogue(raw: string, charName: string): string {
   ].join('\n\n');
 }
 
+export interface StaticContextBudget {
+  availableBudget: number;
+  baseSystemTokens: number;
+  reservedHistoryFloor: number;
+  staticContextBudget: number;
+}
+
+const HISTORY_FLOOR_RATIO = 0.35;
+const HISTORY_FLOOR_MIN_TARGET = 4096;
+const HISTORY_FLOOR_SMALL_WINDOW_RATIO = 0.5;
+const STATIC_CONTEXT_SEPARATOR_MARGIN = 16;
+
+/**
+ * 计算静态上下文（记忆包 + 作品片单）的安全预算：
+ * 从 availableBudget 中扣除基础系统提示词和保底对话历史空间，
+ * 确保长会话中最近几轮对话不会被全量记忆或片单挤出上下文。
+ */
+export function computeStaticContextBudget(
+  availableBudget: number,
+  baseSystemTokens: number,
+): StaticContextBudget {
+  const safeAvailable = Math.max(0, Math.floor(availableBudget));
+  const safeBase = Math.max(0, Math.floor(baseSystemTokens));
+  const remainingAfterSystem = Math.max(0, safeAvailable - safeBase);
+  const reservedHistoryFloor = Math.min(
+    remainingAfterSystem,
+    Math.max(
+      Math.min(HISTORY_FLOOR_MIN_TARGET, Math.floor(remainingAfterSystem * HISTORY_FLOOR_SMALL_WINDOW_RATIO)),
+      Math.floor(safeAvailable * HISTORY_FLOOR_RATIO),
+    ),
+  );
+  const rawStaticBudget = Math.max(0, remainingAfterSystem - reservedHistoryFloor);
+  const staticContextBudget = rawStaticBudget > STATIC_CONTEXT_SEPARATOR_MARGIN
+    ? rawStaticBudget - STATIC_CONTEXT_SEPARATOR_MARGIN
+    : rawStaticBudget;
+
+  return {
+    availableBudget: safeAvailable,
+    baseSystemTokens: safeBase,
+    reservedHistoryFloor,
+    staticContextBudget,
+  };
+}
+
+/**
+ * 估算不含记忆包和作品片单时的基础提示词 token 占用，
+ * 与 assemblePrompt 的 baseTokens 口径一致，用于在组装前评估静态上下文预算。
+ */
+export function estimateBaseSystemPromptTokens(
+  character: Character,
+  settings: Settings,
+  timeContext?: ChatTimeContext,
+  behaviorPillText = '',
+): number {
+  const useStableTimeInstruction = Boolean(timeContext) && settings.show_timestamps;
+  const instructions = buildPromptInstructions(
+    character,
+    settings,
+    useStableTimeInstruction ? buildTimestampAnchoredTimeInstruction(timeContext) : '',
+    behaviorPillText,
+  );
+  const systemPrompt = buildSystemPrompt(
+    character,
+    settings.example_dialogue && character.example_dialogue
+      ? renderExampleDialogue(character.example_dialogue, character.name)
+      : '',
+    '',
+    '',
+    instructions.system,
+  );
+  const timeTail = timeContext && !useStableTimeInstruction
+    ? `## Current Time\n${buildCurrentTimeInstruction(timeContext)}`
+    : '';
+  return estimateTokens(systemPrompt)
+    + instructions.tailTokens
+    + (timeTail ? estimateTokens(timeTail) : 0);
+}
+
 export async function assemblePrompt(
   character: Character,
   messages: Message[],

@@ -90,3 +90,50 @@ test('token breakdown shows a retrieval failed badge from the safe mode field', 
   assert.equal(badge.getAttribute('role'), 'status');
   assert.match(badge.className, /text-red/);
 });
+
+test('token breakdown renders spillover note, profile token count, and capped works note', () => {
+  const Modal = ({ open, children, title }) => open
+    ? React.createElement('section', { role: 'dialog', 'aria-label': title }, children)
+    : null;
+  const TokenBreakdownModal = loadWithMocks(
+    '../src/components/chat/TokenBreakdownModal.tsx',
+    {
+      '@/components/ui/Modal': { __esModule: true, default: Modal },
+      '@/lib/i18n-context': { useTranslation: () => ({ t: key => key }) },
+      '@/lib/i18n': {
+        formatTemplate: (template, values) => Object.entries(values)
+          .reduce((result, [key, value]) => result.replace(`{${key}}`, String(value)), template),
+      },
+    },
+  ).default;
+
+  const view = render(React.createElement(TokenBreakdownModal, {
+    open: true,
+    onClose() {},
+    items: [
+      { labelKey: 'token.memories', tokens: 1200 },
+      { labelKey: 'token.worksCatalog', tokens: 300 },
+    ],
+    lastMemoryInjection: {
+      count: 12,
+      tokens: 1200,
+      mode: 'local',
+      profile_included: true,
+      profile_tokens: 180,
+      spilled_over: true,
+      configured_mode: 'full',
+    },
+    lastWorksCatalogInjection: {
+      count: 6,
+      tokens: 300,
+      total_count: 20,
+      truncated: true,
+    },
+  }));
+
+  assert.ok(view.getByText(/token\.mode\.local/));
+  assert.ok(view.getByText(/token\.profileIncludedTokens/));
+  const spilloverBadge = view.getByText('token.spilloverNote');
+  assert.equal(spilloverBadge.getAttribute('role'), 'status');
+  assert.ok(view.getByText(/token\.worksCatalogCapped/));
+});

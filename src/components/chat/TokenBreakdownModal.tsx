@@ -41,8 +41,16 @@ export interface MemoryInjectionInfo {
   count: number;
   /** 实际 token 数（fallback 路径为 0 表示未知） */
   tokens: number;
-  /** 检索模式：local/hybrid/vector/legacy-fallback/failed */
+  /** 检索模式：full/local/hybrid/vector/legacy-fallback/failed */
   mode?: string;
+  /** 本轮是否包含角色记忆画像 */
+  profile_included?: boolean;
+  /** 角色记忆画像占用的 token 数（原始估算） */
+  profile_tokens?: number;
+  /** 是否从 full 模式自动溢出到分层/混合检索 */
+  spilled_over?: boolean;
+  /** 角色原本配置的注入模式（溢出时为 'full'） */
+  configured_mode?: string;
 }
 
 /** 上一轮作品片单注入统计（来自 assistant 消息 metadata.last_works_catalog_injection） */
@@ -51,6 +59,10 @@ export interface WorksCatalogInjectionInfo {
   count: number;
   /** 片单文本的 token 数（服务端 cl100k_base 估算） */
   tokens: number;
+  /** 裁剪前的活跃作品总数（仅裁剪时填充） */
+  total_count?: number;
+  /** 是否因预算限制而裁剪了部分作品 */
+  truncated?: boolean;
 }
 
 interface Props {
@@ -119,33 +131,57 @@ export default function TokenBreakdownModal({
                     style={{ width: `${percent}%` }}
                   />
                 </div>
-                {/* 记忆条目行：展示上一轮实际注入的条数和 token 数 */}
+                {/* 记忆条目行：展示上一轮实际注入的条数、token 数、画像状态及全量溢出提示 */}
                 {item.labelKey === 'token.memories' && lastMemoryInjection && (
-                  <div className="pl-2 text-xs text-text-muted">
-                    {formatTemplate(t('token.lastInjection'), {
-                      count: lastMemoryInjection.count,
-                      tokens: lastMemoryInjection.tokens > 0 ? lastMemoryInjection.tokens : '—',
-                    })}
-                    {lastMemoryInjection.mode && lastMemoryInjection.mode !== 'failed' && (
-                      <span className="ml-1.5">· {t(`token.mode.${lastMemoryInjection.mode}`)}</span>
-                    )}
-                    {lastMemoryInjection.mode === 'failed' && (
-                      <span
+                  <div className="space-y-1 pl-2 text-xs text-text-muted">
+                    <div>
+                      {formatTemplate(t('token.lastInjection'), {
+                        count: lastMemoryInjection.count,
+                        tokens: lastMemoryInjection.tokens > 0 ? lastMemoryInjection.tokens : '—',
+                      })}
+                      {lastMemoryInjection.mode && lastMemoryInjection.mode !== 'failed' && (
+                        <span className="ml-1.5">· {t(`token.mode.${lastMemoryInjection.mode}`)}</span>
+                      )}
+                      {lastMemoryInjection.profile_included && (
+                        <span className="ml-1.5">
+                          · {lastMemoryInjection.profile_tokens && lastMemoryInjection.profile_tokens > 0
+                            ? formatTemplate(t('token.profileIncludedTokens'), { tokens: lastMemoryInjection.profile_tokens })
+                            : t('token.profileIncluded')}
+                        </span>
+                      )}
+                      {lastMemoryInjection.mode === 'failed' && (
+                        <span
+                          role="status"
+                          className="ml-1.5 inline-flex rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-medium text-red-600 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                        >
+                          {t('token.mode.failed')}
+                        </span>
+                      )}
+                    </div>
+                    {lastMemoryInjection.spilled_over && lastMemoryInjection.mode && lastMemoryInjection.mode !== 'failed' && (
+                      <div
                         role="status"
-                        className="ml-1.5 inline-flex rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-medium text-red-600 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                        className="inline-flex rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
                       >
-                        {t('token.mode.failed')}
-                      </span>
+                        {formatTemplate(t('token.spilloverNote'), {
+                          mode: t(`token.mode.${lastMemoryInjection.mode}`),
+                        })}
+                      </div>
                     )}
                   </div>
                 )}
-                {/* 作品片单行：展示上一轮实际注入的作品数和未缩放的 token 数 */}
+                {/* 作品片单行：展示上一轮实际注入的作品数、未缩放 token 数及预算裁剪提示 */}
                 {item.labelKey === 'token.worksCatalog' && lastWorksCatalogInjection && (
                   <div className="pl-2 text-xs text-text-muted">
                     {formatTemplate(t('token.worksCatalogLastInjection'), {
                       count: lastWorksCatalogInjection.count,
                       tokens: lastWorksCatalogInjection.tokens,
                     })}
+                    {lastWorksCatalogInjection.truncated && lastWorksCatalogInjection.total_count !== undefined && (
+                      <span className="ml-1.5">
+                        · {formatTemplate(t('token.worksCatalogCapped'), { total: lastWorksCatalogInjection.total_count })}
+                      </span>
+                    )}
                   </div>
                 )}
               </li>

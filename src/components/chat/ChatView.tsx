@@ -813,12 +813,24 @@ function extractLastMemoryInjection(messages: Message[]): MemoryInjectionInfo | 
     const msg = messages[i];
     if (msg.role !== 'assistant') continue;
     const meta = (msg.metadata || {}) as Record<string, unknown>;
-    const injection = meta.last_memory_injection as { count?: number; tokens?: number; mode?: string } | undefined;
+    const injection = meta.last_memory_injection as {
+      count?: number;
+      tokens?: number;
+      mode?: string;
+      profile_included?: boolean;
+      profile_tokens?: number;
+      spilled_over?: boolean;
+      configured_mode?: string;
+    } | undefined;
     if (injection && Number.isFinite(injection.count)) {
       return {
         count: Number(injection.count),
         tokens: Number.isFinite(injection.tokens) ? Number(injection.tokens) : 0,
         mode: injection.mode,
+        ...(typeof injection.profile_included === 'boolean' ? { profile_included: injection.profile_included } : {}),
+        ...(Number.isFinite(injection.profile_tokens) ? { profile_tokens: Number(injection.profile_tokens) } : {}),
+        ...(injection.spilled_over === true ? { spilled_over: true } : {}),
+        ...(typeof injection.configured_mode === 'string' ? { configured_mode: injection.configured_mode } : {}),
       };
     }
   }
@@ -834,11 +846,19 @@ function extractLastWorksCatalogInjection(messages: Message[]): WorksCatalogInje
     if (msg.role !== 'assistant') continue;
     const meta = (msg.metadata || {}) as Record<string, unknown>;
     if (!meta.last_memory_injection) continue;
-    const injection = meta.last_works_catalog_injection as { count?: number; tokens?: number } | undefined;
-    if (!injection || !Number.isFinite(injection.count) || Number(injection.count) <= 0) return null;
+    const injection = meta.last_works_catalog_injection as {
+      count?: number;
+      tokens?: number;
+      total_count?: number;
+      truncated?: boolean;
+    } | undefined;
+    if (!injection || !Number.isFinite(injection.count)) return null;
+    if (Number(injection.count) <= 0 && !injection.truncated) return null;
     return {
       count: Number(injection.count),
       tokens: Number.isFinite(injection.tokens) ? Number(injection.tokens) : 0,
+      ...(Number.isFinite(injection.total_count) ? { total_count: Number(injection.total_count) } : {}),
+      ...(injection.truncated === true ? { truncated: true } : {}),
     };
   }
   return null;

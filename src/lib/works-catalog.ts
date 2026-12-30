@@ -15,6 +15,7 @@ import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { WORK_TYPES, type WorkEntry, type WorkStatus, type WorkType } from '@/types';
 import { parseStoredTimestamp, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
+import { estimateTokens } from '@/lib/token-counter';
 import {
   WORK_STATUS_LABELS,
   WORK_TYPE_LABELS,
@@ -360,12 +361,121 @@ export function renderWorksCatalog(entries: readonly WorkEntry[], options: Works
   return sections.join('\n');
 }
 
+/** 聊天链路用：读取某角色在截止点之前可见的未移除作品条目。 */
+export function loadWorksCatalogEntries(
+  db: Database.Database,
+  characterId: string,
+  options: WorksCatalogCutoffOptions = {},
+): WorkEntry[] {
+  return filterByCutoff(listWorks(db, characterId), options)
+    .filter(entry => entry.dismissed_at === null)
+    .sort(compareWorks);
+}
+
 /** 聊天链路用：读取并渲染某角色的片单，同时给出渲染了多少条。 */
 export function loadWorksCatalogText(
   db: Database.Database,
   characterId: string,
   options: WorksCatalogCutoffOptions = {},
 ): { text: string; count: number } {
-  const visible = filterByCutoff(listWorks(db, characterId), options);
+  const visible = loadWorksCatalogEntries(db, characterId, options);
   return { text: renderWorksCatalog(visible), count: visible.length };
+}
+
+/**
+ * 溢出裁剪时的优先级排序：
+ * 1. 活跃作品（watching：在看/在读/在玩）优先；
+ * 2. 最近更新的条目优先（updated_at 降序，再按 first_seen_at 降序）；
+ * 3. id 升序保证完全确定性。
+ */
+function compareWorksForCapPriority(a: WorkEntry, b: WorkEntry): number {
+  const aActive = a.status === 'watching' ? 0 : 1;
+  const bActive = b.status === 'watching' ? 0 : 1;
+  if (aActive !== bActive) return aActive - bActive;
+
+  const aUpdated = parseStoredTimestamp(a.updated_at) ?? parseStoredTimestamp(a.first_seen_at) ?? 0;
+  const bUpdated = parseStoredTimestamp(b.updated_at) ?? parseStoredTimestamp(b.first_seen_at) ?? 0;
+  if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+
+  const aFirstSeen = parseStoredTimestamp(a.first_seen_at) ?? 0;
+  const bFirstSeen = parseStoredTimestamp(b.first_seen_at) ?? 0;
+  if (aFirstSeen !== bFirstSeen) return bFirstSeen - aFirstSeen;
+
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+export interface CappedWorksCatalogResult {
+  text: string;
+  count: number;
+  totalCount: number;
+  tokens: number;
+  truncated: boolean;
+}
+
+/**
+ * 在 token 上限内渲染片单：
+ * - 全量片单未超限时返回与 renderWorksCatalog 逐字节一致的结果（truncated=false）；
+ * - 超限时优先保留活跃（在看/在读/在玩）与最近更新的条目，最终仍按标准类型分组渲染。
+ */
+export function capWorksCatalog(
+  entries: readonly WorkEntry[],
+  maxTokens: number,
+  options: WorksCatalogCutoffOptions & { tokenCounter?: (text: string) => number } = {},
+): CappedWorksCatalogResult {
+  const tokenCounter = options.tokenCounter || estimateTokens;
+  const visible = filterByCutoff(entries, options)
+    .filter(entry => entry.dismissed_at === null)
+    .sort(compareWorks);
+  if (visible.length === 0) {
+    return { text: '', count: 0, totalCount: 0, tokens: 0, truncated: false };
+  }
+
+  const fullText = renderWorksCatalog(visible);
+  const fullTokens = fullText ? tokenCounter(fullText) : 0;
+  const budget = Math.max(0, Math.floor(maxTokens));
+  if (fullTokens <= budget) {
+    return { text: fullText, count: visible.length, totalCount: visible.length, tokens: fullTokens, truncated: false };
+  }
+  if (budget <= 0) {
+    return { text: '', count: 0, totalCount: visible.length, tokens: 0, truncated: true };
+  }
+
+  const prioritized = [...visible].sort(compareWorksForCapPriority);
+  const headerTokens = tokenCounter(`${WORKS_CATALOG_HEADING}\n${WORKS_CATALOG_USAGE}`) + 4;
+  if (headerTokens > budget) {
+    return { text: '', count: 0, totalCount: visible.length, tokens: 0, truncated: true };
+  }
+
+  const openTypes = new Set<WorkType>();
+  let running = headerTokens;
+  const selected: WorkEntry[] = [];
+
+  for (const entry of prioritized) {
+    let extra = tokenCounter(renderWorkLine(entry)) + 1;
+    if (!openTypes.has(entry.work_type)) {
+      extra += tokenCounter(`### ${WORK_TYPE_LABELS[entry.work_type]}`) + 2;
+    }
+    if (running + extra <= budget) {
+      running += extra;
+      openTypes.add(entry.work_type);
+      selected.push(entry);
+    }
+  }
+
+  // 用真实整包 token 校准：若分项估算偏低则按优先级从尾部弹出。
+  let text = renderWorksCatalog(selected);
+  let tokens = text ? tokenCounter(text) : 0;
+  while (tokens > budget && selected.length > 0) {
+    selected.pop();
+    text = renderWorksCatalog(selected);
+    tokens = text ? tokenCounter(text) : 0;
+  }
+
+  return {
+    text,
+    count: selected.length,
+    totalCount: visible.length,
+    tokens,
+    truncated: selected.length < visible.length,
+  };
 }

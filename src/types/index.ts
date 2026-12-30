@@ -155,8 +155,23 @@ export interface MessageMetadata {
   web_search_sources?: WebSearchSource[];
   /** 助手消息：本轮回复采用的联网资料标识。 */
   web_search_id?: string;
+  /** 助手消息：本轮记忆注入统计（条数、token、模式、画像与全量溢出状态）。 */
+  last_memory_injection?: {
+    count: number;
+    tokens: number;
+    mode?: string;
+    profile_included?: boolean;
+    profile_tokens?: number;
+    spilled_over?: boolean;
+    configured_mode?: string;
+  };
   /** 助手消息：本轮注入的作品片单条数与 token 数；本轮没注入片单时不写。 */
-  last_works_catalog_injection?: { count: number; tokens: number };
+  last_works_catalog_injection?: {
+    count: number;
+    tokens: number;
+    total_count?: number;
+    truncated?: boolean;
+  };
   [key: string]: unknown;
 }
 

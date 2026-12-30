@@ -1,16 +1,17 @@
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
-import { Character, Message, Settings, MessageAttachment, WebSearchSource } from '@/types';
+import { Character, Message, Settings, MessageAttachment, WebSearchSource, WorkEntry } from '@/types';
 import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
-import { assembleChatPrompt } from '@/lib/chat-prompt';
+import { assembleChatPrompt, computeStaticContextBudget, estimateBaseSystemPromptTokens } from '@/lib/chat-prompt';
+import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
 import { retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
 import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
-import { loadWorksCatalogText } from '@/lib/works-catalog';
+import { capWorksCatalog, loadWorksCatalogEntries, renderWorksCatalog } from '@/lib/works-catalog';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
@@ -350,9 +351,17 @@ export async function runChat(
   const webSearchId = replyWebSearch?.search_id;
 
   let memoryContents: string[] | string = [];
-  // 上一轮记忆注入统计：注入条数 + 实际 token 数（来自 workingMemoryPackage 或 fallback）
+  // 上一轮记忆注入统计：注入条数 + 实际 token 数 + 画像与溢出状态（来自 workingMemoryPackage 或 fallback）
   // 存入 assistant 消息 metadata.last_memory_injection，供前端 TokenBreakdownModal 展示
-  let lastMemoryInjection: { count: number; tokens: number; mode?: string } | undefined;
+  let lastMemoryInjection: {
+    count: number;
+    tokens: number;
+    mode?: string;
+    profile_included?: boolean;
+    profile_tokens?: number;
+    spilled_over?: boolean;
+    configured_mode?: string;
+  } | undefined;
   // 重新生成 / 插入历史回复：只注入那一刻之前就有的记忆，记忆画像也换成那一刻之前的版本，
   // 避免角色在过去的场景里「预知未来」。
   // 正常聊天两者都为空，memoryFilter / memoryCutoff 为 undefined，检索行为与之前逐字节一致。
@@ -369,27 +378,116 @@ export async function runChat(
   const memoryFilter = memoryCutoff && lookupSourceMessage
     ? createMemoryTimeCutoffFilter(memoryCutoff, lookupSourceMessage)
     : undefined;
+
+  // 与分页列表一样按对话链的 seq 判断末条。系统备注不算后续发言。
+  const requestSuggestions = Boolean(character.reply_suggestions_enabled) && (!historicalMessage
+    || !db.prepare(`SELECT 1 FROM messages WHERE ${scope.sql} AND seq > ? AND role IN ('user', 'assistant') LIMIT 1`)
+      .get(...scope.params, historicalMessage.seq));
+  const characterForPrompt: Character = { ...character, reply_suggestions_enabled: requestSuggestions };
+
+  // 作品片单：与记忆同受 memory_inject 控制。未超静态安全预算时整份注入；
+  // 仅当 full 模式下「画像 + 全量记忆 + 片单」超限时按专用上限裁剪，优先保留在看与最近更新的作品。
+  // 重新生成 / 插入历史回复时与记忆共用同一段可见对话，只给那一刻之前就有的作品。
+  let worksEntries: WorkEntry[] = [];
+  let worksCatalogText = '';
+  let worksCatalogTokens = 0;
+  let lastWorksCatalogInjection: {
+    count: number;
+    tokens: number;
+    total_count?: number;
+    truncated?: boolean;
+  } | undefined;
+  if (chatSettings.memory_inject) {
+    try {
+      worksEntries = loadWorksCatalogEntries(
+        db,
+        conversation.character_id,
+        memoryCutoff ? { ...memoryCutoff, lookupSourceMessage } : {},
+      );
+      if (worksEntries.length > 0) {
+        const rendered = renderWorksCatalog(worksEntries);
+        if (rendered) {
+          worksCatalogText = rendered;
+          worksCatalogTokens = estimateTokens(rendered);
+          lastWorksCatalogInjection = { count: worksEntries.length, tokens: worksCatalogTokens };
+        }
+      }
+    } catch (error) {
+      // 片单读取失败不阻塞聊天：本轮不带片单照常回复。
+      structuredLog('warn', 'works_catalog.inject_failed', {
+        conversationId,
+        characterId: conversation.character_id,
+      }, error);
+    }
+  }
+
   if (chatSettings.memory_inject) {
     // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
     const queryText = userContent || contextMessages.slice(-4).map(m => m.content).join(' ');
     try {
-      // 记忆包预算额外受当前 context_window 钳制:不超过「可用预算(context_window - max_tokens)」的一半,
-      // 为系统提示、对话历史和当前用户消息留出空间,避免记忆包撑爆上下文、挤掉当前对话。
-      // 正常大窗口配置(默认 context_window=131072)下该上限远大于记忆预算,不产生影响;仅在窗口调得很小时收紧。
-      // 例外:limit_inject=false（全量注入）不允许任何上限（产品决策 2026-08-03），跳过钳制、超限时仅打预警日志。
       const availableBudget = Math.max(0, chatSettings.context_window - chatSettings.max_tokens);
+      const behaviorPillText = renderBehaviorPill(options?.behaviorPill ?? '', { charName: character.name, userName: '用户' });
+      const baseSystemTokens = estimateBaseSystemPromptTokens(
+        characterForPrompt,
+        chatSettings,
+        effectiveTimeContext,
+        behaviorPillText,
+      );
+      const staticBudget = computeStaticContextBudget(availableBudget, baseSystemTokens);
       const memoryBudgetCap = Math.floor(availableBudget / 2);
       const retrievalSettings = chatSettings.limit_inject && memoryBudgetCap > 0 && memoryBudgetCap < chatSettings.memory_engine.memory_package_token_budget
         ? { ...chatSettings, memory_engine: { ...chatSettings.memory_engine, memory_package_token_budget: memoryBudgetCap } }
         : chatSettings;
+      const fullModeBudget = chatSettings.memory_engine.chat_injection_mode === 'full'
+        ? {
+            staticContextBudget: staticBudget.staticContextBudget,
+            worksCatalogTokens,
+            capWorksCatalog: (worksBudgetCap: number) => {
+              if (worksEntries.length === 0 || worksCatalogTokens <= worksBudgetCap) {
+                return worksCatalogTokens;
+              }
+              const capped = capWorksCatalog(worksEntries, worksBudgetCap);
+              worksCatalogText = capped.text;
+              worksCatalogTokens = capped.tokens;
+              if (capped.count > 0 && capped.text) {
+                lastWorksCatalogInjection = {
+                  count: capped.count,
+                  tokens: capped.tokens,
+                  ...(capped.truncated ? { total_count: capped.totalCount, truncated: true } : {}),
+                };
+              } else if (capped.truncated) {
+                lastWorksCatalogInjection = {
+                  count: 0,
+                  tokens: 0,
+                  total_count: capped.totalCount,
+                  truncated: true,
+                };
+              } else {
+                lastWorksCatalogInjection = undefined;
+              }
+              return capped.tokens;
+            },
+          }
+        : undefined;
       const workingMemoryPackage = await retrieveWorkingMemoryPackage({
         characterId: conversation.character_id,
         queryText,
         settings: retrievalSettings,
         memoryFilter,
         profileCutoff: memoryCutoff && { ...memoryCutoff, lookupSourceMessage },
+        fullModeBudget,
       });
-      if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
+      if (workingMemoryPackage.spilledOverFromFull) {
+        structuredLog('warn', 'memory.full_mode_spillover', {
+          characterId: conversation.character_id,
+          effectiveMode: workingMemoryPackage.mode,
+          fullTokenCount: workingMemoryPackage.fullModeTokenCount ?? 0,
+          spilledTokenCount: workingMemoryPackage.tokenCount,
+          staticContextBudget: staticBudget.staticContextBudget,
+          reservedHistoryFloor: staticBudget.reservedHistoryFloor,
+          worksCatalogTokens,
+        });
+      } else if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
         structuredLog('warn', 'memory.full_inject_oversize', {
           characterId: conversation.character_id,
           tokenCount: workingMemoryPackage.tokenCount,
@@ -401,6 +499,12 @@ export async function runChat(
         count: workingMemoryPackage.selectedMemories.length,
         tokens: workingMemoryPackage.tokenCount,
         mode: workingMemoryPackage.mode,
+        profile_included: Boolean(workingMemoryPackage.profileIncluded),
+        ...(workingMemoryPackage.profileIncluded ? { profile_tokens: workingMemoryPackage.profileTokens ?? 0 } : {}),
+        ...(workingMemoryPackage.spilledOverFromFull ? {
+          spilled_over: true,
+          configured_mode: workingMemoryPackage.configuredMode ?? 'full',
+        } : {}),
       };
     } catch (error) {
       console.warn('[chat-engine] 工作记忆包检索失败，回退旧记忆检索:', error);
@@ -422,41 +526,12 @@ export async function runChat(
     }
   }
 
-  // 作品片单：与记忆同受 memory_inject 控制，每轮整份注入。它不经过记忆检索，
-  // 不占 memory_package_token_budget，也不影响记忆的入选集合。
-  // 重新生成 / 插入历史回复时与记忆共用同一段可见对话，只给那一刻之前就有的作品。
-  let worksCatalogText = '';
-  let lastWorksCatalogInjection: { count: number; tokens: number } | undefined;
-  if (chatSettings.memory_inject) {
-    try {
-      const catalog = loadWorksCatalogText(
-        db,
-        conversation.character_id,
-        memoryCutoff ? { ...memoryCutoff, lookupSourceMessage } : {},
-      );
-      if (catalog.count > 0 && catalog.text) {
-        worksCatalogText = catalog.text;
-        lastWorksCatalogInjection = { count: catalog.count, tokens: estimateTokens(catalog.text) };
-      }
-    } catch (error) {
-      // 片单读取失败不阻塞聊天：本轮不带片单照常回复。
-      structuredLog('warn', 'works_catalog.inject_failed', {
-        conversationId,
-        characterId: conversation.character_id,
-      }, error);
-    }
-  }
-
-  // full 不看 queryText，本轮可留在 system 前缀里；检索/legacy-fallback 逐轮会变，必须挂最后一条 user。
+  // full 不看 queryText，本轮可留在 system 前缀里；检索/溢出/legacy-fallback 逐轮会变，必须挂最后一条 user。
   // memory_inject 关闭时没有 lastMemoryInjection，记忆包为空，走哪条都一样。
   const memoryIsStable = !lastMemoryInjection || lastMemoryInjection.mode === 'full';
 
-  // 与分页列表一样按对话链的 seq 判断末条。系统备注不算后续发言。
-  const requestSuggestions = Boolean(character.reply_suggestions_enabled) && (!historicalMessage
-    || !db.prepare(`SELECT 1 FROM messages WHERE ${scope.sql} AND seq > ? AND role IN ('user', 'assistant') LIMIT 1`)
-      .get(...scope.params, historicalMessage.seq));
   const prompt = await assembleChatPrompt({
-    character: { ...character, reply_suggestions_enabled: requestSuggestions },
+    character: characterForPrompt,
     messages: contextMessages,
     settings: chatSettings,
     memories: memoryContents,

@@ -1,11 +1,14 @@
 'use client';
 
 import { useState, useEffect, use, useRef, type ChangeEvent } from 'react';
-import { Character } from '@/types';
+import { Character, DEFAULT_VOICE_SETTINGS, type Settings, type VoiceSettings } from '@/types';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
+import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
-import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
+import { ArrowLeftIcon, CameraIcon, StopIcon, VolumeIcon } from '@/components/ui/icons';
+import NumberInput from '@/components/ui/NumberInput';
+import { voicePlayer, type VoicePlaybackState } from '@/lib/voice-player';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import TagChipInput from '@/components/ui/TagChipInput';
@@ -23,7 +26,7 @@ interface Props {
   params: Promise<{ id: string }>;
 }
 
-type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image';
+type EditorTab = 'identity' | 'world' | 'prompt' | 'models' | 'image' | 'voice';
 
 const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'identity', label: 'editor.tabIdentity' },
@@ -31,6 +34,7 @@ const EDITOR_TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'prompt', label: 'editor.tabPrompt' },
   { id: 'models', label: 'editor.tabModels' },
   { id: 'image', label: 'editor.tabImage' },
+  { id: 'voice', label: 'editor.tabVoice' },
 ];
 
 const ICON_BUTTON = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50';
@@ -164,8 +168,33 @@ export default function CharacterEditor({ params }: Props) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [tagResetRevision, setTagResetRevision] = useState(0);
   const [tagDrafts, setTagDrafts] = useState({ image_tags: '', user_image_tags: '' });
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { showToast } = useToast();
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
+  const [voicePlayback, setVoicePlayback] = useState<VoicePlaybackState>(() => voicePlayer.getState());
+
+  useEffect(() => {
+    const unsubscribe = voicePlayer.subscribe(setVoicePlayback);
+    return () => {
+      unsubscribe();
+      voicePlayer.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/settings')
+      .then(res => parseJsonResponse<Partial<Settings>>(res))
+      .then(data => {
+        if (!cancelled && data.voice) {
+          setVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, ...data.voice });
+        }
+      })
+      .catch(() => {
+        // Fallback to default browser voice settings if settings fetch fails
+      });
+    return () => { cancelled = true; };
+  }, []);
   // dirty 标记：表单是否存在未保存的修改。
   // - update() 会置为 true
   // - handleSave() 成功后置为 false
@@ -932,6 +961,107 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.imagePromptOtherRequirementsPlaceholder')}
               className="textarea-rich"
             />
+          </div>
+        </section>
+
+        <section role="tabpanel" id="editor-panel-voice" aria-labelledby="editor-tab-voice" hidden={tab !== 'voice'} className={PANEL}>
+          <div>
+            <label htmlFor="editor-voice-id" className={FIELD_LABEL}>{t('editor.voiceId')}</label>
+            <p id="editor-voice-id-hint" className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.voiceIdHint')}</p>
+            <input
+              id="editor-voice-id"
+              aria-describedby="editor-voice-id-hint"
+              value={character.voice_id ?? ''}
+              onChange={e => update('voice_id', e.target.value)}
+              placeholder={t('editor.voiceIdPlaceholder')}
+              className="input-rich"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="editor-voice-speed" className={FIELD_LABEL}>{t('editor.voiceSpeed')}</label>
+            <p id="editor-voice-speed-hint" className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.voiceSpeedHint')}</p>
+            <NumberInput
+              id="editor-voice-speed"
+              aria-describedby="editor-voice-speed-hint"
+              min="0.25"
+              max="4"
+              step="0.05"
+              value={character.voice_speed ?? 1.0}
+              onValueChange={v => {
+                if (Number.isFinite(v) && v >= 0.25 && v <= 4) {
+                  update('voice_speed', Math.round(v * 100) / 100);
+                }
+              }}
+              className="input-rich max-w-[12rem]"
+            />
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
+            <span>
+              <span id="editor-voice-auto-play" className="block text-sm font-medium text-text-secondary">{t('editor.voiceAutoPlay')}</span>
+              <span id="editor-voice-auto-play-hint" className="mt-1 block text-xs leading-relaxed text-text-muted">{t('editor.voiceAutoPlayHint')}</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-labelledby="editor-voice-auto-play"
+              aria-describedby="editor-voice-auto-play-hint"
+              checked={character.voice_auto_play ?? false}
+              onChange={event => update('voice_auto_play', event.target.checked)}
+              className="peer sr-only"
+            />
+            <span aria-hidden="true" className="h-6 w-11 shrink-0 rounded-full bg-text-muted/50 p-1 transition-colors after:block after:size-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-accent-solid peer-checked:after:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+          </label>
+
+          <div className="pt-1">
+            {(() => {
+              const previewId = `character-preview:${character.id}`;
+              const isPreviewLoading = voicePlayback.messageId === previewId && voicePlayback.status === 'loading';
+              const isPreviewPlaying = voicePlayback.messageId === previewId && (voicePlayback.status === 'playing' || voicePlayback.status === 'paused');
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isPreviewLoading || isPreviewPlaying) {
+                      voicePlayer.stop();
+                      return;
+                    }
+                    const sample = character.greeting?.trim()
+                      || formatTemplate(t('editor.voicePreviewSample'), { name: character.name || 'Lumi' });
+                    void voicePlayer.play({
+                      messageId: previewId,
+                      text: sample.slice(0, 300),
+                      voiceSettings,
+                      characterId: character.id,
+                      voiceId: character.voice_id?.trim() || undefined,
+                      speed: character.voice_speed ?? 1.0,
+                      language: lang === 'zh' ? 'zh-CN' : 'en-US',
+                    }).then(res => {
+                      if (res.status === 'unsupported') {
+                        showToast(t('voice.unsupported'), 'error');
+                      } else if (res.status === 'error' && res.error !== 'Cancelled') {
+                        showToast(res.error, 'error');
+                      }
+                    });
+                  }}
+                  aria-busy={isPreviewLoading}
+                  className="soft-button soft-button-secondary inline-flex items-center gap-2 text-sm"
+                >
+                  {isPreviewPlaying ? (
+                    <>
+                      <StopIcon className="h-4 w-4" />
+                      <span>{t('editor.voicePreviewStop')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <VolumeIcon className="h-4 w-4" />
+                      <span>{isPreviewLoading ? t('editor.voicePreviewLoading') : t('editor.voicePreview')}</span>
+                    </>
+                  )}
+                </button>
+              );
+            })()}
           </div>
         </section>
       </main>

@@ -15,6 +15,7 @@ import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { formatTemplate } from '@/lib/i18n';
 import { CheckIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
+import type { VoicePlaybackStatus } from '@/lib/voice-player';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
 
@@ -66,6 +67,11 @@ interface Props {
   onEditImagePrompt: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage: (messageId: string, imgId: string, versionId: string) => void;
   onDeleteWebSearch: (id: string, searchId: string | null) => void;
+  getVoiceStatus?: (messageId: string) => VoicePlaybackStatus;
+  onSpeak?: (messageId: string, content: string) => void;
+  onPauseSpeech?: () => void;
+  onResumeSpeech?: () => void;
+  onStopSpeech?: () => void;
   /** 多选模式：每条消息变成一个可勾选的整体，气泡内的操作按钮不再响应 */
   selectMode?: boolean;
   selectedIds?: ReadonlySet<string>;
@@ -225,6 +231,11 @@ function ChatMessageList(
     onEditImagePrompt,
     onSetPrimaryImage,
     onDeleteWebSearch,
+    getVoiceStatus,
+    onSpeak,
+    onPauseSpeech,
+    onResumeSpeech,
+    onStopSpeech,
     selectMode = false,
     selectedIds = EMPTY_SELECTION,
     onToggleSelect,
@@ -508,6 +519,11 @@ function ChatMessageList(
                         onEditImagePrompt={onEditImagePrompt}
                         onSetPrimaryImage={onSetPrimaryImage}
                         onDeleteWebSearch={onDeleteWebSearch}
+                        voiceStatus={getVoiceStatus?.(message.id) ?? 'idle'}
+                        onSpeak={onSpeak}
+                        onPauseSpeech={onPauseSpeech}
+                        onResumeSpeech={onResumeSpeech}
+                        onStopSpeech={onStopSpeech}
                         selectionMode={selectMode}
                       />
                     );

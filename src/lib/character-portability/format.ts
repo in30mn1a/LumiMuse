@@ -78,6 +78,9 @@ export type CharacterDraft = Pick<Character,
   'model_preset_bindings' |
   'memory_chat_injection_mode' |
   'reply_suggestions_enabled' |
+  'voice_id' |
+  'voice_speed' |
+  'voice_auto_play' |
   'background_provider_id' |
   'background_model' |
   'image_prompt_model' |
@@ -92,6 +95,12 @@ function firstText(...values: unknown[]): string {
 /** 备份沿用 SQLite 的 0/1，角色编辑器使用布尔值。 */
 export function readReplySuggestionsEnabled(value: unknown): boolean {
   return value === true || value === 1;
+}
+
+export function readVoiceSpeed(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return 1.0;
+  return Math.min(4, Math.max(0.25, Math.round(num * 100) / 100));
 }
 
 function tagsToText(value: unknown): string {
@@ -129,6 +138,9 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
       user_image_tags: asString(lumimuseCharacter.user_image_tags),
       image_prompt_other_requirements: asString(lumimuseCharacter.image_prompt_other_requirements),
       reply_suggestions_enabled: readReplySuggestionsEnabled(lumimuseCharacter.reply_suggestions_enabled),
+      voice_id: asString(lumimuseCharacter.voice_id),
+      voice_speed: readVoiceSpeed(lumimuseCharacter.voice_speed),
+      voice_auto_play: readReplySuggestionsEnabled(lumimuseCharacter.voice_auto_play),
       memory_chat_injection_mode: normalizeCharacterMemoryChatInjectionMode(
         lumimuseCharacter.memory_chat_injection_mode,
       ),
@@ -160,6 +172,9 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
     image_prompt_other_requirements: '',
     memory_chat_injection_mode: 'full',
     reply_suggestions_enabled: false,
+    voice_id: '',
+    voice_speed: 1.0,
+    voice_auto_play: false,
     ...EMPTY_CHARACTER_STORED_TASK_MODELS,
   };
 }

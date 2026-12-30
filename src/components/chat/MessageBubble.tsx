@@ -10,7 +10,8 @@ import { formatTemplate } from '@/lib/i18n';
 import { splitByHighlightRanges, type TextHighlightRange } from '@/lib/text-highlight';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersion } from '@/lib/generated-image-assets';
-import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
+import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon, VolumeIcon, PauseIcon, PlayIcon, StopIcon } from '@/components/ui/icons';
+import type { VoicePlaybackStatus } from '@/lib/voice-player';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
 import MessageMarkdown from '@/components/chat/MessageMarkdown';
@@ -48,6 +49,12 @@ interface Props {
   onSetPrimaryImage?: (messageId: string, imgId: string, versionId: string) => void;
   /** 删除这条回复依据的联网资料（来源行上的删除按钮） */
   onDeleteWebSearch?: (id: string, searchId: string | null) => void;
+  /** 助手消息语音朗读状态与控制回调 */
+  voiceStatus?: VoicePlaybackStatus;
+  onSpeak?: (messageId: string, content: string) => void;
+  onPauseSpeech?: () => void;
+  onResumeSpeech?: () => void;
+  onStopSpeech?: () => void;
   /** 多选消息中：整条气泡只作为勾选目标，隐藏自身的操作按钮（触屏上它们默认常显） */
   selectionMode?: boolean;
 }
@@ -342,6 +349,11 @@ function MessageBubbleInner({
   onEditImagePrompt,
   onSetPrimaryImage,
   onDeleteWebSearch,
+  voiceStatus = 'idle',
+  onSpeak,
+  onPauseSpeech,
+  onResumeSpeech,
+  onStopSpeech,
   selectionMode = false,
 }: Props) {
   const { t } = useTranslation();
@@ -484,10 +496,10 @@ function MessageBubbleInner({
             </span>
           )}
 
-          {/* 操作按钮：PC hover 淡入，移动端点击切换 */}
+          {/* 操作按钮：PC hover 淡入，移动端点击切换；朗读进行中常显以便暂停/停止 */}
           {!isStreaming && !isLoading && !editing && !selectionMode && (
             <div
-              className={`ml-auto flex items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
+              className={`ml-auto flex items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions || voiceStatus !== 'idle' ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
               onClick={e => e.stopPropagation()}
             >
               {/* 复制：已复制时显示 ✓，失败时提示手动复制 */}
@@ -545,6 +557,55 @@ function MessageBubbleInner({
                 >
                   <RefreshIcon className="h-3.5 w-3.5" />
                 </button>
+              )}
+
+              {/* AI 消息：语音朗读 / 暂停 / 停止 */}
+              {!isUser && onSpeak && (
+                voiceStatus === 'loading' ? (
+                  <button
+                    type="button"
+                    onClick={() => onStopSpeech?.()}
+                    aria-busy="true"
+                    className={`${btnAssistant} text-accent-dark`}
+                    title={t('voice.loading')}
+                    aria-label={t('voice.stop')}
+                  >
+                    <span className="spinner-sm" aria-hidden="true" />
+                  </button>
+                ) : voiceStatus === 'playing' || voiceStatus === 'paused' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => (voiceStatus === 'playing' ? onPauseSpeech?.() : onResumeSpeech?.())}
+                      className={`${btnAssistant} text-accent-dark`}
+                      title={voiceStatus === 'playing' ? t('voice.pause') : t('voice.resume')}
+                      aria-label={voiceStatus === 'playing' ? t('voice.pause') : t('voice.resume')}
+                    >
+                      {voiceStatus === 'playing'
+                        ? <PauseIcon className="h-3.5 w-3.5" />
+                        : <PlayIcon className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStopSpeech?.()}
+                      className={`${btnAssistant} text-accent-dark`}
+                      title={t('voice.stop')}
+                      aria-label={t('voice.stop')}
+                    >
+                      <StopIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSpeak(message.id, message.content)}
+                    className={btnAssistant}
+                    title={t('voice.speak')}
+                    aria-label={t('voice.speak')}
+                  >
+                    <VolumeIcon className="h-3.5 w-3.5" />
+                  </button>
+                )
               )}
 
               {/* AI 消息：生图 */}

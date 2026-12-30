@@ -31,6 +31,11 @@ function maskSettings(settings: Settings): Settings {
         Object.entries(settings.web_search.api_keys).map(([id, key]) => [id, key ? API_KEY_MASK : '']),
       ) as WebSearchSettings['api_keys'],
     } : settings.web_search,
+    voice: settings.voice ? {
+      ...settings.voice,
+      tts_api_key: settings.voice.tts_api_key ? API_KEY_MASK : '',
+      stt_api_key: settings.voice.stt_api_key ? API_KEY_MASK : '',
+    } : settings.voice,
   };
 }
 
@@ -148,6 +153,31 @@ export async function PUT(request: NextRequest) {
       if (typeof key === 'string' && key !== API_KEY_MASK) api_keys[id] = key;
     }
     updates.web_search = { ...currentWebSearch, ...incomingWebSearch, api_keys };
+  }
+
+  if (updates.voice) {
+    const currentVoice = currentSettings.voice;
+    const incomingVoice = updates.voice;
+    updates.voice = {
+      ...currentVoice,
+      ...incomingVoice,
+    };
+    for (const [urlField, keyField] of [
+      ['tts_api_base', 'tts_api_key'],
+      ['stt_api_base', 'stt_api_key'],
+    ] as const) {
+      const isUrlChanging =
+        typeof incomingVoice[urlField] === 'string' &&
+        incomingVoice[urlField] !== currentVoice?.[urlField];
+      const providesNewKey =
+        typeof incomingVoice[keyField] === 'string' &&
+        incomingVoice[keyField] !== API_KEY_MASK;
+      if (isUrlChanging && !providesNewKey) {
+        updates.voice[keyField] = '';
+      } else if (updates.voice[keyField] === API_KEY_MASK) {
+        updates.voice[keyField] = currentVoice?.[keyField] || '';
+      }
+    }
   }
 
   // ── 跨 provider 密钥保护 ─────────────────────────────────────

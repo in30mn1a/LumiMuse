@@ -35,6 +35,12 @@ export interface Character {
   memory_chat_injection_mode: MemoryChatInjectionMode;
   /** 随角色回复生成临时的用户回复建议，默认关闭。 */
   reply_suggestions_enabled?: boolean;
+  /** 角色专属语音 ID（空字符串表示使用全局默认语音）。 */
+  voice_id?: string;
+  /** 角色语音播放倍速（0.25–4.0，默认 1.0）。 */
+  voice_speed?: number;
+  /** 新助手回复完成后自动朗读，默认关闭。 */
+  voice_auto_play?: boolean;
   /**
    * 该角色后台任务和生图提示词共用的供应商。空字符串表示使用主聊天接口。
    */
@@ -614,6 +620,38 @@ export interface PresetImportWarningDetail {
 
 export type PresetImportWarning = string | PresetImportWarningDetail;
 
+/** 语音后端模式：浏览器 Web Speech API / OpenAI 兼容接口 / 自定义本地接口 */
+export const VOICE_BACKEND_MODES = ['browser', 'openai', 'custom'] as const;
+export type VoiceBackendMode = typeof VOICE_BACKEND_MODES[number];
+
+export interface VoiceSettings {
+  tts_mode: VoiceBackendMode;
+  tts_api_base: string;
+  tts_api_key: string;
+  tts_model: string;
+  tts_voice: string;
+  tts_speed: number;
+  stt_mode: VoiceBackendMode;
+  stt_api_base: string;
+  stt_api_key: string;
+  stt_model: string;
+  stt_language: string;
+}
+
+export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
+  tts_mode: 'browser',
+  tts_api_base: '',
+  tts_api_key: '',
+  tts_model: 'tts-1',
+  tts_voice: 'alloy',
+  tts_speed: 1.0,
+  stt_mode: 'browser',
+  stt_api_base: '',
+  stt_api_key: '',
+  stt_model: 'whisper-1',
+  stt_language: '',
+};
+
 /** 行为药丸：主人存下来的一小段临时提示，挂上后只作用于下一条角色回复。 */
 export interface BehaviorPill {
   id: string;
@@ -687,6 +725,8 @@ export interface Settings {
   artist_strings: ArtistString[];
   // 对话联网搜索（聊天输入框手动开启）
   web_search: WebSearchSettings;
+  // 语音引擎（TTS / STT 多后端配置）
+  voice: VoiceSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -735,6 +775,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memory_engine: { ...DEFAULT_MEMORY_ENGINE_SETTINGS },
   artist_strings: [],
   web_search: { ...DEFAULT_WEB_SEARCH_SETTINGS },
+  voice: { ...DEFAULT_VOICE_SETTINGS },
 };
 export interface ChatRequest {
   conversation_id: string;

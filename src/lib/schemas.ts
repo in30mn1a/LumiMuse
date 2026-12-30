@@ -16,6 +16,7 @@ import {
   MEMORY_KINDS,
   MEMORY_STATUSES,
   type Settings,
+  VOICE_BACKEND_MODES,
   WEB_SEARCH_PROVIDER_IDS,
   WORK_STATUSES,
   WORK_TYPES,
@@ -129,6 +130,20 @@ const artistStringSettingsSchema = z.looseObject({
   tags: settingMediumTextSchema,
 });
 
+const voiceSettingsSchema = z.looseObject({
+  tts_mode: z.enum(VOICE_BACKEND_MODES).optional(),
+  tts_api_base: settingApiBaseSchema.optional(),
+  tts_api_key: settingApiKeySchema.optional(),
+  tts_model: settingModelSchema.optional(),
+  tts_voice: z.string().max(MAX_SHORT_SETTING).optional(),
+  tts_speed: settingFiniteNumberSchema.min(0.25).max(4).optional(),
+  stt_mode: z.enum(VOICE_BACKEND_MODES).optional(),
+  stt_api_base: settingApiBaseSchema.optional(),
+  stt_api_key: settingApiKeySchema.optional(),
+  stt_model: settingModelSchema.optional(),
+  stt_language: z.string().max(32).optional(),
+});
+
 // 药盒条数不设上限，只约束单条长度。
 const behaviorPillSettingsSchema = z.object({
   id: z.string().max(64),
@@ -200,6 +215,7 @@ export const settingsUpdateSchema = z.looseObject({
     summary_target_chars: settingPositiveIntegerSchema.optional(),
     max_rounds: settingPositiveIntegerSchema.optional(),
   }).optional(),
+  voice: voiceSettingsSchema.optional(),
 } satisfies Record<keyof Settings, z.ZodType>);
 export type SettingsUpdate = z.infer<typeof settingsUpdateSchema>;
 
@@ -394,6 +410,9 @@ export const characterCreateSchema = z.object({
   // 角色级聊天记忆注入模式；创建未传时服务端默认 full。
   memory_chat_injection_mode: z.enum(MEMORY_CHAT_INJECTION_MODES).optional(),
   reply_suggestions_enabled: z.boolean().optional(),
+  voice_id: z.string().trim().max(MAX_SHORT_SETTING).optional(),
+  voice_speed: settingFiniteNumberSchema.min(0.25).max(4).optional(),
+  voice_auto_play: z.boolean().optional(),
   background_provider_id: z.string().trim().max(64).optional(),
   background_model: z.string().trim().max(MAX_MODEL_NAME).optional(),
   image_prompt_model: z.string().trim().max(MAX_MODEL_NAME).optional(),
@@ -424,6 +443,15 @@ export type CharacterCreate = z.infer<typeof characterCreateSchema>;
 /** 角色 PUT，所有字段都可选 */
 export const characterUpdateSchema = characterCreateSchema;
 export type CharacterUpdate = z.infer<typeof characterUpdateSchema>;
+
+// --------- /api/voice/tts ---------
+export const voiceTtsBodySchema = z.object({
+  text: z.string().trim().min(1).max(10_000),
+  voice: z.string().trim().max(MAX_SHORT_SETTING).optional(),
+  speed: settingFiniteNumberSchema.min(0.25).max(4).optional(),
+  character_id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
+}).strict();
+export type VoiceTtsBody = z.infer<typeof voiceTtsBodySchema>;
 
 // --------- /api/prompt-presets ---------
 export const presetMarkerKeySchema = z.enum([

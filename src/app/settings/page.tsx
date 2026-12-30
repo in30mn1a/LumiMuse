@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   DEFAULT_MEMORY_ENGINE_SETTINGS,
   DEFAULT_SETTINGS,
+  DEFAULT_VOICE_SETTINGS,
   Settings,
   FontSize,
   FontStyle,
@@ -32,6 +33,7 @@ import { MemoryProfilePanel } from '@/components/settings/memory/MemoryProfilePa
 import { MemoryArchivePanel } from '@/components/settings/memory/MemoryArchivePanel';
 import { ImageGenSettingsSection } from '@/components/settings/ImageGenSettingsSection';
 import { WebSearchSettingsSection } from '@/components/settings/WebSearchSettingsSection';
+import { VoiceSettingsSection } from '@/components/settings/VoiceSettingsSection';
 import { DisplaySettingsSection } from '@/components/settings/DisplaySettingsSection';
 import { ApiSettingsSection } from '@/components/settings/ApiSettingsSection';
 import { ProviderSettingsSection } from '@/components/settings/ProviderSettingsSection';
@@ -62,6 +64,10 @@ function mergeSettingsWithMemoryEngine(settings: Partial<SettingsWithMemoryEngin
     memory_engine: {
       ...DEFAULT_MEMORY_ENGINE_SETTINGS,
       ...settings.memory_engine,
+    },
+    voice: {
+      ...DEFAULT_VOICE_SETTINGS,
+      ...settings.voice,
     },
   };
 }
@@ -607,6 +613,7 @@ export default function SettingsPage() {
               onFetchModels={() => void fetchModels()}
               t={t}
             />
+            <VoiceSettingsSection settings={settings} update={update} t={t} />
             <WebSearchSettingsSection settings={settings} update={update} t={t} />
             </div>
 

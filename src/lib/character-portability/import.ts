@@ -9,7 +9,7 @@ import { parseMemoryMetadata } from '@/lib/metadata';
 import { parseMessageMetadata } from '@/lib/messages';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import {
-  asArray, asNumber, asRecord, asRecordArray, asString, readReplySuggestionsEnabled, type BackupParts,
+  asArray, asNumber, asRecord, asRecordArray, asString, readReplySuggestionsEnabled, readVoiceSpeed, type BackupParts,
 } from '@/lib/character-portability/format';
 import { MESSAGE_ROLES, normalizeImportedBinding, prepareImport } from '@/lib/character-portability/prepare-import';
 import {
@@ -352,6 +352,9 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         image_prompt_other_requirements: asString(char.image_prompt_other_requirements),
         memory_chat_injection_mode: normalizeCharacterMemoryChatInjectionMode(char.memory_chat_injection_mode),
         reply_suggestions_enabled: readReplySuggestionsEnabled(char.reply_suggestions_enabled) ? 1 : 0,
+        voice_id: asString(char.voice_id),
+        voice_speed: readVoiceSpeed(char.voice_speed),
+        voice_auto_play: readReplySuggestionsEnabled(char.voice_auto_play) ? 1 : 0,
         created_at: asString(char.created_at) || now,
         updated_at: now,
         background_model: asString(char.background_model),

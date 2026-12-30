@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Message, ReasoningEffort, Settings } from '@/types';
+import { DEFAULT_VOICE_SETTINGS, Message, ReasoningEffort, Settings, type VoiceSettings } from '@/types';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -23,6 +23,7 @@ import { ConversationDrawer } from './ConversationListPanels';
 import { useTranslation } from '@/lib/i18n-context';
 import { useChatSession, type ChatSessionOptions } from '@/hooks/chat/useChatSession';
 import { useWebSearchToggle } from '@/hooks/chat/useWebSearchToggle';
+import { useVoicePlayback } from '@/hooks/chat/useVoicePlayback';
 import { formatTemplate } from '@/lib/i18n';
 import { estimateClientTokens } from '@/lib/token-counter-client';
 import { countSummaryContextTokens } from '@/lib/summary-context-tokens';
@@ -38,7 +39,7 @@ import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
 import { loadCharacterImageList } from '@/lib/character-image-list-cache';
-import { MenuIcon } from '@/components/ui/icons';
+import { MenuIcon, VolumeIcon, XIcon } from '@/components/ui/icons';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import { useToast } from '@/components/ui/Toast';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
@@ -78,7 +79,7 @@ export default function ChatView({
   ...sessionOptions
 }: Props) {
   const { character } = sessionOptions;
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
@@ -109,6 +110,19 @@ export default function ChatView({
   // 设置里启用了联网搜索，输入框才显示「联网」按钮
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
+
+  const handleVoiceError = useCallback((message: string) => {
+    showToast(message, 'error');
+  }, [showToast]);
+
+  const voicePlayback = useVoicePlayback({
+    voiceSettings,
+    character,
+    language: lang,
+    onError: handleVoiceError,
+    unsupportedMessage: t('voice.unsupported'),
+  });
 
   const characterId = character?.id ?? null;
 
@@ -130,6 +144,27 @@ export default function ChatView({
   } = status;
   const { getActiveContext, isMessageListNearBottom, scrollToBottom } = actions;
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
+  const { stop: stopVoicePlayback, speak: speakVoicePlayback } = voicePlayback;
+
+  // 切换角色或对话时立即停止朗读
+  useEffect(() => {
+    stopVoicePlayback();
+  }, [characterId, activeConvId, stopVoicePlayback]);
+
+  // 角色开启自动朗读时，仅在新助手回复刚刚结束流式生成时触发朗读（不朗读历史记录）
+  const wasStreamingRef = useRef(false);
+  const lastAutoPlayedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const wasStreaming = wasStreamingRef.current;
+    wasStreamingRef.current = isStreamingHere;
+    if (!wasStreaming || isStreamingHere) return;
+    if (!character?.voice_auto_play) return;
+    const lastAssistant = [...visibleMessages].reverse().find(m => m.role === 'assistant');
+    if (!lastAssistant || !lastAssistant.content.trim()) return;
+    if (lastAutoPlayedIdRef.current === lastAssistant.id) return;
+    lastAutoPlayedIdRef.current = lastAssistant.id;
+    void speakVoicePlayback(lastAssistant.id, lastAssistant.content, { isAutoPlay: true });
+  }, [character?.voice_auto_play, isStreamingHere, visibleMessages, speakVoicePlayback]);
 
   useEffect(() => {
     onSidebarChatChange?.(characterId ? {
@@ -440,6 +475,9 @@ export default function ChatView({
         setMemoryInjectEnabled(s.memory_inject ?? true);
         setWebSearchAvailable(s.web_search?.enabled === true);
         setLimitInject(s.limit_inject ?? false);
+        if (s.voice) {
+          setVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, ...s.voice });
+        }
       })
       .catch(err => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -577,6 +615,11 @@ export default function ChatView({
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
               onDeleteWebSearch={requestDeleteWebSearch}
+              getVoiceStatus={voicePlayback.getStatusForMessage}
+              onSpeak={(id, content) => { void voicePlayback.speak(id, content); }}
+              onPauseSpeech={voicePlayback.pause}
+              onResumeSpeech={voicePlayback.resume}
+              onStopSpeech={voicePlayback.stop}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
               onToggleSelect={toggleSelectedMessage}
@@ -594,6 +637,39 @@ export default function ChatView({
             />
           )}
 
+          {voicePlayback.autoPlayBlocked && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-2xl border border-accent/25 bg-accent/10 px-3.5 py-2 text-xs text-text-primary md:mx-6"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <VolumeIcon className="h-4 w-4 shrink-0 text-accent-dark" />
+                <span className="truncate">{t('voice.autoPlayBlocked')}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = voicePlayback.autoPlayBlocked;
+                    if (pending) void voicePlayback.speak(pending.messageId, pending.text);
+                  }}
+                  className="soft-button soft-button-primary px-3 py-1 text-xs"
+                >
+                  {t('voice.playNow')}
+                </button>
+                <button
+                  type="button"
+                  onClick={voicePlayback.dismissAutoPlayBlocked}
+                  aria-label={t('common.close')}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text-primary"
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
           <div className={selectingMessages ? 'hidden' : 'contents'}>
             <ChatInput
@@ -606,6 +682,9 @@ export default function ChatView({
               armedPill={pill.armed}
               onOpenPills={() => setPillsOpen(true)}
               onRemovePill={() => pill.onArm(null)}
+              voiceSettings={voiceSettings}
+              onBeforeVoiceRecord={voicePlayback.stop}
+              onVoiceError={handleVoiceError}
               currentModel={currentModel}
               onModelChange={(model: string) => {
                 if (model === currentModel) return;

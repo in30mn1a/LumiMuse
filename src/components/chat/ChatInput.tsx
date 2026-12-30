@@ -1,16 +1,17 @@
 'use client';
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { prepareAttachmentPayload } from '@/lib/attachment-payload';
 import { behaviorPillLabel } from '@/hooks/chat/useBehaviorPill';
 import { useComposerAttachments } from '@/hooks/useComposerAttachments';
-import { SendIcon, StopIcon } from '@/components/ui/icons';
+import { useVoiceRecorder } from '@/hooks/chat/useVoiceRecorder';
+import { MicIcon, SendIcon, StopIcon } from '@/components/ui/icons';
 import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components/ui/ComposerActions';
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
 import type { MessageAttachment as AttachmentItem } from '@/types';
-import type { BehaviorPill, ReasoningEffort } from '@/types';
+import type { BehaviorPill, ReasoningEffort, VoiceSettings } from '@/types';
 
 interface Props {
   onSend: (content: string, attachments?: AttachmentItem[]) => void;
@@ -31,6 +32,10 @@ interface Props {
   armedPill?: BehaviorPill | null;
   onOpenPills?: () => void;
   onRemovePill?: () => void;
+  /** 语音输入配置与回调：开始录音前停止当前朗读，报错透传给外层 Toast */
+  voiceSettings?: VoiceSettings;
+  onBeforeVoiceRecord?: () => void;
+  onVoiceError?: (message: string) => void;
 }
 
 function PillIcon({ className }: { className?: string }) {
@@ -52,7 +57,7 @@ function XIcon({ className }: { className?: string }) {
   );
 }
 
-export default function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill }: Props) {
+export default function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill, voiceSettings, onBeforeVoiceRecord, onVoiceError }: Props) {
   const [text, setText] = useState('');
   const { attachments, attachError, uploading, handleFileChange, cancelUploads, removeAttachment, clearAttachments } = useComposerAttachments();
   const composingRef = useRef(false);
@@ -60,7 +65,32 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
   const pillEntryRef = useRef<HTMLButtonElement>(null);
   // 触屏设备（手机/平板）上回车键当换行用，发送只走发送按钮
   const [enterInsertsNewline, setEnterInsertsNewline] = useState(false);
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
+
+  const handleTranscript = useCallback((transcript: string) => {
+    const cleaned = transcript.trim();
+    if (!cleaned) return;
+    setText(prev => {
+      if (!prev.trim()) return cleaned;
+      const needsSpace = !/\s$/.test(prev);
+      return `${prev}${needsSpace ? ' ' : ''}${cleaned}`;
+    });
+    textareaRef.current?.focus();
+  }, []);
+
+  const {
+    isRecording,
+    isTranscribing,
+    toggleRecording,
+  } = useVoiceRecorder({
+    voiceSettings,
+    appLanguage: lang,
+    onBeforeRecord: onBeforeVoiceRecord,
+    onTranscript: handleTranscript,
+    onError: onVoiceError,
+    unsupportedMessage: t('voice.unsupported'),
+    micPermissionErrorMessage: t('voice.micDenied'),
+  });
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -151,9 +181,31 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
             />
           </div>
 
-          {/* 第二行第一列：所有快捷动作图标（附件 / 联网 / 行为药丸）收在同一排，与模型选择器和发送按钮同高居中 */}
+          {/* 第二行第一列：所有快捷动作图标（附件 / 语音输入 / 联网 / 行为药丸）收在同一排，与模型选择器和发送按钮同高居中 */}
           <div className="col-start-1 row-start-2 flex items-center">
             <AttachmentButton disabled={disabled} uploading={uploading} onFileChange={handleFileChange} onCancelUpload={cancelUploads} />
+            <button
+              type="button"
+              onClick={toggleRecording}
+              disabled={disabled || isTranscribing}
+              aria-pressed={isRecording}
+              aria-busy={isTranscribing}
+              title={isTranscribing ? t('voice.transcribing') : isRecording ? t('voice.stopRecord') : t('voice.record')}
+              aria-label={isTranscribing ? t('voice.transcribing') : isRecording ? t('voice.stopRecord') : t('voice.record')}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 md:h-10 md:w-10 ${
+                isRecording
+                  ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                  : 'text-text-muted hover:bg-accent/8 hover:text-accent-dark'
+              }`}
+            >
+              {isTranscribing ? (
+                <span className="spinner-sm" aria-hidden="true" />
+              ) : isRecording ? (
+                <StopIcon className="h-4 w-4" />
+              ) : (
+                <MicIcon className="h-4.5 w-4.5" />
+              )}
+            </button>
             {onWebSearchChange && (
               <WebSearchButton enabled={webSearchEnabled} onChange={onWebSearchChange} title={t('input.webSearchTitle')} />
             )}

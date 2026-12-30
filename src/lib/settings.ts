@@ -11,11 +11,14 @@ import { sanitizeBehaviorPills } from '@/lib/behavior-pill';
 import { sanitizePinnedModels } from '@/lib/pinned-models';
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_VOICE_SETTINGS,
   DEFAULT_WEB_SEARCH_SETTINGS,
   ImageGenSettings,
   MemoryEngineSettings,
   ReasoningEffort,
   Settings,
+  VOICE_BACKEND_MODES,
+  VoiceSettings,
   WEB_SEARCH_PROVIDER_ENV_KEYS,
   WEB_SEARCH_PROVIDER_IDS,
   WebSearchSettings,
@@ -136,6 +139,30 @@ export function resolveWebSearchApiKey(settings: Settings): string {
     || '';
 }
 
+function normalizeVoiceSettings(raw: unknown): VoiceSettings {
+  const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const str = (value: unknown, fallback: string) => (typeof value === 'string' ? value : fallback);
+  const ttsMode = VOICE_BACKEND_MODES.find(mode => mode === record.tts_mode) ?? DEFAULT_VOICE_SETTINGS.tts_mode;
+  const sttMode = VOICE_BACKEND_MODES.find(mode => mode === record.stt_mode) ?? DEFAULT_VOICE_SETTINGS.stt_mode;
+  const rawSpeed = typeof record.tts_speed === 'number' && Number.isFinite(record.tts_speed)
+    ? record.tts_speed
+    : DEFAULT_VOICE_SETTINGS.tts_speed;
+  const ttsSpeed = Math.min(4, Math.max(0.25, Math.round(rawSpeed * 100) / 100));
+  return {
+    tts_mode: ttsMode,
+    tts_api_base: str(record.tts_api_base, DEFAULT_VOICE_SETTINGS.tts_api_base),
+    tts_api_key: str(record.tts_api_key, DEFAULT_VOICE_SETTINGS.tts_api_key),
+    tts_model: str(record.tts_model, DEFAULT_VOICE_SETTINGS.tts_model),
+    tts_voice: str(record.tts_voice, DEFAULT_VOICE_SETTINGS.tts_voice),
+    tts_speed: ttsSpeed,
+    stt_mode: sttMode,
+    stt_api_base: str(record.stt_api_base, DEFAULT_VOICE_SETTINGS.stt_api_base),
+    stt_api_key: str(record.stt_api_key, DEFAULT_VOICE_SETTINGS.stt_api_key),
+    stt_model: str(record.stt_model, DEFAULT_VOICE_SETTINGS.stt_model),
+    stt_language: str(record.stt_language, DEFAULT_VOICE_SETTINGS.stt_language),
+  };
+}
+
 export function loadSettings(db = getDb()): Settings {
   const rows = db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
   const map: Record<string, unknown> = {};
@@ -175,6 +202,7 @@ export function loadSettings(db = getDb()): Settings {
   // 库里或供应商上残留的旧值一律不生效；需要 JSON 的后台任务（画像、归档）自己在调用时打开。
   merged.json_mode = false;
   merged.web_search = normalizeWebSearchSettings(map.web_search);
+  merged.voice = normalizeVoiceSettings(map.voice);
   merged.reasoning_effort_by_model = sanitizeReasoningEffortByModel(map.reasoning_effort_by_model);
   merged.pinned_models = sanitizePinnedModels(map.pinned_models);
   merged.behavior_pills = sanitizeBehaviorPills(map.behavior_pills);

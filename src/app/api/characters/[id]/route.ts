@@ -65,6 +65,7 @@ export async function PUT(
         greeting = ?, example_dialogue = ?, system_prompt = ?, other_info = ?, image_tags = ?, user_image_tags = ?,
         image_prompt_other_requirements = ?,
         active_preset_id = ?, memory_chat_injection_mode = ?, reply_suggestions_enabled = ?,
+        voice_id = ?, voice_speed = ?, voice_auto_play = ?,
         background_model = ?, image_prompt_model = ?, background_provider_id = ?,
         background_reasoning_by_model = ?, image_prompt_reasoning_by_model = ?,
         updated_at = ?
@@ -88,6 +89,9 @@ export async function PUT(
         : ((existing as Character & { active_preset_id?: string | null }).active_preset_id ?? null),
       body.memory_chat_injection_mode ?? existing.memory_chat_injection_mode ?? 'full',
       (body.reply_suggestions_enabled ?? existing.reply_suggestions_enabled) ? 1 : 0,
+      body.voice_id !== undefined ? body.voice_id : (existing.voice_id ?? ''),
+      body.voice_speed !== undefined ? body.voice_speed : (existing.voice_speed ?? 1.0),
+      (body.voice_auto_play ?? existing.voice_auto_play) ? 1 : 0,
       body.background_model !== undefined ? body.background_model : (existing.background_model ?? ''),
       body.image_prompt_model !== undefined ? body.image_prompt_model : (existing.image_prompt_model ?? ''),
       body.background_provider_id !== undefined ? body.background_provider_id : (existing.background_provider_id ?? ''),
@@ -128,7 +132,7 @@ export async function DELETE(
       const emptyFields = [
         'avatar_url', 'basic_info', 'personality', 'scenario', 'greeting', 'example_dialogue',
         'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',
-        'background_model', 'image_prompt_model', 'background_provider_id',
+        'background_model', 'image_prompt_model', 'background_provider_id', 'voice_id',
       ];
       const mapFields = [
         'background_reasoning_by_model', 'image_prompt_reasoning_by_model',
@@ -139,6 +143,8 @@ export async function DELETE(
         || mapFields.some(field => existing[field] !== '{}')
         || existing.active_preset_id !== PRESET_ID_NONE
         || existing.reply_suggestions_enabled !== 0
+        || existing.voice_auto_play !== 0
+        || existing.voice_speed !== 1
         || existing.memory_chat_injection_mode !== 'full') return -1;
 
       // 在同一事务内检查全部角色关联表；未来新增关联数据也默认保留而非误删。

@@ -37,7 +37,7 @@ const PUBLIC_PATHS = ['/login', '/api/auth', '/api/health', '/manifest.json'];
 // 注意：跨站 form 也能发 multipart，所以白名单路径自身必须有其他防御
 // （/api/upload 已做：MIME + 扩展名 + 魔术字节三重校验）。
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const MULTIPART_ALLOWED_PATHS = new Set(['/api/upload']);
+const MULTIPART_ALLOWED_PATHS = new Set(['/api/upload', '/api/voice/stt']);
 
 function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): NextResponse | null {
   if (!pathname.startsWith('/api/')) return null;

@@ -81,9 +81,15 @@ export function normalizeCharacterTaskModels(row: unknown): CharacterTaskModelFi
 }
 
 export function presentCharacter<T extends Record<string, unknown>>(row: T) {
+  const rawSpeed = typeof row.voice_speed === 'number' && Number.isFinite(row.voice_speed)
+    ? row.voice_speed
+    : 1.0;
   return {
     ...row,
     reply_suggestions_enabled: Boolean(row.reply_suggestions_enabled),
+    voice_id: typeof row.voice_id === 'string' ? row.voice_id : '',
+    voice_speed: Math.min(4, Math.max(0.25, Math.round(rawSpeed * 100) / 100)),
+    voice_auto_play: Boolean(row.voice_auto_play),
     ...normalizeCharacterStoredTaskModels(row),
   };
 }

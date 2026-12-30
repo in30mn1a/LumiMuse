@@ -110,9 +110,16 @@ export function useNewChat({
         writeCharacterContext(originCharacterId, { conversations: [conversation], memories: [] });
       }
       if (isCurrent()) finishConversationListUpdate?.(originCharacterId);
+      const greetings = [
+        ...(character.greeting ? [character.greeting] : []),
+        ...(Array.isArray(character.alternate_greetings)
+          ? character.alternate_greetings.filter(entry => typeof entry === 'string' && entry.trim().length > 0)
+          : []),
+      ];
+
       // 若角色有开场白，在选中对话前先打开 seedingGreeting 围栏，
       // 阻止 useMessagePaging 立刻发出冗余空 GET 把刚写入的开场白覆写掉。
-      if (character.greeting) {
+      if (greetings.length > 0) {
         seedingConvId = conversation.id;
         chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', true);
       }
@@ -124,17 +131,24 @@ export function useNewChat({
         isNewSelectionCurrent = () => readNavigation() === selectedNavigation;
       }
 
-      if (character.greeting) {
+      if (greetings.length > 0) {
         try {
+          const greetingPayload: Record<string, unknown> = {
+            conversation_id: conversation.id,
+            role: 'assistant',
+            content: greetings[0],
+            token_count: 0,
+          };
+          if (greetings.length > 1) {
+            greetingPayload.metadata = {
+              versions: greetings.map(content => ({ content, token_count: 0 })),
+              activeVersion: 0,
+            };
+          }
           const greetingResponse = await fetch('/api/messages', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              conversation_id: conversation.id,
-              role: 'assistant',
-              content: character.greeting,
-              token_count: 0,
-            }),
+            body: JSON.stringify(greetingPayload),
           });
           const greetingMessage = parseGreetingMessage(
             await parseJsonResponse<unknown>(greetingResponse),

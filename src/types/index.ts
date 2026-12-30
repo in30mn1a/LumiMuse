@@ -8,6 +8,8 @@ export interface Character {
   personality: string;
   scenario: string;
   greeting: string;
+  /** 备用开场白列表（新建对话时可在主开场白与备用开场白之间切换）。 */
+  alternate_greetings?: string[];
   example_dialogue: string;
   system_prompt: string;
   other_info: string;

@@ -6,6 +6,7 @@ import {
   PRESET_ID_NONE,
   replaceCharacterModelPresetBindings,
 } from '@/lib/prompt-presets';
+import { serializeAlternateGreetings } from '@/lib/alternate-greetings';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
@@ -68,9 +69,9 @@ export async function POST(request: NextRequest) {
       system_prompt, other_info, image_tags, user_image_tags, image_prompt_other_requirements, active_preset_id,
       memory_chat_injection_mode, reply_suggestions_enabled, sort_order, created_at, updated_at,
       background_model, image_prompt_model, background_provider_id,
-      background_reasoning_by_model, image_prompt_reasoning_by_model
+      background_reasoning_by_model, image_prompt_reasoning_by_model, alternate_greetings
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     body.name || 'New Character',
@@ -96,6 +97,7 @@ export async function POST(request: NextRequest) {
     body.background_provider_id || '',
     serializeReasoningMap(body.background_reasoning_by_model),
     serializeReasoningMap(body.image_prompt_reasoning_by_model),
+    serializeAlternateGreetings(body.alternate_greetings),
   );
 
   if (body.model_preset_bindings && body.model_preset_bindings.length > 0) {

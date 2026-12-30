@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { Character } from '@/types';
 import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
+import { serializeAlternateGreetings } from '@/lib/alternate-greetings';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import {
@@ -62,7 +63,7 @@ export async function PUT(
     db.prepare(`
       UPDATE characters SET
         name = ?, avatar_url = ?, basic_info = ?, personality = ?, scenario = ?,
-        greeting = ?, example_dialogue = ?, system_prompt = ?, other_info = ?, image_tags = ?, user_image_tags = ?,
+        greeting = ?, alternate_greetings = ?, example_dialogue = ?, system_prompt = ?, other_info = ?, image_tags = ?, user_image_tags = ?,
         image_prompt_other_requirements = ?,
         active_preset_id = ?, memory_chat_injection_mode = ?, reply_suggestions_enabled = ?,
         background_model = ?, image_prompt_model = ?, background_provider_id = ?,
@@ -76,6 +77,9 @@ export async function PUT(
       body.personality ?? existing.personality,
       body.scenario ?? existing.scenario,
       body.greeting ?? existing.greeting,
+      body.alternate_greetings !== undefined
+        ? serializeAlternateGreetings(body.alternate_greetings)
+        : serializeAlternateGreetings(existing.alternate_greetings),
       body.example_dialogue ?? existing.example_dialogue,
       body.system_prompt ?? existing.system_prompt,
       body.other_info ?? existing.other_info ?? '',
@@ -137,6 +141,7 @@ export async function DELETE(
         || existing.updated_at !== existing.created_at
         || emptyFields.some(field => existing[field] !== '' && existing[field] !== null)
         || mapFields.some(field => existing[field] !== '{}')
+        || (existing.alternate_greetings !== '[]' && existing.alternate_greetings !== null && existing.alternate_greetings !== undefined)
         || existing.active_preset_id !== PRESET_ID_NONE
         || existing.reply_suggestions_enabled !== 0
         || existing.memory_chat_injection_mode !== 'full') return -1;

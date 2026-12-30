@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { sanitizeBackgroundSystemPromptByModel } from '@/lib/background-system-prompt';
 import { loadAllTaskModelPrompts, type TaskPromptKind } from '@/lib/task-model-prompts';
 import {
@@ -83,6 +84,7 @@ export function normalizeCharacterTaskModels(row: unknown): CharacterTaskModelFi
 export function presentCharacter<T extends Record<string, unknown>>(row: T) {
   return {
     ...row,
+    alternate_greetings: normalizeAlternateGreetings(row.alternate_greetings),
     reply_suggestions_enabled: Boolean(row.reply_suggestions_enabled),
     ...normalizeCharacterStoredTaskModels(row),
   };

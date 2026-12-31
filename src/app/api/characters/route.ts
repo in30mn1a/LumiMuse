@@ -6,6 +6,7 @@ import {
   PRESET_ID_NONE,
   replaceCharacterModelPresetBindings,
 } from '@/lib/prompt-presets';
+import { serializeAlternateGreetings } from '@/lib/alternate-greetings';
 import {
   DEFAULT_PROACTIVE_DAILY_CAP,
   DEFAULT_PROACTIVE_IDLE_MINUTES,
@@ -17,20 +18,21 @@ import {
 import { characterCreateSchema } from '@/lib/schemas';
 import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
-import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
+import { orderCharactersByLayout } from '@/lib/character-groups';
+import type { CharacterSummary } from '@/types';
 
 export async function GET(request?: NextRequest) {
   const db = getDb();
   // 按 sort_order 升序（越小越靠前），相同则按 updated_at 降序保持稳定；
   // 再按侧栏布局展平，分组成员排在分组的位置上，记忆页等平铺列表与侧栏顺序一致
   const rows = db.prepare(`
-    SELECT c.*,
+    SELECT c.id, c.name, c.avatar_url, c.sort_order, c.group_id, c.created_at, c.updated_at,
            COALESCE((SELECT SUM(unread_count) FROM conversations WHERE character_id = c.id), 0) AS unread_count
     FROM characters c
     ORDER BY c.sort_order ASC, c.updated_at DESC
-  `).all() as Array<Record<string, unknown> & LayoutCharacter>;
+  `).all() as CharacterSummary[];
   const groups = listCharacterGroups(db);
-  const characters = orderCharactersByLayout(rows, groups).map(presentCharacter);
+  const characters = orderCharactersByLayout(rows, groups);
   // 侧边栏要同时拿到分组；同一次读取保证角色归属与分组列表一致。默认仍返回数组，兼容其他调用方
   if (request?.nextUrl?.searchParams.get('include') === 'groups') {
     return NextResponse.json({ characters, groups });
@@ -71,11 +73,11 @@ export async function POST(request: NextRequest) {
       system_prompt, other_info, image_tags, user_image_tags, image_prompt_other_requirements, active_preset_id,
       memory_chat_injection_mode, reply_suggestions_enabled, sort_order, created_at, updated_at,
       background_model, image_prompt_model, background_provider_id,
-      background_reasoning_by_model, image_prompt_reasoning_by_model,
+      background_reasoning_by_model, image_prompt_reasoning_by_model, alternate_greetings,
       proactive_enabled, proactive_idle_minutes, proactive_quiet_start, proactive_quiet_end,
       proactive_daily_cap, proactive_trigger_idle, proactive_trigger_open_threads
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     body.name || 'New Character',
@@ -101,6 +103,7 @@ export async function POST(request: NextRequest) {
     body.background_provider_id || '',
     serializeReasoningMap(body.background_reasoning_by_model),
     serializeReasoningMap(body.image_prompt_reasoning_by_model),
+    serializeAlternateGreetings(body.alternate_greetings),
     body.proactive_enabled ? 1 : 0,
     body.proactive_idle_minutes ?? DEFAULT_PROACTIVE_IDLE_MINUTES,
     body.proactive_quiet_start ?? DEFAULT_PROACTIVE_QUIET_START,

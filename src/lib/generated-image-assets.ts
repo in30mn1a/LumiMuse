@@ -39,6 +39,11 @@ export type UniqueGeneratedImageItem = GeneratedImageReference & {
   references: Array<GeneratedImageReference>;
 };
 
+export type GalleryImageItem = UniqueGeneratedImageItem & {
+  characterId: string;
+  characterName: string;
+};
+
 type RemoveTarget = {
   urls?: Set<string>;
   imageId?: string;

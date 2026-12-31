@@ -785,6 +785,55 @@ test('末条重生成只在原先贴底且没有主动上翻时跟随新建议',
   assert.equal(scroller.scrollTop, 600, '用户上翻之后不再追随图片高度');
 });
 
+for (const scrolledUp of [false, true]) {
+  test(`滚底途中重新生成${scrolledUp ? '，用户已上翻则不跟随' : '仍跟随新建议'}`, t => {
+    const frames = [];
+    t.mock.method(global, 'requestAnimationFrame', callback => frames.push(callback));
+    const flushFrames = () => { while (frames.length) act(() => frames.shift()(0)); };
+    let controller;
+    function Probe({ messages, quickReplyMessageId }) {
+      controller = useChatScrollController({
+        visibleMessages: messages, messages, activeConvId: 'conv-a', quickReplyMessageId,
+        streamingText: '', streamingTargetId: null, streamingConvId: null, loadOlderMessages: NOOP,
+      });
+      return React.createElement('div', { ref: controller.scrollContainerRef },
+        React.createElement('div', { ref: controller.messagesEndRef }));
+    }
+    t.after(() => cleanup());
+    const before = [{ id: 'question' }];
+    const after = [...before, { id: 'tail' }];
+    const view = render(React.createElement(Probe, { messages: before }));
+    const scroller = controller.scrollContainerRef.current;
+    let height = 1200;
+    let top = 400;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 800 },
+      scrollTop: { get: () => top, set: value => { top = Math.min(value, height - 800); } },
+    });
+    fireEvent.scroll(scroller);
+    const scroll = t.mock.fn();
+    controller.messagesEndRef.current.scrollIntoView = scroll;
+
+    height += 100;
+    view.rerender(React.createElement(Probe, { messages: after }));
+    flushFrames();
+    assert.equal(scroll.mock.callCount(), 1, '新回复触发一次滚底');
+    // 平滑滚动刚走一点，建议又把底部顶远，离底 250，超过 180 的阈值
+    height += 160;
+    scroller.scrollTop = 410;
+    fireEvent.scroll(scroller);
+    if (scrolledUp) {
+      scroller.scrollTop = 380;
+      fireEvent.scroll(scroller);
+    }
+    controller.watchRegeneratedReplies('tail');
+    view.rerender(React.createElement(Probe, { messages: after, quickReplyMessageId: 'tail' }));
+    flushFrames();
+    assert.equal(scroll.mock.callCount(), scrolledUp ? 1 : 2);
+  });
+}
+
 test('switching to another cached conversation does not trigger false tail-append smooth scroll to bottom', () => {
   const originalRaf = global.requestAnimationFrame;
   const originalCancel = global.cancelAnimationFrame;

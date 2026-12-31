@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { sanitizeBackgroundSystemPromptByModel } from '@/lib/background-system-prompt';
 import { loadAllTaskModelPrompts, type TaskPromptKind } from '@/lib/task-model-prompts';
 import {
@@ -91,6 +92,7 @@ export function presentCharacter<T extends Record<string, unknown>>(row: T) {
   const rawUnread = Number(row.unread_count);
   return {
     ...row,
+    alternate_greetings: normalizeAlternateGreetings(row.alternate_greetings),
     reply_suggestions_enabled: Boolean(row.reply_suggestions_enabled),
     proactive_enabled: Boolean(row.proactive_enabled),
     proactive_idle_minutes: Number.isInteger(rawIdle) && rawIdle >= 1 ? rawIdle : DEFAULT_PROACTIVE_IDLE_MINUTES,

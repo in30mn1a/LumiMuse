@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
-import type { Character } from '@/types';
+import type { CharacterSummary } from '@/types';
 import Modal from '@/components/ui/Modal';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -21,7 +21,7 @@ export interface CharacterGroupEditResult {
 interface Props {
   group: CharacterGroupEntry | null;
   layout: CharacterLayoutEntry[];
-  characterById: ReadonlyMap<string, Character>;
+  characterById: ReadonlyMap<string, CharacterSummary>;
   onSave: (groupId: string, result: CharacterGroupEditResult) => void;
   onDissolve: (groupId: string) => void;
   onClose: () => void;
@@ -36,7 +36,7 @@ export default function CharacterGroupEditor({ group, ...rest }: Props) {
   return <CharacterGroupEditorDialog key={group.id} group={group} {...rest} />;
 }
 
-function MiniAvatar({ character }: { character: Character }) {
+function MiniAvatar({ character }: { character: CharacterSummary }) {
   return (
     <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-2 text-xs font-semibold text-text-secondary">
       {character.avatar_url ? (
@@ -71,7 +71,7 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
 
   // 可加入的角色：按侧栏顺序列出不在本组暂存成员里的角色，标出它目前在哪个别的分组
   const candidates = useMemo(() => {
-    const result: Array<{ character: Character; otherGroup: string | null }> = [];
+    const result: Array<{ character: CharacterSummary; otherGroup: string | null }> = [];
     for (const entry of layout) {
       const ids = entry.type === 'group' ? entry.members : [entry.id];
       const otherGroup = entry.type === 'group' && entry.id !== group.id ? entry.name : null;

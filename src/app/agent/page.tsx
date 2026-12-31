@@ -298,7 +298,8 @@ function AgentPageInner() {
     && !hasUndecidedProposal(chat.detail?.messages ?? []);
 
   let body: ReactNode;
-  if (activeId && chat.loadError) {
+  // 已有实时内容在展示时（流式中或收尾重读失败保留的末段），不用全屏错误页把内容顶掉
+  if (activeId && chat.loadError && !chat.live) {
     body = (
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ContentState
@@ -413,7 +414,7 @@ function AgentPageInner() {
 
         <AgentComposer
           busy={sendPending || chat.sending || chat.serverRunning}
-          canStop={chat.live !== null || chat.serverRunning || chat.compacting}
+          canStop={(chat.live !== null && !chat.live.finished) || chat.serverRunning || chat.compacting}
           onSend={handleSend}
           onStop={chat.stop}
           model={agentModel}

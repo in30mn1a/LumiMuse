@@ -383,14 +383,15 @@ const AssistantBubble = memo(function AssistantBubble({ content, copyable, appea
   );
 });
 
-const ToolRow = memo(function ToolRow({ call, groupOpen, appear }: { call: ToolCallView; groupOpen: boolean; appear: boolean }) {
+const ToolRow = memo(function ToolRow({ call, appear }: { call: ToolCallView; appear: boolean }) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { name, arguments: args, result, state, error } = call;
   const stateLabel = state === 'running'
     ? t('agent.toolRunning')
     : state === 'ok' ? t('agent.toolOk') : state === 'error' ? t('agent.toolFailed') : t('agent.toolNoResult');
-  const showBody = groupOpen && detailsOpen;
+  // 只看 detailsOpen：外层工具组收起有 200ms 过渡，立刻卸载详情会让高度跳变
+  const showBody = detailsOpen;
   const formattedArgs = useMemo(() => (showBody ? prettyJson(args) || '{}' : ''), [showBody, args]);
   const formattedResult = useMemo(
     () => (showBody ? (result !== null ? prettyJson(result) : error || stateLabel) : ''),
@@ -473,7 +474,7 @@ const ToolGroup = memo(function ToolGroup({ groupKey, calls, open, onToggle, app
         <div className="min-h-0 overflow-hidden">
           <div className="space-y-1.5 px-2 pb-2">
             {/* 组内只会追加，下标 key 让实时行在换成入库历史时原地保留 */}
-            {calls.map((call, index) => <ToolRow key={index} call={call} groupOpen={open} appear={appear} />)}
+            {calls.map((call, index) => <ToolRow key={index} call={call} appear={appear} />)}
           </div>
         </div>
       </div>

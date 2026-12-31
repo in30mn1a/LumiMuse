@@ -39,6 +39,8 @@ export interface LiveTurn {
   error: string | null;
   /** 本轮最近一次请求前的上下文占用；还没收到时为 null */
   context: AgentContextStatus | null;
+  /** 流已结束，但因重读历史失败或服务端仍在运行而暂时保留在界面上 */
+  finished?: boolean;
 }
 
 export type AgentSendFailure = { kind: 'busy' } | { kind: 'error' | 'interrupted'; message: string };
@@ -120,6 +122,8 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
   const onTurnFinishedRef = useRef(options.onTurnFinished);
   const pendingEventsRef = useRef<AgentStreamEvent[]>([]);
   const cancelFlushRef = useRef<(() => void) | null>(null);
+  /** 每轮发送一个令牌：旧轮收尾晚到时不得清空或覆盖新一轮的实时内容 */
+  const liveTurnTokenRef = useRef<object | null>(null);
 
   const flushPendingEvents = useCallback(() => {
     if (cancelFlushRef.current) {
@@ -164,9 +168,14 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
     }
   }, [flushPendingEvents]);
 
+  // 卸载时取消未触发的帧并丢弃队列即可，不要在组件卸载后 setLive
   useEffect(() => () => {
-    flushPendingEvents();
-  }, [flushPendingEvents]);
+    if (cancelFlushRef.current) {
+      cancelFlushRef.current();
+      cancelFlushRef.current = null;
+    }
+    pendingEventsRef.current = [];
+  }, []);
 
   useLayoutEffect(() => {
     currentIdRef.current = sessionId;
@@ -178,21 +187,23 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
     onTurnFinishedRef.current = options.onTurnFinished;
   });
 
-  const load = useCallback(async (id: string) => {
+  const load = useCallback(async (id: string): Promise<AgentSessionDetail | null> => {
     const requestId = ++historyRequestRef.current;
     try {
       const next = await fetchSessionDetail(id);
-      if (currentIdRef.current !== id || historyRequestRef.current !== requestId) return;
+      if (currentIdRef.current !== id || historyRequestRef.current !== requestId) return null;
       detailRef.current = next;
       setDetail(next);
       setLoadError(null);
+      return next;
     } catch (error) {
-      if (currentIdRef.current !== id || historyRequestRef.current !== requestId) return;
+      if (currentIdRef.current !== id || historyRequestRef.current !== requestId) return null;
       setLoadError({
         sessionId: id,
         message: getErrorMessage(error),
         notFound: error instanceof HttpResponseError && error.status === 404,
       });
+      return null;
     }
   }, []);
 
@@ -202,16 +213,27 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
     if (sessionId) void load(sessionId);
   }, [sessionId, load]);
 
-  const sending = live !== null || compactTarget !== null;
+  const sending = (live !== null && !live.finished) || compactTarget !== null;
   const currentDetail = detail && detail.session.id === sessionId ? detail : null;
   const serverRunning = Boolean(currentDetail?.running) && !sending;
 
-  // 刷新页面后、或停止后服务端还在收尾时，轮询到它结束为止
+  // 保留中的已结束实时内容：一旦读到更新的、已结束的历史，就交还给入库历史显示
+  const retainedDetailRef = useRef<AgentSessionDetail | null>(null);
   useEffect(() => {
-    if (!serverRunning || !sessionId) return;
+    if (!live || !live.finished || live.sessionId !== sessionId) return;
+    if (currentDetail && currentDetail !== retainedDetailRef.current && !currentDetail.running) {
+      retainedDetailRef.current = null;
+      setLive(prev => (prev && prev.finished ? null : prev));
+    }
+  }, [live, sessionId, currentDetail]);
+
+  // 刷新页面后、服务端还在收尾，或流结束后重读历史尚未确认完成时，轮询到能交接为止
+  const pendingHandoff = Boolean(live?.finished);
+  useEffect(() => {
+    if ((!serverRunning && !pendingHandoff) || !sessionId) return;
     const timer = window.setTimeout(() => void load(sessionId), RUNNING_POLL_MS);
     return () => window.clearTimeout(timer);
-  }, [serverRunning, sessionId, currentDetail, load]);
+  }, [serverRunning, pendingHandoff, sessionId, currentDetail, loadError, load]);
 
   /**
    * 未接受的请求返回 error/busy。已接受后流断开不算失败：这一轮在服务端继续跑，
@@ -224,8 +246,12 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
   ): Promise<AgentSendFailure | null> => {
     const { attachments = [], webSearch = false } = options;
     if (controllerRef.current) return { kind: 'busy' };
+    // 先排空上一轮可能残留的事件，再初始化本轮实时内容，避免串轮
+    flushPendingEvents();
     const controller = new AbortController();
+    const turnToken = {};
     controllerRef.current = controller;
+    liveTurnTokenRef.current = turnToken;
     streamSessionRef.current = targetId;
     // 发送前读取的历史不含这一轮，不能在它完成后回写旧消息或 running 状态。
     historyRequestRef.current += 1;
@@ -283,15 +309,44 @@ export function useAgentChat(sessionId: string | null, options: { onTurnFinished
       }
     } finally {
       flushPendingEvents();
-      controllerRef.current = null;
-      streamSessionRef.current = null;
-      if (currentIdRef.current === targetId) {
-        if (accepted || !failure) await load(targetId);
-        // 发送失败也要重启已失效的历史读取，但不能等 GET 才还原草稿和显示错误。
-        else void load(targetId);
+      // 收尾期间若已开始了新一轮，旧轮不得清掉或覆盖新一轮的实时内容
+      if (liveTurnTokenRef.current === turnToken) {
+        controllerRef.current = null;
+        streamSessionRef.current = null;
+        if (currentIdRef.current === targetId) {
+          if (accepted || !failure) {
+            const next = await load(targetId);
+            flushPendingEvents();
+            // 只有读到本轮已结束的最新历史才清实时内容；重读失败或服务端仍在跑且有已流出内容时保留末段，由轮询接管交接
+            if (liveTurnTokenRef.current === turnToken) {
+              if (next && !next.running) {
+                retainedDetailRef.current = null;
+                setLive(null);
+              } else {
+                setLive(prev => {
+                  if (!prev || prev.segments.length === 0) return null;
+                  retainedDetailRef.current = next ?? detailRef.current;
+                  return { ...prev, finished: true };
+                });
+              }
+            }
+          } else {
+            // 请求未被接受：重读历史与还原草稿都不能延迟，立即收起本轮临时实时块
+            void load(targetId);
+            setLive(null);
+          }
+        } else if (accepted || !failure) {
+          // 已切到别的会话：保留本流内容供切回时查看（若服务端仍在跑，切回后由 serverRunning 轮询接管）
+          retainedDetailRef.current = detailRef.current;
+          setLive(prev => (prev && prev.sessionId === targetId ? { ...prev, finished: true } : prev));
+        } else {
+          setLive(null);
+        }
+      } else {
+        controllerRef.current = null;
+        streamSessionRef.current = null;
+        if (currentIdRef.current === targetId) void load(targetId);
       }
-      flushPendingEvents();
-      setLive(null);
       if (accepted || !failure) onTurnFinishedRef.current?.();
     }
     return failure;

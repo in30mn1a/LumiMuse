@@ -5,7 +5,6 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const allowedDirectJsonRoutes = [
-  'src/app/api/auth/route.ts',
   'src/app/api/characters/[id]/route.ts',
   'src/app/api/characters/route.ts',
   'src/app/api/chat/route.ts',

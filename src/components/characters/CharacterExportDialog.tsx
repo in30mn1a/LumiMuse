@@ -2,6 +2,12 @@
 
 import { useState } from 'react';
 import Modal from '@/components/ui/Modal';
+import {
+  CharacterBackupScopeChecklist,
+  DEFAULT_CHARACTER_BACKUP_PARTS,
+  isBackupScopeEmpty,
+} from '@/components/characters/CharacterBackupScopeChecklist';
+import type { BackupParts } from '@/lib/character-portability/format';
 import { useTranslation } from '@/lib/i18n-context';
 import { blobToBase64, convertAvatarToPngBlob } from '@/lib/avatar-to-png';
 
@@ -24,11 +30,7 @@ export function CharacterExportDialog({
 }) {
   const { t } = useTranslation();
   const [format, setFormat] = useState<CharacterExportFormat>('backup');
-  const [includeCharacter, setIncludeCharacter] = useState(true);
-  const [includeMemories, setIncludeMemories] = useState(true);
-  const [includeConversations, setIncludeConversations] = useState(true);
-  const [includeProfiles, setIncludeProfiles] = useState(true);
-  const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
+  const [parts, setParts] = useState<BackupParts>(DEFAULT_CHARACTER_BACKUP_PARTS);
 
   const [busy, setBusy] = useState(false);
   const [exportError, setExportError] = useState('');
@@ -57,11 +59,11 @@ export function CharacterExportDialog({
 
     const params = new URLSearchParams({ type: 'character', id: characterId });
     if (format === 'backup') {
-      if (!includeCharacter) params.set('include_characters', '0');
-      if (!includeMemories) params.set('include_memories', '0');
-      if (!includeConversations) params.set('include_conversations', '0');
-      if (!includeProfiles) params.set('include_profiles', '0');
-      if (includeEmbeddings) params.set('include_embeddings', '1');
+      if (!parts.includeCharacter) params.set('include_characters', '0');
+      if (!parts.includeMemories) params.set('include_memories', '0');
+      if (!parts.includeConversations) params.set('include_conversations', '0');
+      if (!parts.includeProfiles) params.set('include_profiles', '0');
+      if (parts.includeEmbeddings) params.set('include_embeddings', '1');
     } else {
       params.set('format', format);
     }
@@ -97,7 +99,7 @@ export function CharacterExportDialog({
   };
 
   const isBackup = format === 'backup';
-  const nothingSelected = isBackup && !includeCharacter && !includeMemories && !includeConversations && !includeProfiles;
+  const nothingSelected = isBackup && isBackupScopeEmpty(parts);
   const showPngFallbackNotice = format === 'st_png' && Boolean(avatarUrl) && !isPngAvatarUrl(avatarUrl);
   const showDefaultCoverNotice = format === 'st_png' && !avatarUrl;
 
@@ -122,40 +124,7 @@ export function CharacterExportDialog({
       {isBackup ? (
         <>
           <p className="mb-4 text-sm text-text-muted">{t('export.characterHint')}</p>
-          <div className="space-y-2">
-            <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-              <input type="checkbox" checked={includeCharacter} onChange={e => setIncludeCharacter(e.target.checked)} />
-              {t('export.includeCharacters')}
-            </label>
-            <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-              <input
-                type="checkbox"
-                checked={includeMemories}
-                onChange={e => {
-                  setIncludeMemories(e.target.checked);
-                  if (!e.target.checked) setIncludeEmbeddings(false);
-                }}
-              />
-              {t('export.includeMemories')}
-            </label>
-            <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-              <input type="checkbox" checked={includeConversations} onChange={e => setIncludeConversations(e.target.checked)} />
-              {t('export.includeConversations')}
-            </label>
-            <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-              <input type="checkbox" checked={includeProfiles} onChange={e => setIncludeProfiles(e.target.checked)} />
-              {t('export.includeProfiles')}
-            </label>
-            <label className={`flex items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm ${includeMemories ? 'cursor-pointer text-text-secondary' : 'cursor-not-allowed opacity-50'}`}>
-              <input
-                type="checkbox"
-                checked={includeMemories && includeEmbeddings}
-                disabled={!includeMemories}
-                onChange={e => setIncludeEmbeddings(e.target.checked)}
-              />
-              {t('export.includeEmbeddings')}
-            </label>
-          </div>
+          <CharacterBackupScopeChecklist value={parts} onChange={setParts} />
         </>
       ) : (
         <div className="space-y-3">
@@ -180,7 +149,6 @@ export function CharacterExportDialog({
           {exportError}
         </p>
       )}
-
       <div className="mt-5 flex justify-end gap-2">
         <button onClick={onClose} className="soft-button soft-button-secondary px-4 py-2 text-sm">{t('common.cancel')}</button>
         <button

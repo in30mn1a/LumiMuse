@@ -786,6 +786,38 @@ test('末条重生成只在原先贴底且没有主动上翻时跟随新建议',
 });
 
 for (const scrolledUp of [false, true]) {
+  test(`滚动事件先看到内容长高时${scrolledUp ? '，用户已上翻则不补滚' : '仍补滚到底'}`, t => {
+    let controller;
+    const messages = [{ id: 'tail' }];
+    function Probe() {
+      controller = useChatScrollController({
+        visibleMessages: messages, messages, activeConvId: 'conv-a', quickReplyMessageId: 'tail',
+        streamingText: '', streamingTargetId: null, streamingConvId: null, loadOlderMessages: NOOP,
+      });
+      return React.createElement('div', { ref: controller.scrollContainerRef },
+        React.createElement('div', { ref: controller.messagesEndRef }));
+    }
+    t.after(() => cleanup());
+    render(React.createElement(Probe));
+    const scroller = controller.scrollContainerRef.current;
+    let height = 1200;
+    let top = 400;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 800 },
+      scrollTop: { get: () => top, set: value => { top = Math.min(value, height - 800); } },
+    });
+    flushResizeObservers(scroller);
+    // 末条消息多出一行操作按钮：滚动监听里列表已重排，observer 随后才通知
+    height += 42;
+    if (scrolledUp) scroller.scrollTop = 300;
+    fireEvent.scroll(scroller);
+    flushResizeObservers(scroller);
+    assert.equal(scroller.scrollTop, scrolledUp ? 300 : 442);
+  });
+}
+
+for (const scrolledUp of [false, true]) {
   test(`滚底途中重新生成${scrolledUp ? '，用户已上翻则不跟随' : '仍跟随新建议'}`, t => {
     const frames = [];
     t.mock.method(global, 'requestAnimationFrame', callback => frames.push(callback));

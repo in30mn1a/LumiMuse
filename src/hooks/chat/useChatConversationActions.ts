@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { Character, Message } from '@/types';
+import type { CharacterDisplay, Message } from '@/types';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { DuplicateMode } from '@/components/chat/DuplicateConvModal';
 import type { ToastType } from '@/components/ui/Toast';
@@ -33,7 +33,7 @@ type UpdateMessagesForConversation = (
 ) => void;
 
 type UseChatConversationActionsOptions = {
-  character: Character | null;
+  character: CharacterDisplay | null;
   getNavigationGeneration?: () => number;
   selectUserConversation: (id: string | null) => void;
   refreshConversationState: UseConversationLoaderResult['refreshConversationState'];

@@ -5,6 +5,7 @@ import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { useToast } from '@/components/ui/Toast';
+import InlineNotice from '@/components/ui/InlineNotice';
 import type { ReasoningEffort } from '@/types';
 
 const EFFORTS: ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -249,7 +250,9 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
           >
             {modelsLoading ? t('common.loading') : t('settings.fetchModels')}
           </button>
-          {modelsError && <p className="min-w-0 text-xs text-danger [overflow-wrap:anywhere]">{modelsError}</p>}
+          <InlineNotice tone="error" as="p" className="min-w-0 text-xs text-danger [overflow-wrap:anywhere]">
+            {modelsError || null}
+          </InlineNotice>
         </div>
       </div>
 
@@ -285,9 +288,19 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
           value={value.agent_context_window}
           onChange={event => setValue({ ...value, agent_context_window: event.target.value })}
           aria-invalid={contextWindow === null}
-          aria-describedby="agent-context-window-hint"
+          aria-describedby={contextWindow === null ? 'agent-context-window-error agent-context-window-hint' : 'agent-context-window-hint'}
           className="input-rich w-full"
         />
+        <InlineNotice
+          id="agent-context-window-error"
+          tone="error"
+          as="p"
+          className="mt-1.5 text-xs leading-relaxed text-danger"
+        >
+          {contextWindow === null
+            ? formatTemplate(t('agent.settings.contextWindowInvalid'), { max: MAX_CONTEXT_WINDOW.toLocaleString('en-US') })
+            : null}
+        </InlineNotice>
         <p id="agent-context-window-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
           {t('agent.settings.contextWindowHint')}
         </p>

@@ -13,9 +13,6 @@ import {
 /** 单次 LLM 审核最多携带的记忆条数（与 HTTP 页大小对齐）。 */
 export const MEMORY_REVIEW_BATCH_SIZE = 500;
 
-/** 写入审核 prompt 时单条 content 截断上限（仅渲染用，不影响分批）。 */
-export const MEMORY_REVIEW_ENTRY_CONTENT_CHAR_LIMIT = 4000;
-
 export const MEMORY_REVIEW_VECTOR_SIMILARITY_THRESHOLD = 0.78;
 export const MEMORY_REVIEW_TEXT_SIMILARITY_THRESHOLD = 0.72;
 

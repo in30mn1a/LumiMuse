@@ -1361,11 +1361,17 @@ function loadRealDbInTempDir(tempDir) {
   }
 }
 
-test('real db migration creates memory task diagnostic columns', () => {
+test('real db migration creates memory task diagnostic columns', t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
   const db = loadRealDbInTempDir(tempDir);
-  const columns = db.prepare("PRAGMA table_info(memory_tasks)").all().map(column => column.name);
-  db.close();
+  let columns;
+  try {
+    columns = db.prepare("PRAGMA table_info(memory_tasks)").all().map(column => column.name);
+  } finally {
+    db.close();
+  }
 
   assert.ok(columns.includes('retry_count'));
   assert.ok(columns.includes('error_message'));
@@ -1377,36 +1383,46 @@ test('real db migration creates memory task diagnostic columns', () => {
   assert.ok(columns.includes('result_merge_count'));
 });
 
-test('real db migration backfills memory task diagnostic columns on legacy tables', () => {
+test('real db migration backfills memory task diagnostic columns on legacy tables', t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-legacy-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
   const dataDir = path.join(tempDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const legacyDb = new Database(path.join(dataDir, 'lumimuse.db'));
-  legacyDb.exec(`
-    CREATE TABLE memory_tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      character_id TEXT NOT NULL,
-      conversation_id TEXT NOT NULL,
-      message_ids TEXT NOT NULL DEFAULT '[]',
-      status TEXT NOT NULL DEFAULT 'pending',
-      merge_count INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    INSERT INTO memory_tasks (
-      character_id, conversation_id, message_ids, status, merge_count,
-      created_at, updated_at
-    ) VALUES (
-      'char-a', 'conv-old-processing', '[]', 'processing', 0,
-      '2026-06-05T00:00:00.000Z', '2026-06-05T00:01:00.000Z'
-    );
-  `);
-  legacyDb.close();
+  try {
+    legacyDb.exec(`
+      CREATE TABLE memory_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        character_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        message_ids TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending',
+        merge_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO memory_tasks (
+        character_id, conversation_id, message_ids, status, merge_count,
+        created_at, updated_at
+      ) VALUES (
+        'char-a', 'conv-old-processing', '[]', 'processing', 0,
+        '2026-06-05T00:00:00.000Z', '2026-06-05T00:01:00.000Z'
+      );
+    `);
+  } finally {
+    legacyDb.close();
+  }
 
   const db = loadRealDbInTempDir(tempDir);
-  const columns = db.prepare("PRAGMA table_info(memory_tasks)").all().map(column => column.name);
-  const row = db.prepare('SELECT started_at FROM memory_tasks WHERE conversation_id = ?').get('conv-old-processing');
-  db.close();
+  let columns;
+  let row;
+  try {
+    columns = db.prepare("PRAGMA table_info(memory_tasks)").all().map(column => column.name);
+    row = db.prepare('SELECT started_at FROM memory_tasks WHERE conversation_id = ?').get('conv-old-processing');
+  } finally {
+    db.close();
+  }
 
   assert.ok(columns.includes('retry_count'));
   assert.ok(columns.includes('error_message'));

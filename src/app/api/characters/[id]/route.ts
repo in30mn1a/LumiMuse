@@ -3,7 +3,8 @@ import { getDb } from '@/lib/db';
 import { Character } from '@/types';
 import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
-import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { characterUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import {
   attachCharacterPresetBindings,
   findMissingBindingPresetId,
@@ -27,19 +28,8 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = characterUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, characterUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();
 

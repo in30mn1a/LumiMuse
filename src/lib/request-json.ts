@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { z } from 'zod';
 
 export const DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024; // 2 MiB
 // 与 next.config.ts 的 experimental.proxyClientMaxBodySize: '11mb' 保持一致（bytes 单位为 MiB）。
@@ -13,6 +14,10 @@ type ReadJsonObjectResult =
 export type ReadTextWithLimitResult =
   | { ok: true; text: string }
   | { ok: false; reason: 'too_large' | 'read_error' };
+
+export type ParseJsonBodyResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; response: NextResponse };
 
 function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -160,4 +165,33 @@ export async function readJsonObject(
   }
 
   return { ok: true, data: body };
+}
+
+export async function parseJsonBody<T>(
+  request: NextRequest,
+  schema: z.ZodType<T>,
+): Promise<ParseJsonBodyResult<T>> {
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }),
+    };
+  }
+
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const { formatZodFieldErrors } = await import('@/lib/schemas');
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+        { status: 400 },
+      ),
+    };
+  }
+
+  return { ok: true, data: parsed.data };
 }

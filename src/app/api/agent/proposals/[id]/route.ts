@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { formatZodFieldErrors } from '@/lib/schemas';
-import { readJsonObject } from '@/lib/request-json';
+import { parseJsonBody } from '@/lib/request-json';
 import { decideProposal, proposalDecisionSchema } from '@/lib/agent/proposal-apply';
 import { getProposalView } from '@/lib/agent/proposals';
 import { isAgentRunActive } from '@/lib/agent/runs';
@@ -25,15 +24,8 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
 export async function POST(request: NextRequest, { params }: RouteContext) {
   const id = parseProposalId((await params).id);
   if (id === null) return NextResponse.json({ error: 'Proposal not found' }, { status: 404 });
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = proposalDecisionSchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, proposalDecisionSchema);
+  if (!parsed.ok) return parsed.response;
 
   const outcome = decideProposal(getDb(), id, parsed.data, {
     now: new Date().toISOString(),

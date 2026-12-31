@@ -3,7 +3,8 @@ import { getDb } from '@/lib/db';
 import { Memory, MEMORY_STATUSES, MemoryStatus } from '@/types';
 import { normalizeMemoryCategory } from '@/lib/memory-category';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
-import { memoryCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { memoryCreateSchema } from '@/lib/schemas';
+import { parseJsonBody, readJsonObject } from '@/lib/request-json';
 import { createMemoryRow } from '@/lib/memory-mutations';
 
 const MAX_PAGINATED_MEMORIES_LIMIT = 500;
@@ -103,17 +104,10 @@ export async function GET(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-    return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
-  }
+  const parsedBody = await readJsonObject(request);
+  if (!parsedBody.ok) return parsedBody.response;
 
-  const body = rawBody as { ids?: unknown; character_id?: unknown };
+  const body = parsedBody.data as { ids?: unknown; character_id?: unknown };
 
   const ids = body.ids;
   if (!Array.isArray(ids) || ids.length === 0) {
@@ -163,19 +157,8 @@ export async function DELETE(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = memoryCreateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, memoryCreateSchema);
+  if (!parsed.ok) return parsed.response;
 
   const memory = createMemoryRow(getDb(), parsed.data, new Date().toISOString());
   return NextResponse.json(normalizeMemoryRow(memory), { status: 201 });

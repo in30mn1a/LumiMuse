@@ -4,7 +4,8 @@ import { backfillMemoryIndexAfterSettingsChange } from '@/lib/memory-index';
 import { loadSettings } from '@/lib/settings';
 import { DEFAULT_SETTINGS, Settings, type WebSearchProviderId, type WebSearchSettings } from '@/types';
 import { API_KEY_MASK } from '@/lib/constants';
-import { formatZodFieldErrors, settingsUpdateSchema } from '@/lib/schemas';
+import { settingsUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { requireAuth } from '@/lib/route-auth';
 
 
@@ -45,20 +46,8 @@ export async function PUT(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return unauthorized;
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  const parsed = settingsUpdateSchema.safeParse(rawBody);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 }
-    );
-  }
+  const parsed = await parseJsonBody(request, settingsUpdateSchema);
+  if (!parsed.ok) return parsed.response;
 
   const updates = parsed.data as Partial<Settings>;
   const db = getDb();

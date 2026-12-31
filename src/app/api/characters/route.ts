@@ -7,7 +7,8 @@ import {
   replaceCharacterModelPresetBindings,
 } from '@/lib/prompt-presets';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
-import { characterCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { characterCreateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
 import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
 
@@ -26,19 +27,8 @@ export async function GET(request?: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = characterCreateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, characterCreateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const id = crypto.randomUUID().slice(0, 12);
   const now = new Date().toISOString();

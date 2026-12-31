@@ -168,7 +168,8 @@ export function ModelPicker({
           aria-labelledby={hasPinAction ? headerId : undefined}
           tabIndex={-1}
           onKeyDown={handlePopupKeyDown}
-          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl outline-none md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
+          // 置顶会把该行移到最前，浏览器的滚动锚定会跟着它跳回顶部，这里关掉以保持原位置
+          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto [overflow-anchor:none] rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl outline-none md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
         >
           <div
             id={headerId}

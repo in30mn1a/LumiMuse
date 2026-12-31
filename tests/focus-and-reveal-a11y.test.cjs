@@ -175,6 +175,8 @@ test('ComposerModelPickers options and dialog rows do not suppress focus outline
 
   const dialog = modelView.getByRole('dialog');
   assert.equal(modelView.queryByRole('option'), null);
+  // 置顶会重排行，滚动锚定会跟着被移动的行跳回顶部
+  assert.ok(dialog.classList.contains('[overflow-anchor:none]'));
   const rows = within(dialog).getAllByRole('listitem');
   assert.equal(rows.length, 2);
   for (const row of rows) {

@@ -142,7 +142,11 @@ function emulateFixedOverlayRects() {
 }
 
 function setRect(element, top, height) {
-  element.getBoundingClientRect = () => ({ top, bottom: top + height, left: 0, right: 200, width: 200, height, x: 0, y: top, toJSON() {} });
+  const rect = () => ({ top, bottom: top + height, left: 0, right: 200, width: 200, height, x: 0, y: top, toJSON() {} });
+  element.getBoundingClientRect = rect;
+  if (element.tagName === 'BUTTON' && element.parentElement) {
+    element.parentElement.getBoundingClientRect = rect;
+  }
 }
 
 function card(view, name) {
@@ -153,8 +157,7 @@ function card(view, name) {
 /** jsdom 没有布局：给每张卡片一个固定矩形（行高 40、间隔 4），dnd-kit 在拖拽开始时读取它们 */
 function layOut(elements) {
   elements.forEach((element, index) => {
-    const top = index * 44;
-    element.getBoundingClientRect = () => ({ top, bottom: top + 40, left: 0, right: 200, width: 200, height: 40, x: 0, y: top, toJSON() {} });
+    setRect(element, index * 44, 40);
   });
 }
 

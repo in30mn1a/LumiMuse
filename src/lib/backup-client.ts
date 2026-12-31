@@ -1,6 +1,6 @@
 import type { Character } from '@/types';
 
-export const BACKUP_FILE_ACCEPT = '.zip,.json,application/zip,application/json';
+export const BACKUP_FILE_ACCEPT = '.zip,.json,.png,application/zip,application/json,image/png';
 
 export interface ImportBackupOptions {
   includeCharacter: boolean;
@@ -24,13 +24,20 @@ export interface ImportBackupResponse {
   profileVersionsImported?: number;
   embeddingsImported?: number;
   characterDraft?: Partial<Character>;
-  warnings?: Array<{ type?: string; originalName?: string; newName?: string; message?: string }>;
+  droppedCardFields?: string[];
+  warnings?: Array<{ type?: string; originalName?: string; newName?: string; message?: string; droppedFields?: string[] }>;
 }
 
 export function isZipBackupFile(file: Pick<File, 'name' | 'type'>): boolean {
   const name = (file.name || '').toLowerCase();
   const type = (file.type || '').toLowerCase();
   return name.endsWith('.zip') || type === 'application/zip' || type === 'application/x-zip-compressed';
+}
+
+export function isPngCardFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const name = (file.name || '').toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return name.endsWith('.png') || type === 'image/png';
 }
 
 export function buildImportSearchParams(
@@ -54,7 +61,11 @@ export async function uploadBackupImport(
   file: File,
   params: URLSearchParams,
 ): Promise<{ response: Response; data: ImportBackupResponse }> {
-  const contentType = isZipBackupFile(file) ? 'application/zip' : 'application/json';
+  const contentType = isZipBackupFile(file)
+    ? 'application/zip'
+    : isPngCardFile(file)
+      ? 'image/png'
+      : 'application/json';
   const response = await fetch('/api/import?' + params.toString(), {
     method: 'POST',
     headers: { 'Content-Type': contentType },

@@ -28,7 +28,7 @@ test('client write requests to /api send a JSON content type', () => {
       if (fetchStart < 0 || match.index - fetchStart > 400) continue;
       const call = source.slice(fetchStart, match.index + 300);
       if (/\/api\/upload/.test(call)) continue;
-      if (/\/api\/import/.test(call) && /'Content-Type':\s*(?:'application\/(?:json|zip)'|contentType)/.test(call)) continue;
+      if (/\/api\/import/.test(call) && /'Content-Type':\s*(?:'application\/(?:json|zip)'|'image\/png'|contentType)/.test(call)) continue;
       if (/'Content-Type':\s*'application\/json'/.test(call)) continue;
       const line = source.slice(0, match.index).split('\n').length;
       offenders.push(`${path.relative(root, file)}:${line}`);

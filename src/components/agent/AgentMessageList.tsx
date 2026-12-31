@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -293,15 +293,28 @@ const MD_COMPONENTS: React.ComponentProps<typeof ReactMarkdown>['components'] = 
   td: ({ children }) => <td className="px-2 py-1">{children}</td>,
 };
 
+const REMARK_PLUGINS = [remarkGfm];
+const PRETTY_JSON_CACHE_LIMIT = 500;
+const prettyJsonCache = new Map<string, string>();
+
 function prettyJson(text: string): string {
+  const cached = prettyJsonCache.get(text);
+  if (cached !== undefined) return cached;
+  let formatted: string;
   try {
-    return JSON.stringify(JSON.parse(text), null, 2);
+    formatted = JSON.stringify(JSON.parse(text), null, 2);
   } catch {
-    return text;
+    formatted = text;
   }
+  if (prettyJsonCache.size >= PRETTY_JSON_CACHE_LIMIT) {
+    const oldestKey = prettyJsonCache.keys().next().value;
+    if (oldestKey !== undefined) prettyJsonCache.delete(oldestKey);
+  }
+  prettyJsonCache.set(text, formatted);
+  return formatted;
 }
 
-function UserBubble({ content, attachments = [], appear = false }: { content: string; attachments?: AgentAttachmentView[]; appear?: boolean }) {
+const UserBubble = memo(function UserBubble({ content, attachments = [], appear = false }: { content: string; attachments?: AgentAttachmentView[]; appear?: boolean }) {
   return (
     <div className={`flex justify-end ${appear ? 'message-appear' : ''}`}>
       <div className="message-user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-relaxed [overflow-wrap:anywhere]">
@@ -329,9 +342,9 @@ function UserBubble({ content, attachments = [], appear = false }: { content: st
       </div>
     </div>
   );
-}
+});
 
-function AssistantBubble({ content, copyable, appear = false }: { content: string; copyable: boolean; appear?: boolean }) {
+const AssistantBubble = memo(function AssistantBubble({ content, copyable, appear = false }: { content: string; copyable: boolean; appear?: boolean }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
@@ -354,7 +367,7 @@ function AssistantBubble({ content, copyable, appear = false }: { content: strin
   return (
     <div className={`flex flex-col items-start gap-1 ${appear ? 'message-appear' : ''}`}>
       <div className="w-full min-w-0 rounded-2xl rounded-bl-md border border-border-light bg-surface px-4 py-2.5 text-sm text-text-primary [overflow-wrap:anywhere]">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{content}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>{content}</ReactMarkdown>
       </div>
       {copyable && (
         <button
@@ -368,18 +381,27 @@ function AssistantBubble({ content, copyable, appear = false }: { content: strin
       )}
     </div>
   );
-}
+});
 
-function ToolRow({ call, appear }: { call: ToolCallView; appear: boolean }) {
+const ToolRow = memo(function ToolRow({ call, appear }: { call: ToolCallView; appear: boolean }) {
   const { t } = useTranslation();
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const { name, arguments: args, result, state, error } = call;
   const stateLabel = state === 'running'
     ? t('agent.toolRunning')
     : state === 'ok' ? t('agent.toolOk') : state === 'error' ? t('agent.toolFailed') : t('agent.toolNoResult');
+  // 只看 detailsOpen：外层工具组收起有 200ms 过渡，立刻卸载详情会让高度跳变
+  const showBody = detailsOpen;
+  const formattedArgs = useMemo(() => (showBody ? prettyJson(args) || '{}' : ''), [showBody, args]);
+  const formattedResult = useMemo(
+    () => (showBody ? (result !== null ? prettyJson(result) : error || stateLabel) : ''),
+    [showBody, result, error, stateLabel],
+  );
   return (
     <details
       className={`group min-w-0 rounded-lg border border-border-light bg-surface text-xs ${appear ? 'animate-fadeIn' : ''}`}
       data-agent-tool={name}
+      onToggle={event => setDetailsOpen(event.currentTarget.open)}
     >
       <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 px-3 py-1.5 [&::-webkit-details-marker]:hidden">
         <span className={`h-2 w-2 shrink-0 rounded-full ${TOOL_DOT[state]}`} aria-hidden="true" />
@@ -387,27 +409,30 @@ function ToolRow({ call, appear }: { call: ToolCallView; appear: boolean }) {
         <span className="min-w-0 flex-1 truncate font-mono text-text-muted">{args}</span>
         <span className="shrink-0 text-text-muted">{stateLabel}</span>
       </summary>
-      <div className="space-y-2 border-t border-border-light px-3 py-2">
-        <div>
-          <p className="mb-1 text-text-muted">{t('agent.toolArguments')}</p>
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2/40 px-2 py-1.5 font-mono [overflow-wrap:anywhere]">{prettyJson(args) || '{}'}</pre>
+      {showBody && (
+        <div className="space-y-2 border-t border-border-light px-3 py-2">
+          <div>
+            <p className="mb-1 text-text-muted">{t('agent.toolArguments')}</p>
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2/40 px-2 py-1.5 font-mono [overflow-wrap:anywhere]">{formattedArgs}</pre>
+          </div>
+          <div>
+            <p className="mb-1 text-text-muted">{t('agent.toolResult')}</p>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2/40 px-2 py-1.5 font-mono [overflow-wrap:anywhere]">
+              {formattedResult}
+            </pre>
+          </div>
         </div>
-        <div>
-          <p className="mb-1 text-text-muted">{t('agent.toolResult')}</p>
-          <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2/40 px-2 py-1.5 font-mono [overflow-wrap:anywhere]">
-            {result !== null ? prettyJson(result) : error || stateLabel}
-          </pre>
-        </div>
-      </div>
+      )}
     </details>
   );
-}
+});
 
 /** 一组工具调用：默认折叠，标题显示数量、失败数和正在运行的工具；展开收起有过渡。 */
-function ToolGroup({ calls, open, onToggle, appear }: {
+const ToolGroup = memo(function ToolGroup({ groupKey, calls, open, onToggle, appear }: {
+  groupKey: string;
   calls: ToolCallView[];
   open: boolean;
-  onToggle: () => void;
+  onToggle: (key: string) => void;
   /** 实时内容：出现时有入场动画 */
   appear: boolean;
 }) {
@@ -422,7 +447,7 @@ function ToolGroup({ calls, open, onToggle, appear }: {
     <div className={`min-w-0 rounded-xl border border-border-light bg-surface-2/40 text-xs ${appear ? 'message-appear' : ''}`} data-agent-tool-group="">
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => onToggle(groupKey)}
         aria-expanded={open}
         aria-controls={bodyId}
         className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-xl px-3 py-1.5 text-left md:min-h-9"
@@ -455,13 +480,14 @@ function ToolGroup({ calls, open, onToggle, appear }: {
       </div>
     </div>
   );
-}
+});
 
 /** 压缩分隔线：说明从这里起较早的对话以摘要发给模型，展开可看摘要全文；最近一次压缩可以撤回。 */
-function CompactionDivider({ summary, tokensBefore, onUndo, undoDisabled = false, appear = false }: {
+const CompactionDivider = memo(function CompactionDivider({ summary, tokensBefore, messageId, onUndo, undoDisabled = false, appear = false }: {
   summary: string;
   tokensBefore: number;
-  onUndo?: () => void;
+  messageId?: number;
+  onUndo?: (messageId: number) => void;
   undoDisabled?: boolean;
   appear?: boolean;
 }) {
@@ -486,10 +512,10 @@ function CompactionDivider({ summary, tokensBefore, onUndo, undoDisabled = false
           {t(valid ? 'agent.event.compactionSummary' : 'agent.event.compactionInvalidHint')}
         </p>
         <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{summary}</p>
-        {onUndo && (
+        {onUndo && messageId !== undefined && (
           <button
             type="button"
-            onClick={onUndo}
+            onClick={() => onUndo(messageId)}
             disabled={undoDisabled}
             className="soft-button soft-button-secondary mt-2 min-h-11 border-border-light bg-surface px-3 text-xs hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -499,13 +525,13 @@ function CompactionDivider({ summary, tokensBefore, onUndo, undoDisabled = false
       </div>
     </details>
   );
-}
+});
 
 /**
  * 计划里的进度是累计的，每轮小结都会重复前面的内容：只展开最新的一段，较早的折叠成一行。
  * 有了更新的小结后，原来展开的那段随之收起。
  */
-function RoundSummaryNote({ progress, nextRound, latest }: RoundSummary & { latest: boolean }) {
+const RoundSummaryNote = memo(function RoundSummaryNote({ progress, nextRound, latest }: RoundSummary & { latest: boolean }) {
   const { t } = useTranslation();
   return (
     <details
@@ -523,9 +549,9 @@ function RoundSummaryNote({ progress, nextRound, latest }: RoundSummary & { late
       </div>
     </details>
   );
-}
+});
 
-function EventNote({ event }: { event: Exclude<AgentEventPayload, { kind: 'compaction' | 'task_plan' }> }) {
+const EventNote = memo(function EventNote({ event }: { event: Exclude<AgentEventPayload, { kind: 'compaction' | 'task_plan' }> }) {
   const { t } = useTranslation();
   const text = event.kind === 'interrupted'
     ? t('agent.event.interrupted')
@@ -550,7 +576,7 @@ function EventNote({ event }: { event: Exclude<AgentEventPayload, { kind: 'compa
       {text}
     </p>
   );
-}
+});
 
 interface Props {
   messages: AgentMessageView[];
@@ -601,14 +627,14 @@ export default function AgentMessageList({ messages, live, emptyState, proposalB
     stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
   };
 
-  const toggleGroup = (key: string) => setOpenGroups(prev => {
+  const toggleGroup = useCallback((key: string) => setOpenGroups(prev => {
     const next = new Set(prev);
     if (!next.delete(key)) next.add(key);
     return next;
-  });
+  }), []);
 
   const renderGroup = (block: ToolGroupBlock, appear: boolean) => (
-    <ToolGroup key={block.key} calls={block.calls} open={openGroups.has(block.key)} onToggle={() => toggleGroup(block.key)} appear={appear} />
+    <ToolGroup key={block.key} groupKey={block.key} calls={block.calls} open={openGroups.has(block.key)} onToggle={toggleGroup} appear={appear} />
   );
   const renderItem = (item: Exclude<DisplayItem, { kind: 'tool' }>) => {
     if (item.kind === 'user') return <UserBubble key={item.key} content={item.content} attachments={item.attachments} />;
@@ -621,7 +647,8 @@ export default function AgentMessageList({ messages, live, emptyState, proposalB
             key={item.key}
             summary={item.event.summary}
             tokensBefore={item.event.tokens_before}
-            onUndo={onUndoCompaction && item.messageId === history.latestCompactionId ? () => onUndoCompaction(item.messageId) : undefined}
+            messageId={item.messageId}
+            onUndo={onUndoCompaction && item.messageId === history.latestCompactionId ? onUndoCompaction : undefined}
             undoDisabled={proposalBusy}
           />
         )

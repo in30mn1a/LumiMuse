@@ -153,6 +153,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
 const ChatView = require(path.join(root, 'src/components/chat/ChatView.tsx')).default;
 const Home = require(path.join(root, 'src/app/page.tsx')).default;
 const { chatRuntimeStore } = require(path.join(root, 'src/lib/chat-runtime-store.ts'));
+const { clearCharacterDetailCache } = require(path.join(root, 'src/lib/character-detail-cache.ts'));
 const {
   clearCachedMessages,
   readCachedMessages,

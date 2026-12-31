@@ -1,3 +1,4 @@
+import { serializeAlternateGreetings } from '@/lib/alternate-greetings';
 import { prepareWrite } from '@/lib/character-portability/write';
 import type { Database } from 'better-sqlite3';
 import * as crypto from 'crypto';
@@ -361,6 +362,7 @@ export async function duplicateCharacter(db: Database, id: string, publicRoot?: 
         personality: original.personality,
         scenario: original.scenario,
         greeting: original.greeting,
+        alternate_greetings: serializeAlternateGreetings(original.alternate_greetings),
         example_dialogue: original.example_dialogue,
         system_prompt: original.system_prompt,
         other_info: original.other_info || '',

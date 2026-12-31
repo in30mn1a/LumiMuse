@@ -39,6 +39,8 @@ const PUBLIC_PATHS = ['/login', '/api/auth', '/api/health', '/manifest.json'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MULTIPART_ALLOWED_PATHS = new Set(['/api/upload']);
 const ZIP_ALLOWED_PATHS = new Set(['/api/import']);
+// PNG 角色卡直传只允许 image/png；HTML form 无法发送 image/png，天然免疫跨站 form CSRF。
+const PNG_ALLOWED_PATHS = new Set(['/api/import']);
 
 function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): NextResponse | null {
   if (!pathname.startsWith('/api/')) return null;
@@ -49,10 +51,12 @@ function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): Ne
   const isJson = contentType.startsWith('application/json');
   const isMultipart = contentType.startsWith('multipart/form-data');
   const isZip = contentType.startsWith('application/zip');
+  const isPng = contentType.startsWith('image/png');
 
   if (isJson) return null;
   if (isMultipart && MULTIPART_ALLOWED_PATHS.has(pathname)) return null;
   if (isZip && ZIP_ALLOWED_PATHS.has(pathname)) return null;
+  if (isPng && PNG_ALLOWED_PATHS.has(pathname)) return null;
 
   return NextResponse.json(
     { error: '请求 Content-Type 不被允许' },

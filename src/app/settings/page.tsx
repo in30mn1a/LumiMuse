@@ -18,10 +18,12 @@ import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { formatTemplate } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, ChevronDownIcon } from '@/components/ui/icons';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import NumberInput from '@/components/ui/NumberInput';
+import InlineNotice from '@/components/ui/InlineNotice';
 import { useMemoryIndexPanel } from '@/hooks/settings/useMemoryIndexPanel';
 import { useMemoryManagementCharacters } from '@/hooks/settings/useMemoryManagementCharacters';
 import { useMemoryProfilePanel } from '@/hooks/settings/useMemoryProfilePanel';
@@ -144,6 +146,7 @@ export default function SettingsPage() {
   const [pendingSettingsAction, setPendingSettingsAction] = useState<{ message: string; run: () => void; discard?: boolean } | null>(null);
   const [pendingCharacterId, setPendingCharacterId] = useState<string | null>(null);
   const { t, setLang } = useTranslation();
+  useDocumentTitle('title.settings');
   const tRef = useRef(t);
   const { showToast } = useToast();
   const { authEnabled, handleLogout } = useSettingsAuth({
@@ -536,7 +539,7 @@ export default function SettingsPage() {
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col lg:flex-row lg:gap-8 lg:px-4 lg:py-6">
+      <main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-5xl flex-1 flex-col lg:flex-row lg:gap-8 lg:px-4 lg:py-6">
         {/* 同一份导航：手机分类列表/详情，桌面左栏。 */}
         <nav
           className={`${mobileDetail ? 'hidden' : 'flex'} flex-col gap-2 bg-surface p-3 lg:sticky lg:top-20 lg:flex lg:w-48 lg:shrink-0 lg:self-start lg:bg-transparent lg:p-0`}
@@ -569,7 +572,7 @@ export default function SettingsPage() {
           ))}
         </nav>
 
-        <main className={`${mobileDetail ? 'block' : 'hidden'} min-w-0 flex-1 space-y-4 px-3 py-4 sm:px-4 lg:block lg:max-w-[45rem] lg:p-0`}>
+        <div className={`${mobileDetail ? 'block' : 'hidden'} min-w-0 flex-1 space-y-4 px-3 py-4 sm:px-4 lg:block lg:max-w-[45rem] lg:p-0`}>
             <div className="flex items-center gap-2 lg:hidden">
               <button type="button" onClick={backToList} aria-label={t('settings.backToList')} className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-text-secondary hover:bg-surface-2"><ArrowLeftIcon className="h-5 w-5" /></button>
               <h2 className="text-base font-semibold text-text-primary">{t(activeTab === 'memory' ? MEMORY_PAGES.find(panel => panel.key === memoryPage)!.label : SETTINGS_TABS.find(tab => tab.key === activeTab)!.label)}</h2>
@@ -884,10 +887,10 @@ export default function SettingsPage() {
             <MaintenanceSection t={t} />
             </div>
             </fieldset>
-        </main>
-      </div>
+        </div>
+      </main>
 
-      <div className={`${mobileDetail || hasUnsavedDrafts ? 'block' : 'hidden'} sticky bottom-0 z-20 border-t border-border-light bg-surface lg:block`}>
+      <footer className={`${mobileDetail || hasUnsavedDrafts ? 'block' : 'hidden'} sticky bottom-0 z-20 border-t border-border-light bg-surface lg:block`}>
         <div className="mx-auto flex max-w-5xl items-center gap-3 px-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5">
           <p className="flex min-w-0 flex-1 items-center gap-2 text-sm text-text-secondary" aria-live="polite">
             {hasUnsavedDrafts && <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
@@ -905,7 +908,7 @@ export default function SettingsPage() {
             {saving === 'saving' ? t('settings.saving') : t('settings.save')}
           </button>
         </div>
-      </div>
+      </footer>
 
       <ConfirmModal
         open={pendingSettingsAction !== null}
@@ -1096,29 +1099,36 @@ function MaintenanceSection({ t }: { t: (key: string) => string }) {
           </button>
         )}
 
-        {msg && (
-          <span className={`text-sm ${
+        <InlineNotice
+          tone={
+            status === 'error' ? 'error'
+              : status === 'done' && totalCleaned > 0 ? 'success'
+              : status === 'previewed' && totalOrphans > 0 ? 'warning'
+              : 'status'
+          }
+          as="span"
+          className={`text-sm ${
             status === 'error' ? 'text-red-600'
             : status === 'done' && totalCleaned > 0 ? 'text-green-600'
             : status === 'previewed' && totalOrphans > 0 ? 'text-amber-600'
             : 'text-text-muted'
-          }`}>
-            {msg}
-          </span>
-        )}
+          }`}
+        >
+          {msg || null}
+        </InlineNotice>
       </div>
 
-      {status === 'previewed' && orphanFiles && fileOrphanCount > 0 && (
-        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+      <InlineNotice tone="status" as="div" className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+        {status === 'previewed' && orphanFiles && fileOrphanCount > 0 ? (
           <span>{t('settings.cleanupFilePreview').replace('{a}', `${orphanFiles.avatars.orphanCount}/${orphanFiles.avatars.total}`).replace('{at}', `${orphanFiles.attachments.orphanCount}/${orphanFiles.attachments.total}`).replace('{g}', `${orphanFiles.generated.orphanCount}/${orphanFiles.generated.total}`)}</span>
-        </div>
-      )}
+        ) : null}
+      </InlineNotice>
 
-      {status === 'done' && fileResults && fileCleanedCount > 0 && (
-        <div className="mt-3 text-xs text-green-600">
-          {t('settings.cleanupFileResult').replace('{a}', String(fileResults.avatars?.deleted ?? 0)).replace('{at}', String(fileResults.attachments?.deleted ?? 0)).replace('{g}', String(fileResults.generated?.deleted ?? 0))}
-        </div>
-      )}
+      <InlineNotice tone="success" as="div" className="mt-3 text-xs text-green-600">
+        {status === 'done' && fileResults && fileCleanedCount > 0
+          ? t('settings.cleanupFileResult').replace('{a}', String(fileResults.avatars?.deleted ?? 0)).replace('{at}', String(fileResults.attachments?.deleted ?? 0)).replace('{g}', String(fileResults.generated?.deleted ?? 0))
+          : null}
+      </InlineNotice>
     </section>
   );
 }

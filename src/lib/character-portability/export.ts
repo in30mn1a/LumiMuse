@@ -11,6 +11,12 @@ import { loadAllTaskModelPrompts } from '@/lib/task-model-prompts';
 import { parseProfileSourceMessageIds } from '@/lib/profile-source-message-ids';
 import type { WorkEntry } from '@/types';
 
+export {
+  buildSillyTavernCard,
+  exportSillyTavernCardJson,
+  exportSillyTavernCardPng,
+} from '@/lib/character-portability/sillytavern-card';
+
 type Row = Record<string, unknown>;
 
 /** 整份备份读取同一时刻的数据。单角色即使不导出角色卡，也需要验证角色存在。 */

@@ -128,7 +128,7 @@ test('v3 import refreshes both real editor preset fields without losing the edit
       view = render(React.createElement(CharacterEditor, { params: Promise.resolve({ id: 'target' }) }));
     });
     await waitFor(() => assert.equal(view.getByLabelText('preset.fieldLabel').disabled, false));
-    fireEvent.change(view.container.querySelector('input[accept=".zip,.json,application/zip,application/json"]'), {
+    fireEvent.change(view.container.querySelector('input[accept*="json"]'), {
       target: { files: [new window.File([JSON.stringify(backup)], 'backup.json', { type: 'application/json' })] },
     });
     fireEvent.click(view.getByRole('button', { name: 'import.apply' }));

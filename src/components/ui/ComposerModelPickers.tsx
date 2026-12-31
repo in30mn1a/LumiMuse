@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { parseJsonResponse } from '@/lib/http';
-import { PinIcon } from '@/components/ui/icons';
+import { ChevronDownIcon, PinIcon } from '@/components/ui/icons';
 import { sortModelsByPinned } from '@/lib/pinned-models';
 import type { ReasoningEffort } from '@/types';
 
@@ -15,14 +15,6 @@ const REASONING_EFFORT_OPTIONS: ReasoningEffort[] = ['default', 'low', 'medium',
  * 全圆角与输入框外框同心。英文（模型名、强度值）用 Quicksand，中文跟随正文字体设置。
  */
 const PICKER_TRIGGER = 'flex h-9 max-w-full cursor-pointer items-center gap-1 rounded-full px-2 font-[family-name:Quicksand,var(--font-sans)] text-[0.8125rem] font-medium text-text-secondary transition-colors hover:bg-accent/8 hover:text-accent-dark md:h-10 md:gap-1.5 md:px-3';
-
-function ChevronDownIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <path d="M6 9l6 6 6-6" />
-    </svg>
-  );
-}
 
 /** 默认读取当前主接口的模型列表 */
 async function fetchMainModels(): Promise<string[]> {

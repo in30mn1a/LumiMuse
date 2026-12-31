@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { safeFetch } from '@/lib/ssrf-guard';
 
 export const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
+export const MAX_JSON_RESPONSE_SIZE = 32 * 1024 * 1024;
 
 export interface ImageGenerationIO {
   transport?: typeof safeFetch;
@@ -46,16 +47,15 @@ export function createImageClient(label: string, signal: AbortSignal, io: ImageG
     return response;
   }
 
-  // 限制图片和 NAI 原始响应的大小。SD / 自定义的 JSON 含 base64 及额外元数据，
-  // 仍按解码后的图片计算 20 MiB，不能把整个 JSON 当成二进制图片。
-  async function readBody(response: Response, imageLabel?: string): Promise<Buffer> {
-    const prefix = imageLabel ?? label + ' 响应';
+  // 所有响应体均强制执行显式字节上限：图片和 NAI 原始响应受 MAX_IMAGE_SIZE 限制，
+  // SD / ComfyUI / 自定义 API 的 JSON 响应受 MAX_JSON_RESPONSE_SIZE 限制（可容纳 20 MiB base64 图片及元数据）。
+  async function readBody(response: Response, maxBytes: number, bodyLabel = `${label} 响应`): Promise<Buffer> {
     const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10);
-    if (imageLabel && declared > MAX_IMAGE_SIZE) {
+    if (Number.isFinite(declared) && declared > maxBytes) {
       void response.body?.cancel().catch(() => {});
-      throw new Error(`${prefix}过大: ${declared} 字节超过上限 ${MAX_IMAGE_SIZE}`);
+      throw new Error(`${bodyLabel}过大: ${declared} 字节超过上限 ${maxBytes}`);
     }
-    if (!response.body) throw new Error(`${prefix}为空`);
+    if (!response.body) throw new Error(`${bodyLabel}为空`);
 
     const reader = response.body.getReader();
     const cancel = () => { void reader.cancel().catch(() => {}); };
@@ -66,14 +66,14 @@ export function createImageClient(label: string, signal: AbortSignal, io: ImageG
       if (signal.aborted) cancel();
       while (true) {
         const { done, value } = await reader.read().catch(() => {
-          throw new Error(`${prefix}读取失败`);
+          throw new Error(`${bodyLabel}读取失败`);
         });
         signal.throwIfAborted();
         if (done) break;
         total += value.byteLength;
-        if (imageLabel && total > MAX_IMAGE_SIZE) {
+        if (total > maxBytes) {
           cancel();
-          throw new Error(`${prefix}过大: ${total} 字节超过上限 ${MAX_IMAGE_SIZE}`);
+          throw new Error(`${bodyLabel}过大: ${total} 字节超过上限 ${maxBytes}`);
         }
         chunks.push(value);
       }
@@ -94,8 +94,8 @@ export function createImageClient(label: string, signal: AbortSignal, io: ImageG
       if (!response.ok) throw new Error(`${label} 请求失败（HTTP ${response.status}）`);
       return response;
     },
-    async json<T>(response: Response) {
-      return parseJson<T>(await readBody(response), label);
+    async json<T>(response: Response, maxBytes = MAX_JSON_RESPONSE_SIZE) {
+      return parseJson<T>(await readBody(response, maxBytes), label);
     },
     async poll(url: string, ms: number) {
       if (io.delay) await io.delay(ms, signal);
@@ -106,9 +106,9 @@ export function createImageClient(label: string, signal: AbortSignal, io: ImageG
     async download(url: string) {
       const response = await request(url);
       if (!response.ok) throw new Error(`下载图片失败: ${response.status}`);
-      return readBody(response, '响应体');
+      return readBody(response, MAX_IMAGE_SIZE, '响应体');
     },
-    readImageResponse: (response: Response) => readBody(response, `${label} 响应`),
+    readImageResponse: (response: Response) => readBody(response, MAX_IMAGE_SIZE, `${label} 响应`),
   };
 }
 

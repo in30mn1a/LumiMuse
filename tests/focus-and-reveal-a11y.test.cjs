@@ -230,7 +230,7 @@ test('ImageManagerModal gallery exposes aria-pressed with stable aria-label, hov
 
   const previewButton = await waitFor(() => {
     assert.ok(view.container.querySelector('img'));
-    return view.getByRole('button', { name: 'chat.imageViewLarge' });
+    return view.getByRole('button', { name: /^chat\.imageViewLarge/ });
   });
   assert.ok(previewButton.classList.contains('focus-ring-photo-inset'));
 

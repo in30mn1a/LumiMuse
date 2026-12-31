@@ -321,6 +321,12 @@
     background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   }
 
+  /* WCAG 2.2 SC 2.5.8 (C42)：使用显式 CSS px 保证紧凑图标按钮在任意根字号（含 small=14px）下都不小于 24×24 CSS px */
+  .hit-target-min {
+    min-width: 24px;
+    min-height: 24px;
+  }
+
   .input-rich,
   .select-rich,
   .textarea-rich {

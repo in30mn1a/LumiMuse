@@ -658,16 +658,16 @@ export default function PresetDetailPage({ params }: Props) {
           </ul>
         </section>
 
-        <Modal
-          open={editingEntry !== null}
-          onClose={requestCloseEditor}
-          suspended={confirmDiscardOpen}
-          title={editingEntry ? formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name }) : undefined}
-          maxWidth="max-w-2xl"
-          closeOnBackdrop={false}
-          initialFocus="dialog"
-        >
-          {editingEntry && (
+        {editingEntry && (
+          <Modal
+            open
+            onClose={requestCloseEditor}
+            suspended={confirmDiscardOpen}
+            title={formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
+            maxWidth="max-w-2xl"
+            closeOnBackdrop={false}
+            initialFocus="dialog"
+          >
             <div className="flex flex-col gap-4">
               <FormField label={t('preset.entryName')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                 <input
@@ -756,8 +756,8 @@ export default function PresetDetailPage({ params }: Props) {
                 </button>
               </div>
             </div>
-          )}
-        </Modal>
+          </Modal>
+        )}
         <ConfirmModal
           open={confirmDiscardOpen}
           title={t('common.unsavedChanges')}

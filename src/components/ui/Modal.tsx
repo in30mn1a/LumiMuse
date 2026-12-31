@@ -61,6 +61,11 @@ interface BackgroundLockState {
 
 const backgroundLocks = new Map<HTMLElement, BackgroundLockState>();
 const NON_VISUAL_BODY_TAGS = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'LINK', 'META']);
+/**
+ * 当前未 suspended 的 Modal 栈（按激活先后排列）。
+ * 叠放弹窗下层没有设 suspended 时，Esc 与 Tab 焦点陷阱只由栈顶处理，避免多层同时响应同一次按键。
+ */
+const activeModalStack: symbol[] = [];
 
 function setInertState(el: HTMLElement, value: boolean) {
   if (value) {
@@ -79,6 +84,9 @@ function acquireBackgroundInert(portalNode: HTMLElement | null): () => void {
     if (!(child instanceof HTMLElement)) continue;
     if (child === portalNode) continue;
     if (child.hasAttribute('data-modal-portal')) continue;
+    // 全局 Toast 视口等带 data-modal-exempt 标记的 body 直接子节点不参与隔离：
+    // 保证弹窗打开期间 Toast 的 live region 仍可读屏播报、关闭按钮仍可点击（兼容后续常驻 Toast 容器）。
+    if (child.hasAttribute('data-modal-exempt')) continue;
     if (NON_VISUAL_BODY_TAGS.has(child.tagName)) continue;
 
     const existing = backgroundLocks.get(child);
@@ -154,6 +162,11 @@ export default function Modal({
   const [mounted] = useState(() => typeof document !== 'undefined');
   // 用 React 18+ 的 useId 生成稳定 id，替代渲染期间调用 Math.random（impure）
   const titleAutoId = useId();
+  // 当前实例在叠放栈里的唯一标识
+  const stackIdRef = useRef<symbol | null>(null);
+  if (stackIdRef.current === null) {
+    stackIdRef.current = Symbol('modal-stack-id');
+  }
 
   // 背景兄弟节点引用计数 inert + aria-hidden：声明在焦点恢复之前，确保关闭时先解除背景 inert 再恢复原焦点
   useEffect(() => {
@@ -185,12 +198,31 @@ export default function Modal({
     };
   }, [open, initialFocus]);
 
+  // 登记当前活跃层；上层 suspended 解除时重新入栈，成为新的栈顶
+  useEffect(() => {
+    if (!open || !mounted || suspended) return;
+    const stackId = stackIdRef.current;
+    if (stackId === null) return;
+    if (!activeModalStack.includes(stackId)) {
+      activeModalStack.push(stackId);
+    }
+    return () => {
+      const index = activeModalStack.indexOf(stackId);
+      if (index !== -1) activeModalStack.splice(index, 1);
+    };
+  }, [open, mounted, suspended]);
+
   // ESC 关闭 + Tab 焦点陷阱
   useEffect(() => {
     if (!open || suspended) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // 只有最上层活跃 Modal 响应 Esc / Tab：下层未显式设 suspended 也不会抢按键
+      if (activeModalStack[activeModalStack.length - 1] !== stackIdRef.current) return;
+
       if (event.key === 'Escape') {
+        // 输入法组字期间 Esc 只是取消候选词（部分平台 key 为 Esc 但 keyCode=229 或 isComposing=true）
+        if (event.isComposing || event.keyCode === 229) return;
         event.stopPropagation();
         onClose();
         return;

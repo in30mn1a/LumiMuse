@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -142,9 +143,12 @@ function SearchHarness({ GlobalSearch }) {
 }
 
 test.afterEach(() => cleanup());
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  Module._resolveFilename = originalResolveFilename;
+  Module._load = originalLoad;
+  delete require.extensions['.ts'];
+  delete require.extensions['.tsx'];
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('MemoryCard selection uses a real checkbox and invokes onSelect once per activation', async () => {
@@ -650,6 +654,158 @@ test('Prompt preset entry editor uses Modal with accessible name, Escape focus r
     global.fetch = originalFetch;
     window.scrollTo = originalScrollTo;
   }
+});
+
+test('Stacked Modals without suspended keep Tab and Escape on the topmost layer only', async () => {
+  const user = userEvent.setup({ document });
+  const Modal = loadComponent('../src/components/ui/Modal.tsx');
+  const closes = [];
+
+  function Harness({ secondOpen }) {
+    return React.createElement(React.Fragment, null,
+      React.createElement('button', { type: 'button' }, 'background button'),
+      React.createElement(Modal, { open: true, onClose: () => closes.push('first'), title: 'Lower Modal' },
+        React.createElement('button', { type: 'button' }, 'lower first'),
+        React.createElement('button', { type: 'button' }, 'lower second'),
+      ),
+      secondOpen && React.createElement(Modal, { open: true, onClose: () => closes.push('second'), title: 'Upper Modal' },
+        React.createElement('button', { type: 'button' }, 'upper first'),
+        React.createElement('button', { type: 'button' }, 'upper second'),
+      ),
+    );
+  }
+
+  const view = render(React.createElement(Harness, { secondOpen: true }));
+  const lowerDialog = view.getByRole('dialog', { name: 'Lower Modal', hidden: true });
+  const upperDialog = view.getByRole('dialog', { name: 'Upper Modal' });
+  const lowerFirst = within(lowerDialog).getByRole('button', { name: 'lower first' });
+  const upperFirst = within(upperDialog).getByRole('button', { name: 'upper first' });
+  const upperSecond = within(upperDialog).getByRole('button', { name: 'upper second' });
+
+  await waitFor(() => assert.ok(document.activeElement === upperFirst, 'upper first control should be focused initially'));
+
+  await user.tab();
+  assert.ok(document.activeElement === upperSecond, 'Tab from upper first should move to upper second, not lower layer');
+  await user.tab();
+  assert.ok(document.activeElement === upperFirst, 'Tab from upper second should wrap to upper first');
+  await user.tab({ shift: true });
+  assert.ok(document.activeElement === upperSecond, 'Shift+Tab from upper first should wrap to upper second');
+
+  // Even if focus somehow lands on the lower dialog, Tab belongs to the topmost layer
+  lowerFirst.focus();
+  await user.tab();
+  assert.ok(document.activeElement === upperFirst, 'Tab must reclaim focus into the topmost dialog');
+
+  // Escape only closes the topmost layer once per press
+  await user.keyboard('{Escape}');
+  assert.deepEqual(closes, ['second'], 'Escape must only trigger the topmost modal onClose');
+
+  view.rerender(React.createElement(Harness, { secondOpen: false }));
+  await user.keyboard('{Escape}');
+  assert.deepEqual(closes, ['second', 'first'], 'after upper closes, lower becomes active for Escape');
+});
+
+test('Modal background inert leaves toast viewport clickable and exposed to assistive technology', () => {
+  const Modal = loadComponent('../src/components/ui/Modal.tsx');
+  Module._load = function loadToastWithI18n(request, parent, isMain) {
+    if (request === '@/lib/i18n-context') {
+      return { useTranslation: () => ({ t: key => key }) };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let toastModule;
+  try {
+    const toastPath = require.resolve('../src/components/ui/Toast.tsx');
+    delete require.cache[toastPath];
+    toastModule = require('../src/components/ui/Toast.tsx');
+  } finally {
+    Module._load = originalLoad;
+  }
+  const { ToastProvider: RealToastProvider, useToast: RealUseToast } = toastModule;
+
+  function ShowToastButton() {
+    const { showToast } = RealUseToast();
+    return React.createElement('button', {
+      type: 'button',
+      onClick: () => showToast('草稿保存失败，请重试', 'error'),
+    }, 'trigger toast');
+  }
+
+  render(
+    React.createElement(RealToastProvider, null,
+      React.createElement(ShowToastButton),
+      React.createElement(Modal, { open: true, onClose: () => {}, title: 'Blocking Dialog' },
+        React.createElement('button', { type: 'button' }, 'inside modal'),
+      ),
+    ),
+  );
+
+  const originalSetTimeout = global.setTimeout;
+  global.setTimeout = () => 0;
+  try {
+    fireEvent.click(within(document.body).getByRole('button', { name: 'trigger toast', hidden: true }));
+  } finally {
+    global.setTimeout = originalSetTimeout;
+  }
+
+  // 弹窗打开期间：Toast 的 alert 角色对读屏可见（未被 aria-hidden 隐藏），关闭按钮未被 inert 且可点击关闭
+  const alertNode = within(document.body).getByRole('alert');
+  assert.ok(alertNode.textContent.includes('草稿保存失败，请重试'));
+  assert.ok(alertNode.closest('[aria-hidden="true"]') === null, 'toast alert must not sit under an aria-hidden ancestor');
+
+  const toastDismiss = within(alertNode).getByRole('button', { name: 'common.close' });
+  let node = toastDismiss;
+  while (node && node !== document.body) {
+    assert.ok(!node.hasAttribute('inert'), 'toast dismiss button must not be inside an inert subtree');
+    node = node.parentElement;
+  }
+  fireEvent.click(toastDismiss);
+  assert.ok(within(document.body).queryByRole('alert') === null, 'toast dismiss button should still work while modal is open');
+});
+
+test('Modal skips an already-mounted persistent toast container marked data-modal-exempt', () => {
+  // 模拟 #124 常驻 Toast 视口：在弹窗打开之前就已挂在 document.body 下
+  const persistentToast = document.createElement('div');
+  persistentToast.setAttribute('data-modal-exempt', 'true');
+  persistentToast.innerHTML = '<div role="status" aria-live="polite">ready</div>';
+  document.body.appendChild(persistentToast);
+
+  try {
+    const Modal = loadComponent('../src/components/ui/Modal.tsx');
+    const { unmount } = render(React.createElement(Modal, {
+      open: true,
+      onClose: () => {},
+      title: 'Modal over persistent toast',
+    }, React.createElement('button', { type: 'button' }, 'ok')));
+
+    assert.ok(!persistentToast.hasAttribute('inert'), 'persistent toast container must not get inert');
+    assert.equal(persistentToast.getAttribute('aria-hidden'), null, 'persistent toast container must not get aria-hidden');
+    assert.ok(within(document.body).getByRole('status'), 'status live region inside toast container stays visible to role queries');
+    unmount();
+    assert.ok(!persistentToast.hasAttribute('inert'), 'persistent toast still not inert after modal closes');
+  } finally {
+    persistentToast.remove();
+  }
+});
+
+test('Modal ignores Escape during IME composition (isComposing or keyCode 229)', () => {
+  const Modal = loadComponent('../src/components/ui/Modal.tsx');
+  let closeCount = 0;
+  render(React.createElement(Modal, {
+    open: true,
+    onClose: () => { closeCount += 1; },
+    title: 'IME Test',
+  }, React.createElement('input', { type: 'text' })));
+
+  const input = within(document.body).getByRole('textbox');
+  fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+  assert.equal(closeCount, 0, 'Escape with isComposing=true must not close modal');
+
+  fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+  assert.equal(closeCount, 0, 'Escape with keyCode=229 must not close modal');
+
+  fireEvent.keyDown(input, { key: 'Escape', isComposing: false, keyCode: 27 });
+  assert.equal(closeCount, 1, 'normal Escape should still close modal');
 });
 
 test('ResetExtractionModal exposes checkbox semantics, aria-checked state, and sr-only extraction status text', async () => {

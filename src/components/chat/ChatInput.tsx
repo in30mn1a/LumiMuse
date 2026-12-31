@@ -6,7 +6,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { prepareAttachmentPayload } from '@/lib/attachment-payload';
 import { behaviorPillLabel } from '@/hooks/chat/useBehaviorPill';
 import { useComposerAttachments } from '@/hooks/useComposerAttachments';
-import { SendIcon, StopIcon } from '@/components/ui/icons';
+import { SendIcon, StopIcon, XIcon } from '@/components/ui/icons';
 import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components/ui/ComposerActions';
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
 import type { MessageAttachment as AttachmentItem } from '@/types';
@@ -40,14 +40,6 @@ function PillIcon({ className }: { className?: string }) {
         <rect x="2.5" y="7.75" width="19" height="8.5" rx="4.25" />
         <path d="M12 7.75v8.5" />
       </g>
-    </svg>
-  );
-}
-
-function XIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={className} aria-hidden="true">
-      <path d="M18 6L6 18M6 6l12 12" />
     </svg>
   );
 }
@@ -122,7 +114,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
                   title={t('pill.remove')}
                   aria-label={formatTemplate(t('pill.removeLabel'), { name: pillLabel })}
                 >
-                  <XIcon className="h-3 w-3" />
+                  <XIcon className="h-3 w-3 stroke-2" />
                 </button>
               </div>
             )}

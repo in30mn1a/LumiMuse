@@ -1,5 +1,6 @@
 'use client';
 
+import { useId } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { GitBranchIcon } from '@/components/ui/icons';
@@ -38,19 +39,21 @@ export default function DeleteConvModal({
   onJumpToChild,
 }: Props) {
   const { t } = useTranslation();
+  const titleId = useId();
   const hasBlockedChildren = Boolean(blockedChildren && blockedChildren.length > 0);
 
   return (
     <Modal
       open={open}
       onClose={busy ? () => {} : onClose}
+      ariaLabelledBy={titleId}
       padded={false}
       closeOnBackdrop={false}
       dialogClassName="surface-panel w-full max-w-md p-5"
     >
       {hasBlockedChildren && blockedChildren ? (
         <>
-          <h3 className="section-title text-xl">{t('chat.deleteBlockedTitle')}</h3>
+          <h3 id={titleId} className="section-title text-xl">{t('chat.deleteBlockedTitle')}</h3>
           <p className="mt-2.5 section-copy">
             {formatTemplate(t('chat.deleteBlockedDesc'), { count: blockedChildren.length })}
           </p>
@@ -114,7 +117,7 @@ export default function DeleteConvModal({
         </>
       ) : (
         <>
-          <h3 className="section-title text-xl">{t('chat.deleteTitle')}</h3>
+          <h3 id={titleId} className="section-title text-xl">{t('chat.deleteTitle')}</h3>
           <p className="mt-3 section-copy">{t('chat.deleteConfirm')}</p>
           <div className="mt-5 flex justify-end gap-2">
             <button

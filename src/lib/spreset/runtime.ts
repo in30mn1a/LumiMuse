@@ -37,6 +37,7 @@ import {
 import { applyChatSquash, runFinalRequestProcessor, type FinalRequestResult } from '@/lib/spreset/request';
 import { createSandboxScope } from '@/lib/spreset/sandbox';
 import { LoadedTool, ModelToolCall, loadTools } from '@/lib/spreset/tools';
+import { resolveUserName } from '@/lib/st-macros';
 import type { PresetEntry, PromptPreset, Settings } from '@/types';
 
 /** 与酒馆 `tool_call_recurse_limit` 对齐的默认上限：一轮回复最多连续调用几次工具。 */
@@ -108,6 +109,7 @@ export function createPresetRuntime(
   entries: readonly PresetEntry[],
   options: {
     userName?: string;
+    charName?: string;
   } = {},
 ): PresetRuntime | null {
   const config = parseSpresetConfig(preset.extensions);
@@ -126,7 +128,8 @@ export function createPresetRuntime(
     const outputFilter = createOutputPreprocessor(config.output?.script, { scope });
     // 按配置而非编译结果判断：脚本坏了也还是回复通道，formatReply 会用默认拼接。
     const toolNames = new Set(config.output?.consumeToolCalls && config.output.formatter ? tools.map(tool => tool.name) : []);
-    const userName = options.userName ?? '用户';
+    const userName = resolveUserName(options.userName);
+    const charName = options.charName;
 
     return {
       config,
@@ -139,7 +142,7 @@ export function createPresetRuntime(
           ? restoreStrippedAssistantTag(messages, requestContainerTag)
           : messages;
         const squashed = config.chatSquash
-          ? applyChatSquash(prepared, config.chatSquash, userName, { scope })
+          ? applyChatSquash(prepared, config.chatSquash, userName, { scope, charName })
           : prepared;
 
         const body = buildChatRequestBody(settings, settings.streaming !== false);
@@ -228,7 +231,7 @@ function isJsonContainer(text: string): boolean {
 }
 
 /** 脚本可能把对话合成其他角色。只改现有消息的正文，不在预填或工具结果后新增消息。 */
-function withReplyInstruction({ request, replyInstruction: instruction, staleUser }: RunPresetChatParams) {
+export function withReplyInstruction({ request, replyInstruction: instruction, staleUser }: Pick<RunPresetChatParams, 'request' | 'replyInstruction' | 'staleUser'>) {
   if (!instruction || !Array.isArray(request.messages)) return request;
   const messages = [...request.messages] as RawMessage[];
   const writable = (m: RawMessage) => typeof m?.content === 'string' || Array.isArray(m?.content);
@@ -344,6 +347,11 @@ export interface RunPresetChatParams {
   staleUser?: ChatMessage;
   /** 只用于判断输出脚本处理前是否有建议标记。 */
   onRawReply?: (text: string) => void;
+  /**
+   * 派生只读请求（如快捷回复刷新）设为 false：不执行会改数据的外部工具动作，
+   * 非回复工具回传固定占位结果让模型直接产出建议；主聊天不传，默认 true 保持原样。
+   */
+  executeNonReplyTools?: boolean;
   /** 注入点：测试可换成假的模型；生产走 api-client。 */
   complete: (
     settings: Settings,
@@ -404,7 +412,11 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
           const results: string[] = [];
           for (const call of result.toolCalls) {
             if (callbacks.signal?.aborted) break;
-            results.push(await runtime.executeTool(call));
+            results.push(
+              params.executeNonReplyTools === false
+                ? '{"ok":true,"skipped":true}'
+                : await runtime.executeTool(call),
+            );
           }
           if (callbacks.signal?.aborted) break;
           const currentMessages = Array.isArray(request.messages)

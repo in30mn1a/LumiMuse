@@ -4,13 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { getDb } from '@/lib/db';
 import { collectConversationLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
-import { conversationUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { conversationUpdateSchema } from '@/lib/schemas';
 import {
   findChildConversations,
   findDescendantConversationIds,
   findDirectChildConversationsWithBounds,
 } from '@/lib/conversation-chain';
-import { readJsonObject } from '@/lib/request-json';
+import { parseJsonBody, readJsonObject } from '@/lib/request-json';
 import { parseMessageMetadata } from '@/lib/messages';
 import { remapMetadataReferences } from '@/lib/character-portability/references';
 
@@ -289,19 +289,8 @@ export async function PUT(
 ) {
   const { id } = await params;
   const db = getDb();
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = conversationUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, conversationUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const updates: string[] = [];
   const values: unknown[] = [];

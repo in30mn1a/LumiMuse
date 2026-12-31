@@ -3,7 +3,8 @@ import { getDb } from '@/lib/db';
 import { loadSettings } from '@/lib/settings';
 import { ApiProvider } from '@/types';
 import { randomUUID } from 'crypto';
-import { providerCreateSchema, providerUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { providerCreateSchema, providerUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { API_KEY_MASK } from '@/lib/constants';
 import { requireAuth } from '@/lib/route-auth';
 
@@ -57,19 +58,8 @@ export async function POST(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return unauthorized;
 
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = providerCreateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, providerCreateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();
 
@@ -124,19 +114,8 @@ export async function PUT(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return unauthorized;
 
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = providerUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, providerUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { loadSettings } from '@/lib/settings';
 import { formatZodFieldErrors, replySuggestionsRefreshBodySchema } from '@/lib/schemas';
 import { publicErrorMessage } from '@/lib/public-error';
+import { DEFAULT_MAX_JSON_BYTES, readTextWithLimit } from '@/lib/request-json';
 import {
   refreshConversationReplySuggestions,
   ReplySuggestionRefreshError,
@@ -14,10 +15,15 @@ export async function POST(
   const { id } = await params;
 
   let rawBody: unknown = {};
-  const rawText = await request.text();
-  if (rawText.trim()) {
+  const raw = await readTextWithLimit(request, DEFAULT_MAX_JSON_BYTES);
+  if (!raw.ok) {
+    return raw.reason === 'too_large'
+      ? NextResponse.json({ error: 'Request body too large' }, { status: 413 })
+      : NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+  if (raw.text.trim()) {
     try {
-      rawBody = JSON.parse(rawText);
+      rawBody = JSON.parse(raw.text);
     } catch {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }

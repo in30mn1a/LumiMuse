@@ -71,4 +71,9 @@ export function renderExampleDialogue(
   ].join('\n\n');
 }
 
-
+/** 显式配置了非「用户」的显示名时，返回给模型看的称呼映射说明；未设置时为空串，不改变请求字节。 */
+export function buildUserNameMappingInstruction(userName: string | null | undefined): string {
+  const name = typeof userName === 'string' ? userName.trim() : '';
+  if (!name || name === DEFAULT_USER_NAME) return '';
+  return `## 用户称呼\n对话记录或旧记忆里出现的字面称呼「用户」，指的就是${name}（用户本人），是同一个称呼对象，不要当成另一个人。`;
+}

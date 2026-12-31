@@ -367,3 +367,179 @@ test('预设导入识别新增 SillyTavern 宏且不产生 unsupported_macro 警
     db.close();
   }
 });
+
+// ── 审查修复：pick 种子一致、设置未加载完的开场白、用户显示名映射与缓存提示 ──────────
+
+test('同一段人设经 marker 引用和经宏引用时 {{pick}} 选出同一结果', async () => {
+  const db = new Database(':memory:');
+  dbMod.__migrateForTests(db);
+  dbMod.__setDbForTests(db);
+  try {
+    const character = makeCharacter({
+      system_prompt: '你是 {{pick::温柔::冷淡::活泼::沉稳::傲娇}} 的书店店主。',
+      basic_info: '住在 {{pick::海边::山里::城里::森林里}}。',
+      personality: '性格 {{pick::开朗::内敛::直率::细腻::慢热}}，习惯 {{pick::早起::晚睡::午睡}}。',
+      scenario: '此刻 {{pick::下着小雨::飘着雪::阳光很好::起风了}}。',
+      example_dialogue: '{{user}}: {{pick::早上好::晚上好::好久不见}}\n{{char}}: {{pick::欢迎::你来啦::快进来}}',
+    });
+    const settings = { ...DEFAULT_SETTINGS, show_timestamps: false, user_name: '星野', client_timezone: 'Asia/Tokyo' };
+    const pairs = [
+      ['charDescription', 'description'],
+      ['charPersonality', 'personality'],
+      ['scenario', 'scenario'],
+      ['dialogueExamples', 'mesExamples'],
+    ];
+    for (const [markerKey, macroName] of pairs) {
+      const preset = presetLib.createPreset({ name: `pick-pair-${markerKey}` });
+      presetLib.upsertEntry({ preset_id: preset.id, name: 'Marker', role: 'user', is_marker: true, marker_key: markerKey, sort_order: 10 });
+      presetLib.upsertEntry({ preset_id: preset.id, name: 'Macro', role: 'system', content: `<<宏>>{{${macroName}}}<<结束>>`, sort_order: 20 });
+      const out = await assemblePresetPrompt(
+        character, [makeMessage(1, 'user', 'hi')], settings, '', undefined, preset, presetLib.listEntries(preset.id),
+      );
+      const allText = out.map(x => String(x.content)).join('\n');
+      const macroMatch = allText.match(/<<宏>>([\s\S]*?)<<结束>>/);
+      assert.ok(macroMatch, `${macroName} 宏输出存在`);
+      const macroText = macroMatch[1];
+      if (markerKey === 'dialogueExamples') {
+        assert.ok(allText.includes('<example_dialogue>\n' + macroText + '\n</example_dialogue>'),
+          `dialogueExamples marker（去包装后）应与 {{mesExamples}} 完全一致：\nall=${allText}\nmacro=${macroText}`);
+      } else {
+        assert.ok(allText.includes(macroText), `marker ${markerKey} 应与宏 {{${macroName}}} 选出同一结果：\nall=${allText}\nmacro=${macroText}`);
+      }
+    }
+  } finally {
+    dbMod.__resetDbForTests();
+    db.close();
+  }
+});
+
+test('角色字段含嵌套内容宏引用时，marker 与 {{description}}/{{mesExamples}} 也保持一致', async () => {
+  const db = new Database(':memory:');
+  dbMod.__migrateForTests(db);
+  dbMod.__setDbForTests(db);
+  try {
+    const character = makeCharacter({
+      system_prompt: '你是{{char}}，性格参考：{{personality}}，来自{{pick::北方::南方}}。',
+      basic_info: '基本信息 {{pick::甲::乙::丙::丁}}。',
+      personality: '{{pick::开朗::安静::沉稳}}，爱喝茶 {{pick::龙井::乌龙}}。',
+      example_dialogue: '{{user}}: {{pick::你好::早安::晚安}}\n{{char}}: {{pick::好::嗯::在呢}}',
+    });
+    const settings = { ...DEFAULT_SETTINGS, show_timestamps: false, user_name: '星野' };
+    for (const [markerKey, macroName] of [['charDescription', 'description'], ['dialogueExamples', 'mesExamples']]) {
+      const preset = presetLib.createPreset({ name: 'nested-pick-' + markerKey });
+      presetLib.upsertEntry({ preset_id: preset.id, name: 'Marker', role: 'user', is_marker: true, marker_key: markerKey, sort_order: 10 });
+      presetLib.upsertEntry({ preset_id: preset.id, name: 'Macro', role: 'system', content: '<<宏>>{{' + macroName + '}}<<结束>>', sort_order: 20 });
+      const out = await assemblePresetPrompt(
+        character, [makeMessage(1, 'user', 'hi')], settings, '', undefined, preset, presetLib.listEntries(preset.id),
+      );
+      const allText = out.map(x => String(x.content)).join('\n');
+      const macroText = allText.match(/<<宏>>([\s\S]*?)<<结束>>/)[1];
+      if (markerKey === 'dialogueExamples') {
+        assert.ok(allText.includes('<example_dialogue>\n' + macroText + '\n</example_dialogue>'), '\nall=' + allText + '\nmacro=' + macroText);
+      } else {
+        assert.ok(allText.includes(macroText), '\nall=' + allText + '\nmacro=' + macroText);
+      }
+    }
+  } finally {
+    dbMod.__resetDbForTests();
+    db.close();
+  }
+});
+
+test('预设路径与标准路径对 other_info 的宏处理一致', async () => {
+  const character = makeCharacter({
+    other_info: '【后置】{{char}}不许对{{user}}说谎；当前心情 {{pick::平静::愉快}}。',
+  });
+  const settings = { ...DEFAULT_SETTINGS, show_timestamps: false, user_name: '林晚' };
+  const standard = await assemblePrompt(character, [makeMessage(1, 'user', '你好')], settings, '');
+  const stdMatch = String(standard[0].content).match(/## 其他补充信息\n([^\n]+)/);
+  assert.ok(stdMatch, '标准路径包含 other_info');
+  assert.ok(!stdMatch[1].includes('{{char}}') && !stdMatch[1].includes('{{user}}'), '标准路径 other_info 的 char/user 也应展开');
+
+  const preset = { id: 'p-plain', name: 'plain', extensions: {}, story_plot_strip: false, strip_tags: [], enabled: true };
+  const entries = [
+    { id: 'h', preset_id: 'p-plain', name: 'H', role: 'system', content: '', is_marker: true, marker_key: 'chatHistory', enabled: true, injection_position: 0, injection_depth: 4, injection_order: 100, sort_order: 10 },
+  ];
+  const presetOut = await assemblePresetPrompt(character, [makeMessage(1, 'user', '你好')], settings, '', undefined, preset, entries);
+  const presetOther = presetOut.map(m => String(m.content)).find(t => t.includes('## 其他补充信息'));
+  assert.ok(presetOther);
+  const presetMatch = presetOther.match(/## 其他补充信息\n([^\n]+)/);
+  assert.ok(presetMatch);
+  assert.equal(presetMatch[1], stdMatch[1], '预设与标准路径的 other_info 展开结果逐字节一致');
+});
+
+test('user_name 非空时提示模型「用户」即显示名，未设置时请求与现状逐字节一致', async () => {
+  const db = new Database(':memory:');
+  dbMod.__migrateForTests(db);
+  dbMod.__setDbForTests(db);
+  try {
+    // 使用不含宏的纯文本角色，确保 user_name 是唯一变量
+    const plainChar = makeCharacter({
+      system_prompt: '你是露米，一位书店店主。',
+      basic_info: '温柔细心。',
+      personality: '安静。',
+      scenario: '雨天的书店。',
+      greeting: '欢迎光临。',
+      example_dialogue: '',
+      other_info: '书店角落有一台老式收音机。',
+    });
+    const history = [
+      { ...makeMessage(1, 'user', '我喜欢喝红茶。'), content: '我喜欢喝红茶。' },
+      { ...makeMessage(2, 'assistant', '我记住了。') },
+    ];
+
+    for (const presetEnabled of [false, true]) {
+      const preset = presetEnabled ? presetLib.createPreset({ name: 'display-name-map-preset' }) : null;
+      if (preset) {
+        presetLib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'system', is_marker: true, marker_key: 'charDescription', sort_order: 10 });
+        presetLib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', is_marker: true, marker_key: 'chatHistory', sort_order: 20 });
+      }
+      const run = async userName => assembleChatPrompt({
+        character: { ...plainChar, active_preset_id: preset ? preset.id : null },
+        messages: history,
+        settings: { ...DEFAULT_SETTINGS, show_timestamps: false, user_name: userName },
+        memories: '',
+        memoryIsStable: true,
+        worksCatalogText: '',
+        generationType: 'normal',
+      }).then(r => r.messages);
+
+      const blank = await run('');
+      const spaces = await run('   ');
+      assert.deepEqual(spaces, blank, `${presetEnabled ? '预设' : '普通'}路径：空白显示名与空串逐字节一致`);
+      for (const m of blank) {
+        assert.ok(!String(m.content).includes('用户称呼'), '未设显示名时不应添加额外称呼映射说明');
+      }
+
+      const named = await run('阿星');
+      const namedJoined = named.map(m => String(m.content)).join('\n');
+      // 说明必须同时点明字面称呼「用户」和具体显示名「阿星」，且说明两者是同一用户
+      const hasMapping = named.some(m => {
+        const text = String(m.content);
+        return text.includes('用户') && text.includes('阿星') && (text.includes('同一') || text.includes('指的是') || text.includes('就是'));
+      });
+      assert.ok(hasMapping, `${presetEnabled ? '预设' : '普通'}路径：设置了显示名时必须让模型知道「用户」就是「阿星」\n${namedJoined}`);
+      assert.ok(namedJoined.includes('用户称呼'), '映射说明有独立清晰的段落');
+    }
+  } finally {
+    dbMod.__resetDbForTests();
+    db.close();
+  }
+});
+
+test('user_name 设置宏说明提示 {{random}} / {{time}} 会影响提示词缓存（中英文）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const file = path.resolve(__dirname, '../src/lib/i18n.ts');
+  const source = fs.readFileSync(file, 'utf8');
+  // 提取中英文两段 translations 中对应 key 的字面值
+  const zhBlock = source.slice(source.indexOf('zh: {'), source.indexOf('en: {'));
+  const enBlock = source.slice(source.indexOf('en: {'));
+  for (const key of ['settings.userNameHint']) {
+    const zhMatch = zhBlock.match(new RegExp(`'${key.replace('.', '\\.')}':\\s*'([^']*)'`));
+    const enMatch = enBlock.match(new RegExp(`'${key.replace('.', '\\.')}':\\s*'([^']*)'`));
+    assert.ok(zhMatch && enMatch, `中英文都存在 ${key}`);
+    assert.ok(zhMatch[1].includes('random') && zhMatch[1].includes('缓存'), `中文 ${key} 提及 random/缓存：${zhMatch[1]}`);
+    assert.ok(enMatch[1].includes('random') && enMatch[1].toLowerCase().includes('cache'), `英文 ${key} 提及 random/cache：${enMatch[1]}`);
+  }
+});

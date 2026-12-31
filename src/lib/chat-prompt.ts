@@ -5,6 +5,7 @@ import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
 import {
+  buildUserNameMappingInstruction,
   OTHER_INFO_SECTION_TITLE,
   renderExampleDialogue,
 } from '@/lib/character-prompt-sections';
@@ -136,6 +137,7 @@ function buildSystemPrompt(
   worksCatalogText: string,
   instructions: string,
   expandField: (raw: string, slot: string) => string,
+  userNameMappingNote: string,
 ): string {
   let prompt = '';
 
@@ -177,7 +179,7 @@ function buildSystemPrompt(
     prompt += `${worksCatalogText}\n\n`;
   }
 
-  return prompt + instructions;
+  return prompt + instructions + (userNameMappingNote ? `\n\n${userNameMappingNote}` : '');
 }
 
 export { renderExampleDialogue } from '@/lib/character-prompt-sections';
@@ -237,6 +239,7 @@ export async function assemblePrompt(
     worksCatalogText,
     instructions.system,
     expandField,
+    buildUserNameMappingInstruction(settings.user_name),
   );
   const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
 

@@ -82,7 +82,8 @@ export default function ChatView({
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
-  const [userName, setUserName] = useState('');
+  // undefined 表示 /api/settings 尚未返回；空串才是已加载但未设置显示名。
+  const [userName, setUserName] = useState<string | undefined>(undefined);
   const [clientTimezone, setClientTimezone] = useState('');
   const [currentModel, setCurrentModel] = useState('');
   // 思考强度：'default' 时请求体不发送 reasoning_effort 字段

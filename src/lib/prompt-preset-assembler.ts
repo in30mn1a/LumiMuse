@@ -12,6 +12,7 @@
 
 import type { ChatMessage } from '@/lib/api-client';
 import {
+  buildUserNameMappingInstruction,
   OTHER_INFO_SECTION_TITLE,
   renderExampleDialogue,
 } from '@/lib/character-prompt-sections';
@@ -350,7 +351,8 @@ export async function assemblePresetPrompt(
   entries: PresetEntry[],
   options?: AssemblePresetPromptOptions,
 ): Promise<ChatMessage[]> {
-  const userName = resolveUserName(options?.userName ?? settings.user_name);
+  const userNameSetting = options?.userName ?? settings.user_name;
+  const userName = resolveUserName(userNameSetting);
   const macro: MacroContext = { userName, charName: character.name };
   const timeZone = timeContext?.timeZone || settings.client_timezone || undefined;
   const seedBase = messages[0]?.conversation_id || character.id;
@@ -611,7 +613,11 @@ export async function assemblePresetPrompt(
         history.includes(message) || macroUserCarriers.has(message)
       )));
 
-  const tailSystem = otherInfoFallbackText ? `${otherInfoFallbackText}\n\n${instructions.system}` : instructions.system;
+  const tailSystem = [
+    otherInfoFallbackText,
+    instructions.system,
+    buildUserNameMappingInstruction(userNameSetting),
+  ].filter(Boolean).join('\n\n');
   result.push({ role: 'system', content: tailSystem });
   const assembled = finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
   // 新建了本轮 user（药丸或生图指令）时回复提醒跟它一起；只有旧 user 时报告给运行时避开。

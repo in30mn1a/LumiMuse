@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { Character, Conversation, Message } from '@/types';
+import type { Character, Conversation, Message, Settings } from '@/types';
 import { writeCachedMessages } from '@/lib/chat-message-cache';
 import {
   hasCharacterContext,
@@ -131,12 +131,34 @@ export function useNewChat({
 
       if (character.greeting) {
         try {
+          let effectiveUserName = userName;
+          let effectiveTimeZone = clientTimezone;
+          // 设置尚未加载完（userName 仍为 undefined）且开场白展开结果确实受显示名影响时，
+          // 先取一次设置再渲染落库，避免把「用户」永久写进首条 assistant 消息。
+          // 不含 {{user}}（含经 {{description}} 等间接引用）的开场白不受显示名影响，不额外发请求。
+          if (effectiveUserName === undefined) {
+            const probeTimeZone = clientTimezone || (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined);
+            const dependsOnUserName = renderCharacterGreeting(character.greeting, character, {
+              userName: '',
+              timeZone: probeTimeZone,
+              seedBase: conversation.id,
+            }) !== renderCharacterGreeting(character.greeting, character, {
+              userName: '\u0000name-probe',
+              timeZone: probeTimeZone,
+              seedBase: conversation.id,
+            });
+            if (dependsOnUserName) {
+              const settings = await parseJsonResponse<Partial<Settings>>(await fetch('/api/settings'));
+              effectiveUserName = settings.user_name ?? '';
+              effectiveTimeZone = clientTimezone || settings.client_timezone || undefined;
+            }
+          }
           const browserTimeZone = typeof Intl !== 'undefined'
             ? Intl.DateTimeFormat().resolvedOptions().timeZone
             : undefined;
           const greetingContent = renderCharacterGreeting(character.greeting, character, {
-            userName,
-            timeZone: clientTimezone || browserTimeZone,
+            userName: effectiveUserName,
+            timeZone: effectiveTimeZone || browserTimeZone,
             seedBase: conversation.id,
           });
           const greetingResponse = await fetch('/api/messages', {

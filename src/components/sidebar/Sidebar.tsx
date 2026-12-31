@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import Link from 'next/link';
 import CharacterList, { type SidebarChat } from './CharacterList';
 import { useTranslation } from '@/lib/i18n-context';
-import { MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/components/ui/icons';
+import { ImageIcon, MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/components/ui/icons';
 import IconButton from '@/components/ui/IconButton';
 import { useMessageSearch, type MessageSearchResult } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
@@ -173,6 +173,13 @@ export default function Sidebar({ selectedCharacterId, onCharacterSelect, onConv
 
       <div className="border-t border-border-light p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <div className="grid gap-0.5">
+          <Link
+            href="/gallery"
+            className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary"
+          >
+            <ImageIcon className="h-4 w-4 shrink-0 text-accent-dark" />
+            <span className="flex-1">{t('sidebar.gallery')}</span>
+          </Link>
           <Link
             href="/memories"
             className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary"

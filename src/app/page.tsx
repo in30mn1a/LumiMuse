@@ -25,6 +25,48 @@ interface HomeSelection {
 
 /** 上次打开的角色与对话（只存 id）：桌面端启动时直接回到那段对话，而不是空白首页 */
 const LAST_CHAT_KEY = 'lumimuse_last_chat';
+const GALLERY_JUMP_STORAGE_KEY = 'lumimuse_gallery_jump';
+
+interface GalleryJumpPayload {
+  characterId: string;
+  conversationId: string;
+  messageId: string | null;
+  imageId: string | null;
+  prompt: string | null;
+}
+
+function consumeGalleryJump(): GalleryJumpPayload | null {
+  try {
+    const raw = sessionStorage.getItem(GALLERY_JUMP_STORAGE_KEY);
+    if (raw) {
+      sessionStorage.removeItem(GALLERY_JUMP_STORAGE_KEY);
+      const parsed = JSON.parse(raw) as Partial<GalleryJumpPayload>;
+      if (typeof parsed.characterId === 'string' && parsed.characterId && typeof parsed.conversationId === 'string' && parsed.conversationId) {
+        return {
+          characterId: parsed.characterId,
+          conversationId: parsed.conversationId,
+          messageId: typeof parsed.messageId === 'string' ? parsed.messageId : null,
+          imageId: typeof parsed.imageId === 'string' ? parsed.imageId : null,
+          prompt: typeof parsed.prompt === 'string' ? parsed.prompt : null,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const characterId = params.get('characterId');
+  const conversationId = params.get('conversationId');
+  if (!characterId || !conversationId) return null;
+  return {
+    characterId,
+    conversationId,
+    messageId: params.get('messageId'),
+    imageId: params.get('imageId'),
+    prompt: params.get('prompt'),
+  };
+}
 
 /** 侧栏常驻断点（lg）。以下走抽屉：iPad 竖屏 ~768–834 走抽屉，横屏 ≥1024 常驻 */
 const DESKTOP_LAYOUT_QUERY = '(min-width: 1024px)';
@@ -56,6 +98,7 @@ export default function Home() {
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [prefillPrompt, setPrefillPrompt] = useState<{ text: string; requestId: number } | null>(null);
   // null = 全局搜索（侧栏 / Ctrl+K）；非空 = 只搜该角色（聊天页顶部搜索）
   const [searchCharacterId, setSearchCharacterId] = useState<string | null>(null);
   const selectionGenerationRef = useRef(0);
@@ -78,6 +121,33 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    const jump = consumeGalleryJump();
+    if (jump) {
+      if (window.location.search) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+      const generation = ++selectionGenerationRef.current;
+      fetch(`/api/characters/${jump.characterId}`)
+        .then(response => parseJsonResponse<Character>(response))
+        .then((full: Character) => {
+          if (selectionGenerationRef.current !== generation) return;
+          setSelection({
+            characterId: full.id,
+            character: full,
+            conversationId: jump.conversationId,
+            targetMessageId: jump.messageId,
+            targetImageId: jump.imageId,
+            targetRequestId: jump.messageId ? generation : null,
+            searchHighlightRanges: [],
+          });
+          if (jump.prompt) {
+            setPrefillPrompt({ text: jump.prompt, requestId: generation });
+          }
+        })
+        .catch(() => {/* 角色已删除或离线：留在首页 */});
+      return;
+    }
+
     // 抽屉布局（手机/平板竖屏）启动停在首页，由用户从角色列表自己挑；
     // 桌面侧栏常驻，回到上次对话不会挡住选择别的角色。
     if (!isDesktopLayout()) return;
@@ -226,6 +296,10 @@ export default function Home() {
     });
   }, []);
 
+  const handlePrefillPromptConsumed = useCallback((requestId: number) => {
+    setPrefillPrompt(current => (current?.requestId === requestId ? null : current));
+  }, []);
+
   // Ctrl+K / Cmd+K 打开全局搜索
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -344,6 +418,8 @@ export default function Home() {
             void handleConversationSelect(selectedCharacterId, conversationId, messageId, undefined, imageId);
           }}
           onSidebarChatChange={handleSidebarChatChange}
+          prefillPrompt={prefillPrompt}
+          onPrefillPromptConsumed={handlePrefillPromptConsumed}
         />
       </main>
 

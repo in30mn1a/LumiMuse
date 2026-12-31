@@ -35,6 +35,9 @@ interface Props {
   armedPill?: BehaviorPill | null;
   onOpenPills?: () => void;
   onRemovePill?: () => void;
+  /** 从图库复用提示词跳回聊天时预填输入框 */
+  prefillPrompt?: { text: string; requestId: number } | null;
+  onPrefillPromptConsumed?: (requestId: number) => void;
 }
 
 function PillIcon({ className }: { className?: string }) {
@@ -48,8 +51,13 @@ function PillIcon({ className }: { className?: string }) {
   );
 }
 
-const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill }, ref) {
+const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill, prefillPrompt, onPrefillPromptConsumed }, ref) {
   const [text, setText] = useState('');
+  const [consumedPrefillId, setConsumedPrefillId] = useState<number | null>(null);
+  if (prefillPrompt && prefillPrompt.requestId !== consumedPrefillId) {
+    setConsumedPrefillId(prefillPrompt.requestId);
+    setText(prefillPrompt.text);
+  }
   const { attachments, attachError, uploading, handleFileChange, cancelUploads, removeAttachment, clearAttachments } = useComposerAttachments();
   const composingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -76,6 +84,13 @@ const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, [text]);
+
+  useEffect(() => {
+    if (prefillPrompt && prefillPrompt.requestId === consumedPrefillId) {
+      onPrefillPromptConsumed?.(prefillPrompt.requestId);
+      textareaRef.current?.focus();
+    }
+  }, [consumedPrefillId, onPrefillPromptConsumed, prefillPrompt]);
 
   useEffect(() => {
     if (!textareaRef.current) return;

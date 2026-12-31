@@ -777,6 +777,8 @@ function MessageBubbleInner({
                 allImages={getImageVersions(img)}
                 initialIndex={getActiveImageIndex(img)}
                 messageId={message.id}
+                characterName={characterName}
+                createdAt={message.created_at}
                 onRegenerate={onGenerateImage}
                 isGenerating={generatingImageIds !== undefined ? generatingImageIds.has(img.id) : isGeneratingImage}
                 onDelete={onDeleteImage}

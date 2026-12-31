@@ -497,9 +497,10 @@ function MessageBubbleInner({
 
         {/* ── 顶部 meta 行：角色名 + 时间 + 操作按钮 ── */}
         <div className={`message-meta flex items-center gap-2 whitespace-nowrap ${isUser ? 'text-white/75' : 'text-text-muted'}`}>
-          <span className="font-medium">{roleLabel}</span>
+          {/* 名字过长时截断，保证时间和操作按钮留在气泡内；上下内边距避免裁掉字形，负外边距抵消行高变化 */}
+          <span className="-my-0.5 min-w-0 truncate py-0.5 font-medium">{roleLabel}</span>
           {showTimestamps && message.created_at && (
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex shrink-0 items-center gap-1">
               <ClockIcon className="h-3 w-3" />
               {formatTime(message.created_at)}
             </span>
@@ -508,7 +509,7 @@ function MessageBubbleInner({
           {/* 操作按钮：PC hover 淡入，移动端点击切换 */}
           {!isStreaming && !isLoading && !editing && !selectionMode && (
             <div
-              className={`ml-auto flex items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
+              className={`ml-auto flex shrink-0 items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
               onClick={e => e.stopPropagation()}
             >
               {/* 复制：已复制时显示 ✓，失败时提示手动复制 */}

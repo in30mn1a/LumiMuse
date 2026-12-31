@@ -1,0 +1,61 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { loadSettings } from '@/lib/settings';
+import { formatZodFieldErrors, replySuggestionsRefreshBodySchema } from '@/lib/schemas';
+import { publicErrorMessage } from '@/lib/public-error';
+import {
+  refreshConversationReplySuggestions,
+  ReplySuggestionRefreshError,
+} from '@/lib/reply-suggestions-refresh';
+
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id } = await params;
+
+  let rawBody: unknown = {};
+  const rawText = await request.text();
+  if (rawText.trim()) {
+    try {
+      rawBody = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+  }
+
+  const parsed = replySuggestionsRefreshBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { status: 400 },
+    );
+  }
+
+  const settings = loadSettings();
+
+  try {
+    const { client_now_iso, client_timezone, client_utc_offset_minutes } = parsed.data;
+    const timeContext = (client_now_iso || client_timezone) ? {
+      clientNowIso: client_now_iso,
+      timeZone: client_timezone,
+      utcOffsetMinutes: client_utc_offset_minutes,
+    } : undefined;
+    const result = await refreshConversationReplySuggestions(id, settings, {
+      messageId: parsed.data.message_id,
+      signal: request.signal,
+      timeContext,
+    });
+    return NextResponse.json(result);
+  } catch (error) {
+    if (error instanceof ReplySuggestionRefreshError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      return NextResponse.json({ error: 'Request aborted' }, { status: 499 });
+    }
+    return NextResponse.json(
+      { error: publicErrorMessage(error, 'Failed to generate reply suggestions') },
+      { status: 502 },
+    );
+  }
+}

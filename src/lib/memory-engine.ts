@@ -10,7 +10,11 @@ import { extractBalancedJsonAt } from '@/lib/balanced-json';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { getMemorySourceAttribution, parseMemoryMetadata } from '@/lib/metadata';
 import type { MemorySourceAttribution } from '@/lib/metadata';
-import { contentSimilarity, supersedeTextSimilarity } from '@/lib/text-similarity';
+import {
+  contentSimilarityFromPrepared,
+  prepareTextBigrams,
+  supersedeTextSimilarityFromPrepared,
+} from '@/lib/text-similarity';
 // 仅类型导入：编译期擦除，不会与 memory-extraction-reference → memory-retrieval → memory-engine
 // 形成运行时循环依赖。实现由调用方（memory-queue）注入。
 import type { ExtractionCandidateSummary } from '@/lib/memory-extraction-reference';
@@ -234,15 +238,17 @@ function setIntersection<T>(a: Set<T>, b: Set<T>): Set<T> {
 // contributions（可选）：记录每个结果 id 吸收了哪些新条目，供写库时乐观锁落空后只插入本轮内容。
 function mergeMemories(existing: Memory[], newMemories: Memory[], contributions?: Map<string, Memory[]>): Memory[] {
   const result = [...existing];
+  const preparedResults = result.map(entry => prepareTextBigrams(entry.content));
 
   for (const newEntry of newMemories) {
+    const preparedNewEntry = prepareTextBigrams(newEntry.content);
     let bestSimilarity = 0;
     let bestIndex = -1;
 
     for (let i = 0; i < result.length; i += 1) {
       if (result[i].category !== newEntry.category) continue;
 
-      const textSimilarity = contentSimilarity(result[i].content, newEntry.content);
+      const textSimilarity = contentSimilarityFromPrepared(preparedResults[i], preparedNewEntry);
       const anchorsA = extractAnchors(result[i].content);
       const anchorsB = extractAnchors(newEntry.content);
       const sharedAnchors = [...setIntersection(anchorsA, anchorsB)];
@@ -277,9 +283,10 @@ function mergeMemories(existing: Memory[], newMemories: Memory[], contributions?
           : existingAttribution.granularity === newAttribution.granularity
             ? existingAttribution
             : { granularity: 'mixed' as const };
+        const contentReplaced = newEntry.content.length > existingEntry.content.length;
         result[bestIndex] = {
           ...existingEntry,
-          content: newEntry.content.length > existingEntry.content.length ? newEntry.content : existingEntry.content,
+          content: contentReplaced ? newEntry.content : existingEntry.content,
           confidence: Math.max(existingEntry.confidence, newEntry.confidence),
           tags: [...new Set([...existingEntry.tags, ...newEntry.tags])].slice(0, 5),
           source_msg_ids: uniqueStrings([...existingEntry.source_msg_ids, ...newEntry.source_msg_ids]),
@@ -289,6 +296,9 @@ function mergeMemories(existing: Memory[], newMemories: Memory[], contributions?
           metadata: sourceAttribution ? { ...existingEntry.metadata, sourceAttribution } : existingEntry.metadata,
           updated_at: new Date().toISOString(),
         };
+        if (contentReplaced) {
+          preparedResults[bestIndex] = preparedNewEntry;
+        }
         if (contributions) {
           const absorbed = contributions.get(existingEntry.id);
           if (absorbed) absorbed.push(newEntry);
@@ -298,6 +308,7 @@ function mergeMemories(existing: Memory[], newMemories: Memory[], contributions?
       }
     }
     result.push(newEntry);
+    preparedResults.push(preparedNewEntry);
   }
 
   return result;
@@ -308,9 +319,13 @@ function uniqueStrings(values: unknown[]): string[] {
 }
 
 function findSimilarExistingMemories(existing: Memory[], entry: Memory): Memory[] {
+  const preparedEntry = prepareTextBigrams(entry.content);
   return existing.filter(memory => {
     if (memory.category !== entry.category) return false;
-    const textSimilarity = supersedeTextSimilarity(memory.content, entry.content);
+    const textSimilarity = supersedeTextSimilarityFromPrepared(
+      prepareTextBigrams(memory.content),
+      preparedEntry,
+    );
     const anchorsA = extractAnchors(memory.content);
     const anchorsB = extractAnchors(entry.content);
     const sharedAnchors = setIntersection(anchorsA, anchorsB).size;

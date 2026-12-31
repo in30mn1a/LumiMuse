@@ -131,3 +131,41 @@ test('buildMemoryReviewBatches: respects custom batchSize', () => {
   assert.equal(batches.length, 3);
   assert.deepEqual(batches.map(batch => batch.length), [10, 10, 5]);
 });
+
+test('buildMemoryReviewBatches: cached prepared bigrams produce identical cluster batches', () => {
+  const memories = [
+    { id: 'empty', content: '', importance: 0.95 },
+    { id: 'one', content: '猫', importance: 0.94 },
+    { id: 'park-seed', content: '用户非常喜欢在周末的时候去附近的公园散步放松心情', importance: 0.9 },
+    { id: 'coffee-seed', content: '用户每天早上习惯喝一杯不加糖的热美式咖啡提神醒脑', importance: 0.85 },
+    { id: 'park-ext', content: '用户非常喜欢在周末的时候去附近的公园散步放松心情并且有时会带上相机拍照记录', importance: 0.4 },
+    { id: 'short-a', content: '喜欢猫', importance: 0.8 },
+    { id: 'short-b', content: '喜欢猫粮', importance: 0.3 },
+    { id: 'coffee-ext', content: '用户每天早上习惯喝一杯不加糖的热美式咖啡提神醒脑偶尔加一点燕麦奶', importance: 0.2 },
+    { id: 'unique', content: '明天下午三点在三楼会议室讨论季度路线图', importance: 0.1 },
+  ];
+
+  // Expected cluster order after importance-desc sort:
+  // [empty], [one], [park-seed, park-ext], [coffee-seed, coffee-ext], [short-a], [short-b], [unique]
+  const expectedFlat = [
+    'empty',
+    'one',
+    'park-seed',
+    'park-ext',
+    'coffee-seed',
+    'coffee-ext',
+    'short-a',
+    'short-b',
+    'unique',
+  ];
+  assert.deepEqual(buildMemoryReviewBatches(memories, { batchSize: 50 }), [expectedFlat]);
+  assert.deepEqual(
+    buildMemoryReviewBatches(memories, { batchSize: 3, keepClustersTogether: true }),
+    [
+      ['empty', 'one'],
+      ['park-seed', 'park-ext'],
+      ['coffee-seed', 'coffee-ext', 'short-a'],
+      ['short-b', 'unique'],
+    ],
+  );
+});

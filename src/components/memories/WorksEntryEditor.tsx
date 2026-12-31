@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type SubmitEvent } from 'react';
 import { WORK_STATUSES, WORK_TYPES, type WorkEntry, type WorkStatus, type WorkType } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -90,7 +90,7 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
     if (!pending) onClose();
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
     const aliases = parseAliases(aliasesText);

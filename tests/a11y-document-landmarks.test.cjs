@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 require('./helpers/register-ts-loader.cjs').registerTsLoader({ jsx: true });
 require.extensions['.tsx'] = require.extensions['.ts'];
 
@@ -32,13 +33,12 @@ test.afterEach(() => {
   document.title = 'LumiMuse';
 });
 
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   if (prevLocalStorage) Object.defineProperty(global, 'localStorage', prevLocalStorage);
   else delete global.localStorage;
   if (prevCustomEvent) Object.defineProperty(global, 'CustomEvent', prevCustomEvent);
   else delete global.CustomEvent;
-  restoreDom();
 });
 
 test('formatDocumentTitle formats static and dynamic route titles consistently', () => {
@@ -48,6 +48,112 @@ test('formatDocumentTitle formats static and dynamic route titles consistently',
   assert.equal(formatDocumentTitle('编辑角色', '  '), '编辑角色 - LumiMuse');
   assert.equal(formatDocumentTitle('  ', 'Aria'), 'Aria - LumiMuse');
   assert.equal(formatDocumentTitle('  ', null), 'LumiMuse');
+  // 浏览器 document.title getter 会合并连续空白，写入值必须先做同样的规范化
+  assert.equal(formatDocumentTitle('Edit\n  character', '  Aria  \n Smith\t'), 'Aria Smith - Edit character - LumiMuse');
+  assert.equal(formatDocumentTitle('  编辑角色  ', ' 阿  丽丝\n'), '阿 丽丝 - 编辑角色 - LumiMuse');
+});
+
+test('useDocumentTitle does not loop on whitespace names or later <head> mutations', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, json: async () => ({ language: 'zh' }) });
+
+  // 给写入次数设硬上限：超过 HARD_CAP 后吞掉写入使旧实现的循环立即失去燃料并退出，
+  // 避免复现测试把机器拖死；随后用断言明确失败。
+  const HARD_CAP = 50;
+  const MAX_ALLOWED_WRITES = 10;
+  const proto = Object.getPrototypeOf(document);
+  const desc = Object.getOwnPropertyDescriptor(proto, 'title');
+  let writes = 0;
+  let observersCreated = 0;
+  const NativeObserver = global.MutationObserver;
+
+  class TrackingObserver extends NativeObserver {
+    constructor(callback) {
+      observersCreated += 1;
+      super(callback);
+    }
+  }
+
+  Object.defineProperty(proto, 'title', {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get: desc.get,
+    set(value) {
+      writes += 1;
+      if (writes > HARD_CAP) return;
+      desc.set.call(this, value);
+    },
+  });
+  global.MutationObserver = TrackingObserver;
+  window.MutationObserver = TrackingObserver;
+
+  function Harness({ entityName }) {
+    useDocumentTitle('title.characterEdit', entityName);
+    return React.createElement('main', { id: 'main-content', tabIndex: -1 }, entityName);
+  }
+
+  try {
+    const view = render(
+      React.createElement(I18nProvider, null, React.createElement(Harness, { entityName: '  阿  丽丝\n\t小  姐  ' })),
+    );
+    const expectedTitle = '阿 丽丝 小 姐 - 编辑角色 - LumiMuse';
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    assert.equal(document.title, expectedTitle);
+    const writesAfterInitial = writes;
+
+    // 模拟挂载后 <head> 继续发生变动（字体/样式/meta 插入、属性修改、路由元数据更新）
+    await act(async () => {
+      const meta = document.createElement('meta');
+      meta.setAttribute('name', 'x-late-metadata');
+      meta.setAttribute('content', '1');
+      document.head.appendChild(meta);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      meta.setAttribute('content', '2');
+      const link = document.createElement('link');
+      link.setAttribute('rel', 'stylesheet');
+      document.head.appendChild(link);
+      view.rerender(
+        React.createElement(I18nProvider, null, React.createElement(Harness, { entityName: '  阿  丽丝\n\t小  姐  ' })),
+      );
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    assert.equal(document.title, expectedTitle);
+    assert.ok(
+      writes <= MAX_ALLOWED_WRITES,
+      `document.title 写入次数过多（疑似死循环）：writes=${writes}，上限=${MAX_ALLOWED_WRITES}（硬上限=${HARD_CAP}）`,
+    );
+    assert.ok(writes === writesAfterInitial || writes <= MAX_ALLOWED_WRITES, `无关 <head> 变动不应反复写标题，writes=${writes}`);
+
+    // 模拟 Next.js 流式 metadata 晚到、在 <head> 最前面插入自己的 <title>
+    const lateTitle = document.createElement('title');
+    lateTitle.textContent = 'LumiMuse';
+    await act(async () => {
+      document.head.insertBefore(lateTitle, document.head.firstChild);
+      await new Promise(resolve => setTimeout(resolve, 400));
+    });
+    assert.equal(document.title, expectedTitle, '流式 metadata 插入 <title> 后应恢复页面标题');
+    assert.ok(
+      writes <= MAX_ALLOWED_WRITES,
+      `包含流式 metadata 兜底在内写入次数仍应受限：writes=${writes}，上限=${MAX_ALLOWED_WRITES}`,
+    );
+    assert.ok(observersCreated === 0, `不应再使用 MutationObserver 监听标题（实际创建 ${observersCreated} 个）`);
+
+    cleanup();
+    const writesAfterUnmount = writes;
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 400));
+    });
+    assert.equal(writes, writesAfterUnmount, '卸载后不应残留定时器继续写标题');
+  } finally {
+    global.fetch = originalFetch;
+    global.MutationObserver = NativeObserver;
+    window.MutationObserver = NativeObserver;
+    Object.defineProperty(proto, 'title', desc);
+  }
 });
 
 test('I18nProvider syncs documentElement.lang, localStorage, document.title, and SkipLink across language switches', async () => {

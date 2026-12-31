@@ -719,8 +719,8 @@ export default function PresetDetailPage({ params }: Props) {
   );
   if (loadError && !preset) {
     return (
-      <main id="main-content" tabIndex={-1} className="app-shell min-h-dvh px-4 py-4">
-        <div role="alert" className="mx-auto max-w-5xl rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">
+      <main id="main-content" tabIndex={-1}>
+        <div role="alert" className="m-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">
           {t('preset.loadError')}: {loadError}
         </div>
       </main>

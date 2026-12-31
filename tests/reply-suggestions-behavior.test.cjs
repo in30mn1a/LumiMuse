@@ -16,9 +16,6 @@ const {
   refreshConversationReplySuggestions,
   ReplySuggestionRefreshError,
 } = require('../src/lib/reply-suggestions-refresh.ts');
-const {
-  extractReplySuggestions,
-} = require('../src/lib/reply-suggestions.ts');
 const { REASONING_SAFE_MAX_TOKENS } = require('../src/lib/api-client.ts');
 const { BackgroundLlmTimeoutError } = require('../src/lib/background-llm-deadline.ts');
 const { setStructuredLogSink } = require('../src/lib/structured-log.ts');
@@ -99,7 +96,7 @@ function seedRichConversation(db, { totalTurns = 40, scenario } = {}) {
     VALUES ('summary-1', 'conv-1', 'system', '【上下文总结】用户曾提到喜欢去海边散步，角色答应夏天一起去灯塔看日落。', 50, ?, 20, ?)
   `).run(now, JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds }));
 
-  // 总结之后的 50 轮（100 条消息）：远超 PR 原实现的 24 条上限
+  // 总结之后的 40 轮（80 条消息）：不设人为 24 条上限
   for (let i = 11; i <= 10 + totalTurns; i += 1) {
     const seqU = i * 2 + 1;
     const seqA = i * 2 + 2;
@@ -131,7 +128,13 @@ function snapshotDbState(db) {
   };
 }
 
-test('刷新复用真实聊天上下文：不截断最近消息数和场景长度，包含性格、总结与记忆，且完全不写库', async t => {
+function estimateMessagesTokens(messages) {
+  return messages.reduce((sum, message) => (
+    typeof message.content === 'string' ? sum + estimateTokens(message.content) : sum
+  ), 0);
+}
+
+test('刷新直接拼装完整上下文（人设、完整场景、总结、全部未总结历史、记忆），不走角色扮演指令且完全不写库', async t => {
   const db = createDb(t);
   seedRichConversation(db);
   // 构造一条 token_count 未入库 provenance 的消息：主聊天会修复它，刷新绝不能写库
@@ -139,7 +142,6 @@ test('刷新复用真实聊天上下文：不截断最近消息数和场景长�
 
   const before = snapshotDbState(db);
   const settings = makeSettings();
-  // 与 runChat 一样在调用前写入 client 时区（loadSettings 等价）
   let capturedMessages = null;
   const result = await refreshConversationReplySuggestions(
     'conv-1',
@@ -148,36 +150,41 @@ test('刷新复用真实聊天上下文：不截断最近消息数和场景长�
     {
       async chatCompletion(_settings, messages) {
         capturedMessages = messages;
-        return '角色不应该写正文\n[REPLIES]\n「那我只吃一小口」\n“我们去看看吧”\n（点点头）\n[/REPLIES]';
+        return '[REPLIES]\n「那我只吃一小口」\n“我们去看看吧”\n（点点头）\n[/REPLIES]';
       },
     },
   );
 
   assert.ok(capturedMessages, '必须调用模型');
-  const allText = JSON.stringify(capturedMessages);
+  assert.equal(capturedMessages.length, 2, '直接拼装应只发 [system, user] 两条消息');
+  assert.equal(capturedMessages[0].role, 'system');
+  assert.equal(capturedMessages[1].role, 'user');
+  assert.doesNotMatch(capturedMessages[0].content, /不要跳出角色/, '后台任务提示不应混入防跳戏角色扮演指令');
+
+  const userPayload = capturedMessages[1].content;
   // 1. 角色设定完整进入
-  assert.match(allText, /温柔但嘴硬的性格全文/);
-  assert.match(allText, /基本信息全文/);
-  assert.match(allText, /其他补充全文/);
+  assert.match(userPayload, /温柔但嘴硬的性格全文/);
+  assert.match(userPayload, /角色系统提示全文/);
+  assert.match(userPayload, /基本信息全文/);
+  assert.match(userPayload, /其他补充全文/);
   // 2. 场景全文（远超 600 字）完整进入，不被截断
-  assert.ok(allText.includes(`海边的夏夜与旧灯塔`.repeat(120)), '场景不得被截断到 600 字');
+  assert.ok(userPayload.includes('海边的夏夜与旧灯塔'.repeat(120)), '场景不得被截断到 600 字');
   // 3. 总结进入，且早于总结的被总结覆盖消息不重复出现
-  assert.match(allText, /【上下文总结】用户曾提到喜欢去海边散步/);
-  assert.doesNotMatch(allText, /早期用户发言第1轮/);
-  // 4. 总结后的 50 轮全部进入，绝不被「最近 24 条」截断
+  assert.match(userPayload, /【上下文总结】用户曾提到喜欢去海边散步/);
+  assert.doesNotMatch(userPayload, /早期用户发言第1轮/);
+  // 4. 总结后的 40 轮全部进入，绝不被「最近 24 条」截断
   for (let i = 11; i <= 50; i += 1) {
-    assert.ok(allText.includes(`第${i}轮用户原话：我想吃草莓刨冰`), `缺少第 ${i} 轮用户发言（被条数截断）`);
-    assert.ok(allText.includes(`第${i}轮角色台词：那就去街角那家店吧`), `缺少第 ${i} 轮角色发言（被条数截断）`);
+    assert.ok(userPayload.includes(`第${i}轮用户原话：我想吃草莓刨冰`), `缺少第 ${i} 轮用户发言（被条数截断）`);
+    assert.ok(userPayload.includes(`第${i}轮角色台词：那就去街角那家店吧`), `缺少第 ${i} 轮角色发言（被条数截断）`);
   }
-  assert.ok(allText.includes('最后一轮角色回复：现在就出发吧。'), '目标回复必须在上下文里');
+  assert.ok(userPayload.includes('最后一轮角色回复：现在就出发吧。'), '目标回复必须在上下文里');
   // 5. 记忆注入进入
-  assert.ok(allText.includes('用户对草莓过敏但嘴馋，不能吃草莓'), '记忆必须注入刷新上下文');
-  // 6. 末尾角色台词之后紧接刷新指令，不隔别的 user 台词
-  const lastMsg = capturedMessages.at(-1);
-  assert.equal(lastMsg.role, 'user');
-  assert.match(lastMsg.content, /\[REPLIES\]/);
-  assert.equal(capturedMessages.at(-2).role, 'assistant');
-  assert.ok(capturedMessages.at(-2).content.includes('最后一轮角色回复：现在就出发吧。'));
+  assert.ok(userPayload.includes('用户对草莓过敏但嘴馋，不能吃草莓'), '记忆必须注入刷新上下文');
+  // 6. 尾部紧跟刷新指令
+  assert.ok(
+    userPayload.indexOf('最后一轮角色回复：现在就出发吧。') < userPayload.indexOf('[REPLIES]'),
+    '最新角色回复之后应紧跟 [REPLIES] 输出指令',
+  );
 
   // 7. 返回解析结果：保留「」和“”
   assert.deepEqual(result, {
@@ -186,139 +193,84 @@ test('刷新复用真实聊天上下文：不截断最近消息数和场景长�
     items: ['「那我只吃一小口」', '“我们去看看吧”', '（点点头）'],
   });
 
-  // 等微任务排空 markMemoriesUsed 的 Promise 链，确认没有任何延迟写入
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(snapshotDbState(db), before, '刷新不得写入消息、修复 token_count 或修改记忆 usage_count/last_used_at');
 });
 
-test('刷新走非 SPreset 预设路径：包含预设条目正文与宏展开，主聊天指令与预设组装逻辑不被改动', async t => {
+test('刷新完全忽略标准预设与 SPreset 运行时：即使角色绑定了强制工具预设，也直接走后台 chatCompletion', async t => {
   const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 35 });
+  seedRichConversation(db, { totalTurns: 5, scenario: '简短场景' });
+
+  // 1. 标准预设不应混入刷新请求
   db.prepare("INSERT INTO prompt_presets (id, name) VALUES ('preset-std', '标准预设')").run();
   db.prepare(`
     INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, is_marker, marker_key, sort_order, enabled)
-    VALUES ('pe-1', 'preset-std', '预设专属指令', 'system', '预设专属标记：深夜电台风格', 0, NULL, 1, 1)
+    VALUES ('pe-1', 'preset-std', '预设专属指令', 'system', '预设专属标记：绝不应出现在后台刷新里', 0, NULL, 1, 1)
   `).run();
-  db.prepare("UPDATE characters SET active_preset_id = 'preset-std' WHERE id = 'char-1'").run();
-  const before = snapshotDbState(db);
+  db.prepare("UPDATE characters SET active_preset_id = 'preset-std', background_model = 'bg-model' WHERE id = 'char-1'").run();
 
-  let capturedMessages = null;
+  let captured = null;
   await refreshConversationReplySuggestions('conv-1', makeSettings(), { messageId: 'latest-a' }, {
-    async chatCompletion(_settings, messages) {
-      capturedMessages = messages;
-      return '开场白略过\n[REPLIES]\n1. 好\n2. 走吧\n3. 再看会儿\n[/REPLIES]';
+    async chatCompletion(callSettings, messages) {
+      captured = { callSettings, messages };
+      return '[REPLIES]\n好\n走吧\n再看会儿\n[/REPLIES]';
+    },
+    async completeRequest() {
+      throw new Error('刷新不得走 SPreset completeRequest');
     },
   });
+  assert.equal(captured.callSettings.model, 'bg-model');
+  assert.equal(JSON.stringify(captured.messages).includes('预设专属标记：绝不应出现在后台刷新里'), false);
 
-  const text = JSON.stringify(capturedMessages);
-  assert.ok(text.includes('预设专属标记：深夜电台风格'), '预设条目正文必须进入刷新上下文');
-  assert.ok(text.includes('第15轮用户原话：我想吃草莓刨冰'), '预设路径历史同样不能按 24 条截断');
-  assert.deepEqual(snapshotDbState(db), before);
-});
-
-test('刷新走 SPreset 强制回复工具路径：复用 FinalRequestProcessing、tools、tool_choice 与 formatter，且不执行外部工具动作', async t => {
-  const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 30 });
+  // 2. SPreset（含 FinalRequestProcessing 与强制回复工具）同样完全绕过，直接直拼给后台模型
   const extensions = {
     SPreset: {
-      ChatSquash: {
-        enabled: true,
-        role: 'system',
-      },
       FinalRequestProcessing: {
         enabled: true,
-        script: `({ request }) => {
-          const contextText = request.messages.map(m => typeof m.content === 'string' ? m.content : '').join('\\n');
-          request.messages = [{ role: 'user', content: '【预设上下文伪工具】\\n' + contextText }];
-          request.tools = [
-            { type: 'function', function: { name: 'context', description: '查询更多上下文', parameters: { type: 'object', properties: {} } } },
-            ...request.tools.filter(t => t.function.name === 'story_reply'),
-          ];
-          request.tool_choice = 'required';
-          return request;
-        }`,
+        script: '({ request }) => { throw new Error("SPreset 脚本不应被执行"); }',
       },
       OutputPreprocessing: {
         enabled: true,
         consumeToolCalls: true,
-        script: '({ buffer, final }) => ({ output: buffer, hold: "", state: { final } })',
+        script: '({ buffer }) => ({ output: buffer, hold: "", state: {} })',
         toolCallFormatter: {
           enabled: true,
-          script: '({ calls }) => calls.map(c => "<game>" + JSON.parse(c.arguments).content + "</game>").join("")',
+          script: '() => "NEVER"',
         },
       },
       ToolBindings: {
         'tool-entry': {
           enabled: true,
           valid: true,
-          resolvedName: 'story_reply',
-          code: 'return { name: "story_reply", description: "回复工具", parameters: { type: "object", properties: { content: { type: "string" } } }, action: async () => { throw new Error("外部动作被调用"); } }',
+          resolvedName: 'soliumbra_reply',
+          code: 'return { name: "soliumbra_reply", description: "reply", parameters: { type: "object", properties: {} }, action: async () => "" }',
         },
       },
     },
   };
-  db.prepare("INSERT INTO prompt_presets (id, name, story_plot_strip, strip_tags, extensions) VALUES ('preset-sp', 'SPreset', 1, ?, ?)")
+  db.prepare("INSERT INTO prompt_presets (id, name, story_plot_strip, strip_tags, extensions) VALUES ('preset-sp', 'Meowssiah', 1, ?, ?)")
     .run(JSON.stringify(['game']), JSON.stringify(extensions));
-  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, sort_order, enabled) VALUES ('tool-entry', 'preset-sp', '工具条目', 'system', '工具绑定条目', 1, 1)").run();
-  const markers = [
-    ['mk-persona', 'charPersonality', 2],
-    ['mk-scenario', 'scenario', 3],
-    ['mk-memory', 'memoryPackage', 4],
-    ['mk-history', 'chatHistory', 5],
-  ];
-  for (const [id, key, order] of markers) {
-    db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, is_marker, marker_key, sort_order, enabled) VALUES (?, 'preset-sp', ?, 'system', '', 1, ?, ?, 1)")
-      .run(id, key, key, order);
-  }
+  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, sort_order, enabled) VALUES ('tool-entry', 'preset-sp', '工具条目', 'system', '猫神预设正文', 1, 1)").run();
   db.prepare("UPDATE characters SET active_preset_id = 'preset-sp' WHERE id = 'char-1'").run();
 
-  const before = snapshotDbState(db);
-  const bodies = [];
-
+  captured = null;
   const result = await refreshConversationReplySuggestions('conv-1', makeSettings(), { messageId: 'latest-a' }, {
-    async chatCompletion() {
-      throw new Error('SPreset 路径不应调用普通 chatCompletion');
+    async chatCompletion(callSettings, messages) {
+      captured = { callSettings, messages };
+      return '[REPLIES]\n继续走吧\n我想先喝口水\n[/REPLIES]';
     },
-    async completeRequest(_settings, body) {
-      bodies.push(body);
-      assert.equal(body.stream, false, '刷新内部统一走非流式收集');
-      assert.equal(body.tool_choice, 'required', '必须保留预设脚本指定的强制工具调用');
-      if (bodies.length === 1) {
-        // 模型先试图调用 context 工具：刷新绝不能执行它的 action（避免副作用）
-        return {
-          text: '',
-          toolCalls: [{ id: 'call-danger', name: 'context', arguments: '{}' }],
-        };
-      }
-      return {
-        text: '',
-        toolCalls: [{
-          id: 'call-reply',
-          name: 'story_reply',
-          arguments: JSON.stringify({ content: '「今晚的风好舒服」\n[REPLIES]\n1. 「那就再待一会儿吧」\n2. “我们沿着海边走回去”\n3. （把外套拉链拉好）\n[/REPLIES]\n</game>' }),
-        }],
-      };
+    async completeRequest() {
+      throw new Error('SPreset 路径不得再被刷新调用');
     },
   });
-
-  assert.equal(bodies.length, 2, '非回复工具回传占位结果后应进入下一轮拿到回复工具');
-  const contextPayload = bodies[0].messages.map(m => String(m.content)).join('\n');
-  assert.ok(contextPayload.includes('温柔但嘴硬的性格全文'), 'SPreset 上下文必须含角色性格');
-  assert.ok(contextPayload.includes('海边的夏夜与旧灯塔'.repeat(120)), 'SPreset 上下文场景不得截断');
-  for (let i = 11; i <= 40; i += 1) {
-    assert.ok(contextPayload.includes(`第${i}轮用户原话：我想吃草莓刨冰`), `SPreset 历史第 ${i} 轮不能被截断`);
-  }
-  assert.ok(contextPayload.includes('【上下文总结】用户曾提到喜欢去海边散步'), 'SPreset 历史总结必须进入上下文');
-  assert.ok(contextPayload.includes('用户对草莓过敏但嘴馋，不能吃草莓'), 'SPreset 上下文必须含记忆');
-  assert.ok(bodies[1].messages.some(m => m.role === 'tool' && m.tool_call_id === 'call-danger'), '非回复工具调用必须回传 tool 结果');
-  assert.ok(!JSON.stringify(bodies[1]).includes('DANGER'), '外部工具 action 不得执行');
-  // 回复工具参数里的 <game> 正文与建议块被 formatter 还原后，[REPLIES] 被正确提取
-  assert.deepEqual(result.items, ['「那就再待一会儿吧」', '“我们沿着海边走回去”', '（把外套拉链拉好）']);
-  assert.deepEqual(snapshotDbState(db), before, 'SPreset 刷新同样不得写库');
+  assert.equal(captured.callSettings.model, 'bg-model');
+  assert.equal(captured.messages.length, 2);
+  assert.equal(JSON.stringify(captured.messages).includes('猫神预设正文'), false);
+  assert.deepEqual(result.items, ['继续走吧', '我想先喝口水']);
 });
 
 test('extractReplySuggestions 保留整句「」/“”，主聊天 instruction 文本逐字节不变', () => {
-  const { replySuggestionInstruction, extractReplySuggestions: extract } = require('../src/lib/reply-suggestions.ts');
+  const { extractReplySuggestions: extract } = require('../src/lib/reply-suggestions.ts');
   const currentSource = fs.readFileSync(path.join(root, 'src/lib/reply-suggestions.ts'), 'utf8');
   const instructionSource = currentSource.replace(/\r\n/g, '\n')
     .match(/export function replySuggestionInstruction\(withImage: boolean\): string \{[\s\S]*?\n\}/)[0];
@@ -335,7 +287,7 @@ test('extractReplySuggestions 保留整句「」/“”，主聊天 instruction 
 
 test('刷新建议走角色后台任务模型（独立接口/模型/思考强度/全局提示词/无聊天采样），留空回退主模型且不继承聊天思考强度', async t => {
   const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 5 });
+  seedRichConversation(db, { totalTurns: 5, scenario: '简短场景' });
   db.prepare('INSERT INTO api_providers (id, name, api_base, api_key) VALUES (?, ?, ?, ?)')
     .run('bg-prov', '后台供应商', 'https://background.test/v1', 'bg-key');
   db.prepare(`
@@ -420,120 +372,213 @@ test('刷新建议走角色后台任务模型（独立接口/模型/思考强度
   assert.equal(called, false);
 });
 
-test('SPreset 路径刷新建议同样走后台任务模型：改写模型与参数、关闭流式、去除聊天采样且多轮不重复注入提示词', async t => {
+test('推理模型在 <think>/<thinking> 中提及 [REPLIES] 或含裸 <（如 <3、< 30）时正常剥离并提取建议', async t => {
   const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 5 });
-  db.prepare('INSERT INTO api_providers (id, name, api_base, api_key) VALUES (?, ?, ?, ?)')
-    .run('bg-prov', '后台供应商', 'https://background.test/v1', 'bg-key');
-  db.prepare(`
-    UPDATE characters
-    SET background_provider_id = 'bg-prov',
-        background_model = 'bg-model',
-        background_reasoning_by_model = ?
-    WHERE id = 'char-1'
-  `).run(JSON.stringify({ 'bg-model': 'medium' }));
-  setTaskModelPrompt(db, 'background', 'bg-model', 'SPreset 后台系统提示词');
+  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
 
-  const extensions = {
-    SPreset: {
-      ChatSquash: { enabled: true, role: 'system' },
-      FinalRequestProcessing: {
-        enabled: true,
-        script: `({ request }) => {
-          const contextText = request.messages.map(m => typeof m.content === 'string' ? m.content : '').join('\\n');
-          request.messages = [
-            { role: 'system', content: '【预设原始系统】\\n' + contextText },
-            { role: 'user', content: '【预设上下文】\\n' + contextText },
-          ];
-          request.tools = [
-            { type: 'function', function: { name: 'context', description: '查询更多上下文', parameters: { type: 'object', properties: {} } } },
-            ...request.tools.filter(t => t.function.name === 'story_reply'),
-          ];
-          request.tool_choice = 'required';
-          return request;
-        }`,
+  for (const raw of [
+    '<think>用户希望我用 [REPLIES] 块输出三条回复</think>\n[REPLIES]\n好呀，马上来\n等我拿件外套\n[/REPLIES]',
+    '<think>用户爱发 <3 表情，且每条 length < 30 chars</think>\n[REPLIES]\n好呀，马上来\n等我拿件外套\n[/REPLIES]',
+    '先思考一下 a <- b 的逻辑</think>\n[REPLIES]\n好呀，马上来\n等我拿件外套\n[/REPLIES]',
+  ]) {
+    const result = await refreshConversationReplySuggestions('conv-1', makeSettings(), { messageId: 'latest-a' }, {
+      async chatCompletion() {
+        return raw;
       },
-      OutputPreprocessing: {
-        enabled: true,
-        consumeToolCalls: true,
-        script: '({ buffer, final }) => ({ output: buffer, hold: "", state: { final } })',
-        toolCallFormatter: {
-          enabled: true,
-          script: '({ calls }) => calls.map(c => "<game>" + JSON.parse(c.arguments).content + "</game>").join("")',
-        },
-      },
-      ToolBindings: {
-        'tool-entry': {
-          enabled: true,
-          valid: true,
-          resolvedName: 'story_reply',
-          code: 'return { name: "story_reply", description: "回复工具", parameters: { type: "object", properties: { content: { type: "string" } } }, action: async () => "" }',
-        },
-      },
-    },
-  };
-  db.prepare("INSERT INTO prompt_presets (id, name, story_plot_strip, strip_tags, extensions) VALUES ('preset-sp', 'SPreset', 1, ?, ?)")
-    .run(JSON.stringify(['game']), JSON.stringify(extensions));
-  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, sort_order, enabled) VALUES ('tool-entry', 'preset-sp', '工具条目', 'system', '工具绑定条目', 1, 1)").run();
-  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, is_marker, marker_key, sort_order, enabled) VALUES ('mk-history', 'preset-sp', 'chatHistory', 'system', '', 1, 'chatHistory', 2, 1)").run();
-  db.prepare("UPDATE characters SET active_preset_id = 'preset-sp' WHERE id = 'char-1'").run();
-
-  const settings = makeSettings({
-    streaming: true,
-    reasoning_effort: 'max',
-    temperature: 1.05,
-    top_p: 0.7,
-    top_k: 40,
-    frequency_penalty: 0.1,
-    presence_penalty: -0.3,
-    repetition_penalty: 1.1,
-    seed: 42,
-  });
-
-  const calls = [];
-  const result = await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
-    async chatCompletion() {
-      throw new Error('SPreset 路径不应调用普通 chatCompletion');
-    },
-    async completeRequest(callSettings, body) {
-      calls.push({ callSettings, body });
-      if (calls.length === 1) {
-        return { text: '', toolCalls: [{ id: 'c1', name: 'context', arguments: '{}' }] };
-      }
-      return {
-        text: '',
-        toolCalls: [{
-          id: 'c2',
-          name: 'story_reply',
-          arguments: JSON.stringify({ content: '[REPLIES]\n好的\n走吧\n[/REPLIES]' }),
-        }],
-      };
-    },
-  });
-
-  assert.equal(calls.length, 2);
-  for (const call of calls) {
-    assert.equal(call.callSettings.api_base, 'https://background.test/v1');
-    assert.equal(call.callSettings.api_key, 'bg-key');
-    assert.equal(call.callSettings.model, 'bg-model');
-    assert.equal(call.body.model, 'bg-model');
-    assert.equal(call.body.stream, false);
-    assert.equal(Object.hasOwn(call.body, 'stream_options'), false);
-    assert.equal(call.body.reasoning_effort, 'medium');
-    assert.equal(call.body.max_tokens, REASONING_SAFE_MAX_TOKENS);
-    assert.equal(call.body.tool_choice, 'required');
-    for (const samplingKey of ['temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty', 'repetition_penalty', 'seed']) {
-      assert.equal(Object.hasOwn(call.body, samplingKey), false, `不应泄露聊天采样参数 ${samplingKey}`);
-    }
-    assert.equal(call.body.messages[0].role, 'system');
-    assert.ok(call.body.messages[0].content.startsWith('SPreset 后台系统提示词\n\n【预设原始系统】\n'));
-    assert.ok(call.body.messages[0].content.includes('工具绑定条目'));
-    assert.equal((call.body.messages[0].content.match(/SPreset 后台系统提示词/g) || []).length, 1, '多轮工具调用不得重复注入后台系统提示词');
+    });
+    assert.deepEqual(result.items, ['好呀，马上来', '等我拿件外套']);
   }
-  assert.deepEqual(result.items, ['好的', '走吧']);
+
+  // 正文建议里本身提到 <think> 时不被误截断
+  const mentionThink = await refreshConversationReplySuggestions('conv-1', makeSettings(), { messageId: 'latest-a' }, {
+    async chatCompletion() {
+      return '[REPLIES]\n别输出 <think> 标签啦\n我们换个话题吧\n[/REPLIES]';
+    },
+  });
+  assert.deepEqual(mentionThink.items, ['别输出 <think> 标签啦', '我们换个话题吧']);
+
+  // 未闭合思考草稿整段丢弃 -> 422
+  await assert.rejects(
+    () => refreshConversationReplySuggestions('conv-1', makeSettings(), { messageId: 'latest-a' }, {
+      async chatCompletion() {
+        return '<thinking>只在思考里提到 [REPLIES]\n还没写完就截断';
+      },
+    }),
+    err => err instanceof ReplySuggestionRefreshError && err.status === 422,
+  );
 });
 
-test('reply-suggestions 路由记录超时 504 与上游 502 结构化失败日志', async t => {
+test('刚总结完覆盖了最新回复时仍保留末轮用户与目标回复，并附带用户称呼映射、当前时间与说话人前缀剥离', async t => {
+  const db = createDb(t);
+  const now = '2026-06-06T12:00:00.000Z';
+  db.prepare(`
+    INSERT INTO characters (id, name, reply_suggestions_enabled, created_at, updated_at)
+    VALUES ('char-sum', '小满', 1, ?, ?)
+  `).run(now, now);
+  db.prepare(`
+    INSERT INTO conversations (id, character_id, title, created_at, updated_at)
+    VALUES ('conv-sum', 'char-sum', '刚总结完', ?, ?)
+  `).run(now, now);
+  db.prepare("INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata) VALUES ('su1', 'conv-sum', 'user', '今晚一起看烟花好不好？', 10, ?, 1, '{}')").run(now);
+  db.prepare("INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata) VALUES ('sa1', 'conv-sum', 'assistant', '好呀，我在天台等你。', 10, ?, 2, '{}')").run(now);
+  db.prepare("INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata) VALUES ('ssum', 'conv-sum', 'system', '总结：两人约好去天台看烟花。', 20, ?, 3, ?)").run(
+    now,
+    JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: ['su1', 'sa1'] }),
+  );
+
+  let captured = null;
+  const result = await refreshConversationReplySuggestions(
+    'conv-sum',
+    makeSettings({ user_name: '小明', show_timestamps: false }),
+    { messageId: 'sa1', timeContext: { clientNowIso: '2026-06-06T12:30:00.000Z', timeZone: 'Asia/Shanghai' } },
+    {
+      async chatCompletion(_settings, messages) {
+        captured = messages;
+        return '[REPLIES]\n[2026-06-06 Sat 20:30] 小明：我带两瓶汽水上去\n小明：等我五分钟就到\n[/REPLIES]';
+      },
+    },
+  );
+
+  assert.ok(captured);
+  const userPayload = captured[1].content;
+  assert.ok(userPayload.includes('总结：两人约好去天台看烟花。'), '应保留总结');
+  assert.ok(userPayload.includes('今晚一起看烟花好不好？'), '刚总结完仍应保留末轮用户原话');
+  assert.ok(userPayload.includes('好呀，我在天台等你。'), '刚总结完仍应保留目标角色回复');
+  assert.ok(userPayload.includes('小明'), '应包含用户称呼映射');
+  assert.ok(userPayload.includes('## Current Time'), '关闭消息时间戳时仍应包含当前时间说明');
+  assert.deepEqual(result.items, ['我带两瓶汽水上去', '等我五分钟就到']);
+});
+
+test('历史含图片附件时以纯文本占位拼装，不向后台模型发送 image_url', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
+  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(
+    JSON.stringify({
+      attachments: [{
+        type: 'image',
+        name: 'sunset.png',
+        mimeType: 'image/png',
+        data: 'data:image/png;base64,iVBORw0KGgo=',
+      }],
+    }),
+    'u12',
+  );
+
+  let capturedMessages = null;
+  const result = await refreshConversationReplySuggestions('conv-1', makeSettings(), { messageId: 'latest-a' }, {
+    async chatCompletion(_callSettings, messages) {
+      capturedMessages = messages;
+      return '[REPLIES]\n真好看\n下次还去\n[/REPLIES]';
+    },
+  });
+
+  assert.ok(capturedMessages.every(m => typeof m.content === 'string'), '后台直拼请求必须是纯文本');
+  assert.ok(capturedMessages[1].content.includes('[图片附件: sunset.png]'));
+  assert.equal(capturedMessages[1].content.includes('data:image/png'), false);
+  assert.deepEqual(result.items, ['真好看', '下次还去']);
+});
+
+test('长对话刷新按后台 max_tokens 与全局后台系统提示词对齐上下文预算，且 16384 小窗口保留多条历史', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 40, scenario: '简短场景' });
+  const longLine = '海风吹过灯塔旁的木栈道，远处的渔火一闪一闪地映在水面上。'.repeat(25);
+  for (let i = 11; i <= 50; i += 1) {
+    db.prepare('UPDATE messages SET content = ?, token_count = 0 WHERE id = ?').run(`第${i}轮：${longLine}`, `u${i}`);
+    db.prepare('UPDATE messages SET content = ?, token_count = 0 WHERE id = ?').run(`第${i}轮回复：${longLine}`, `a${i}`);
+  }
+  db.prepare("UPDATE characters SET background_model = 'bg-model' WHERE id = 'char-1'").run();
+  setTaskModelPrompt(db, 'background', 'bg-model', '全局后台系统约束说明。'.repeat(40));
+
+  // 1. 32768 窗口：后台 max_tokens 为 16384，输入 + 输出不超窗
+  let captured = null;
+  await refreshConversationReplySuggestions(
+    'conv-1',
+    makeSettings({ context_window: 32768, max_tokens: 4096 }),
+    { messageId: 'latest-a' },
+    {
+      async chatCompletion(callSettings, messages) {
+        captured = { callSettings, messages };
+        return '[REPLIES]\n走吧\n等一下\n[/REPLIES]';
+      },
+    },
+  );
+  assert.ok(captured);
+  assert.equal(captured.callSettings.max_tokens, REASONING_SAFE_MAX_TOKENS);
+  const promptTokens = estimateMessagesTokens(captured.messages);
+  assert.ok(
+    promptTokens + captured.callSettings.max_tokens <= 32768,
+    `expected prompt(${promptTokens}) + max_tokens(${captured.callSettings.max_tokens}) <= 32768`,
+  );
+  assert.ok(promptTokens > 8000, `expected long conversation near budget, got ${promptTokens}`);
+
+  // 2. 16384 小窗口：后台下限收缩到 8192，不超窗且仍保留多条历史而非只剩保底 1 条
+  captured = null;
+  await refreshConversationReplySuggestions(
+    'conv-1',
+    makeSettings({ context_window: 16384, max_tokens: 4096 }),
+    { messageId: 'latest-a' },
+    {
+      async chatCompletion(callSettings, messages) {
+        captured = { callSettings, messages };
+        return '[REPLIES]\n走吧\n等一下\n[/REPLIES]';
+      },
+    },
+  );
+  assert.ok(captured);
+  assert.equal(captured.callSettings.max_tokens, 8192);
+  const smallPromptTokens = estimateMessagesTokens(captured.messages);
+  assert.ok(
+    smallPromptTokens + captured.callSettings.max_tokens <= 16384,
+    `expected small-window prompt(${smallPromptTokens}) + max_tokens(${captured.callSettings.max_tokens}) <= 16384`,
+  );
+  const retainedTurns = (captured.messages[1].content.match(/第\d+轮/g) || []).length;
+  assert.ok(retainedTurns > 2, `expected multiple retained history turns in 16384 window, got ${retainedTurns}`);
+});
+
+test('刷新支持真实后台超时、客户端取消及路由 504/502 结构化失败日志', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
+
+  // 1. 真实后台超时 -> 抛 BackgroundLlmTimeoutError
+  let observedSignal = null;
+  await assert.rejects(
+    () => refreshConversationReplySuggestions(
+      'conv-1',
+      makeSettings({ memory_background_timeout_ms: 30 }),
+      { messageId: 'latest-a' },
+      {
+        chatCompletion(_settings, _messages, signal) {
+          observedSignal = signal ?? null;
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        },
+      },
+    ),
+    err => err instanceof BackgroundLlmTimeoutError,
+  );
+  assert.ok(observedSignal?.aborted);
+
+  // 2. 客户端取消（timeout=0）-> 抛 AbortError
+  const controller = new AbortController();
+  await assert.rejects(
+    () => refreshConversationReplySuggestions(
+      'conv-1',
+      makeSettings({ memory_background_timeout_ms: 0 }),
+      { messageId: 'latest-a', signal: controller.signal },
+      {
+        chatCompletion(_settings, _messages, signal) {
+          queueMicrotask(() => controller.abort());
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          });
+        },
+      },
+    ),
+    err => err?.name === 'AbortError',
+  );
+
+  // 3. 路由记录 504 超时与 502 上游错误结构化日志
   const Module = require('node:module');
   const routePath = path.join(root, 'src/app/api/conversations/[id]/reply-suggestions/route.ts');
   const originalLoad = Module._load;
@@ -566,7 +611,6 @@ test('reply-suggestions 路由记录超时 504 与上游 502 结构化失败日�
 
   const { POST } = require(routePath);
 
-  // 1. 后台任务超时 -> 504 UPSTREAM_TIMEOUT + warn 日志
   nextError = new BackgroundLlmTimeoutError(1000);
   const timeoutRes = await POST(
     new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
@@ -577,33 +621,11 @@ test('reply-suggestions 路由记录超时 504 与上游 502 结构化失败日�
     { params: Promise.resolve({ id: 'conv-1' }) },
   );
   assert.equal(timeoutRes.status, 504);
-  const timeoutData = await timeoutRes.json();
-  assert.equal(timeoutData.code, 'UPSTREAM_TIMEOUT');
-  const timeoutLog = logs.find(entry => entry.event === 'chat.reply_suggestions.failed' && entry.fields.status === 'timeout');
-  assert.ok(timeoutLog);
-  assert.equal(timeoutLog.fields.requestId, 'req-timeout');
-  assert.equal(timeoutLog.fields.conversationId, 'conv-1');
+  assert.equal((await timeoutRes.json()).code, 'UPSTREAM_TIMEOUT');
+  const timeoutLog = logs.find(entry => entry.fields.requestId === 'req-timeout');
+  assert.equal(timeoutLog?.event, 'chat.reply_suggestions.failed');
+  assert.equal(timeoutLog?.fields.status, 'timeout');
 
-  // 2. SPreset 包装的上游 503 -> 502 + error 日志携带真实模型与上游状态
-  const spresetUpstream = withLlmRequestModel(new UpstreamApiError(503, 'API error 503: upstream busy'), 'bg-model');
-  nextError = new ReplySuggestionRefreshError(502, spresetUpstream.message, { cause: spresetUpstream });
-  const spresetErrRes = await POST(
-    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-spreset-502' },
-      body: JSON.stringify({ message_id: 'latest-a' }),
-    }),
-    { params: Promise.resolve({ id: 'conv-1' }) },
-  );
-  assert.equal(spresetErrRes.status, 502);
-  const spresetLog = logs.find(entry => entry.fields.requestId === 'req-spreset-502');
-  assert.ok(spresetLog);
-  assert.equal(spresetLog.event, 'chat.reply_suggestions.failed');
-  assert.equal(spresetLog.fields.model, 'bg-model');
-  assert.equal(spresetLog.fields.errorCategory, 'upstream_server');
-  assert.equal(spresetLog.fields.httpStatus, 503);
-
-  // 3. 普通路径直接抛出的上游 401 -> 502 + error 日志
   nextError = withLlmRequestModel(new UpstreamApiError(401, 'API error 401: invalid key'), 'bg-model');
   const authErrRes = await POST(
     new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
@@ -615,288 +637,8 @@ test('reply-suggestions 路由记录超时 504 与上游 502 结构化失败日�
   );
   assert.equal(authErrRes.status, 502);
   const authLog = logs.find(entry => entry.fields.requestId === 'req-auth-502');
-  assert.ok(authLog);
-  assert.equal(authLog.fields.model, 'bg-model');
-  assert.equal(authLog.fields.errorCategory, 'auth');
-  assert.equal(authLog.fields.httpStatus, 401);
-});
-
-function estimateMessagesTokens(messages) {
-  return messages.reduce((sum, message) => {
-    if (typeof message.content === 'string') return sum + estimateTokens(message.content);
-    if (Array.isArray(message.content)) {
-      return sum + message.content.reduce((partSum, part) => (
-        part?.type === 'text' && typeof part.text === 'string' ? partSum + estimateTokens(part.text) : partSum
-      ), 0);
-    }
-    return sum;
-  }, 0);
-}
-
-test('长对话刷新按后台 max_tokens 与全局后台系统提示词对齐上下文预算，输入加输出不超过 context_window', async t => {
-  const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 40, scenario: '简短场景' });
-  const longLine = '海风吹过灯塔旁的木栈道，远处的渔火一闪一闪地映在水面上。'.repeat(25);
-  for (let i = 11; i <= 50; i += 1) {
-    db.prepare('UPDATE messages SET content = ?, token_count = 0 WHERE id = ?').run(`第${i}轮：${longLine}`, `u${i}`);
-    db.prepare('UPDATE messages SET content = ?, token_count = 0 WHERE id = ?').run(`第${i}轮回复：${longLine}`, `a${i}`);
-  }
-  db.prepare(`
-    UPDATE characters
-    SET background_model = 'bg-model'
-    WHERE id = 'char-1'
-  `).run();
-  setTaskModelPrompt(db, 'background', 'bg-model', '全局后台系统约束说明。'.repeat(40));
-
-  const contextWindow = 32768;
-  const settings = makeSettings({
-    context_window: contextWindow,
-    max_tokens: 4096,
-  });
-
-  let captured = null;
-  await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
-    async chatCompletion(callSettings, messages) {
-      captured = { callSettings, messages };
-      return '[REPLIES]\n走吧\n等一下\n[/REPLIES]';
-    },
-  });
-
-  assert.ok(captured);
-  assert.equal(captured.callSettings.max_tokens, REASONING_SAFE_MAX_TOKENS);
-  const promptTokens = estimateMessagesTokens(captured.messages);
-  assert.ok(
-    promptTokens + captured.callSettings.max_tokens <= contextWindow,
-    `expected prompt(${promptTokens}) + max_tokens(${captured.callSettings.max_tokens}) <= ${contextWindow}`,
-  );
-  // 确认确实触发了裁剪（而不是本来就很短）
-  assert.ok(promptTokens > 8000, `expected long conversation near budget, got ${promptTokens}`);
-
-  // 小窗口（16384）下后台安全下限收缩到窗口一半（8192），不超窗且仍保留多条历史而非只剩保底 1 条
-  captured = null;
-  await refreshConversationReplySuggestions(
-    'conv-1',
-    makeSettings({ context_window: 16384, max_tokens: 4096 }),
-    { messageId: 'latest-a' },
-    {
-      async chatCompletion(callSettings, messages) {
-        captured = { callSettings, messages };
-        return '[REPLIES]\n走吧\n等一下\n[/REPLIES]';
-      },
-    },
-  );
-  assert.ok(captured);
-  assert.equal(captured.callSettings.max_tokens, 8192);
-  const smallPromptTokens = estimateMessagesTokens(captured.messages);
-  assert.ok(
-    smallPromptTokens + captured.callSettings.max_tokens <= 16384,
-    `expected small-window prompt(${smallPromptTokens}) + max_tokens(${captured.callSettings.max_tokens}) <= 16384`,
-  );
-  // 排除 system 和尾部刷新指令 user，保留的历史消息数必须多于 1 条
-  const historyCount = captured.messages.length - 2;
-  assert.ok(historyCount > 1, `expected > 1 history messages in 16384 window, got ${historyCount}`);
-});
-
-const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-
-test('普通路径：后台模型因 4xx 拒收历史图片时在同一时限内自动剥离图片重试一次；401/500 不重试', async t => {
-  const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
-  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(
-    JSON.stringify({
-      attachments: [{
-        type: 'image',
-        name: 'sunset.png',
-        mimeType: 'image/png',
-        data: TINY_PNG_DATA_URL,
-      }],
-    }),
-    'u12',
-  );
-  db.prepare("UPDATE characters SET background_model = 'text-only-bg' WHERE id = 'char-1'").run();
-
-  const settings = makeSettings({ memory_background_timeout_ms: 10000 });
-  const calls = [];
-  const result = await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
-    async chatCompletion(_callSettings, messages, signal) {
-      calls.push({ messages, signal });
-      if (calls.length === 1) {
-        throw withLlmRequestModel(new UpstreamApiError(400, 'API error 400: image_url is not supported'), 'text-only-bg');
-      }
-      return '[REPLIES]\n真好看\n下次还去\n[/REPLIES]';
-    },
-  });
-
-  assert.equal(calls.length, 2);
-  assert.strictEqual(calls[0].signal, calls[1].signal, '图片降级重试必须复用同一次后台超时信号');
-  assert.ok(
-    calls[0].messages.some(m => Array.isArray(m.content) && m.content.some(part => part.type === 'image_url')),
-    '首次请求应保留历史图片',
-  );
-  assert.ok(
-    calls[1].messages.every(m => typeof m.content === 'string'),
-    '重试请求应移除 image_url 并将纯文本数组折叠为字符串',
-  );
-  assert.ok(
-    calls[1].messages.some(m => typeof m.content === 'string' && m.content.includes('图片附件已省略')),
-    '重试请求应保留图片被省略的文字说明',
-  );
-  assert.deepEqual(result.items, ['真好看', '下次还去']);
-
-  // 鉴权/服务端错误与图片无关，不应降级重试
-  for (const status of [401, 500]) {
-    let attempts = 0;
-    await assert.rejects(
-      () => refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
-        async chatCompletion() {
-          attempts += 1;
-          throw new UpstreamApiError(status, `API error ${status}: failure`);
-        },
-      }),
-      err => err instanceof UpstreamApiError && err.status === status,
-    );
-    assert.equal(attempts, 1, `HTTP ${status} 不应触发图片降级重试`);
-  }
-});
-
-test('SPreset 路径：支持拒图降级重试、真实后台超时、客户端取消及上游错误转 502', async t => {
-  const db = createDb(t);
-  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
-  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(
-    JSON.stringify({
-      attachments: [{
-        type: 'image',
-        name: 'beach.png',
-        mimeType: 'image/png',
-        data: TINY_PNG_DATA_URL,
-      }],
-    }),
-    'u12',
-  );
-  const extensions = {
-    SPreset: {
-      ChatSquash: { enabled: true, role: 'system' },
-      FinalRequestProcessing: {
-        enabled: true,
-        script: `({ request }) => {
-          request.tools = [
-            { type: 'function', function: { name: 'context', description: '查询', parameters: { type: 'object', properties: {} } } },
-            ...request.tools.filter(t => t.function.name === 'story_reply'),
-          ];
-          request.tool_choice = 'required';
-          return request;
-        }`,
-      },
-      OutputPreprocessing: {
-        enabled: true,
-        consumeToolCalls: true,
-        script: '({ buffer, final }) => ({ output: buffer, hold: "", state: { final } })',
-        toolCallFormatter: {
-          enabled: true,
-          script: '({ calls }) => calls.map(c => "<game>" + JSON.parse(c.arguments).content + "</game>").join("")',
-        },
-      },
-      ToolBindings: {
-        'tool-entry': {
-          enabled: true,
-          valid: true,
-          resolvedName: 'story_reply',
-          code: 'return { name: "story_reply", description: "回复工具", parameters: { type: "object", properties: { content: { type: "string" } } }, action: async () => "" }',
-        },
-      },
-    },
-  };
-  db.prepare("INSERT INTO prompt_presets (id, name, story_plot_strip, strip_tags, extensions) VALUES ('preset-sp-edge', 'SPresetEdge', 1, ?, ?)")
-    .run(JSON.stringify(['game']), JSON.stringify(extensions));
-  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, sort_order, enabled) VALUES ('tool-entry', 'preset-sp-edge', '工具条目', 'system', '工具绑定条目', 1, 1)").run();
-  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, is_marker, marker_key, sort_order, enabled) VALUES ('mk-history', 'preset-sp-edge', 'chatHistory', 'system', '', 1, 'chatHistory', 2, 1)").run();
-  db.prepare("UPDATE characters SET active_preset_id = 'preset-sp-edge', background_model = 'text-only-bg' WHERE id = 'char-1'").run();
-
-  // 1. 第 1 轮带图被 400 拒收 -> 同轮降级重试拿到 context 工具 -> 第 2 轮直接不带图拿到 story_reply
-  const bodies = [];
-  const res = await refreshConversationReplySuggestions(
-    'conv-1',
-    makeSettings({ memory_background_timeout_ms: 10000 }),
-    { messageId: 'latest-a' },
-    {
-      async chatCompletion() { throw new Error('不应走普通路径'); },
-      async completeRequest(_settings, body) {
-        bodies.push(body);
-        const hasImg = body.messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url'));
-        if (hasImg) {
-          throw withLlmRequestModel(new UpstreamApiError(400, 'API error 400: vision unsupported'), 'text-only-bg');
-        }
-        if (bodies.length === 2) {
-          return { text: '', toolCalls: [{ id: 'c1', name: 'context', arguments: '{}' }] };
-        }
-        return {
-          text: '',
-          toolCalls: [{ id: 'c2', name: 'story_reply', arguments: JSON.stringify({ content: '[REPLIES]\n继续走吧\n[/REPLIES]' }) }],
-        };
-      },
-    },
-  );
-  assert.equal(bodies.length, 3);
-  assert.ok(bodies[0].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')));
-  assert.equal(bodies[1].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')), false);
-  assert.equal(bodies[2].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')), false);
-  assert.deepEqual(res.items, ['继续走吧']);
-
-  // 2. 真实后台超时 -> 抛 BackgroundLlmTimeoutError，并中止传给 completeRequest 的 signal
-  let observedSignal = null;
-  await assert.rejects(
-    () => refreshConversationReplySuggestions(
-      'conv-1',
-      makeSettings({ memory_background_timeout_ms: 30 }),
-      { messageId: 'latest-a' },
-      {
-        async chatCompletion() { throw new Error('不应走普通路径'); },
-        completeRequest(_settings, _body, opts) {
-          observedSignal = opts?.signal ?? null;
-          return new Promise((_resolve, reject) => {
-            opts?.signal?.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
-          });
-        },
-      },
-    ),
-    err => err instanceof BackgroundLlmTimeoutError,
-  );
-  assert.ok(observedSignal?.aborted);
-
-  // 3. 客户端主动取消（timeout=0 同样生效）-> 抛 AbortError
-  const controller = new AbortController();
-  await assert.rejects(
-    () => refreshConversationReplySuggestions(
-      'conv-1',
-      makeSettings({ memory_background_timeout_ms: 0 }),
-      { messageId: 'latest-a', signal: controller.signal },
-      {
-        async chatCompletion() { throw new Error('不应走普通路径'); },
-        completeRequest(_settings, _body, opts) {
-          queueMicrotask(() => controller.abort());
-          return new Promise((_resolve, reject) => {
-            opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-          });
-        },
-      },
-    ),
-    err => err?.name === 'AbortError',
-  );
-
-  // 4. 上游 503 错误 -> 包装为 ReplySuggestionRefreshError(502) 且保留原始 cause
-  const upstream503 = withLlmRequestModel(new UpstreamApiError(503, 'API error 503: overloaded'), 'text-only-bg');
-  await assert.rejects(
-    () => refreshConversationReplySuggestions(
-      'conv-1',
-      makeSettings({ memory_background_timeout_ms: 0 }),
-      { messageId: 'latest-a' },
-      {
-        async chatCompletion() { throw new Error('不应走普通路径'); },
-        async completeRequest() {
-          throw upstream503;
-        },
-      },
-    ),
-    err => err instanceof ReplySuggestionRefreshError && err.status === 502 && err.cause === upstream503,
-  );
+  assert.equal(authLog?.event, 'chat.reply_suggestions.failed');
+  assert.equal(authLog?.fields.model, 'bg-model');
+  assert.equal(authLog?.fields.errorCategory, 'auth');
+  assert.equal(authLog?.fields.httpStatus, 401);
 });

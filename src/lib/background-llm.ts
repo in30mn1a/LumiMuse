@@ -8,7 +8,6 @@ import {
   sanitizeUpstreamError,
   upstreamStreamError,
   type ChatMessage,
-  type CompletionRequestOptions,
   type CompletionRequestResult,
 } from '@/lib/api-client';
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
@@ -23,40 +22,16 @@ import { safeFetch } from '@/lib/ssrf-guard';
 
 type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary' | 'reply_suggestions';
 
-const CHAT_SAMPLING_KEYS = [
-  'temperature',
-  'top_p',
-  'top_k',
-  'frequency_penalty',
-  'presence_penalty',
-  'repetition_penalty',
-  'seed',
-] as const;
-
 type TaskInput = {
   db: Database.Database;
   settings: Settings;
 } & ({ characterId: string } | { characterRow: unknown });
-
-export interface BackgroundRequestSession {
-  signal?: AbortSignal;
-  settings: Settings;
-  complete(messages: ChatMessage[]): Promise<string>;
-  completeRequest(
-    body: Record<string, unknown>,
-    options?: CompletionRequestOptions,
-  ): Promise<CompletionRequestResult>;
-}
 
 export interface BackgroundTask {
   readonly model: string;
   readonly maxTokens: number;
   readonly systemPrompt: string;
   complete(messages: ChatMessage[], signal?: AbortSignal): Promise<string>;
-  runRequestSession<T>(
-    run: (session: BackgroundRequestSession) => Promise<T>,
-    externalSignal?: AbortSignal,
-  ): Promise<T>;
 }
 
 export interface BackgroundSearchSession {
@@ -177,80 +152,26 @@ async function collectSummary(
   }
 }
 
-/** 把预设构造的原始请求体改写成后台任务请求：替换模型/思考强度/max_tokens、关闭流式、去除聊天采样并前置全局后台提示词。 */
-function adaptRequestBodyForTask(
-  body: Record<string, unknown>,
-  resolved: { settings: Settings; extraBody?: Record<string, unknown>; systemPrompt: string },
-): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...body };
-  for (const key of CHAT_SAMPLING_KEYS) {
-    delete next[key];
-  }
-  delete next.stream_options;
-  delete next.reasoning_effort;
-  delete next.max_completion_tokens;
-  next.model = resolved.settings.model;
-  next.max_tokens = resolved.settings.max_tokens;
-  next.stream = false;
-  if (resolved.extraBody) {
-    Object.assign(next, resolved.extraBody);
-  }
-  if (Array.isArray(next.messages)) {
-    next.messages = withSystemPrompt(next.messages as Record<string, unknown>[], resolved.systemPrompt);
-  }
-  return next;
-}
-
 /** 一次解析配置，缺少接口或模型时返回 null。记忆提取的两阶段复用配置，分别计时。 */
 export function prepareBackgroundTask(
   input: TaskInput & { task: TaskName },
-  transport: {
-    chatCompletion?: typeof chatCompletion;
-    completeRequest?: typeof completeRequest;
-    safeFetch?: typeof safeFetch;
-  } = {},
+  transport: { chatCompletion?: typeof chatCompletion; safeFetch?: typeof safeFetch } = {},
 ): BackgroundTask | null {
   const resolved = resolveTask(input, input.task);
   if (!resolved) return null;
   const { settings, systemPrompt, extraBody } = resolved;
-  const completeMessages = (messages: ChatMessage[], signal?: AbortSignal) => {
-    signal?.throwIfAborted();
-    const prompted = withSystemPrompt(messages, systemPrompt);
-    if (input.task === 'summary') {
-      return collectSummary(settings, prompted, signal, extraBody, transport.safeFetch ?? safeFetch);
-    }
-    return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody, undefined, 'task');
-  };
   return {
     model: settings.model,
     maxTokens: settings.max_tokens,
     systemPrompt,
     complete(messages, externalSignal) {
-      return runWithBackgroundLlmDeadline(
-        settings.memory_background_timeout_ms,
-        signal => completeMessages(messages, signal),
-        externalSignal,
-      );
-    },
-    runRequestSession(run, externalSignal) {
-      return runWithBackgroundLlmDeadline(settings.memory_background_timeout_ms, async signal => {
-        const result = await run({
-          signal,
-          settings,
-          complete(messages) {
-            return completeMessages(messages, signal);
-          },
-          completeRequest(body, options) {
-            signal?.throwIfAborted();
-            return (transport.completeRequest ?? completeRequest)(
-              settings,
-              adaptRequestBodyForTask(body, resolved),
-              { ...options, signal },
-            );
-          },
-        });
+      const prompted = withSystemPrompt(messages, systemPrompt);
+      return runWithBackgroundLlmDeadline(settings.memory_background_timeout_ms, signal => {
         signal?.throwIfAborted();
-        return result;
+        if (input.task === 'summary') {
+          return collectSummary(settings, prompted, signal, extraBody, transport.safeFetch ?? safeFetch);
+        }
+        return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody, undefined, 'task');
       }, externalSignal);
     },
   };

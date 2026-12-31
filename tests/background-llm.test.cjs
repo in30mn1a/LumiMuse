@@ -211,87 +211,12 @@ test('search retries and synthesis share one deadline without appending system p
   });
 });
 
-test('runRequestSession adapts raw preset bodies to the background task model without mutating caller messages', async t => {
+test('reply_suggestions exposes resolved task metadata and bounds small-window floor to half context_window', async t => {
   const input = fixture(t);
-  input.settings.memory_background_timeout_ms = 10000;
-  const calls = [];
-  const task = prepareBackgroundTask({ ...input, task: 'reply_suggestions' }, {
-    async completeRequest(config, body, options) {
-      assert.equal(config.api_base, 'https://background.test/v1');
-      assert.equal(config.api_key, 'background-key');
-      assert.equal(config.model, 'bg');
-      calls.push({ body, signal: options?.signal });
-      return { text: 'ok', toolCalls: [], completed: true };
-    },
-  });
-  const presetMessages = [user];
-  const rawBody = {
-    model: 'main',
-    messages: presetMessages,
-    max_tokens: 1024,
-    max_completion_tokens: 8000,
-    stream: true,
-    stream_options: { include_usage: true },
-    reasoning_effort: 'max',
-    ...chatSampling,
-    tools: [{ type: 'function', function: { name: 'story_reply' } }],
-    tool_choice: 'required',
-  };
-  await task.runRequestSession(async ({ signal, completeRequest }) => {
-    assert.ok(signal);
-    await completeRequest(rawBody);
-    await completeRequest({
-      ...rawBody,
-      messages: [...presetMessages, { role: 'tool', content: '{"ok":true}' }],
-    });
-  });
-
-  assert.equal(calls.length, 2);
-  assert.strictEqual(calls[0].signal, calls[1].signal);
-  for (const call of calls) {
-    assertNoChatSampling(call.body);
-    assert.equal(call.body.model, 'bg');
-    assert.equal(call.body.stream, false);
-    assert.equal(Object.hasOwn(call.body, 'stream_options'), false);
-    assert.equal(Object.hasOwn(call.body, 'max_completion_tokens'), false);
-    assert.equal(call.body.reasoning_effort, 'high');
-    assert.equal(call.body.max_tokens, REASONING_SAFE_MAX_TOKENS);
-    assert.equal(call.body.tool_choice, 'required');
-    assert.equal(call.body.tools.length, 1);
-    assert.equal(call.body.messages[0].role, 'system');
-    assert.equal(call.body.messages[0].content, 'background prompt');
-  }
-  assert.equal(calls[0].body.messages.length, 2);
-  assert.equal(calls[1].body.messages.length, 3);
-  assert.deepEqual(presetMessages, [user]);
-});
-
-test('runRequestSession shares one deadline across session.complete retries and exposes resolved task metadata', async t => {
-  const input = fixture(t);
-  input.settings.memory_background_timeout_ms = 10000;
-  const signals = [];
-  const task = prepareBackgroundTask({ ...input, task: 'reply_suggestions' }, {
-    async chatCompletion(_config, messages, signal, extra, _onUsage, purpose) {
-      signals.push(signal);
-      assert.deepEqual(extra, { reasoning_effort: 'high' });
-      assert.equal(purpose, 'task');
-      assert.equal(messages[0].content, 'background prompt');
-      return signals.length === 1 ? 'first' : 'second';
-    },
-  });
+  const task = prepareBackgroundTask({ ...input, task: 'reply_suggestions' });
   assert.equal(task.model, 'bg');
   assert.equal(task.maxTokens, REASONING_SAFE_MAX_TOKENS);
   assert.equal(task.systemPrompt, 'background prompt');
-
-  const out = await task.runRequestSession(async ({ signal, complete }) => {
-    assert.ok(signal);
-    const a = await complete([user]);
-    const b = await complete([user]);
-    return `${a}-${b}`;
-  });
-  assert.equal(out, 'first-second');
-  assert.equal(signals.length, 2);
-  assert.strictEqual(signals[0], signals[1]);
 
   // 小窗口下仅 reply_suggestions 将安全下限约束到窗口一半，其他后台任务维持 16384
   const smallWindowSettings = { ...input.settings, context_window: 16384, max_tokens: 4096 };

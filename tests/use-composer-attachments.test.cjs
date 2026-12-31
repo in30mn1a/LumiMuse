@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -114,13 +115,12 @@ test.afterEach(() => {
   restoreFileReader();
 });
 
-test.after(() => {
+test.after(async () => {
   delete global.fetch;
   restoreFileReader();
-  delete global.IS_REACT_ACT_ENVIRONMENT;
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('useComposerAttachments ignores empty file selections', async () => {

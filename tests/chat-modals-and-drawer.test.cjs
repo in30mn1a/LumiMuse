@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -96,12 +97,9 @@ test.afterEach(() => {
 });
 
 test.after(async () => {
-  // dnd-kit defers listener/focus cleanup; keep the DOM alive until those timers drain.
-  await new Promise(resolve => setTimeout(resolve, 75));
-  delete global.IS_REACT_ACT_ENVIRONMENT;
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 // ---------------------------------------------------------------------------
@@ -180,7 +178,7 @@ test('ConversationDrawer renders empty state and omits new chat button when onNe
 
   const dialog = within(document.body).getByRole('dialog', { name: 'chat.quickResume' });
   assert.ok(within(dialog).getByText('chat.noConversationBody'));
-  assert.equal(within(dialog).queryByRole('button', { name: 'chat.newChat' }), null);
+  assert.ok(within(dialog).queryByRole('button', { name: 'chat.newChat' }) === null);
 });
 
 test('ConversationDrawer handleDragEnd reorders with previousIds and enforces reorderPending and no-op guards', async () => {
@@ -277,7 +275,7 @@ test('RenameConvModal returns null when closed, trims confirmed titles, blocks w
     onConfirm: title => confirmed.push(title),
   }));
 
-  assert.equal(within(document.body).queryByRole('dialog'), null);
+  assert.ok(within(document.body).queryByRole('dialog') === null);
 
   view.rerender(React.createElement(RenameConvModal, {
     open: true,
@@ -434,7 +432,7 @@ test('ChatModals conditionally mounts dialogs based on open flags, forwards prop
     ),
   );
 
-  assert.equal(within(document.body).queryByRole('dialog'), null);
+  assert.ok(within(document.body).queryByRole('dialog') === null);
   assert.ok(view.getByTestId('chat-modals-child'));
   assert.equal(view.getByTestId('chat-modals-child').textContent, 'Drawer Slot');
 

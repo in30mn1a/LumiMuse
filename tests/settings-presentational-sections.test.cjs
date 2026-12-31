@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -260,12 +261,11 @@ test.afterEach(() => {
   delete global.fetch;
 });
 
-test.after(() => {
+test.after(async () => {
   Module._resolveFilename = originalResolveFilename;
   delete require.extensions['.ts'];
   delete require.extensions['.tsx'];
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('provider presentation forwards list, editor, and persistence callbacks', async () => {

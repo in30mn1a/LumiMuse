@@ -4,7 +4,7 @@ import { parseMessageMetadata, serializeMessage } from '@/lib/messages';
 import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { removeMessageImageVersion, sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { messageUpdateSchema, MAX_MESSAGE_GENERATED_IMAGES } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { LARGE_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import type { MessageAttachment, MessageMetadata } from '@/types';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import { applyMessageEdit } from '@/lib/message-mutations';
@@ -31,7 +31,8 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const parsed = await parseJsonBody(request, messageUpdateSchema);
+  // 消息编辑可能携带多版本正文与内联附件（versions 最多 100 条、各 100KB），放宽到 11 MiB。
+  const parsed = await parseJsonBody(request, messageUpdateSchema, { maxBytes: LARGE_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();

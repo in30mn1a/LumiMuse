@@ -4,6 +4,7 @@ import { getDb } from '@/lib/db';
 import { loadSettings, recordClientTimezone } from '@/lib/settings';
 import { ChatTimeContext } from '@/lib/chat-time';
 import { chatBodySchema, formatZodFieldErrors, validateChatAttachmentTotals } from '@/lib/schemas';
+import { PROXY_MAX_BODY_BYTES, readJsonValue } from '@/lib/request-json';
 import { publicErrorMessage } from '@/lib/public-error';
 import { structuredLog } from '@/lib/structured-log';
 import { getLlmRequestModel } from '@/lib/upstream-error';
@@ -13,12 +14,15 @@ const STREAM_CLOSE_DELAY_MS = 100;
 const UNKNOWN_ERROR_LABEL = 'Unknown error';
 
 export async function POST(request: NextRequest) {
-  let parsedBody: unknown;
-  try {
-    parsedBody = await request.json();
-  } catch {
+  // 经 11 MiB 限流读取：请求超过 proxyClientMaxBodySize 或被 proxy 截断时明确返回 413，
+  // 不把半截 JSON 误报为 400 Invalid JSON body。
+  const rawBody = await readJsonValue(request, PROXY_MAX_BODY_BYTES);
+  if (!rawBody.ok) {
+    const errorBody = rawBody.response;
+    if (errorBody.status === 413) return errorBody;
     return new Response(JSON.stringify({ error: 'Invalid JSON body' }), { status: 400 });
   }
+  const parsedBody = rawBody.value;
 
   const parsed = chatBodySchema.safeParse(parsedBody);
   if (!parsed.success) {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { deleteEntry, getEntry, upsertEntry } from '@/lib/prompt-presets';
 import { promptPresetEntryUpsertSchema } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 
 /** GET /api/prompt-presets/[id]/entries/[entryId] */
 export async function GET(
@@ -28,7 +28,7 @@ export async function PATCH(
   }
 
   // PATCH 允许部分字段：对 upsertSchema 做 partial
-  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema.partial());
+  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema.partial(), { maxBytes: MEDIUM_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
   const body = parsed.data;
 

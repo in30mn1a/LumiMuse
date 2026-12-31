@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db';
 import { Message, MessageAttachment } from '@/types';
 import { serializeMessage, serializeTypedMessages } from '@/lib/messages';
 import { conversationMessageCreateSchema } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { LARGE_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import {
   ascendingMessageOrderSqlForChain,
@@ -34,7 +34,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const parsed = await parseJsonBody(request, conversationMessageCreateSchema);
+  // 消息写入可能携带内联附件（schema 允许 20MB 附件字段），放宽到 11 MiB。
+  const parsed = await parseJsonBody(request, conversationMessageCreateSchema, { maxBytes: LARGE_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
   const { role, content, metadata } = parsed.data;
   const db = getDb();

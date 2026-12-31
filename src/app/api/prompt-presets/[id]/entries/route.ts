@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPreset, listEntries, upsertEntry } from '@/lib/prompt-presets';
 import { promptPresetEntryUpsertSchema } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 
 /** GET /api/prompt-presets/[id]/entries — 列出条目（按 sort_order 升序） */
 export async function GET(
@@ -23,7 +23,7 @@ export async function POST(
   const preset = getPreset(id);
   if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema);
+  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema, { maxBytes: MEDIUM_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
   const body = parsed.data;
 

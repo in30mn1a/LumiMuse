@@ -4,7 +4,7 @@ import { Character } from '@/types';
 import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterUpdateSchema } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import {
   attachCharacterPresetBindings,
   findMissingBindingPresetId,
@@ -28,7 +28,8 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const parsed = await parseJsonBody(request, characterUpdateSchema);
+  // image_prompt_other_requirements 在 schema 中未设长度上限，放宽到 4 MiB。
+  const parsed = await parseJsonBody(request, characterUpdateSchema, { maxBytes: MEDIUM_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();

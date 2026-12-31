@@ -5,7 +5,7 @@ import { loadSettings } from '@/lib/settings';
 import { DEFAULT_SETTINGS, Settings, type WebSearchProviderId, type WebSearchSettings } from '@/types';
 import { API_KEY_MASK } from '@/lib/constants';
 import { settingsUpdateSchema } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { LARGE_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { requireAuth } from '@/lib/route-auth';
 
 
@@ -46,7 +46,8 @@ export async function PUT(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return unauthorized;
 
-  const parsed = await parseJsonBody(request, settingsUpdateSchema);
+  // behavior_pills / artist_strings 条数不设上限且 schema 允许扩展字段，放宽到 11 MiB。
+  const parsed = await parseJsonBody(request, settingsUpdateSchema, { maxBytes: LARGE_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
 
   const updates = parsed.data as Partial<Settings>;

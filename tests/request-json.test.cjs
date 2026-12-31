@@ -134,3 +134,62 @@ test('readJsonObject remains exported and rejects invalid JSON and non-object pa
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.data, { a: 1 });
 });
+
+// ── 与 #122 限量读取整合后的回归测试 ──
+
+const { NextRequest } = require('next/server');
+
+function makeStreamRequest(bodyString, headers = {}) {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(bodyString, 'utf8'));
+      controller.close();
+    },
+  });
+  return new NextRequest('http://test.local/api/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body,
+    duplex: 'half',
+  });
+}
+
+test('parseJsonBody enforces the default 2 MiB limit on streaming bodies with 413', async () => {
+  const { parseJsonBody } = loadRequestJson();
+  const bigText = 'x'.repeat(2 * 1024 * 1024 + 64);
+  const result = await parseJsonBody(
+    makeStreamRequest(JSON.stringify({ title: 'ok', pad: bigText })),
+    z.object({ title: z.string() }).passthrough(),
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.response.status, 413);
+  const payload = await result.response.json();
+  assert.equal(payload.error, 'Request body too large');
+});
+
+test('parseJsonBody enforces an explicit maxBytes option for larger routes and accepts bodies within it', async () => {
+  const { parseJsonBody } = loadRequestJson();
+  const maxBytes = 3 * 1024 * 1024;
+  const schema = z.object({ text: z.string() });
+  const within = await parseJsonBody(
+    makeStreamRequest(JSON.stringify({ text: 'y'.repeat(2.5 * 1024 * 1024) })),
+    schema,
+    { maxBytes },
+  );
+  assert.equal(within.ok, true);
+  assert.equal(within.data.text.length, Math.floor(2.5 * 1024 * 1024));
+
+  const over = await parseJsonBody(
+    makeStreamRequest(JSON.stringify({ text: 'y'.repeat(maxBytes) })),
+    schema,
+    { maxBytes },
+  );
+  assert.equal(over.ok, false);
+  assert.equal(over.response.status, 413);
+});
+
+test('parseJsonBody does not dynamically import schemas', () => {
+  const source = fs.readFileSync(path.join(root, 'src/lib/request-json.ts'), 'utf8');
+  assert.equal(/\bimport\s*\(/.test(source), false, 'request-json.ts must not contain dynamic import()');
+});

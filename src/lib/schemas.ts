@@ -673,24 +673,8 @@ export const agentDocumentUpdateSchema = z.union([
 ]);
 
 // --------- 通用错误响应辅助 ---------
-/**
- * 把 zod SafeParseError 的字段错误打平成 `{ field: ["message", ...] }`。
- * 只暴露最外层 fieldErrors，避免把内部对象路径泄漏给客户端。
- */
-export function formatZodFieldErrors(error: z.ZodError): Record<string, string[]> {
-  const flat = error.flatten();
-  const result: Record<string, string[]> = {};
-  for (const [key, value] of Object.entries(flat.fieldErrors)) {
-    if (Array.isArray(value) && value.length > 0) {
-      result[key] = value as string[];
-    }
-  }
-  // formErrors 也带上一个特殊键 _form，便于客户端区分
-  if (flat.formErrors.length > 0) {
-    result._form = flat.formErrors;
-  }
-  return result;
-}
+// 实现位于轻量模块 @/lib/zod-field-errors，便于 request-json 静态复用而不必加载整份 schemas。
+export { formatZodFieldErrors } from '@/lib/zod-field-errors';
 
 // --------- /api/works 作品片单 ---------
 // 长度上限取 WORK_FIELD_LIMITS（按字符数，与自动更新的截断一致）；接口超长直接拒绝，不截断。

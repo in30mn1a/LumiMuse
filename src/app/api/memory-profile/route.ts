@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { PROXY_MAX_BODY_BYTES, readJsonValue } from '@/lib/request-json';
 import {
   deleteMemoryProfileVersion,
   enqueueMemoryProfileUpdate,
@@ -91,12 +92,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
+  const parsedBody = await readJsonValue(request, PROXY_MAX_BODY_BYTES);
+  if (!parsedBody.ok) return parsedBody.response;
+  const rawBody = parsedBody.value;
 
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });

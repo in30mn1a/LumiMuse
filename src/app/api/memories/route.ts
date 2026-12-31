@@ -4,7 +4,7 @@ import { Memory, MEMORY_STATUSES, MemoryStatus } from '@/types';
 import { normalizeMemoryCategory } from '@/lib/memory-category';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { memoryCreateSchema } from '@/lib/schemas';
-import { parseJsonBody, readJsonObject } from '@/lib/request-json';
+import { parseJsonBody, readJsonValue } from '@/lib/request-json';
 import { createMemoryRow } from '@/lib/memory-mutations';
 
 const MAX_PAGINATED_MEMORIES_LIMIT = 500;
@@ -104,10 +104,15 @@ export async function GET(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const parsedBody = await readJsonObject(request);
+  const parsedBody = await readJsonValue(request);
   if (!parsedBody.ok) return parsedBody.response;
 
-  const body = parsedBody.data as { ids?: unknown; character_id?: unknown };
+  const rawBody = parsedBody.value;
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
+  }
+
+  const body = rawBody as { ids?: unknown; character_id?: unknown };
 
   const ids = body.ids;
   if (!Array.isArray(ids) || ids.length === 0) {

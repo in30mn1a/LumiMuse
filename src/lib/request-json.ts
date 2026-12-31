@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { z } from 'zod';
+import { formatZodFieldErrors } from '@/lib/zod-field-errors';
 
 export const DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024; // 2 MiB
 // 与 next.config.ts 的 experimental.proxyClientMaxBodySize: '11mb' 保持一致（bytes 单位为 MiB）。
 export const PROXY_MAX_BODY_BYTES = 11 * 1024 * 1024;
+// 含未设长度/条数上限字段的路由上限：预设条目（injection_trigger 数组）与角色卡（image_prompt_other_requirements）。
+export const MEDIUM_JSON_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
+// 大体量 JSON 路由上限（预设导入 / 消息写入 / 设置保存）：与 proxy 缓冲上限 11 MiB 对齐，
+// 确保超过 11 MiB 的请求体在路由侧明确返回 413，而不是被 proxy 静默截断后报 400 Invalid JSON body。
+export const LARGE_JSON_MAX_BYTES = PROXY_MAX_BODY_BYTES;
 
 type JsonObject = Record<string, unknown>;
 
@@ -17,6 +23,10 @@ export type ReadTextWithLimitResult =
 
 export type ParseJsonBodyResult<T> =
   | { ok: true; data: T }
+  | { ok: false; response: NextResponse };
+
+type ReadJsonValueResult =
+  | { ok: true; value: unknown }
   | { ok: false; response: NextResponse };
 
 function isJsonObject(value: unknown): value is JsonObject {
@@ -108,33 +118,21 @@ export async function readTextWithLimit(
   return { ok: false, reason: 'read_error' };
 }
 
-export async function readJsonObject(
+export async function readJsonValue(
   request: NextRequest,
   maxBytes: number = DEFAULT_MAX_JSON_BYTES,
-): Promise<ReadJsonObjectResult> {
+): Promise<ReadJsonValueResult> {
   const limit = normalizeMaxBytes(maxBytes);
-
-  if (isContentLengthOverLimit(request, limit)) {
-    await request.body?.cancel().catch(() => {});
-    return {
-      ok: false,
-      response: NextResponse.json({ error: 'Request body too large' }, { status: 413 }),
-    };
-  }
-
   let body: unknown;
-  if (request.body || typeof request.text === 'function') {
+
+  if (request.body) {
     const rawResult = await readTextWithLimit(request, limit);
     if (!rawResult.ok) {
-      if (rawResult.reason === 'too_large') {
-        return {
-          ok: false,
-          response: NextResponse.json({ error: 'Request body too large' }, { status: 413 }),
-        };
-      }
       return {
         ok: false,
-        response: NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }),
+        response: rawResult.reason === 'too_large'
+          ? NextResponse.json({ error: 'Request body too large' }, { status: 413 })
+          : NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }),
       };
     }
 
@@ -157,33 +155,36 @@ export async function readJsonObject(
     }
   }
 
-  if (!isJsonObject(body)) {
+  return { ok: true, value: body };
+}
+
+export async function readJsonObject(
+  request: NextRequest,
+  maxBytes: number = DEFAULT_MAX_JSON_BYTES,
+): Promise<ReadJsonObjectResult> {
+  const result = await readJsonValue(request, maxBytes);
+  if (!result.ok) return result;
+
+  if (!isJsonObject(result.value)) {
     return {
       ok: false,
       response: NextResponse.json({ error: 'Invalid request body' }, { status: 400 }),
     };
   }
 
-  return { ok: true, data: body };
+  return { ok: true, data: result.value };
 }
 
 export async function parseJsonBody<T>(
   request: NextRequest,
   schema: z.ZodType<T>,
+  options?: { maxBytes?: number },
 ): Promise<ParseJsonBodyResult<T>> {
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }),
-    };
-  }
+  const result = await readJsonValue(request, options?.maxBytes ?? DEFAULT_MAX_JSON_BYTES);
+  if (!result.ok) return result;
 
-  const parsed = schema.safeParse(raw);
+  const parsed = schema.safeParse(result.value);
   if (!parsed.success) {
-    const { formatZodFieldErrors } = await import('@/lib/schemas');
     return {
       ok: false,
       response: NextResponse.json(

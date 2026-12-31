@@ -556,3 +556,43 @@ test('proxy matcher exclusion only skips /api/import and never bypasses /api/imp
   assert.equal(authed.status, 200);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM characters').get().n, 1);
 });
+
+test('direct-json routes behind proxy return explicit 413 instead of Invalid JSON body when body exceeds 11 MiB', async () => {
+  const declaredLength = String(12 * 1024 * 1024);
+  // 模拟 Next proxy 11 MiB 截断：只给前半段非完整 JSON，Content-Length 仍是 12MB。
+  const truncated = Buffer.from('{"conversation_id":"conv-1","action":"preview","pad":"' + 'a'.repeat(10 * 1024 * 1024));
+  const cases = [
+    ['../src/app/api/chat/route.ts', 'POST'],
+    ['../src/app/api/memory-archive/route.ts', 'POST'],
+    ['../src/app/api/memory-profile/route.ts', 'POST'],
+  ];
+  for (const [routePath, method] of cases) {
+    const route = requireFreshWithMocks(routePath, {
+      '@/lib/db': { getDb: () => { throw new Error('db must not be called for oversized body'); } },
+      '@/lib/chat-engine': { runChat: () => { throw new Error('runChat must not be called'); } },
+    });
+    const response = await route[method](createRawStreamingRequest(
+      'http://test.local/api/test',
+      [truncated],
+      { 'content-length': declaredLength },
+    ));
+    assert.equal(response.status, 413, `${routePath} should return 413 on proxy-truncated body`);
+    const text = await response.text();
+    assert.ok(!text.includes('Invalid JSON body'), `${routePath} returned Invalid JSON body: ${text}`);
+  }
+});
+
+test('/api/chat keeps exact error shapes for invalid JSON and invalid schema after bounded reading', async () => {
+  const route = requireFreshWithMocks('../src/app/api/chat/route.ts', {
+    '@/lib/db': { getDb: () => { throw new Error('db must not be called'); } },
+  });
+  const badJson = await route.POST(createRawStreamingRequest('http://test.local/api/chat', [Buffer.from('{bad')]));
+  assert.equal(badJson.status, 400);
+  assert.deepEqual(await badJson.json(), { error: 'Invalid JSON body' });
+
+  const badSchema = await route.POST(createRawStreamingRequest('http://test.local/api/chat', [Buffer.from('{}')]));
+  assert.equal(badSchema.status, 400);
+  const body = await badSchema.json();
+  assert.equal(body.error, 'Invalid request body');
+  assert.ok(Array.isArray(body.fieldErrors.conversation_id));
+});

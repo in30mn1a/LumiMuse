@@ -8,7 +8,7 @@ import {
 } from '@/lib/prompt-presets';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
 import { characterCreateSchema } from '@/lib/schemas';
-import { parseJsonBody } from '@/lib/request-json';
+import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { listCharacterGroups, nextTopLevelSortOrder } from '@/lib/character-group-store';
 import { orderCharactersByLayout, type LayoutCharacter } from '@/lib/character-groups';
 
@@ -27,7 +27,8 @@ export async function GET(request?: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const parsed = await parseJsonBody(request, characterCreateSchema);
+  // image_prompt_other_requirements 在 schema 中未设长度上限，放宽到 4 MiB。
+  const parsed = await parseJsonBody(request, characterCreateSchema, { maxBytes: MEDIUM_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const id = crypto.randomUUID().slice(0, 12);

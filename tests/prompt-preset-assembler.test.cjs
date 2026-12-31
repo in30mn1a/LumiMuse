@@ -1619,8 +1619,8 @@ test('buildHistoryMessages 元数据只保留收尾需要的字段，不含 time
 // charOtherInfo marker / fallback / token 预算 & dialogueExamples 统一渲染
 // ============================================================
 
-test('无 charOtherInfo 标记时：自动在 charDescription 后兜底注入 other_info 并替换宏', async () => {
-  const preset = lib.createPreset({ name: 'other-info-fallback-after-desc' });
+test('无 charOtherInfo 标记时：兜底注入到末尾 system 指令块中并替换宏，不单独切分 user 段', async () => {
+  const preset = lib.createPreset({ name: 'other-info-fallback-tail-system' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Scen', role: 'user', sort_order: 20, is_marker: true, marker_key: 'scenario' });
   lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 30, is_marker: true, marker_key: 'chatHistory' });
@@ -1639,15 +1639,27 @@ test('无 charOtherInfo 标记时：自动在 charDescription 后兜底注入 ot
     { userName: '林晚' },
   );
 
+  // 普通路径里 other_info 本来就在 system 块；预设路径兜底放进末尾已有的 system 行为块，
+  // 既不单独插入 system 消息切断 user 人设段，也让 ChatSquash 边界与 master 一致。
+  assert.equal(
+    result.filter(m => m.role === 'system' && m.content !== assembler.PRESET_SEGMENT_SEAM && String(m.content).trim() !== '').length,
+    1,
+    '非空 system 消息只有末尾指令块一条，不额外新增承载 other_info 的独立 system 消息',
+  );
+  const last = result.at(-1);
+  assert.equal(last.role, 'system');
+  assert.ok(last.content.includes('## 其他补充信息\n【历史后置指令】\n露米绝不能对林晚说谎。'));
+  assert.ok(last.content.indexOf('## 其他补充信息') < last.content.indexOf('## 行为要求'));
   const descIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('一位两百岁的吸血鬼'));
-  const otherIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
   const scenIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 场景设定'));
-  assert.ok(descIdx >= 0 && otherIdx > descIdx && otherIdx < scenIdx, '兜底 other_info 应紧跟在 charDescription 之后、后续条目之前');
-  assert.equal(result[otherIdx].role, 'system');
-  assert.equal(result[otherIdx].content, '## 其他补充信息\n【历史后置指令】\n露米绝不能对林晚说谎。');
+  const userIdx = result.findIndex(m => m.role === 'user' && m.content === '你好');
+  assert.ok(descIdx >= 0 && scenIdx >= descIdx, 'charDescription 与 scenario 在同一段 user 中且不被 system 隔断');
+  assert.ok(result[descIdx].content.indexOf('一位两百岁的吸血鬼') < result[descIdx].content.indexOf('## 场景设定'));
+  assert.ok(result.slice(scenIdx + 1, userIdx).every(m => m.content === assembler.PRESET_SEGMENT_SEAM),
+    'scenario 与当前 user 之间至多只有 master 的零宽隔离缝，没有承载 other_info 的 system');
 });
 
-test('无 charOtherInfo 且无 charDescription 时：兜底注入在 chatHistory 之前', async () => {
+test('无 charOtherInfo 且无 charDescription 时：兜底注入在末尾 system 块', async () => {
   const preset = lib.createPreset({ name: 'other-info-fallback-before-history' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Intro', role: 'user', content: '开篇指令', sort_order: 10 });
   lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', sort_order: 20, is_marker: true, marker_key: 'chatHistory' });
@@ -1663,12 +1675,12 @@ test('无 charOtherInfo 且无 charDescription 时：兜底注入在 chatHistory
   );
 
   const otherIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
-  const historyIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('CURRENT_INPUT'));
-  assert.ok(otherIdx >= 0 && otherIdx < historyIdx, '无 charDescription 时 other_info 应在历史之前');
+  const behaviorIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 行为要求'));
+  assert.ok(otherIdx >= 0 && otherIdx === behaviorIdx, 'other_info 与行为要求合并在末尾同一条 system');
   assert.match(result[otherIdx].content, /## 其他补充信息\n露米的禁忌：不要提及白天。/);
 });
 
-test('启用 charOtherInfo 标记时：按标记位置和 role 渲染并保留段间隔离，不重复兜底', async () => {
+test('启用 charOtherInfo 标记时：按标记位置和 role 渲染，不额外插入隔离缝，也不重复兜底', async () => {
   const preset = lib.createPreset({ name: 'other-info-marker-enabled' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Desc', role: 'user', sort_order: 10, is_marker: true, marker_key: 'charDescription' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Scen', role: 'user', sort_order: 20, is_marker: true, marker_key: 'scenario' });
@@ -1690,14 +1702,14 @@ test('启用 charOtherInfo 标记时：按标记位置和 role 渲染并保留�
   const otherHits = result.filter(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
   assert.equal(otherHits.length, 1, '有标记时只注入一次，不触发兜底');
   assert.equal(otherHits[0].role, 'user', '沿用 charOtherInfo 标记条目的 role');
-  assert.equal(otherHits[0].content, '## 其他补充信息\n露米要照顾小满的情绪。');
+  assert.ok(otherHits[0].content.includes('## 其他补充信息\n露米要照顾小满的情绪。'));
 
   const scenIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 场景设定'));
-  const otherIdx = result.indexOf(otherHits[0]);
+  const otherIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('## 其他补充信息'));
   const tailIdx = result.findIndex(m => typeof m.content === 'string' && m.content.includes('尾部规则'));
-  assert.ok(scenIdx < otherIdx && otherIdx < tailIdx, '按 sort_order 放在 scenario 与尾部规则之间');
-  assert.equal(result[otherIdx - 1].content, assembler.PRESET_SEGMENT_SEAM, '与前一条同 role 的 user 段之间保留隔离缝');
-  assert.equal(result[otherIdx + 1].content, assembler.PRESET_SEGMENT_SEAM, '与后一条同 role 的 user 段之间保留隔离缝');
+  assert.ok(scenIdx >= 0 && scenIdx <= otherIdx && otherIdx <= tailIdx, '按 sort_order 放在 scenario 与尾部规则之间');
+  assert.ok(result.slice(scenIdx, tailIdx).every(m => m.role === 'user'), 'charOtherInfo 标记段与前后 user 之间没有零宽 system 分隔');
+  assert.ok(otherHits[0].content.includes('## 场景设定') && otherHits[0].content.includes('尾部规则'), '相邻 user 条目自然衔接不被切碎');
 });
 
 test('显式禁用 charOtherInfo 标记时：省略 other_info 且不触发兜底（含 assembleChatPrompt 端到端）', async () => {
@@ -1771,7 +1783,7 @@ test('兜底 other_info 计入 baseTokens：内容很大时裁掉旧历史并保
   assert.ok(withOther.includes('## 其他补充信息'));
 });
 
-test('dialogueExamples 标记与 {{mesExamples}} 走 renderExampleDialogue，{{mesExamplesRaw}} 保持原文', async () => {
+test('{{mesExamples}} 宏保持 master 纯示例不带包装，新包装只用于 dialogueExamples marker', async () => {
   const preset = lib.createPreset({ name: 'dialogue-examples-unified' });
   lib.upsertEntry({ preset_id: preset.id, name: 'Examples', role: 'user', sort_order: 10, is_marker: true, marker_key: 'dialogueExamples' });
   lib.upsertEntry({ preset_id: preset.id, name: 'MacroFormatted', role: 'system', content: 'FORMATTED={{mesExamples}}', sort_order: 20 });
@@ -1792,16 +1804,18 @@ test('dialogueExamples 标记与 {{mesExamples}} 走 renderExampleDialogue，{{m
 
   const exampleMsg = result.find(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('## 示例对话'));
   assert.ok(exampleMsg, 'dialogueExamples 应以标记 role 渲染');
-  assert.doesNotMatch(exampleMsg.content, /<START>/i, '应剥离 <START> 分隔行');
-  assert.match(exampleMsg.content, /不是本次对话中已经发生的内容/, '应包含防泄露提示');
+  assert.doesNotMatch(exampleMsg.content, /<START>/i, 'marker 包装应剥离 <START> 分隔行');
+  assert.match(exampleMsg.content, /不是本次对话中已经发生的内容/, 'marker 包装应包含防泄露提示');
   assert.match(
     exampleMsg.content,
     /<example_dialogue>\n小满: 今晚喝什么？\n露米: 红茶。\n\n小满: 晚安。\n露米: 好梦，小满。\n<\/example_dialogue>$/,
   );
 
   const systemText = result.filter(m => m.role === 'system').map(m => m.content).join('\n');
-  assert.match(systemText, /FORMATTED=## 示例对话[\s\S]*<example_dialogue>/, '{{mesExamples}} 应走 renderExampleDialogue');
-  assert.match(systemText, /RAW=<START>\n小满: 今晚喝什么？\n露米: 红茶。\n<START>/, '{{mesExamplesRaw}} 应保持原文宏替换');
+  assert.ok(systemText.includes('FORMATTED=<START>\n小满: 今晚喝什么？\n露米: 红茶。\n<START>\n小满: 晚安。\n露米: 好梦，小满。'),
+    '{{mesExamples}} 应保持 master 的纯示例正文（含 <START> 与 speaker 替换），不带标题/防泄漏说明/标签');
+  assert.doesNotMatch(systemText, /FORMATTED=[^\n]*## 示例对话/, '{{mesExamples}} 不带标题');
+  assert.ok(systemText.includes('RAW=<START>\n小满: 今晚喝什么？\n露米: 红茶。\n<START>'), '{{mesExamplesRaw}} 保持原文宏替换');
 });
 
 test('SPreset 协议下 dialogueExamples 与 charOtherInfo 剥离控制指令', async () => {
@@ -1829,4 +1843,119 @@ test('SPreset 协议下 dialogueExamples 与 charOtherInfo 剥离控制指令', 
   assert.match(combined, /## 其他补充信息\n真正的禁忌/);
   assert.match(combined, /<example_dialogue>\n用户: 嗨\n露米: 你好\n<\/example_dialogue>/);
   assert.ok(result.some(m => m.role === 'user' && m.content === '当前输入'), '当前 user 消息不应被误摘');
+});
+
+// ── ChatSquash 分块边界对比（最小自造 SPreset 预设） ─────────────────────────────
+
+test('示例包装与 other_info 注入不让 ChatSquash 分块比 master 更碎', async () => {
+  const { applyChatSquash } = require('@/lib/spreset/request');
+  const { parseSpresetConfig } = require('@/lib/spreset/config');
+  const squash = parseSpresetConfig({
+    SPreset: {
+      ChatSquash: {
+        enabled: true,
+        role: 'user',
+        user_prefix: '|U|',
+        char_prefix: '|C|',
+        enable_separator: true,
+        squashed_separator_string: '<|sep|>',
+      },
+    },
+  }).chatSquash;
+
+  // 基准值由 master（5e72744）实测得出；示例块正文允许换成带防泄漏包装的版本，
+  // 但分块数量、每块 role 以及非示例块的边界必须与 master 完全一致。
+  const cases = [
+    {
+      label: 'A: desc(u) scen(u) examples(u) tail(u) hist(sys)',
+      spec: [
+        { marker_key: 'charDescription', role: 'user' },
+        { marker_key: 'scenario', role: 'user' },
+        { marker_key: 'dialogueExamples', role: 'user' },
+        { role: 'user', content: '尾部规则' },
+        { marker_key: 'chatHistory', role: 'system' },
+      ],
+      masterRoles: ['user', 'system', 'user', 'system', 'user', 'system'],
+      checkBoundaries(messages) {
+        assert.ok(messages[0].content.includes('你是露米') && messages[0].content.includes('## 场景设定'));
+        assert.ok(!messages[0].content.includes('## 其他补充信息'), 'other_info 兜底不能把 user 人设段劈开');
+        assert.equal(messages[1].content, assembler.PRESET_SEGMENT_SEAM);
+        assert.ok(messages[2].content.includes('<example_dialogue>') && messages[2].content.endsWith('尾部规则'),
+          '示例对话和后面的 user 规则应仍在同一个 user 块中（中间不多插零宽 system）');
+        assert.equal(messages[3].content, assembler.PRESET_SEGMENT_SEAM);
+        assert.ok(messages[4].content.includes('旧问题') && messages[4].content.includes('当前问题'));
+        assert.ok(messages[5].content.includes('## 其他补充信息') && messages[5].content.includes('## 行为要求'));
+      },
+    },
+    {
+      label: 'B: desc(sys) scen(u) examples(sys) tail(u) hist(sys)',
+      spec: [
+        { marker_key: 'charDescription', role: 'system' },
+        { marker_key: 'scenario', role: 'user' },
+        { marker_key: 'dialogueExamples', role: 'system' },
+        { role: 'user', content: '尾部规则' },
+        { marker_key: 'chatHistory', role: 'system' },
+      ],
+      masterRoles: ['system', 'user', 'system', 'user', 'system', 'user', 'system'],
+      checkBoundaries(messages) {
+        assert.equal(messages[0].content, '你是露米\n\n一位年长的吸血鬼', 'desc 块不被 other_info 撑开');
+        assert.ok(messages[1].content.includes('## 场景设定'));
+        assert.ok(messages[2].content.includes('<example_dialogue>'));
+        assert.equal(messages[3].content, '|U|尾部规则');
+        assert.equal(messages[4].content, assembler.PRESET_SEGMENT_SEAM);
+        assert.ok(messages[5].content.includes('旧问题') && messages[5].content.includes('当前问题'));
+        assert.ok(messages[6].content.includes('## 其他补充信息'));
+      },
+    },
+    {
+      label: 'C: sys头 + desc(sys) scen(user) examples(user) hist(user)',
+      spec: [
+        { role: 'system', content: '系统头' },
+        { marker_key: 'charDescription', role: 'system' },
+        { marker_key: 'scenario', role: 'user' },
+        { marker_key: 'dialogueExamples', role: 'user' },
+        { marker_key: 'chatHistory', role: 'user' },
+      ],
+      masterRoles: ['system', 'system', 'user', 'system', 'user', 'system', 'user', 'system'],
+      checkBoundaries(messages) {
+        assert.equal(messages[0].content, '系统头');
+        assert.equal(messages[1].content, '你是露米\n\n一位年长的吸血鬼');
+        assert.ok(messages[2].content.includes('## 场景设定'));
+        assert.equal(messages[3].content, assembler.PRESET_SEGMENT_SEAM);
+        assert.ok(messages[4].content.includes('<example_dialogue>'));
+        assert.equal(messages[5].content, assembler.PRESET_SEGMENT_SEAM);
+        assert.ok(messages[6].content.includes('旧问题') && messages[6].content.includes('当前问题'));
+        assert.ok(messages[7].content.includes('## 其他补充信息'));
+      },
+    },
+  ];
+
+  for (const [index, item] of cases.entries()) {
+    const preset = lib.createPreset({ name: `squash-boundary-${index}` });
+    item.spec.forEach((s, i) => lib.upsertEntry({
+      preset_id: preset.id,
+      name: `entry-${i}`,
+      sort_order: (i + 1) * 10,
+      content: '',
+      is_marker: Boolean(s.marker_key),
+      ...s,
+    }));
+    const entries = lib.listEntries(preset.id);
+    const messages = [
+      { ...makeMessage(1, 'user', '旧问题'), created_at: '2026-01-01T00:00:00.000Z' },
+      { ...makeMessage(2, 'assistant', '旧回答'), created_at: '2026-01-01T00:01:00.000Z' },
+      { ...makeMessage(3, 'user', '当前问题'), created_at: '2026-01-01T00:02:00.000Z' },
+    ];
+    const character = makeCharacter({
+      system_prompt: '你是露米',
+      example_dialogue: '<START>\n{{user}}: 嗨\n{{char}}: 你好',
+      other_info: '【历史后置指令】不许说谎',
+    });
+    const assembled = await assembler.assemblePresetPrompt(
+      character, messages, presetSettings({ show_timestamps: false }), '', undefined, preset, entries,
+    );
+    const squashed = applyChatSquash(assembled, squash, '用户');
+    assert.deepEqual(squashed.map(m => m.role), item.masterRoles, `${item.label}：squash 后 role 序列必须与 master 一致`);
+    item.checkBoundaries(squashed);
+  }
 });

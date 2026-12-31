@@ -312,7 +312,6 @@ function estimateMessageContentTokens(message: ChatMessage): number {
 
 type RelativeSegment =
   | { kind: 'messages'; messages: ChatMessage[]; isStoryHistoryBoundary: boolean; isolate: boolean }
-  | { kind: 'otherInfoFallback' }
   | { kind: 'history'; role: PresetRole };
 
 /**
@@ -373,15 +372,14 @@ export async function assemblePresetPrompt(
     : [];
 
   // 检查全部条目（含已禁用）：用户显式禁用 charOtherInfo 标记时不触发兜底注入。
+  // 兜底时并入末尾已有的 system 指令块，不单独生成 system 消息，避免把 user 人设段劈开、改变 ChatSquash 分块。
   const hasCharOtherInfoMarker = entries.some(e => e.marker_key === 'charOtherInfo');
   const otherInfoSlotText = renderCharacterOtherInfo(
     sanitizePresetText(character.other_info ?? ''),
     character.name,
     userName,
   );
-  const otherInfoMessages: ChatMessage[] = !hasCharOtherInfoMarker && otherInfoSlotText
-    ? [{ role: 'system', content: otherInfoSlotText }]
-    : [];
+  const otherInfoFallbackText = !hasCharOtherInfoMarker ? otherInfoSlotText : '';
 
   // 取当前 user 正文及文本附件供 {{lastUserMessage}} 替换，不含展示层时间戳。
   const lastUserRaw = (() => {
@@ -402,7 +400,9 @@ export async function assemblePresetPrompt(
     description: substitutePresetMacros([character.system_prompt, character.basic_info].filter(text => text?.trim()).join('\n\n'), macro),
     personality: substitutePresetMacros(character.personality ?? '', macro),
     scenario: substitutePresetMacros(character.scenario ?? '', macro),
-    mesExamples: exampleDialogueText,
+    // {{mesExamples}} 保持 master 的纯示例语义（预设可能自己写标题或包装）；
+    // 防泄漏说明与 <example_dialogue> 包装只放在 dialogueExamples marker 上。
+    mesExamples: rawExampleDialogue,
     mesExamplesRaw: rawExampleDialogue,
     lastUserMessage: lastUserRaw,
     lastCharMessage: messages.findLast(message => message.role === 'assistant')?.content ?? '',
@@ -454,7 +454,6 @@ export async function assemblePresetPrompt(
       if (currentEntryCarriesLastUser) inChatLastUserEntries.add(entry.id);
     }
   }
-  let otherInfoFallbackScheduled = false;
   for (const entry of relativeEntries) {
     if (entry.marker_key === 'chatHistory') {
       segments.push({ kind: 'history', role: entry.role });
@@ -468,12 +467,8 @@ export async function assemblePresetPrompt(
         messages: rendered,
         isStoryHistoryBoundary: entry.marker_key == null
           && (trimmedContent === '<story_history>' || trimmedContent === '</story_history>'),
-        isolate: entry.marker_key === 'dialogueExamples' || entry.marker_key === 'charOtherInfo',
+        isolate: entry.marker_key === 'dialogueExamples',
       });
-    }
-    if (entry.marker_key === 'charDescription' && otherInfoMessages.length > 0 && !otherInfoFallbackScheduled) {
-      segments.push({ kind: 'otherInfoFallback' });
-      otherInfoFallbackScheduled = true;
     }
   }
   const injectionGroups = prepareInjectionGroups(
@@ -509,8 +504,8 @@ export async function assemblePresetPrompt(
   }
   // memoryPackage 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
   if (memoryMessages.length > 0) baseTokens += estimateTokens(memorySlotText);
-  // charOtherInfo 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
-  if (otherInfoMessages.length > 0) baseTokens += estimateTokens(otherInfoSlotText);
+  // charOtherInfo 标记处的槽位已在上面的 segments 里计入；兜底文本并入末尾 system，单独补计一次。
+  if (otherInfoFallbackText) baseTokens += estimateTokens(otherInfoFallbackText);
 
   const { history, metadata: historyMetadata } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
 
@@ -539,31 +534,15 @@ export async function assemblePresetPrompt(
 
   const result: ChatMessage[] = [];
   let chatHistoryInserted = false;
-  let otherInfoInserted = false;
-  let prevIsolated = false;
   for (const segment of segments) {
     if (segment.kind === 'messages') {
       if (useRongSingleBlockHistory && segment.isStoryHistoryBoundary) continue;
-      if (segment.isolate || prevIsolated) appendSegment(result, segment.messages);
+      if (segment.isolate) appendSegment(result, segment.messages);
       else result.push(...segment.messages);
-      prevIsolated = segment.isolate;
-      continue;
-    }
-    if (segment.kind === 'otherInfoFallback') {
-      if (!otherInfoInserted && otherInfoMessages.length > 0) {
-        appendSegment(result, otherInfoMessages);
-        otherInfoInserted = true;
-      }
-      prevIsolated = false;
       continue;
     }
     if (chatHistoryInserted) continue;
     chatHistoryInserted = true;
-    prevIsolated = false;
-    if (!otherInfoInserted && otherInfoMessages.length > 0) {
-      appendSegment(result, otherInfoMessages);
-      otherInfoInserted = true;
-    }
     appendSegment(result, memoryMessages);
     if (useRongSingleBlockHistory) {
       const block = renderHistoryForChatHistoryMarker(history);
@@ -577,10 +556,6 @@ export async function assemblePresetPrompt(
   }
 
   if (!chatHistoryInserted) {
-    if (!otherInfoInserted && otherInfoMessages.length > 0) {
-      appendSegment(result, otherInfoMessages);
-      otherInfoInserted = true;
-    }
     appendSegment(result, memoryMessages);
     appendSegment(result, historyForPrompt);
   }
@@ -600,7 +575,8 @@ export async function assemblePresetPrompt(
         history.includes(message) || macroUserCarriers.has(message)
       )));
 
-  result.push({ role: 'system', content: instructions.system });
+  const tailSystem = otherInfoFallbackText ? `${otherInfoFallbackText}\n\n${instructions.system}` : instructions.system;
+  result.push({ role: 'system', content: tailSystem });
   const assembled = finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
   // 新建了本轮 user（药丸或生图指令）时回复提醒跟它一起；只有旧 user 时报告给运行时避开。
   const createsCurrentTurnUser = lastUserIsStale && Boolean(behaviorPillText || instructions.userImage);

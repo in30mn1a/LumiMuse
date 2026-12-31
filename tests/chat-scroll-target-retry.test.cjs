@@ -43,6 +43,7 @@ const {
   useChatScrollController,
   useScrollTargetVirtualizer,
 } = require(path.join(root, 'src/hooks/chat/useChatScrollController.ts'));
+const { chatRuntimeStore } = require(path.join(root, 'src/lib/chat-runtime-store.ts'));
 
 /** 手动驱动的 rAF：让「逐帧重试」在测试里可以精确推进 */
 function installManualRaf() {
@@ -301,7 +302,6 @@ function renderScrollControllerProbe({ getActiveConvId, getMessages, getStreamin
       visibleMessages: currentMessages,
       messages: currentMessages,
       activeConvId: getActiveConvId(),
-      streamingText: getStreamingText?.() ?? '',
       streamingTargetId: null,
       streamingConvId: getStreamingText ? getActiveConvId() : null,
       loadOlderMessages: () => {},
@@ -568,27 +568,37 @@ test('streaming chunks follow the bottom only outside a target jump', () => {
   const raf = installManualRaf();
   const timers = installManualTimers();
   const scrollCalls = [];
-  let streamingText = '';
   try {
+    chatRuntimeStore.reset();
+    const { token } = chatRuntimeStore.beginStream('conv-a');
     const probe = renderScrollControllerProbe({
       getActiveConvId: () => 'conv-a',
-      getStreamingText: () => streamingText,
+      getStreamingText: () => chatRuntimeStore.getStreamingText('conv-a'),
       scrollCalls,
     });
     const scroller = probe.current.scrollContainerRef.current;
     mockScrollMetrics(scroller, { clientHeight: 400, scrollHeight: 1400, scrollTop: 880 });
     act(() => probe.current.markTargetForScroll('target'));
     act(() => raf.flush());
-    streamingText = 'first chunk';
-    probe.rerender();
+    act(() => {
+      chatRuntimeStore.scheduleStreamingText('conv-a', 'first chunk', token);
+      raf.flush();
+      chatRuntimeStore.notifyStreamingCommit();
+    });
     assert.equal(scroller.scrollTop, 880, '目标靠近底部时也不能被流式分片拉离');
 
     flushUntilSettled(raf, probe);
-    streamingText = 'first chunk, second chunk';
-    probe.rerender();
+    act(() => {
+      chatRuntimeStore.scheduleStreamingText('conv-a', 'first chunk, second chunk', token);
+      raf.flush();
+      chatRuntimeStore.notifyStreamingCommit();
+    });
     assert.equal(scroller.scrollTop, 1000, '定位结束后，新的分片仍能跟随底部');
+    act(() => chatRuntimeStore.finishStream('conv-a', { token }));
+    chatRuntimeStore.reset();
   } finally {
     cleanup();
+    chatRuntimeStore.reset();
     timers.restore();
     raf.restore();
   }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type SubmitEvent, type KeyboardEvent } from 'react';
 import type { BehaviorPill, Settings } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -139,7 +139,7 @@ export default function BehaviorPillModal({ armed, lastUsed, onArm, onClose }: P
     onClose();
   };
 
-  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSave = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!form || !form.content.trim() || load !== 'ready' || writingRef.current || writing) return;
     const isNew = form.id === null;

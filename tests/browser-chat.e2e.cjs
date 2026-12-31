@@ -69,7 +69,7 @@ async function checkHistory(page) {
 async function checkCounts(page) {
   for (const [before, action, after] of [[2, '标记已提取 (1)', 1], [1, '重置选中 (1)', 2]]) {
     await button(page, before + ' 条待提取').click();
-    await button(page, /分页记录 62/).click();
+    await page.getByRole('checkbox', { name: /分页记录 62/ }).click();
     await button(page, action).click();
     await expect(button(page, after + ' 条待提取')).toBeVisible();
   }
@@ -177,7 +177,7 @@ async function checkMobile(page) {
 }
 
 async function checkGallery(page) {
-  await button(page, '打开大图').tap();
+  await button(page, /^打开大图/).tap();
   const modal = page.getByRole('dialog', { name: '图片预览' });
   const image = modal.locator('img');
   await expect(image).toHaveJSProperty('naturalWidth', 240);

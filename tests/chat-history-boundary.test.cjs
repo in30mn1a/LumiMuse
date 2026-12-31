@@ -14,6 +14,9 @@ function normalizeSql(sql) {
 function createDbProbe() {
   const database = new Database(':memory:');
   const queries = [];
+  let transactionDepth = 0;
+  let transactionId = 0;
+  let activeTransactionId = null;
 
   dbModule.__migrateForTests(database);
   database.prepare("INSERT INTO characters (id, name) VALUES ('char-a', 'Alice')").run();
@@ -21,7 +24,7 @@ function createDbProbe() {
 
   const db = {
     prepare(sql) {
-      const query = { sql: normalizeSql(sql), calls: [] };
+      const query = { sql: normalizeSql(sql), calls: [], rowCounts: [], inTransaction: [], transactionIds: [] };
       queries.push(query);
       const statement = database.prepare(sql);
       return {
@@ -31,17 +34,35 @@ function createDbProbe() {
         },
         all(...args) {
           query.calls.push(args);
-          return statement.all(...args);
+          const rows = statement.all(...args);
+          query.rowCounts.push(rows.length);
+          return rows;
         },
         run(...args) {
           query.calls.push(args);
+          query.inTransaction.push(database.inTransaction);
+          query.transactionIds.push(activeTransactionId);
           return statement.run(...args);
         },
       };
     },
     close: () => database.close(),
     transaction(fn) {
-      return database.transaction(fn);
+      const wrapped = database.transaction((...args) => {
+        const isOuter = transactionDepth === 0;
+        if (isOuter) {
+          transactionId += 1;
+          activeTransactionId = transactionId;
+        }
+        transactionDepth += 1;
+        try {
+          return fn(...args);
+        } finally {
+          transactionDepth -= 1;
+          if (isOuter) activeTransactionId = null;
+        }
+      });
+      return wrapped;
     },
   };
 
@@ -587,6 +608,118 @@ test('runChat loads only the last summary and later messages with a seq lower bo
   const boundedQuery = probe.queries.find(query => /FROM messages WHERE conversation_id = \? AND seq >= \?/.test(query.sql));
   assert.ok(boundedQuery, 'chat history query should include seq >= ? after locating the last summary');
   assert.deepEqual(boundedQuery.calls, [['conv-a', 4]]);
+});
+
+test('runChat filters v1 summary covered rows and older summaries in SQL while keeping uncovered rows before and after lastSummary.seq', async () => {
+  const probe = await runWithProbe([
+    { id: 'covered-u1', role: 'user', content: 'covered question', seq: 1 },
+    {
+      id: 'older-summary',
+      role: 'system',
+      content: 'older summary',
+      seq: 2,
+      metadata: JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: ['covered-u1'] }),
+    },
+    { id: 'covered-a1', role: 'assistant', content: 'covered answer', seq: 3 },
+    { id: 'uncovered-before', role: 'user', content: 'uncovered before summary', seq: 4 },
+    {
+      id: 'last-summary',
+      role: 'system',
+      content: 'latest v1 summary',
+      seq: 5,
+      metadata: JSON.stringify({
+        isSummary: true,
+        summaryCoverageVersion: 1,
+        summarizedIds: ['covered-u1', 'older-summary', 'covered-a1'],
+      }),
+    },
+    { id: 'uncovered-after', role: 'assistant', content: 'uncovered after summary', seq: 6 },
+    { id: 'uncovered-latest', role: 'user', content: 'latest question', seq: 7 },
+  ]);
+
+  assert.deepEqual(conversationContents(probe.capture.messages), [
+    '[对话总结]\nlatest v1 summary',
+    'uncovered before summary',
+    'uncovered after summary',
+    'latest question',
+  ]);
+  const historyQuery = probe.queries.find(query => query.sql.startsWith('SELECT * FROM messages WHERE'));
+  assert.ok(historyQuery, 'expected chat history query');
+  assert.match(historyQuery.sql, /json_each\(\?\)/);
+  assert.doesNotMatch(historyQuery.sql, /AND seq >= \?/);
+  assert.deepEqual(historyQuery.rowCounts, [4], 'SQLite should return only lastSummary and uncovered rows');
+});
+
+test('runChat preserves v1 summary SQL filtering across linked chains and anchor upper bounds', async () => {
+  const probe = await runWithProbe([
+    { id: 'root-covered', conversationId: 'conv-root', role: 'user', content: 'root covered', seq: 1 },
+    { id: 'child-before', role: 'user', content: 'child inserted before summary', seq: 2 },
+    {
+      id: 'root-summary',
+      conversationId: 'conv-root',
+      role: 'system',
+      content: 'parent v1 summary',
+      seq: 3,
+      metadata: JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: ['root-covered'] }),
+    },
+    { id: 'root-outside', conversationId: 'conv-root', role: 'user', content: 'root outside fork', seq: 5 },
+    { id: 'child-after', role: 'assistant', content: 'child after summary', seq: 5 },
+    { id: 'child-latest-user', role: 'user', content: 'child latest question', seq: 6 },
+    { id: 'child-target', role: 'assistant', content: 'old target reply', seq: 7 },
+    { id: 'child-future', role: 'user', content: 'future message after target', seq: 8 },
+  ], { regenerateAssistantId: 'child-target' }, database => {
+    database.prepare("INSERT INTO conversations (id, character_id) VALUES ('conv-root', 'char-a')").run();
+    database.prepare("UPDATE conversations SET parent_id = 'conv-root', parent_seq_end = 4 WHERE id = 'conv-a'").run();
+  });
+
+  assert.deepEqual(conversationContents(probe.capture.messages).map(stripTailBlock), [
+    '[对话总结]\nparent v1 summary',
+    'child inserted before summary',
+    'child after summary',
+    'child latest question',
+  ]);
+  const historyQuery = probe.queries.find(query => query.sql.startsWith('SELECT * FROM messages WHERE'));
+  assert.ok(historyQuery);
+  assert.match(historyQuery.sql, /json_each\(\?\)/);
+  assert.match(historyQuery.sql, /AND seq < \?/);
+  assert.deepEqual(historyQuery.rowCounts, [4]);
+});
+
+test('runChat batches multiple missing token_count repairs inside a single SQLite transaction', async () => {
+  const probe = await runWithProbe([
+    { id: 'repair-1', role: 'user', content: 'first message needing token repair', seq: 1, tokenCount: 0, metadata: '{}' },
+    { id: 'repair-2', role: 'assistant', content: 'second message needing token repair', seq: 2, tokenCount: 0, metadata: '{}' },
+    { id: 'repair-3', role: 'user', content: 'third message needing token repair', seq: 3, tokenCount: 0, metadata: '{}' },
+  ]);
+
+  const repairQuery = probe.queries.find(
+    query => query.sql === 'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
+  );
+  assert.ok(repairQuery, 'expected token_count repair UPDATE query');
+  assert.equal(repairQuery.calls.length, 3);
+  assert.deepEqual(repairQuery.inTransaction, [true, true, true], 'all token repairs must execute inside a transaction');
+  assert.equal(new Set(repairQuery.transactionIds).size, 1, 'all token repairs must share a single SQLite transaction');
+  assert.notEqual(repairQuery.transactionIds[0], null);
+
+  for (const id of ['repair-1', 'repair-2', 'repair-3']) {
+    const row = probe.database.prepare('SELECT token_count, metadata FROM messages WHERE id = ?').get(id);
+    assert.ok(row.token_count > 0, `expected positive repaired token_count for ${id}`);
+    assert.equal(JSON.parse(row.metadata).token_count_provenance.source, 'server');
+  }
+
+  // Subsequent runChat on already-repaired messages should not execute any repair UPDATEs.
+  const repairCountBefore = probe.queries.filter(
+    query => query.sql === 'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
+  ).length;
+  await runChat('conv-a', '', settings(), {
+    onChunk() {},
+    onDone() {},
+    onError(error) { throw error; },
+  }, { skipUserInsert: true }, captureLlm({}));
+  const repairCountAfter = probe.queries.filter(
+    query => query.sql === 'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
+  ).length;
+  assert.equal(repairCountAfter, repairCountBefore, 'no repair UPDATE should run when all token counts are already trusted');
 });
 
 test('runChat keeps full ordered history when no summary exists', async () => {

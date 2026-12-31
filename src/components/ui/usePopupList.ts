@@ -7,8 +7,6 @@ interface UsePopupListOptions {
   itemCount: number;
   /** Index of the initially selected item (defaults to 0 when negative/out of bounds). */
   selectedIndex: number;
-  /** Optional key that triggers re-focusing when items transition from empty to populated. */
-  focusResetKey?: string | number | null;
 }
 
 /**
@@ -25,7 +23,6 @@ interface UsePopupListOptions {
 export function usePopupList<ItemEl extends HTMLElement = HTMLElement>({
   itemCount,
   selectedIndex,
-  focusResetKey,
 }: UsePopupListOptions) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -34,6 +31,11 @@ export function usePopupList<ItemEl extends HTMLElement = HTMLElement>({
   const popupRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<ItemEl | null>>([]);
   const hadItemsRef = useRef(false);
+  // 只用 ref 读最新 selectedIndex：置顶重排会改变选中项索引，但不能因此把焦点拉回选中模型
+  const selectedIndexRef = useRef(selectedIndex);
+  useEffect(() => {
+    selectedIndexRef.current = selectedIndex;
+  }, [selectedIndex]);
 
   const close = useCallback((restoreFocus = false) => {
     setOpen(false);
@@ -55,6 +57,7 @@ export function usePopupList<ItemEl extends HTMLElement = HTMLElement>({
   }, [open]);
 
   // Move focus into the popup on open or when items finish loading from empty -> non-empty.
+  // 只在打开或条数变化时执行：置顶重排只改变 selectedIndex，不会触发这里把焦点/滚动拉回选中项。
   // Avoid stealing focus if focus is already on an interactive control inside the popup
   // (e.g. toggling a pin button that reorders items).
   useEffect(() => {
@@ -65,13 +68,6 @@ export function usePopupList<ItemEl extends HTMLElement = HTMLElement>({
 
     const becamePopulated = !hadItemsRef.current && itemCount > 0;
     hadItemsRef.current = itemCount > 0;
-
-    const targetIndex =
-      itemCount > 0
-        ? selectedIndex >= 0 && selectedIndex < itemCount
-          ? selectedIndex
-          : 0
-        : 0;
 
     const raf = requestAnimationFrame(() => {
       const popup = popupRef.current;
@@ -88,13 +84,15 @@ export function usePopupList<ItemEl extends HTMLElement = HTMLElement>({
       }
 
       if (!focusInsideItem || becamePopulated) {
+        const latestSelected = selectedIndexRef.current;
+        const targetIndex = latestSelected >= 0 && latestSelected < itemCount ? latestSelected : 0;
         setActiveIndex(targetIndex);
         itemRefs.current[targetIndex]?.focus();
       }
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [open, itemCount, selectedIndex, focusResetKey]);
+  }, [open, itemCount]);
 
   const focusItem = useCallback(
     (index: number) => {

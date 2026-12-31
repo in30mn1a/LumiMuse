@@ -426,3 +426,38 @@ test('CharacterList SortableCharacterCard renders sibling button and edit link w
   fireEvent.click(aliceButton);
   assert.deepEqual(selected, ['alice']);
 });
+
+test('CharacterList SortableCharacterCard keeps master 56px row height matching preview and clickable gap before edit link', async () => {
+  const characters = [{ id: 'alice', name: 'Alice', avatar_url: null }];
+  global.fetch = async () => new Response(JSON.stringify(characters), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  delete require.cache[require.resolve('../src/lib/character-list-cache.ts')];
+  const CharacterList = loadWithMocks('../src/components/sidebar/CharacterList.tsx').default;
+  const selected = [];
+
+  const view = render(React.createElement(CharacterList, {
+    selectedId: null,
+    onSelect: (id) => selected.push(id),
+  }));
+
+  const aliceButton = await view.findByRole('button', { name: /Alice/ });
+  const outerRow = aliceButton.parentElement;
+
+  // master 与拖拽预览 CharacterCardPreview 都是 py-1.5(12px) + min-h-11(44px) = 56px 行高（h-14）
+  assert.match(outerRow.className, /\bh-14\b/, '外层行高固定为 h-14（56px），与 master 和拖拽预览一致');
+  assert.doesNotMatch(outerRow.className, /\bgap-3\b/, '名字与编辑链接之间的间距改由主按钮内边距承担，避免不可点击空隙');
+
+  // 主按钮自身撑满整行高度、左右内边距都在按钮上：点名字到编辑按钮之间的空隙也触发选中
+  assert.match(aliceButton.className, /\bself-stretch\b/);
+  assert.match(aliceButton.className, /\bpl-2\b/);
+  assert.match(aliceButton.className, /\bpr-3\b/);
+
+  const editLink = within(outerRow).getByRole('link', { name: 'char.edit' });
+  assert.ok(aliceButton.nextElementSibling === editLink);
+
+  fireEvent.click(aliceButton);
+  assert.deepEqual(selected, ['alice']);
+});

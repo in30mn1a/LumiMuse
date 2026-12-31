@@ -222,7 +222,8 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
     <div
       ref={setNodeRef}
       style={style}
-      className={`group flex w-full items-center gap-3 pr-2 text-left transition-colors duration-200 ${
+      // h-14（56px）与 master 的 py-1.5 + min-h-11 及拖拽预览一致；左右内边距移进主按钮，消除不可点空隙
+      className={`group flex h-14 w-full items-center pr-2 text-left transition-colors duration-200 ${
         attached && !isDragging ? 'rounded-t-xl' : 'rounded-xl'
       } ${
         combineTarget
@@ -249,7 +250,7 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
           }
           listeners?.onKeyDown?.(e);
         }}
-        className={`flex min-w-0 flex-1 items-center gap-3 rounded-xl py-1.5 pl-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        className={`flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-xl py-1.5 pl-2 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >

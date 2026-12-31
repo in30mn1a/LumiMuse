@@ -312,25 +312,7 @@ test('flushing 60 streamingText frames causes zero re-renders on ChatView, ChatH
   }
 });
 
-test('useChatScrollController follows streamingText channel frames without re-rendering its host component', () => {
-  const originalRaf = global.requestAnimationFrame;
-  const originalCancelRaf = global.cancelAnimationFrame;
-  let nextRafId = 1;
-  const rafQueue = new Map();
-  global.requestAnimationFrame = cb => {
-    const id = nextRafId++;
-    rafQueue.set(id, cb);
-    return id;
-  };
-  global.cancelAnimationFrame = id => {
-    rafQueue.delete(id);
-  };
-  const flushRaf = () => {
-    const entries = [...rafQueue.entries()];
-    rafQueue.clear();
-    for (const [, cb] of entries) cb();
-  };
-
+test('useChatScrollController follows streaming commit notifications without re-rendering its host component', async () => {
   let hostRenders = 0;
   let controller = null;
   const emptyMessages = [];
@@ -349,42 +331,42 @@ test('useChatScrollController follows streamingText channel frames without re-re
     return React.createElement('div', { ref: controller.scrollContainerRef });
   }
 
-  try {
-    render(React.createElement(ScrollHost));
-    const scroller = controller.scrollContainerRef.current;
-    const metrics = { clientHeight: 400, scrollHeight: 1000, scrollTop: 590 };
-    Object.defineProperties(scroller, {
-      clientHeight: { get: () => metrics.clientHeight, configurable: true },
-      scrollHeight: { get: () => metrics.scrollHeight, configurable: true },
-      scrollTop: {
-        get: () => metrics.scrollTop,
-        set: value => { metrics.scrollTop = value; },
-        configurable: true,
-      },
-    });
+  render(React.createElement(ScrollHost));
+  const scroller = controller.scrollContainerRef.current;
+  const metrics = { clientHeight: 400, scrollHeight: 1000, scrollTop: 590 };
+  Object.defineProperties(scroller, {
+    clientHeight: { get: () => metrics.clientHeight, configurable: true },
+    scrollHeight: { get: () => metrics.scrollHeight, configurable: true },
+    scrollTop: {
+      get: () => metrics.scrollTop,
+      set: value => { metrics.scrollTop = value; },
+      configurable: true,
+    },
+  });
 
-    const { token } = chatRuntimeStore.beginStream('conv-scroll');
-    const rendersBeforeStream = hostRenders;
+  const { token } = chatRuntimeStore.beginStream('conv-scroll');
+  const rendersBeforeStream = hostRenders;
 
-    metrics.scrollHeight = 1120;
+  // 正文提交完成 -> 流式气泡 layout effect 发出提交通知 -> 同帧同步滚底，无需再等 RAF
+  metrics.scrollHeight = 1120;
+  await act(async () => {
     chatRuntimeStore.scheduleStreamingText('conv-scroll', 'first token', token);
-    flushRaf(); // flushes chatRuntimeStore pending text -> schedules scroll follow RAF
-    flushRaf(); // flushes scroll follow RAF
+    await new Promise(resolve => setTimeout(resolve, 20));
+    chatRuntimeStore.notifyStreamingCommit();
+  });
+  assert.equal(chatRuntimeStore.getStreamingText('conv-scroll'), 'first token');
+  assert.equal(hostRenders, rendersBeforeStream, 'scroll controller host must not re-render on streaming commits');
+  assert.equal(metrics.scrollTop, 1120, 'scroll controller must follow synchronously on commit');
 
-    assert.equal(hostRenders, rendersBeforeStream, 'scroll controller host must not re-render on streamingText frames');
-    assert.equal(metrics.scrollTop, 1120, 'scroll controller must follow to the new scrollHeight');
+  // User scrolled far away from bottom -> must not yank scrollTop back to bottom
+  metrics.scrollTop = 100;
+  metrics.scrollHeight = 1300;
+  act(() => {
+    chatRuntimeStore.notifyStreamingCommit();
+  });
+  assert.equal(metrics.scrollTop, 100, 'scroll controller must respect near-bottom guard');
 
-    // User scrolled far away from bottom -> must not yank scrollTop back to bottom
-    metrics.scrollTop = 100;
-    metrics.scrollHeight = 1300;
-    chatRuntimeStore.scheduleStreamingText('conv-scroll', 'second token', token);
-    flushRaf();
-    flushRaf();
-    assert.equal(metrics.scrollTop, 100, 'scroll controller must respect near-bottom guard');
-
+  act(() => {
     chatRuntimeStore.finishStream('conv-scroll', { token });
-  } finally {
-    global.requestAnimationFrame = originalRaf;
-    global.cancelAnimationFrame = originalCancelRaf;
-  }
+  });
 });

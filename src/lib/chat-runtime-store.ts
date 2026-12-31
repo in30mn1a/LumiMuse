@@ -119,6 +119,10 @@ export type ChatRuntimeStore = {
   getServerStreamingText(): string;
   subscribeStreamingText(convId: string | null, listener: () => void): () => void;
 
+  /** 流式气泡 DOM 提交完成后同步通知（在同一帧内、浏览器绘制前），供贴底跟随直接写 scrollTop。 */
+  subscribeStreamingCommit(listener: () => void): () => void;
+  notifyStreamingCommit(): void;
+
   isStreaming(convId: string | null): boolean;
   canBeginSend(convId: string | null, characterId: string | null): boolean;
 
@@ -162,6 +166,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
   const activeListeners = new Set<() => void>();
   const convListeners = new Map<string, Set<() => void>>();
   const streamingTextListeners = new Map<string, Set<() => void>>();
+  const streamingCommitListeners = new Set<() => void>();
   const charListeners = new Map<string, Set<() => void>>();
 
   const emitSet = (set: Set<() => void>) => {
@@ -332,6 +337,17 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
           streamingTextListeners.delete(convId);
         }
       };
+    },
+
+    subscribeStreamingCommit(listener) {
+      streamingCommitListeners.add(listener);
+      return () => {
+        streamingCommitListeners.delete(listener);
+      };
+    },
+
+    notifyStreamingCommit() {
+      emitSet(streamingCommitListeners);
     },
 
     isStreaming,

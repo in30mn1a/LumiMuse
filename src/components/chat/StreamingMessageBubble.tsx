@@ -1,8 +1,9 @@
 'use client';
 
-import { memo, useMemo } from 'react';
+import { memo, useLayoutEffect, useMemo } from 'react';
 import type { Message } from '@/types';
 import { useStreamingText } from '@/hooks/chat/useConversationRuntime';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { useTranslation } from '@/lib/i18n-context';
 import MessageBubble from './MessageBubble';
@@ -40,6 +41,11 @@ function StreamingMessageBubbleImpl({
     created_at: '',
     metadata: {},
   }), [activeConvId, isStreamingHere, streamingText]);
+
+  // 正文提交进 DOM 后、浏览器绘制前同步通知贴底跟随，避免晚一帧露出底部空白。
+  useLayoutEffect(() => {
+    chatRuntimeStore.notifyStreamingCommit();
+  }, [streamingText]);
 
   return (
     <div className="mb-4">

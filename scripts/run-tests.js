@@ -72,30 +72,31 @@ function runTestPhase(files, { concurrency = null, timeoutMs = resolveTestTimeou
   return result.status ?? 1;
 }
 
-function main() {
-  const { unitFiles, heavyFiles } = listMatchingTests();
+function main({
+  listTests = listMatchingTests,
+  runPhase = runTestPhase,
+} = {}) {
+  const { unitFiles, heavyFiles } = listTests();
   if (unitFiles.length === 0 && heavyFiles.length === 0) {
     console.error('No test files matched tests/*.test.cjs, tests/*-smoke.cjs or tests/*.e2e.cjs');
-    process.exit(1);
+    return 1;
   }
 
   const timeoutMs = resolveTestTimeoutMs();
-  const unitStatus = runTestPhase(unitFiles, { timeoutMs });
-  if (unitStatus !== 0) {
-    process.exit(unitStatus);
-  }
-
-  const heavyStatus = runTestPhase(heavyFiles, { concurrency: 1, timeoutMs });
-  process.exit(heavyStatus);
+  // 单元阶段失败后仍运行后续 e2e/smoke，最后汇总非 0 退出码。
+  const unitStatus = runPhase(unitFiles, { timeoutMs });
+  const heavyStatus = runPhase(heavyFiles, { concurrency: 1, timeoutMs });
+  return unitStatus !== 0 ? unitStatus : heavyStatus;
 }
 
 if (require.main === module) {
-  main();
+  process.exit(main());
 }
 
 module.exports = {
   DEFAULT_TEST_TIMEOUT_MS,
   listMatchingTests,
+  main,
   resolveTestTimeoutMs,
   runTestPhase,
 };

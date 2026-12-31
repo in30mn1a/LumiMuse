@@ -4,11 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
-function resolveBrowserProfile(tmpRoot, env = process.env) {
-  const configured = (env.LUMIMUSE_TEST_BROWSER_PROFILE || '').trim();
-  const shared = Boolean(configured);
-  // 浏览器配置持续写盘，默认放到临时构建目录避免触发源码监听；仅在显式配置时复用共享目录。
-  const profile = shared ? path.resolve(configured) : path.join(tmpRoot, '.next', 'test-chromium');
+function resolveBrowserProfile(tmpRoot, env = process.env, platform = process.platform) {
+  const shared = platform === 'win32' && env.GITHUB_ACTIONS !== 'true';
+  // 本机 Windows 固定使用独立共享目录；CI 的浏览器配置持续写盘，放到测试目录避免触发源码监听。
+  const profile = shared ? 'E:\\AI-Browser\\Shared' : path.join(tmpRoot, '.next', 'test-chromium');
   return { shared, profile };
 }
 

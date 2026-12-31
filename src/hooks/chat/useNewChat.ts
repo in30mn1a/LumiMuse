@@ -8,10 +8,13 @@ import {
 } from '@/lib/character-context-cache';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { renderCharacterGreeting } from '@/lib/st-macros';
 import type { UseConversationLoaderResult } from './useConversationLoader';
 
 type UseNewChatOptions = {
   character: Character | null;
+  userName?: string;
+  clientTimezone?: string;
   getNavigationGeneration?: () => number;
   onManualConversationNavigation?: () => void;
   selectActiveConvId: (conversationId: string | null) => void;
@@ -65,6 +68,8 @@ function initializeEmptyMessages(conversationId: string): void {
 
 export function useNewChat({
   character,
+  userName,
+  clientTimezone,
   getNavigationGeneration,
   onManualConversationNavigation,
   selectActiveConvId,
@@ -126,13 +131,21 @@ export function useNewChat({
 
       if (character.greeting) {
         try {
+          const browserTimeZone = typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone
+            : undefined;
+          const greetingContent = renderCharacterGreeting(character.greeting, character, {
+            userName,
+            timeZone: clientTimezone || browserTimeZone,
+            seedBase: conversation.id,
+          });
           const greetingResponse = await fetch('/api/messages', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               conversation_id: conversation.id,
               role: 'assistant',
-              content: character.greeting,
+              content: greetingContent,
               token_count: 0,
             }),
           });
@@ -173,6 +186,7 @@ export function useNewChat({
     }
   }, [
     character,
+    clientTimezone,
     finishConversationListUpdate,
     getNavigationGeneration,
     onManualConversationNavigation,
@@ -180,6 +194,7 @@ export function useNewChat({
     selectActiveConvId,
     showToast,
     t,
+    userName,
   ]);
 
   return { handleNewChat };

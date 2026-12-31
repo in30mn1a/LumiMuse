@@ -55,7 +55,7 @@ const prefetchImageManagerModal = () => import('./ImageManagerModal');
 type ScopedModal =
   | { kind: 'rename-conv'; characterId: string; convId: string; title: string }
   | { kind: 'delete-conv'; characterId: string; convId: string }
-  | { kind: 'duplicate-conv'; characterId: string; convId: string; upToMessageId?: string }
+  | { kind: 'duplicate-conv'; characterId: string; convId: string }
   | { kind: 'reset-extraction'; characterId: string; convId: string }
   | { kind: 'delete-message'; characterId: string; convId: string; messageId: string }
   | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string; searchId: string | null }
@@ -82,6 +82,8 @@ export default function ChatView({
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
+  const [userName, setUserName] = useState('');
+  const [clientTimezone, setClientTimezone] = useState('');
   const [currentModel, setCurrentModel] = useState('');
   // 思考强度：'default' 时请求体不发送 reasoning_effort 字段
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('default');
@@ -121,7 +123,11 @@ export default function ChatView({
     void prefetchImageManagerModal();
   }, [characterId]);
 
-  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
+  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession({
+    ...sessionOptions,
+    userName,
+    clientTimezone,
+  });
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
   const { visibleMessages, streamingText, isStreamingHere } = messageList;
   const {
@@ -165,13 +171,6 @@ export default function ChatView({
     if (!currentCharId || !currentConvId) return;
     setScopedModal({ kind: 'delete-message', characterId: currentCharId, convId: currentConvId, messageId: id });
   }, [getActiveContext]);
-
-  const requestBranchFromMessage = useCallback((messageId: string) => {
-    if (isStreamingHere || status.duplicating) return;
-    const { characterId: currentCharId, convId: currentConvId } = getActiveContext();
-    if (!currentCharId || !currentConvId) return;
-    setScopedModal({ kind: 'duplicate-conv', characterId: currentCharId, convId: currentConvId, upToMessageId: messageId });
-  }, [getActiveContext, isStreamingHere, status.duplicating]);
 
   const pendingDeleteMessageModal = activeScopedModal?.kind === 'delete-message' ? activeScopedModal : null;
   const pendingDeleteVersionInfo = pendingDeleteMessageModal
@@ -419,6 +418,8 @@ export default function ChatView({
         setShowTimestamps(s.show_timestamps ?? true);
         setRenderMarkdown(s.render_markdown ?? false);
         writeRenderMarkdownCache(s.render_markdown ?? false);
+        setUserName(s.user_name ?? '');
+        setClientTimezone(s.client_timezone ?? '');
         const model = s.model || '';
         const storedEffort = s.reasoning_effort ?? 'default';
         const byModel = sanitizeReasoningEffortByModel(s.reasoning_effort_by_model);
@@ -583,9 +584,6 @@ export default function ChatView({
               streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
-              onBranchFromHere={requestBranchFromMessage}
-              branchDisabled={isStreamingHere || status.duplicating}
-              regenerateDisabled={isStreamingHere || status.duplicating}
               onDeleteWebSearch={requestDeleteWebSearch}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
@@ -719,15 +717,13 @@ export default function ChatView({
           });
         }}
         duplicateOpen={activeScopedModal?.kind === 'duplicate-conv'}
-        duplicateUpToMessageId={activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.upToMessageId : undefined}
         onCloseDuplicate={() => setScopedModal(null)}
         onConfirmDuplicate={async (mode: DuplicateMode) => {
           const targetCharId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.characterId : characterId;
           const targetConvId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.convId : activeConvId;
-          const upToMessageId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.upToMessageId : undefined;
           if (!targetCharId || !targetConvId) return;
           setScopedModal(null);
-          await actions.handleDuplicateConv(targetCharId, targetConvId, mode, upToMessageId);
+          await actions.handleDuplicateConv(targetCharId, targetConvId, mode);
         }}
         resetExtractionOpen={activeScopedModal?.kind === 'reset-extraction'}
         activeConvId={activeConvId}

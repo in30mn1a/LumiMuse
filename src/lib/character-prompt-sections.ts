@@ -1,3 +1,5 @@
+import { createStMacroState, DEFAULT_USER_NAME, renderStMacros, resolveUserName, type StMacroContext } from '@/lib/st-macros';
+
 const SPEAKER_MACRO_RE = /\{\{(user|char)\}\}/gi;
 const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
 
@@ -12,43 +14,54 @@ export function substituteSpeakerMacros(raw: string, charName: string, userName 
   );
 }
 
-/**
- * 渲染角色的「其他补充信息」段落（含 `{{char}}` / `{{user}}` 宏替换）。
- * 空白内容返回空串，确保未填写时不产生多余消息。
- */
-export function renderCharacterOtherInfo(
-  raw: string | null | undefined,
-  charName: string,
-  userName = '用户',
-): string {
-  const trimmed = raw?.trim() ?? '';
-  if (!trimmed) return '';
-  const body = substituteSpeakerMacros(trimmed, charName, userName);
-  return `${OTHER_INFO_SECTION_TITLE}\n${body}`;
+export interface RenderExampleDialogueOptions {
+  userName?: string;
+  macroContext?: StMacroContext;
+  seedBase?: string;
+}
+
+/** 把 <START> 分隔行转为分组空行并压缩多余空行。 */
+function normalizeExampleLines(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 /**
  * 把角色示例对话渲染成一段带标注的文本，而不是拆成 user/assistant 轮次。
  *
- * 拆成轮次时，模型会把示例当成本次对话已经发生的内容：示例里的事件、情绪和用户的话
- * （如"别碰我""今天很烦"）会延续到正式聊天里。示例又多以 {{char}} 结尾，开场白是第一条
- * assistant 消息，mergeConsecutiveRoles 会把两者合成一条，示例和正式对话之间完全没有边界。
- *
- * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
+ * 若传入 macroContext.mesExamples（buildCharacterMacroContext 已用统一字段种子展开好的纯示例），
+ * 直接复用该结果做换行清理，不再二次解析其中的宏：这样 marker 正文（去包装后）与 {{mesExamples}}
+ * 逐字节一致，{{pick}} 的选择也完全相同。未传 macroContext 时才在这里展开一次宏。
  */
-export function renderExampleDialogue(raw: string, charName: string, userName = '用户'): string {
+export function renderExampleDialogue(
+  raw: string,
+  charName: string,
+  optionsOrUserName?: string | RenderExampleDialogueOptions,
+): string {
+  const options: RenderExampleDialogueOptions = typeof optionsOrUserName === 'string'
+    ? { userName: optionsOrUserName }
+    : optionsOrUserName ?? {};
   const speakerChar = charName.trim() || '角色';
-  const body = substituteSpeakerMacros(
-    raw
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim(),
-    speakerChar,
-    userName,
-  );
+  const userName = resolveUserName(options.userName ?? options.macroContext?.user);
+
+  let body: string;
+  if (options.macroContext?.mesExamples !== undefined) {
+    body = normalizeExampleLines(options.macroContext.mesExamples);
+  } else {
+    const normalized = normalizeExampleLines(raw);
+    if (!normalized) return '';
+    body = renderStMacros(normalized, createStMacroState(), {
+      ...options.macroContext,
+      user: userName,
+      char: speakerChar,
+      pickSeed: `${options.seedBase ?? ''}:mesExamples`,
+    }).content.trim();
+  }
   if (!body) return '';
 
   return [
@@ -57,3 +70,5 @@ export function renderExampleDialogue(raw: string, charName: string, userName = 
     `<example_dialogue>\n${body}\n</example_dialogue>`,
   ].join('\n\n');
 }
+
+

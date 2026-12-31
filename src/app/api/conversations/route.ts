@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
-import { conversationCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { conversationCreateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { CONVERSATION_LIST_ORDER, hasConversationRoomIdColumn, topConversationSortOrder, topRoomConversationSortOrder } from '@/lib/conversation-order';
 import { getChatRoomById } from '@/lib/chat-rooms';
 
@@ -70,19 +71,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = conversationCreateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, conversationCreateSchema);
+  if (!parsed.ok) return parsed.response;
   const { character_id, room_id, title } = parsed.data;
   const id = crypto.randomUUID().slice(0, 12);
   const now = new Date().toISOString();

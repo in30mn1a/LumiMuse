@@ -94,6 +94,7 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
       open
       onClose={onClose}
       padded={false}
+      scrollable={false}
       title={t('sidebar.groupEdit')}
       dialogClassName="surface-panel flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl shadow-xl outline-none"
     >

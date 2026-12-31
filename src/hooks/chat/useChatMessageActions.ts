@@ -6,7 +6,7 @@ import { HttpResponseError, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
 import { getCachedMessagesSnapshot } from '@/lib/chat-message-cache';
 import { chatRuntimeStore, type FinishStreamOptions } from '@/lib/chat-runtime-store';
-import type { ReplySuggestions } from '@/lib/reply-suggestions';
+import type { ReplySuggestionParseStatus, ReplySuggestions } from '@/lib/reply-suggestions';
 import {
   buildClientTimePayload,
   readChatSseStream,
@@ -226,12 +226,15 @@ export function useChatMessageActions({
 
     // 收尾只允许生效一次；同时携带 stream token，旧流迟到收尾绝不会影响新流。
     let streamSettled = false;
-    const settleStream = (replySuggestions?: FinishStreamOptions['replySuggestions']) => {
+    const settleStream = (extra?: Pick<
+      FinishStreamOptions,
+      'replySuggestions' | 'replySuggestionStatus' | 'replySuggestionFailureReason' | 'replySuggestionTargetId'
+    >) => {
       if (streamSettled) return;
       streamSettled = true;
       chatRuntimeStore.finishStream(streamConversationId, {
         clearRegenerationState: mode !== 'new',
-        replySuggestions,
+        ...extra,
         token,
       });
     };
@@ -291,6 +294,7 @@ export function useChatMessageActions({
 
       let fullText = '';
       let suggestions: ReplySuggestions | undefined;
+      let suggestionStatus: ReplySuggestionParseStatus | undefined;
       await readChatSseStream(response.body, {
         onSuggestions: value => { suggestions = value; },
         onSpeaker: speaker => {
@@ -305,6 +309,7 @@ export function useChatMessageActions({
         onTurnDone: () => {
           void refreshMessagesForConversation(streamConversationId).catch(() => undefined);
         },
+        onSuggestionStatus: value => { suggestionStatus = value; },
         onChunk: text => {
           fullText += text;
           chatRuntimeStore.scheduleStreamingText(streamConversationId, fullText, token);
@@ -341,10 +346,37 @@ export function useChatMessageActions({
       }
 
       // 真实消息已入列，立即收掉流式气泡，避免下方自动出图往返期间出现双气泡。
-      const last = suggestions && refreshed.messages.findLast(message => message.role !== 'system');
-      settleStream(!controller.signal.aborted && suggestions && last?.id === suggestions.messageId
-        ? { ...suggestions, sourceContent: last.content }
-        : undefined);
+      const last = refreshed.messages.findLast(message => message.role !== 'system');
+      const hasValidSuggestions = Boolean(
+        !controller.signal.aborted
+        && suggestions
+        && last?.id === suggestions.messageId,
+      );
+      const hasSuggestionFailure = Boolean(
+        !controller.signal.aborted
+        && !hasValidSuggestions
+        && suggestionStatus
+        && suggestionStatus !== 'parsed'
+        && last?.role === 'assistant',
+      );
+      settleStream({
+        replySuggestions: hasValidSuggestions && suggestions && last
+          ? { ...suggestions, sourceContent: last.content }
+          : undefined,
+        replySuggestionStatus: hasValidSuggestions
+          ? 'ready'
+          : hasSuggestionFailure
+            ? 'error'
+            : 'idle',
+        replySuggestionFailureReason: hasSuggestionFailure && suggestionStatus && suggestionStatus !== 'parsed'
+          ? suggestionStatus
+          : null,
+        replySuggestionTargetId: hasValidSuggestions && suggestions
+          ? suggestions.messageId
+          : hasSuggestionFailure && last
+            ? last.id
+            : null,
+      });
 
       // 仅局部 bump 当前对话摘要，携带 originCharacterId 保证切角色后仍写入原角色缓存
       touchConversation(streamConversationId, undefined, originCharacterId);
@@ -416,14 +448,18 @@ export function useChatMessageActions({
     });
   }, [sendChatStream]);
 
-  const handleRegenerateFromHere = useCallback(async (userMessageId: string) => {
-    const convId = chatRuntimeStore.getActiveContext().convId;
+  const handleRegenerateFromHere = useCallback(async (
+    userMessageId: string,
+    contentOverride?: string,
+    conversationIdOverride?: string,
+  ) => {
+    const convId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!convId || chatRuntimeStore.isStreaming(convId)) return;
 
     const currentMessages = getCachedMessagesSnapshot(convId)?.messages ?? [];
     const userMessageIndex = currentMessages.findIndex(message => message.id === userMessageId);
     if (userMessageIndex === -1) return;
-    const userContent = currentMessages[userMessageIndex].content;
+    const userContent = contentOverride ?? currentMessages[userMessageIndex].content;
     // 只认「紧挨着的下一条」是否为 assistant；中间角色被删后下一条往往是 user，不能误抓更后面的 assistant
     const immediateNext = currentMessages[userMessageIndex + 1];
     const nextAssistant = immediateNext?.role === 'assistant' ? immediateNext : undefined;
@@ -444,6 +480,23 @@ export function useChatMessageActions({
       });
     }
   }, [sendChatStream]);
+
+  const handleEditAndRegenerate = useCallback(async (
+    id: string,
+    content: string,
+    attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>,
+    conversationIdOverride?: string,
+  ): Promise<boolean> => {
+    const active = chatRuntimeStore.getActiveContext();
+    const viewConversationId = conversationIdOverride ?? active.convId;
+    if (!viewConversationId || chatRuntimeStore.isStreaming(viewConversationId)) return false;
+    if (active.characterId && chatRuntimeStore.getCharFlags(active.characterId).duplicating) return false;
+    const saved = await handleEditMessage(id, content, attachments, viewConversationId);
+    if (!saved) return false;
+    // 保存成功后立刻启动重生成，不阻塞编辑框关闭
+    void handleRegenerateFromHere(id, content, viewConversationId);
+    return true;
+  }, [handleEditMessage, handleRegenerateFromHere]);
 
   const handleSwitchVersion = useCallback(async (
     messageId: string,
@@ -518,6 +571,7 @@ export function useChatMessageActions({
   return {
     sendChatStream,
     handleEditMessage,
+    handleEditAndRegenerate,
     handleDeleteMessage,
     handleDeleteMessages,
     handleRegenerate,

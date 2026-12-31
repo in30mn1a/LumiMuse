@@ -767,7 +767,8 @@ export async function extractMemories(
   }
 
   const existingMemories = db.prepare(
-    "SELECT * FROM memories WHERE character_id = ? AND status = 'active' ORDER BY updated_at DESC"
+    // 末尾 rowid ASC 固定同值次序：复合索引改变了进入临时排序的扫描顺序，不加会与旧索引扫描顺序不同。
+    "SELECT * FROM memories WHERE character_id = ? AND status = 'active' ORDER BY updated_at DESC, rowid ASC"
   ).all(characterId) as Memory[];
   const normalizedExisting = existingMemories.map(normalizeMemory);
 

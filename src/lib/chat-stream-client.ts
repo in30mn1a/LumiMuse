@@ -1,5 +1,5 @@
 import type { ExtractionStatusItem, Message } from '@/types';
-import type { ReplySuggestions } from '@/lib/reply-suggestions';
+import type { ReplySuggestionParseStatus, ReplySuggestions } from '@/lib/reply-suggestions';
 import { parseJsonArrayResponse, parseJsonResponse } from './http';
 
 export type MessagesResponse = {
@@ -30,6 +30,7 @@ export type ChatSseHandlers = {
   onSpeaker?: (speaker: ChatSseSpeakerEvent) => void;
   onTurnDone?: (turn: ChatSseTurnDoneEvent) => void;
   onSuggestions?: (suggestions: ReplySuggestions) => void;
+  onSuggestionStatus?: (status: ReplySuggestionParseStatus) => void;
   onMemoryExtracting: () => void;
   getErrorMessage: () => string;
   /**
@@ -112,6 +113,23 @@ export async function fetchExtractionStatus(
   return parseJsonArrayResponse<ExtractionStatusItem>(response);
 }
 
+export async function fetchReplySuggestionsRefresh(
+  conversationId: string,
+  messageId: string,
+  options?: { signal?: AbortSignal },
+): Promise<ReplySuggestions> {
+  const response = await fetch(
+    `/api/conversations/${encodeURIComponent(conversationId)}/reply-suggestions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: messageId, ...buildClientTimePayload() }),
+      signal: options?.signal,
+    },
+  );
+  return parseJsonResponse<ReplySuggestions>(response);
+}
+
 export function parseChatSsePart(part: string): { eventType: string; eventData: string } {
   let eventType = '';
   const eventDataLines: string[] = [];
@@ -143,6 +161,7 @@ export function handleChatSseEvent(eventType: string, eventData: string, handler
     message_id?: unknown;
     speaker_character_id?: unknown;
     token_count?: unknown;
+    suggestion_status?: unknown;
   };
   try {
     parsed = JSON.parse(eventData) as typeof parsed;
@@ -169,11 +188,23 @@ export function handleChatSseEvent(eventType: string, eventData: string, handler
       speaker_character_id: typeof parsed.speaker_character_id === 'string' ? parsed.speaker_character_id : null,
       token_count: typeof parsed.token_count === 'number' ? parsed.token_count : 0,
     });
-  } else if (eventType === 'done' && parsed.suggestions) {
-    const { messageId, version, items } = parsed.suggestions;
-    if (typeof messageId === 'string' && Number.isInteger(version)
-      && Array.isArray(items) && items.length === 3 && items.every(item => typeof item === 'string' && item.trim())) {
-      handlers.onSuggestions?.({ messageId, version, items });
+  } else if (eventType === 'done') {
+    if (parsed.suggestions) {
+      const { messageId, version, items } = parsed.suggestions;
+      if (typeof messageId === 'string' && Number.isInteger(version)
+        && Array.isArray(items) && items.length >= 1 && items.length <= 3
+        && items.every(item => typeof item === 'string' && item.trim())) {
+        handlers.onSuggestions?.({ messageId, version, items });
+      }
+    }
+    const suggestionStatus = parsed.suggestion_status;
+    if (
+      suggestionStatus === 'parsed'
+      || suggestionStatus === 'missing_marker'
+      || suggestionStatus === 'filtered'
+      || suggestionStatus === 'invalid_format'
+    ) {
+      handlers.onSuggestionStatus?.(suggestionStatus);
     }
   } else if (eventType === 'memory' && parsed.status === 'extracting') {
     handlers.onMemoryExtracting();

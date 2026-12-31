@@ -4,10 +4,21 @@ import { buildCurrentTimeInstruction, buildTimestampAnchoredTimeInstruction, typ
 import { renderBehaviorPill } from '@/lib/behavior-pill';
 import { replySuggestionInstruction } from '@/lib/reply-suggestions';
 import { DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET } from '@/lib/memory-prompt-contract';
+import {
+  buildUserNameMappingInstruction,
+  OTHER_INFO_SECTION_TITLE,
+  renderExampleDialogue,
+} from '@/lib/character-prompt-sections';
 import { buildHistoryMessages, buildPromptInstructions, finishPrompt, normalizeMemoryContextText } from '@/lib/prompt-messages';
 import { assemblePresetPrompt } from '@/lib/prompt-preset-assembler';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { RunPresetChatParams } from '@/lib/spreset/runtime';
+import {
+  buildCharacterMacroContext,
+  createStMacroState,
+  renderStMacros,
+  resolveUserName,
+} from '@/lib/st-macros';
 import { estimateTokens } from '@/lib/token-counter';
 
 export interface RoomPromptParticipant {
@@ -37,6 +48,11 @@ interface ChatPromptInput {
   generationType: 'normal' | 'regenerate';
   signal?: AbortSignal;
   roomContext?: RoomPromptContext;
+  /**
+   * 派生请求（如快捷回复刷新）覆盖 SPreset 的附加指令，并让预设正文组装不重复携带角色自带建议指令；
+   * 主聊天不传此字段，行为与之前逐字节一致。
+   */
+  spresetReplyInstructionOverride?: string;
 }
 
 export function renderRoomPromptSection(character: Character, roomContext: RoomPromptContext): string {
@@ -64,9 +80,10 @@ export function renderRoomPromptSection(character: Character, roomContext: RoomP
 /** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
 export async function assembleChatPrompt(input: ChatPromptInput) {
   const { character, messages, settings, timeContext, worksCatalogText, generationType } = input;
+  const userName = resolveUserName(settings.user_name);
   // 到组装前才渲染，检索、联网和落库都拿不到行为药丸。
-  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName: '用户' });
-  const { resolveActivePreset, loadEnabledEntries } = await import('@/lib/prompt-presets');
+  const behaviorPillText = renderBehaviorPill(input.behaviorPill ?? '', { charName: character.name, userName });
+  const { resolveActivePreset, listEntries } = await import('@/lib/prompt-presets');
   const preset = resolveActivePreset(character, settings.model);
   const strip = {
     storyPlotStrip: preset?.story_plot_strip === true,
@@ -79,18 +96,23 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
     return { ...strip, messages: standard, runPlugin: null };
   }
 
-  const entries = loadEnabledEntries(preset.id);
+  // 传入完整条目列表（含已禁用条目），以便组装器区分「无 charOtherInfo 标记（走兜底）」与「显式禁用 charOtherInfo 标记（不注入）」。
+  const entries = listEntries(preset.id);
   const memoryText = resolveMemoryText(input.memories, settings);
   const useRuntime = hasSpresetRuntime(parseSpresetConfig(preset.extensions));
-  const replyInstruction = useRuntime && character.reply_suggestions_enabled
-    ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
-    : '';
+  const replyInstructionOverride = input.spresetReplyInstructionOverride;
+  const replyInstruction = replyInstructionOverride !== undefined
+    ? (useRuntime ? replyInstructionOverride : '')
+    : useRuntime && character.reply_suggestions_enabled
+      ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
+      : '';
   let staleUser: ChatMessage | undefined;
   const roomPromptSection = input.roomContext ? renderRoomPromptSection(character, input.roomContext) : '';
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
-    character, messages, settings, memoryText, timeContext, preset, entries,
+    replyInstructionOverride !== undefined ? { ...character, reply_suggestions_enabled: false } : character,
+    messages, settings, memoryText, timeContext, preset, entries,
     {
-      generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
+      userName, generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,
       speakerNamesById: input.roomContext?.speakerNamesById,
       roomPromptSection,
       onStaleUser: user => { staleUser = user; },
@@ -105,7 +127,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   await initializeSandbox();
   const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
   if (input.signal?.aborted) return null;
-  const runtime = createPresetRuntime(preset, entries);
+  const runtime = createPresetRuntime(preset, entries, { userName, charName: character.name });
   if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null };
   try {
     const result = runtime.buildRequest(assembled, settings);
@@ -116,7 +138,7 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
       request = restoreDroppedImages({ ...request, messages: await assemble(true) }, assembled);
     }
     // 含协议控制符的中间消息不暴露给回合层，只交付一次性工具循环。
-    const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete' | 'onRawReply'>) =>
+    const runPlugin = (params: Pick<RunPresetChatParams, 'settings' | 'callbacks' | 'complete' | 'onRawReply' | 'executeNonReplyTools'>) =>
       runPresetChat({ runtime, request, replyInstruction, staleUser, ...params });
     return { ...strip, runPlugin };
   } catch (error) {
@@ -164,6 +186,8 @@ function buildSystemPrompt(
   memoryText: string,
   worksCatalogText: string,
   instructions: string,
+  expandField: (raw: string, slot: string) => string,
+  userNameMappingNote: string,
   roomContext?: RoomPromptContext,
 ): string {
   let prompt = '';
@@ -173,23 +197,23 @@ function buildSystemPrompt(
   }
 
   if (character.system_prompt) {
-    prompt += `${character.system_prompt}\n\n`;
+    prompt += `${expandField(character.system_prompt, 'system_prompt')}\n\n`;
   }
 
   if (character.basic_info) {
-    prompt += `## 基本信息\n${character.basic_info}\n\n`;
+    prompt += `## 基本信息\n${expandField(character.basic_info, 'basic_info')}\n\n`;
   }
 
   if (character.personality) {
-    prompt += `## 角色性格\n${character.personality}\n\n`;
+    prompt += `## 角色性格\n${expandField(character.personality, 'personality')}\n\n`;
   }
 
   if (character.scenario) {
-    prompt += `## 场景设定\n${character.scenario}\n\n`;
+    prompt += `## 场景设定\n${expandField(character.scenario, 'scenario')}\n\n`;
   }
 
   if (character.other_info) {
-    prompt += `## 其他补充信息\n${character.other_info}\n\n`;
+    prompt += `${OTHER_INFO_SECTION_TITLE}\n${expandField(character.other_info, 'other_info')}\n\n`;
   }
 
   if (roomContext) {
@@ -210,39 +234,10 @@ function buildSystemPrompt(
     prompt += `${worksCatalogText}\n\n`;
   }
 
-  return prompt + instructions;
+  return prompt + instructions + (userNameMappingNote ? `\n\n${userNameMappingNote}` : '');
 }
 
-const EXAMPLE_MACRO_RE = /\{\{(user|char)\}\}/gi;
-const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
-
-/**
- * 把角色示例对话渲染成 system 里一段带标注的文本，而不是拆成 user/assistant 轮次。
- *
- * 拆成轮次时，模型会把示例当成本次对话已经发生的内容：示例里的事件、情绪和用户的话
- * （如"别碰我""今天很烦"）会延续到正式聊天里。示例又多以 {{char}} 结尾，开场白是第一条
- * assistant 消息，mergeConsecutiveRoles 会把两者合成一条，示例和正式对话之间完全没有边界。
- *
- * 原文多行内容与分组空行原样保留；SillyTavern 的 <START> 分隔行转成空行。
- */
-export function renderExampleDialogue(raw: string, charName: string): string {
-  const speakerChar = charName.trim() || '角色';
-  const body = raw
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map(line => (EXAMPLE_START_LINE_RE.test(line) ? '' : line.trimEnd()))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .replace(EXAMPLE_MACRO_RE, (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : '用户'));
-  if (!body) return '';
-
-  return [
-    '## 示例对话',
-    `以下示例只用于示范${speakerChar}的说话风格和互动方式，各组相互独立，不是本次对话中已经发生的内容。示例里的事件、动作和用户说过的话都不能当作真实经历或已知信息，回复时也不要照搬原句。`,
-    `<example_dialogue>\n${body}\n</example_dialogue>`,
-  ].join('\n\n');
-}
+export { renderExampleDialogue } from '@/lib/character-prompt-sections';
 
 export async function assemblePrompt(
   character: Character,
@@ -277,14 +272,31 @@ export async function assemblePrompt(
     behaviorPillText,
   );
 
+  const userName = resolveUserName(settings.user_name);
+  const timeZone = timeContext?.timeZone || settings.client_timezone || undefined;
+  const seedBase = messages[0]?.conversation_id || character.id;
+  const macroContext = buildCharacterMacroContext(character, {
+    userName,
+    timeZone,
+    utcOffsetMinutes: timeContext?.utcOffsetMinutes,
+    now: timeContext?.clientNowIso,
+    seedBase,
+  });
+  const expandField = (raw: string, slot: string) => renderStMacros(raw, createStMacroState(), {
+    ...macroContext,
+    pickSeed: `${seedBase}:${slot}`,
+  }).content;
+
   const systemPrompt = buildSystemPrompt(
     character,
     settings.example_dialogue && character.example_dialogue
-      ? renderExampleDialogue(character.example_dialogue, character.name)
+      ? renderExampleDialogue(character.example_dialogue, character.name, { userName, macroContext, seedBase })
       : '',
     memoryIsStable ? memoryText : '',
     worksCatalogText,
     instructions.system,
+    expandField,
+    buildUserNameMappingInstruction(settings.user_name),
     roomContext,
   );
   const result: ChatMessage[] = [{ role: 'system', content: systemPrompt }];

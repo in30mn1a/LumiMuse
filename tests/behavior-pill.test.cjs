@@ -498,12 +498,17 @@ test('preset path: in-chat system entry carrying {{lastUserMessage}} with timest
   assertOrder(messages.map(textOf).join('\n'), `<input>${WORDS}</input>`, NOTE_OPEN, PILL);
 });
 
-test('preset path: when assembly leaves no user message the pill becomes the final user message', async t => {
+test('preset path: when assembly leaves no real user message the pill becomes the final user message', async t => {
   const db = setup(t, { settings: INLINE_IMAGE });
   usePreset(db, [HISTORY_MARKER, { role: 'system', content: '<input>{{lastUserMessage}}</input>' }]);
 
   await chat({ content: WORDS });
-  assert.equal(lastMessages().some(message => message.role === 'user'), false, '对照：这个形态组装后没有 user');
+  // 原话搬进 system 后，历史 user 被完整摘除；本轮生图指令单独挂在新建的 user 上，不混在 system 里。
+  const withoutPill = lastMessages();
+  const usersWithoutPill = withoutPill.filter(message => message.role === 'user');
+  assert.equal(usersWithoutPill.length, 1, '对照：原话由宏承载后，生图指令单独占一条本轮 user');
+  assert.ok(!usersWithoutPill[0].content.includes(WORDS));
+  assertOrder(withoutPill.map(textOf).join('\n'), `<input>${WORDS}</input>`, usersWithoutPill[0].content);
 
   db.prepare('DELETE FROM messages').run();
   await chat({ content: WORDS, behavior_pill: PILL });
@@ -528,19 +533,19 @@ test('preset path: the pill is not attached to an older turn when a system entry
   assert.ok(lastUser(messages).content.includes(PILL));
 });
 
-test('preset path: the pill follows the words even when only a timestamp is left in the history', async t => {
+test('preset path: the pill follows the words in a new turn when the timestamped original user is stripped', async t => {
   const db = setup(t, { settings: { show_timestamps: true } });
   usePreset(db, [HISTORY_MARKER, { role: 'system', content: '<input>{{lastUserMessage}}</input>' }]);
 
   await chat({ content: WORDS, behavior_pill: PILL });
 
   const messages = lastMessages();
-  assert.ok(messages.some(message => message.role === 'user' && !message.content.includes(WORDS)), '对照：历史里剩一条只有时间戳的 user');
+  assert.equal(messages.some(message => message.role === 'user' && !message.content.includes(PILL)), false, '孤儿时间戳 user 不应残留');
   assertOrder(messages.map(textOf).join('\n'), `<input>${WORDS}</input>`, NOTE_OPEN, PILL);
   assert.ok(lastUser(messages).content.includes(PILL));
 });
 
-test('preset path: history keeps the pill in the real user message when the timestamp survives macro removal', async t => {
+test('preset path: history keeps the pill in the real user message when macro input comes before history', async t => {
   const db = setup(t, { settings: { show_timestamps: true } });
   usePreset(db, [{ role: 'user', content: '<input>{{lastUserMessage}}</input>' }, PRESET_HEAD, HISTORY_MARKER]);
 

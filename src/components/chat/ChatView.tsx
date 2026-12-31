@@ -10,8 +10,7 @@ import {
   sanitizeReasoningEffortByModel,
 } from '@/lib/reasoning-effort';
 import { sanitizePinnedModels, togglePinnedModel } from '@/lib/pinned-models';
-import MessageBubble from './MessageBubble';
-import ChatInput from './ChatInput';
+import ChatInput, { type ChatInputHandle } from './ChatInput';
 import ChatHeader from './ChatHeader';
 import ChatToolbar from './ChatToolbar';
 import ChatMessageList from './ChatMessageList';
@@ -19,7 +18,6 @@ import ChatModals from './ChatModals';
 import MessageSelectionBar from './MessageSelectionBar';
 import RoomParticipantBar from './RoomParticipantBar';
 import ChatRoomEditorModal from '@/components/sidebar/ChatRoomEditorModal';
-import { getChatContextKey } from '@/hooks/chat/useConversationLoader';
 import type { DuplicateMode } from './DuplicateConvModal';
 import type { TokenBreakdownItem, RealUsage, MemoryInjectionInfo, WorksCatalogInjectionInfo } from './TokenBreakdownModal';
 import { ConversationDrawer } from './ConversationListPanels';
@@ -36,7 +34,6 @@ import {
   toggleMessageSelection,
   type MessageSelection,
 } from '@/lib/message-selection';
-import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
@@ -58,7 +55,7 @@ const prefetchImageManagerModal = () => import('./ImageManagerModal');
 type ScopedModal =
   | { kind: 'rename-conv'; characterId: string; convId: string; title: string }
   | { kind: 'delete-conv'; characterId: string; convId: string }
-  | { kind: 'duplicate-conv'; characterId: string; convId: string }
+  | { kind: 'duplicate-conv'; characterId: string; convId: string; upToMessageId?: string }
   | { kind: 'reset-extraction'; characterId: string; convId: string }
   | { kind: 'delete-message'; characterId: string; convId: string; messageId: string }
   | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string; searchId: string | null }
@@ -75,6 +72,112 @@ interface Props extends ChatSessionOptions {
   onRoomDeleted?: (roomId: string) => void;
 }
 
+function useChatRoomControls({
+  character,
+  room,
+  onRoomUpdated,
+  showToast,
+  t,
+}: {
+  character: ChatSessionOptions['character'];
+  room: ChatRoom | null;
+  onRoomUpdated?: (room: ChatRoom) => void;
+  showToast: (message: string, type?: 'error' | 'info' | 'success') => void;
+  t: (key: string) => string;
+}) {
+  const [roomEditorOpen, setRoomEditorOpen] = useState(false);
+  const [selectedSpeakerState, setSelectedSpeakerState] = useState<{ roomId: string; speakerId: string | null }>({
+    roomId: '',
+    speakerId: null,
+  });
+
+  const roomId = room?.id ?? null;
+  const selectedSpeakerId = roomId && selectedSpeakerState.roomId === roomId
+    ? selectedSpeakerState.speakerId
+    : null;
+  const setSelectedSpeakerId = useCallback((speakerId: string | null) => {
+    setSelectedSpeakerState({ roomId: roomId ?? '', speakerId });
+  }, [roomId]);
+
+  const speakerLookup = useMemo(() => {
+    const map = new Map<string, { name: string; avatar_url: string | null }>();
+    if (room) {
+      for (const member of room.members) {
+        map.set(member.character_id, {
+          name: member.name,
+          avatar_url: member.avatar_url,
+        });
+      }
+    }
+    if (character) {
+      map.set(character.id, { name: character.name, avatar_url: character.avatar_url });
+    }
+    return map;
+  }, [character, room]);
+
+  const handleChangeRoomTurnMode = useCallback(async (mode: ChatRoomTurnMode) => {
+    if (!room || room.turn_mode === mode) return;
+    try {
+      const updated = await parseJsonResponse<ChatRoom>(await fetch(`/api/chat-rooms/${encodeURIComponent(room.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ turn_mode: mode }),
+      }));
+      onRoomUpdated?.(updated);
+    } catch (err) {
+      showToast(`${t('common.operationFailed')}: ${getErrorMessage(err)}`, 'error');
+    }
+  }, [onRoomUpdated, room, showToast, t]);
+
+  const targetSpeakerMember = room && selectedSpeakerId
+    ? room.members.find(m => m.character_id === selectedSpeakerId && !m.muted)
+    : undefined;
+  const targetSpeaker = targetSpeakerMember
+    ? { id: targetSpeakerMember.character_id, name: targetSpeakerMember.name }
+    : null;
+
+  return {
+    roomId,
+    roomEditorOpen,
+    setRoomEditorOpen,
+    selectedSpeakerId,
+    setSelectedSpeakerId,
+    speakerLookup,
+    handleChangeRoomTurnMode,
+    targetSpeaker,
+  };
+}
+
+function ChatEmptyState({ onOpenSidebar, t }: { onOpenSidebar?: () => void; t: (key: string) => string }) {
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center px-4 py-4">
+      {/* 移动/平板竖屏侧边栏入口（lg 以下） */}
+      {onOpenSidebar && (
+        <div className="absolute left-1 top-1.5 lg:hidden">
+          <button
+            onClick={onOpenSidebar}
+            className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-text-secondary hover:bg-surface-2"
+            aria-label={t('chat.openCharacterList')}
+          >
+            <MenuIcon className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+      <div className="relative flex -translate-y-16 flex-col items-center md:translate-y-0">
+        <h1
+          className="home-title text-4xl font-semibold tracking-tight text-accent-dark md:text-5xl"
+          style={{ fontFamily: 'var(--font-display)' }}
+        >
+          LumiMuse
+        </h1>
+        <p className="mt-5 text-base leading-relaxed text-text-muted md:text-lg">
+          {t('chat.homeTagline')}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function ChatView({
   onOpenSidebar,
   onOpenSearch,
@@ -89,6 +192,9 @@ export default function ChatView({
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
+  // undefined 表示 /api/settings 尚未返回；空串才是已加载但未设置显示名。
+  const [userName, setUserName] = useState<string | undefined>(undefined);
+  const [clientTimezone, setClientTimezone] = useState('');
   const [currentModel, setCurrentModel] = useState('');
   // 思考强度：'default' 时请求体不发送 reasoning_effort 字段
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('default');
@@ -113,39 +219,23 @@ export default function ChatView({
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
   const [tokenBreakdownOpen, setTokenBreakdownOpen] = useState(false);
   const [pillsOpen, setPillsOpen] = useState(false);
-  const [roomEditorOpen, setRoomEditorOpen] = useState(false);
-  const [selectedSpeakerState, setSelectedSpeakerState] = useState<{ roomId: string; speakerId: string | null }>({
-    roomId: '',
-    speakerId: null,
-  });
   // 设置里启用了联网搜索，输入框才显示「联网」按钮
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useWebSearchToggle();
 
-  const singleCharacterId = character?.id ?? null;
-  const characterId = getChatContextKey(singleCharacterId, room?.id ?? null);
-  const selectedSpeakerId = room && selectedSpeakerState.roomId === room.id
-    ? selectedSpeakerState.speakerId
-    : null;
-  const setSelectedSpeakerId = useCallback((speakerId: string | null) => {
-    setSelectedSpeakerState({ roomId: room?.id ?? '', speakerId });
-  }, [room?.id]);
+  const {
+    roomId,
+    roomEditorOpen,
+    setRoomEditorOpen,
+    selectedSpeakerId,
+    setSelectedSpeakerId,
+    speakerLookup,
+    handleChangeRoomTurnMode,
+    targetSpeaker,
+  } = useChatRoomControls({ character, room, onRoomUpdated, showToast, t });
 
-  const speakerLookup = useMemo(() => {
-    const map = new Map<string, { name: string; avatar_url: string | null }>();
-    if (room) {
-      for (const member of room.members) {
-        map.set(member.character_id, {
-          name: member.name,
-          avatar_url: member.avatar_url,
-        });
-      }
-    }
-    if (character) {
-      map.set(character.id, { name: character.name, avatar_url: character.avatar_url });
-    }
-    return map;
-  }, [character, room]);
+  const singleCharacterId = character?.id ?? null;
+  const characterId = roomId ? `room:${roomId}` : singleCharacterId;
 
   // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache
   useEffect(() => {
@@ -156,15 +246,23 @@ export default function ChatView({
     void prefetchImageManagerModal();
   }, [singleCharacterId]);
 
-  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
+  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession({
+    ...sessionOptions,
+    userName,
+    clientTimezone,
+  });
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
-  const { visibleMessages, streamingText, isStreamingHere } = messageList;
+  const { visibleMessages, isStreamingHere } = messageList;
   const {
     conversationLoadError, initialMessagesError, memories, memoryExtractStatus,
     serverUnextractedCount, serverTotalTokens, streamingUsage,
   } = status;
-  const { getActiveContext, isMessageListNearBottom, scrollToBottom } = actions;
+  const { getActiveContext, handleSummarize, isMessageListNearBottom, scrollToBottom } = actions;
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
+  const chatInputRef = useRef<ChatInputHandle>(null);
+  const handleInsertQuickReply = useCallback((text: string) => {
+    chatInputRef.current?.insertDraft(text);
+  }, []);
 
   useEffect(() => {
     onSidebarChatChange?.(singleCharacterId ? {
@@ -200,6 +298,13 @@ export default function ChatView({
     if (!currentCharId || !currentConvId) return;
     setScopedModal({ kind: 'delete-message', characterId: currentCharId, convId: currentConvId, messageId: id });
   }, [getActiveContext]);
+
+  const requestBranchFromMessage = useCallback((messageId: string) => {
+    if (isStreamingHere || status.duplicating) return;
+    const { characterId: currentCharId, convId: currentConvId } = getActiveContext();
+    if (!currentCharId || !currentConvId) return;
+    setScopedModal({ kind: 'duplicate-conv', characterId: currentCharId, convId: currentConvId, upToMessageId: messageId });
+  }, [getActiveContext, isStreamingHere, status.duplicating]);
 
   const pendingDeleteMessageModal = activeScopedModal?.kind === 'delete-message' ? activeScopedModal : null;
   const pendingDeleteVersionInfo = pendingDeleteMessageModal
@@ -447,6 +552,8 @@ export default function ChatView({
         setShowTimestamps(s.show_timestamps ?? true);
         setRenderMarkdown(s.render_markdown ?? false);
         writeRenderMarkdownCache(s.render_markdown ?? false);
+        setUserName(s.user_name ?? '');
+        setClientTimezone(s.client_timezone ?? '');
         const model = s.model || '';
         const storedEffort = s.reasoning_effort ?? 'default';
         const byModel = sanitizeReasoningEffortByModel(s.reasoning_effort_by_model);
@@ -483,12 +590,12 @@ export default function ChatView({
     return () => controller.abort();
   }, [showToast, t]);
 
-  const openScopedConvModal = (kind: 'delete-conv' | 'duplicate-conv' | 'reset-extraction') => {
+  const openScopedConvModal = useCallback((kind: 'delete-conv' | 'duplicate-conv' | 'reset-extraction') => {
     if (!characterId || !activeConvId) return;
     setScopedModal({ kind, characterId, convId: activeConvId });
-  };
+  }, [characterId, activeConvId]);
 
-  const openRename = () => {
+  const openRename = useCallback(() => {
     if (!characterId || !activeConversation) return;
     setScopedModal({
       kind: 'rename-conv',
@@ -496,88 +603,44 @@ export default function ChatView({
       convId: activeConversation.id,
       title: activeConversation.title,
     });
-  };
+  }, [characterId, activeConversation]);
 
-  const handleChangeRoomTurnMode = useCallback(async (mode: ChatRoomTurnMode) => {
-    if (!room || room.turn_mode === mode) return;
-    try {
-      const updated = await parseJsonResponse<ChatRoom>(await fetch(`/api/chat-rooms/${encodeURIComponent(room.id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ turn_mode: mode }),
-      }));
-      onRoomUpdated?.(updated);
-    } catch (err) {
-      showToast(`${t('common.operationFailed')}: ${getErrorMessage(err)}`, 'error');
-    }
-  }, [onRoomUpdated, room, showToast, t]);
+  const openResetExtraction = useCallback(() => openScopedConvModal('reset-extraction'), [openScopedConvModal]);
+  const openDuplicateConv = useCallback(() => openScopedConvModal('duplicate-conv'), [openScopedConvModal]);
+  const openDeleteConv = useCallback(() => openScopedConvModal('delete-conv'), [openScopedConvModal]);
+  const openMemories = useCallback(() => setMemoriesOpen(true), []);
+  const openTokenBreakdown = useCallback(() => setTokenBreakdownOpen(true), []);
+  const openImageManager = useCallback(() => setImageManagerOpen(true), []);
+  const handleHeaderSummarize = useCallback(() => {
+    if (activeConvId) void handleSummarize(activeConvId);
+  }, [activeConvId, handleSummarize]);
+
+  const isRealTokenCount = Boolean(lastRealUsage);
+  const headerStatus = useMemo(() => (
+    <ChatToolbar
+      activeConversation={activeConversation}
+      unextractedCount={unextractedCount}
+      memoryExtractStatus={memoryExtractStatus}
+      tokenCount={tokenCount}
+      isRealTokenCount={isRealTokenCount}
+      onOpenResetExtraction={openResetExtraction}
+      onOpenMemories={openMemories}
+      onOpenTokenBreakdown={openTokenBreakdown}
+    />
+  ), [
+    activeConversation,
+    unextractedCount,
+    memoryExtractStatus,
+    tokenCount,
+    isRealTokenCount,
+    openResetExtraction,
+    openMemories,
+    openTokenBreakdown,
+  ]);
 
   if (!character && !room) {
-    return (
-      <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center px-4 py-4">
-        {/* 移动/平板竖屏侧边栏入口（lg 以下） */}
-        {onOpenSidebar && (
-          <div className="absolute left-1 top-1.5 lg:hidden">
-            <button
-              onClick={onOpenSidebar}
-              className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-text-secondary hover:bg-surface-2"
-              aria-label={t('chat.openCharacterList')}
-            >
-              <MenuIcon className="h-5 w-5" />
-            </button>
-          </div>
-        )}
-        <div className="relative flex -translate-y-16 flex-col items-center md:translate-y-0">
-          <h1
-            className="home-title text-4xl font-semibold tracking-tight text-accent-dark md:text-5xl"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            LumiMuse
-          </h1>
-          <p className="mt-5 text-base leading-relaxed text-text-muted md:text-lg">
-            {t('chat.homeTagline')}
-          </p>
-        </div>
-      </div>
-    );
+    return <ChatEmptyState onOpenSidebar={onOpenSidebar} t={t} />;
   }
-
-  const streamingSpeakerName = messageList.streamingSpeaker?.name
-    ?? (room ? (room.members[0]?.name ?? room.name) : character!.name);
-  const streamingSpeakerAvatar = messageList.streamingSpeaker
-    ? messageList.streamingSpeaker.avatarUrl
-    : (room ? (room.members[0]?.avatar_url ?? null) : character!.avatar_url);
-
-  const streamingMessage: Message = {
-    id: 'streaming',
-    conversation_id: '',
-    role: 'assistant',
-    content: isStreamingHere ? stripInlinePrompt(streamingText) : '',
-    token_count: 0,
-    created_at: new Date().toISOString(),
-    metadata: {},
-  };
-  const streamingBubble = (
-    <div className="mb-4">
-      <MessageBubble
-        message={streamingMessage}
-        characterName={streamingSpeakerName}
-        avatarUrl={streamingSpeakerAvatar}
-        showTimestamps={false}
-        renderMarkdown={renderMarkdown}
-        isStreaming
-        isLoading={isStreamingHere ? !streamingText : true}
-        loadingLabel={status.webSearching ? t('chat.webSearching') : undefined}
-      />
-    </div>
-  );
-
-  const targetSpeaker = room && selectedSpeakerId
-    ? (() => {
-      const member = room.members.find(m => m.character_id === selectedSpeakerId && !m.muted);
-      return member ? { id: member.character_id, name: member.name } : null;
-    })()
-    : null;
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -591,30 +654,17 @@ export default function ChatView({
         summarizing={status.summarizing}
         duplicating={status.duplicating}
         canSelectMessages={Boolean(activeConversation) && !isStreamingHere && selectableIds.length > 0}
-        status={character ? (
-          <ChatToolbar
-            activeConversation={activeConversation}
-            unextractedCount={unextractedCount}
-            memoryExtractStatus={memoryExtractStatus}
-            tokenCount={tokenCount}
-            isRealTokenCount={!!lastRealUsage}
-            onOpenResetExtraction={() => openScopedConvModal('reset-extraction')}
-            onOpenMemories={() => setMemoriesOpen(true)}
-            onOpenTokenBreakdown={() => setTokenBreakdownOpen(true)}
-          />
-        ) : undefined}
+        status={character ? headerStatus : undefined}
         onOpenSidebar={onOpenSidebar}
         onOpenSearch={onOpenSearch}
         onOpenConvDrawer={openConvDrawer}
         onNewChat={requestNewChat}
-        onRename={() => openRename()}
-        onSummarize={() => {
-          if (activeConvId) void actions.handleSummarize(activeConvId);
-        }}
-        onDuplicate={() => openScopedConvModal('duplicate-conv')}
+        onRename={openRename}
+        onSummarize={handleHeaderSummarize}
+        onDuplicate={openDuplicateConv}
         onSelectMessages={startMessageSelection}
-        onOpenImageManager={() => setImageManagerOpen(true)}
-        onRequestDelete={() => openScopedConvModal('delete-conv')}
+        onOpenImageManager={openImageManager}
+        onRequestDelete={openDeleteConv}
       />
 
       {room && (
@@ -649,13 +699,16 @@ export default function ChatView({
           <ErrorBoundary>
             <ChatMessageList
               {...messageList}
+              onInsertQuickReply={handleInsertQuickReply}
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
               character={character}
               speakerLookup={speakerLookup}
-              streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
+              onBranchFromHere={requestBranchFromMessage}
+              branchDisabled={isStreamingHere || status.duplicating}
+              regenerateDisabled={isStreamingHere || status.duplicating}
               onDeleteWebSearch={requestDeleteWebSearch}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
@@ -677,6 +730,7 @@ export default function ChatView({
           {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
           <div className={selectingMessages ? 'hidden' : 'contents'}>
             <ChatInput
+              ref={chatInputRef}
               onSend={(content, attachments) => {
                 const target = room ? selectedSpeakerId : null;
                 if (target) setSelectedSpeakerId(null);
@@ -795,13 +849,15 @@ export default function ChatView({
           });
         }}
         duplicateOpen={activeScopedModal?.kind === 'duplicate-conv'}
+        duplicateUpToMessageId={activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.upToMessageId : undefined}
         onCloseDuplicate={() => setScopedModal(null)}
         onConfirmDuplicate={async (mode: DuplicateMode) => {
           const targetCharId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.characterId : characterId;
           const targetConvId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.convId : activeConvId;
+          const upToMessageId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.upToMessageId : undefined;
           if (!targetCharId || !targetConvId) return;
           setScopedModal(null);
-          await actions.handleDuplicateConv(targetCharId, targetConvId, mode);
+          await actions.handleDuplicateConv(targetCharId, targetConvId, mode, upToMessageId);
         }}
         resetExtractionOpen={activeScopedModal?.kind === 'reset-extraction'}
         activeConvId={activeConvId}

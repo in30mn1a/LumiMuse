@@ -162,7 +162,7 @@ test('character and memories pages validate initial loads and surface failures',
   assert.doesNotMatch(characterLoad, /\.then\(r => r\.json\(\)\)\.then\(setCharacter\)/);
 
   const memoriesLoad = sliceBetween(memoriesPage, 'useEffect(() => {', '  return (');
-  assert.match(memoriesLoad, /parseJsonArrayResponse<Character>/);
+  assert.match(memoriesLoad, /parseJsonArrayResponse<CharacterSummary>/);
   assert.match(memoriesLoad, /showToast\(`\$\{t\('common\.loadFailed'\)\}: \$\{getErrorMessage\(error\)\}`, 'error'\)/);
   assert.doesNotMatch(memoriesLoad, /\.then\(r => r\.json\(\)\)/);
 });

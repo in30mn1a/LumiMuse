@@ -18,6 +18,7 @@ import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
@@ -52,7 +53,8 @@ interface ImportResponse {
   profileVersionsImported?: number;
   embeddingsImported?: number;
   characterDraft?: Partial<Character>;
-  warnings?: Array<{ message?: string }>;
+  droppedCardFields?: string[];
+  warnings?: Array<{ message?: string; droppedFields?: string[] }>;
 }
 
 function ImportDialog({
@@ -148,6 +150,7 @@ export default function CharacterEditor({ params }: Props) {
   const [duplicating, setDuplicating] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importMsg, setImportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [importDroppedWarning, setImportDroppedWarning] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<{ fileName: string; file: File } | null>(null);
   const [importing, setImporting] = useState(false);
   // 同步守卫：state 要等下一次渲染才生效，连点时第二次 click 仍会进来
@@ -169,7 +172,7 @@ export default function CharacterEditor({ params }: Props) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [tagResetRevision, setTagResetRevision] = useState(0);
   const [tagDrafts, setTagDrafts] = useState({ image_tags: '', user_image_tags: '' });
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { showToast } = useToast();
   useDocumentTitle('title.characterEdit', character?.name);
   // dirty 标记：表单是否存在未保存的修改。
@@ -447,6 +450,7 @@ export default function CharacterEditor({ params }: Props) {
     if (!file || !character) return;
 
     setImportMsg(null);
+    setImportDroppedWarning(null);
     setPendingImport({ fileName: file.name, file });
     if (characterImportRef.current) characterImportRef.current.value = '';
   };
@@ -473,9 +477,11 @@ export default function CharacterEditor({ params }: Props) {
         // embedding 默认关闭，仅在勾选时传 1，不传 0（与导出端语义对称：默认关）
         ...(options.includeEmbeddings ? { include_embeddings: '1' } : {}),
       });
+      const isPngFile = pendingImport.file.type === 'image/png'
+        || pendingImport.file.name.toLowerCase().endsWith('.png');
       const response = await fetch('/api/import?' + params.toString(), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': isPngFile ? 'image/png' : 'application/json' },
         body: pendingImport.file,
       });
       const data = await response.json() as ImportResponse;
@@ -499,8 +505,28 @@ export default function CharacterEditor({ params }: Props) {
       if (data.profileVersionsImported) parts.push(`${data.profileVersionsImported} ${t('import.profileVersionsUnit')}`);
       if (data.embeddingsImported) parts.push(`${data.embeddingsImported} ${t('import.embeddingsUnit')}`);
       const summary = parts.length > 0 ? parts.join('，') : t('import.nothingImported');
-      const warnings = data.warnings?.flatMap(warning => warning.message ? [warning.message] : []) ?? [];
-      setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${warnings.length ? ` ${warnings.join(' ')}` : ''}` });
+      // 被丢弃的世界书 / 昵称 / 群开场白等单独做成常驻琥珀色提示条，按当前界面语言展示，避免 5 秒后消失被漏看
+      const droppedKeys = new Set<string>();
+      for (const warning of data.warnings ?? []) {
+        for (const field of warning.droppedFields ?? []) droppedKeys.add(field);
+      }
+      for (const field of data.droppedCardFields ?? []) droppedKeys.add(field);
+      if (droppedKeys.size > 0) {
+        const labels = Array.from(droppedKeys).map(field => {
+          const key = `import.droppedField.${field}`;
+          const label = t(key);
+          return label === key ? field : label;
+        });
+        const sep = lang === 'zh' ? '、' : ', ';
+        setImportDroppedWarning(formatTemplate(t('import.droppedCardFieldsWarning'), { fields: labels.join(sep) }));
+      } else {
+        setImportDroppedWarning(null);
+      }
+      // 普通成功摘要里不再重复拼接服务端按请求语言生成的丢弃警告（上面已用当前界面语言常驻展示）
+      const nonDroppedWarnings = (data.warnings ?? [])
+        .filter(warning => !warning.droppedFields)
+        .flatMap(warning => warning.message ? [warning.message] : []);
+      setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${nonDroppedWarnings.length ? ` ${nonDroppedWarnings.join(' ')}` : ''}` });
     } catch (err) {
       setImportMsg({ type: 'err', text: err instanceof Error ? err.message : t('editor.importError') });
     } finally {
@@ -541,6 +567,7 @@ export default function CharacterEditor({ params }: Props) {
     return <main id="main-content" tabIndex={-1} className="px-6 py-10 text-text-muted">{t('editor.loading')}</main>;
   }
 
+  const alternateGreetings = normalizeAlternateGreetings(character.alternate_greetings);
   const memoryChatInjectionMode = character.memory_chat_injection_mode ?? 'full';
   const memoryChatInjectionModeHint = {
     full: t('editor.memoryChatInjectionModeFullHint'),
@@ -551,7 +578,13 @@ export default function CharacterEditor({ params }: Props) {
 
   return (
     <div className="app-shell flex min-h-dvh flex-col">
-      {exportOpen && <CharacterExportDialog characterId={id} onClose={() => setExportOpen(false)} />}
+      {exportOpen && (
+        <CharacterExportDialog
+          characterId={id}
+          avatarUrl={character.avatar_url}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
       {pendingImport && (
         <ImportDialog
           fileName={pendingImport.fileName}
@@ -616,7 +649,7 @@ export default function CharacterEditor({ params }: Props) {
             <h1 className="truncate text-base font-semibold leading-tight text-text-primary">{t('editor.title')}</h1>
             <p className="truncate text-xs text-text-muted">{character.name}</p>
           </div>
-          <input ref={characterImportRef} type="file" accept=".json,application/json" onChange={handleImportCharacterCard} className="hidden" />
+          <input ref={characterImportRef} type="file" accept=".png,image/png,.json,application/json" onChange={handleImportCharacterCard} className="hidden" />
           <DropdownMenu
             wrapperDataRole="headerActions"
             triggerClassName={ICON_BUTTON}
@@ -669,6 +702,18 @@ export default function CharacterEditor({ params }: Props) {
         >
           {importMsg?.text || null}
         </InlineNotice>
+        {importDroppedWarning && (
+          <div role="status" data-testid="import-dropped-fields-warning" className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/90 px-4 py-3 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200">
+            <span>{importDroppedWarning}</span>
+            <button
+              type="button"
+              onClick={() => setImportDroppedWarning(null)}
+              className="shrink-0 text-xs underline underline-offset-2"
+            >
+              {t('common.close')}
+            </button>
+          </div>
+        )}
         {/* 非当前页签只隐藏不卸载：标签输入框的草稿、预设下拉的加载状态都留在原处 */}
         <section role="tabpanel" id="editor-panel-identity" aria-labelledby="editor-tab-identity" hidden={tab !== 'identity'} className={PANEL}>
           <div className="flex items-center gap-4">
@@ -746,6 +791,88 @@ export default function CharacterEditor({ params }: Props) {
               className="textarea-rich"
             />
           </FormField>
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div>
+                <div className="block text-sm font-medium text-text-secondary">{t('editor.alternateGreetings')}</div>
+                <p className="mt-0.5 text-xs text-text-muted">{t('editor.alternateGreetingsHint')}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => update('alternate_greetings', [...alternateGreetings, ''])}
+                className="soft-button soft-button-secondary shrink-0 px-3 py-1.5 text-xs"
+              >
+                + {t('editor.addAlternateGreeting')}
+              </button>
+            </div>
+            {alternateGreetings.length > 0 && (
+              <div className="space-y-3">
+                {alternateGreetings.map((altGreeting, index, list) => (
+                  <div key={index} className="rounded-2xl border border-border-light bg-surface/60 p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <label htmlFor={`alternate-greeting-${index}`} className="text-xs font-medium text-text-muted">
+                        {t('editor.alternateGreetingLabel').replace('{index}', String(index + 1))}
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => {
+                            const next = [...list];
+                            [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs disabled:opacity-40"
+                          aria-label={t('editor.moveUp')}
+                          title={t('editor.moveUp')}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === list.length - 1}
+                          onClick={() => {
+                            const next = [...list];
+                            [next[index], next[index + 1]] = [next[index + 1], next[index]];
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs disabled:opacity-40"
+                          aria-label={t('editor.moveDown')}
+                          title={t('editor.moveDown')}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = list.filter((_, i) => i !== index);
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs text-danger"
+                          aria-label={t('editor.removeAlternateGreeting')}
+                          title={t('editor.removeAlternateGreeting')}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      id={`alternate-greeting-${index}`}
+                      value={altGreeting}
+                      onChange={e => {
+                        const next = [...list];
+                        next[index] = e.target.value;
+                        update('alternate_greetings', next);
+                      }}
+                      rows={3}
+                      placeholder={t('editor.alternateGreetingPlaceholder')}
+                      className="textarea-rich"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <FormField label={t('editor.other')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.other_info || ''}

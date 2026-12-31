@@ -29,7 +29,7 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Character, CharacterGroup, Conversation } from '@/types';
+import { Character, CharacterGroup, CharacterSummary, Conversation } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { formatShortDate } from '@/lib/chat-view-utils';
@@ -106,7 +106,7 @@ export interface SidebarChat {
 
 interface Props {
   selectedId: string | null;
-  onSelect: (id: string, character: Character) => void;
+  onSelect: (id: string, character: CharacterSummary) => void;
   chat?: SidebarChat | null;
 }
 
@@ -185,9 +185,9 @@ function ConversationRows({ id, chat }: { id: string; chat: SidebarChat }) {
 }
 
 interface CardProps {
-  character: Character;
+  character: CharacterSummary;
   selected: boolean;
-  onSelect: (id: string, character: Character) => void;
+  onSelect: (id: string, character: CharacterSummary) => void;
   editLabel: string;
   /** 正被另一个角色拖到上面：松手就会合并成分组 */
   combineTarget?: boolean;
@@ -290,7 +290,7 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
 }
 
 /** 分组页拖动时跟手的卡片副本（不受列表滚动区裁切，能拖到标题栏上） */
-function CharacterCardPreview({ character, selected }: { character: Character; selected: boolean }) {
+function CharacterCardPreview({ character, selected }: { character: CharacterSummary; selected: boolean }) {
   return (
     <div className="flex w-full cursor-grabbing items-center gap-3 rounded-xl bg-surface px-2 py-1.5 shadow-lg ring-1 ring-border-light">
       <div
@@ -313,7 +313,7 @@ function CharacterCardPreview({ character, selected }: { character: Character; s
 }
 
 /** 分组图标：最多四个成员头像拼成 2×2 */
-function GroupAvatarStack({ members, highlighted = false }: { members: Character[]; highlighted?: boolean }) {
+function GroupAvatarStack({ members, highlighted = false }: { members: CharacterSummary[]; highlighted?: boolean }) {
   return (
     <div
       aria-hidden="true"
@@ -349,7 +349,7 @@ function MemberCount({ count }: { count: number }) {
 
 interface GroupRowProps {
   group: CharacterGroupEntry;
-  members: Character[];
+  members: CharacterSummary[];
   /** 选中的角色在这个分组里 */
   containsSelected: boolean;
   /** 正被角色拖到上面：松手就会加入 */
@@ -418,7 +418,7 @@ function SortableGroupRow({ group, members, containsSelected, joinTarget, onOpen
 
 interface GroupHeaderProps {
   group: CharacterGroupEntry;
-  members: Character[];
+  members: CharacterSummary[];
   /** 正在拖动组内成员：标题栏变成「移出分组」的落点 */
   dragging: boolean;
   /** 被拖的成员此刻就在标题栏上 */
@@ -484,7 +484,7 @@ function siblingKeys(snapshot: ListSnapshot): Set<string> {
 export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const router = useRouter();
   // 优先用模块缓存做首屏，避免移动端 Modal 重挂载时空白闪一下
-  const [characters, setCharacters] = useState<Character[]>(() => getCharacterListCache() ?? []);
+  const [characters, setCharacters] = useState<CharacterSummary[]>(() => getCharacterListCache() ?? []);
   const [groups, setGroups] = useState<CharacterGroup[]>(() => getCharacterGroupsCache() ?? []);
   const [listError, setListError] = useState('');
   const [loading, setLoading] = useState(() => getCharacterListCache() === null);
@@ -751,12 +751,12 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
 
   const membersOf = (group: CharacterGroupEntry) => group.members
     .map(id => characterById.get(id))
-    .filter((member): member is Character => Boolean(member));
+    .filter((member): member is CharacterSummary => Boolean(member));
 
   const combineTargetId = dropIntent?.kind === 'combine' ? dropIntent.targetId : null;
   const joinGroupId = dropIntent?.kind === 'join' ? dropIntent.groupId : null;
 
-  const renderCharacter = (character: Character) => {
+  const renderCharacter = (character: CharacterSummary) => {
     const sidebarChat = chat && chat.characterId === character.id && selectedId === character.id ? chat : null;
     return (
       <Fragment key={character.id}>

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useSyncExternalStore } from 'react';
-import { Character } from '@/types';
+import { CharacterSummary } from '@/types';
 import MemoryList from '@/components/memories/MemoryList';
 import WorksCatalogPanel from '@/components/memories/WorksCatalogPanel';
 import Link from 'next/link';
@@ -43,7 +43,7 @@ function writeView(view: MemoriesView): void {
 }
 
 export default function MemoriesPage() {
-  const [characters, setCharacters] = useState<Character[]>([]);
+  const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const [charactersLoading, setCharactersLoading] = useState(true);
   const [charactersLoadError, setCharactersLoadError] = useState('');
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
@@ -56,7 +56,7 @@ export default function MemoriesPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const chars = await parseJsonArrayResponse<Character>(await fetch('/api/characters'));
+        const chars = await parseJsonArrayResponse<CharacterSummary>(await fetch('/api/characters'));
         if (cancelled) return;
         setCharacters(chars);
         setCharactersLoadError('');

@@ -131,16 +131,22 @@ test('useDocumentTitle does not loop on whitespace names or later <head> mutatio
     // 模拟 Next.js 流式 metadata 晚到、在 <head> 最前面插入自己的 <title>
     const lateTitle = document.createElement('title');
     lateTitle.textContent = 'LumiMuse';
-    await act(async () => {
+    // 先换名字让复查定时器重新计时，再插入；机器忙时也不会错过复查
+    act(() => {
+      view.rerender(React.createElement(I18nProvider, null, React.createElement(Harness, { entityName: '小夏' })));
       document.head.insertBefore(lateTitle, document.head.firstChild);
-      await new Promise(resolve => setTimeout(resolve, 400));
     });
-    assert.equal(document.title, expectedTitle, '流式 metadata 插入 <title> 后应恢复页面标题');
+    // waitFor 自己会创建 MutationObserver，先记下组件创建的数量
+    const observersFromHook = observersCreated;
+    await waitFor(
+      () => assert.equal(document.title, '小夏 - 编辑角色 - LumiMuse', '流式 metadata 插入 <title> 后应恢复页面标题'),
+      { timeout: 5000 },
+    );
     assert.ok(
       writes <= MAX_ALLOWED_WRITES,
       `包含流式 metadata 兜底在内写入次数仍应受限：writes=${writes}，上限=${MAX_ALLOWED_WRITES}`,
     );
-    assert.ok(observersCreated === 0, `不应再使用 MutationObserver 监听标题（实际创建 ${observersCreated} 个）`);
+    assert.ok(observersFromHook === 0, `不应再使用 MutationObserver 监听标题（实际创建 ${observersFromHook} 个）`);
 
     cleanup();
     const writesAfterUnmount = writes;

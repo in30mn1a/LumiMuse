@@ -428,9 +428,9 @@ test('MemoryIndexPanel enforces button disabled guards, fires click callbacks, a
   // Target label & metric cards
   assert.ok(view.getByText('target:text-embedding-3-small:1536'));
   assert.ok(view.getByText('other:3:rows:14'));
-  assert.equal(view.queryByText(/common\.loadFailed/), null);
-  assert.equal(view.queryByText(/blocked:/), null);
-  assert.equal(view.queryByText(/settings\.memoryIndexLatestError/), null);
+  assert.ok(view.queryByText(/common\.loadFailed/) === null);
+  assert.ok(view.queryByText(/blocked:/) === null);
+  assert.ok(view.queryByText(/settings\.memoryIndexLatestError/) === null);
 
   // All 6 buttons enabled and wired
   const buttonSpecs = [
@@ -478,7 +478,7 @@ test('MemoryIndexPanel enforces button disabled guards, fires click callbacks, a
   assert.ok(view.getByText('common.loadFailed: network down'));
   assert.ok(view.getByText('blocked:Embedding disabled'));
   assert.ok(view.getByText('settings.memoryIndexLatestError: timeout from provider'));
-  assert.equal(view.queryByText(/other:/), null);
+  assert.ok(view.queryByText(/other:/) === null);
 
   // Loading state displays '...' in all 6 metric cards and disables every button
   view.rerender(React.createElement(MemoryIndexPanel, makeProps({ loading: true })));

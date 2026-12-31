@@ -1391,3 +1391,137 @@ test('memory profile versions 可删除指定历史版本', () => {
 
   db.close();
 });
+
+test('parseMemoryProfilePatchResponse 保留显式 open_threads: [] 并剥离空字符串与非法非数组值', () => {
+  const { parseMemoryProfilePatchResponse } = requireFresh('../src/lib/memory-profile.ts');
+
+  assert.deepEqual(parseMemoryProfilePatchResponse('{"patch":{"open_threads":[]}}'), { open_threads: [] });
+  assert.deepEqual(parseMemoryProfilePatchResponse('{"patch":{}}'), {});
+  assert.deepEqual(
+    parseMemoryProfilePatchResponse('{"patch":{"relationship_state":"","recent_story_state":"  ","open_threads":[]}}'),
+    { open_threads: [] },
+  );
+  assert.deepEqual(parseMemoryProfilePatchResponse('{"patch":{"open_threads":null}}'), {});
+  assert.deepEqual(parseMemoryProfilePatchResponse('{"patch":{"open_threads":""}}'), {});
+  assert.deepEqual(parseMemoryProfilePatchResponse('{"patch":{"open_threads":["  "]}}'), {});
+  assert.deepEqual(
+    parseMemoryProfilePatchResponse('{"patch":{"open_threads":["剩余事项","剩余事项"]}}'),
+    { open_threads: ['剩余事项'] },
+  );
+});
+
+test('processMemoryProfileUpdateTasks 支持用生成 patch 清空 open_threads 并记录新版本，省略键时保持不变', async () => {
+  const {
+    enqueueMemoryProfilePatchExtraction,
+    getMemoryProfileVersions,
+    parseMemoryProfilePatchResponse,
+    patchMemoryProfile,
+    processMemoryProfileUpdateTasks,
+    readMemoryProfile,
+  } = requireFresh('../src/lib/memory-profile.ts');
+  const db = createCharacterDb();
+
+  patchMemoryProfile('char-a', {
+    relationship_state: '稳定陪伴',
+    open_threads: ['周五的期末考试'],
+  }, db);
+
+  // 省略 open_threads：保持现有值不变
+  enqueueMemoryProfilePatchExtraction('char-a', '今天只是普通闲聊。', 'turn_cadence', db);
+  const omitResult = await processMemoryProfileUpdateTasks({
+    db,
+    limit: 1,
+    generatePatch: async () => parseMemoryProfilePatchResponse('{"patch":{}}'),
+  });
+  assert.equal(omitResult.skipped, 1);
+  assert.deepEqual(readMemoryProfile('char-a', db).open_threads, ['周五的期末考试']);
+  assert.equal(getMemoryProfileVersions('char-a', db).length, 0);
+
+  // 返回 {"relationship_state":"","open_threads":[]}：清空 open_threads，同时不抹掉 narrative 字段
+  enqueueMemoryProfilePatchExtraction('char-a', '考试已经考完了！', 'open_thread_check', db);
+  const clearResult = await processMemoryProfileUpdateTasks({
+    db,
+    limit: 1,
+    generatePatch: async () => parseMemoryProfilePatchResponse('{"patch":{"relationship_state":"","open_threads":[]}}'),
+  });
+  const afterClear = readMemoryProfile('char-a', db);
+  const versions = getMemoryProfileVersions('char-a', db);
+
+  assert.equal(clearResult.processed, 1);
+  assert.equal(afterClear.relationship_state, '稳定陪伴');
+  assert.deepEqual(afterClear.open_threads, []);
+  assert.equal(versions.length, 1);
+  assert.deepEqual(versions[0].snapshot.open_threads, []);
+
+  db.close();
+});
+
+test('清空 open_threads 的生成 patch 仍受并发冲突与回滚版本保护', async () => {
+  const {
+    createMemoryProfileVersion,
+    enqueueMemoryProfilePatchExtraction,
+    patchMemoryProfile,
+    processMemoryProfileUpdateTasks,
+    readMemoryProfile,
+    rollbackMemoryProfile,
+  } = requireFresh('../src/lib/memory-profile.ts');
+  const db = createCharacterDb();
+
+  patchMemoryProfile('char-a', {
+    relationship_state: '稳定陪伴',
+    open_threads: ['旧待办'],
+  }, db);
+  const checkpoint = createMemoryProfileVersion('char-a', 'manual_checkpoint', undefined, db);
+
+  // 1) 生成期间用户手动改了 open_threads -> 冲突保护保留用户新值
+  enqueueMemoryProfilePatchExtraction('char-a', '旧待办结束了。', 'open_thread_check', db);
+  const conflictResult = await processMemoryProfileUpdateTasks({
+    db,
+    limit: 1,
+    generatePatch: async () => {
+      patchMemoryProfile('char-a', { open_threads: ['用户刚新增的新待办'] }, db);
+      return { open_threads: [] };
+    },
+  });
+  assert.equal(conflictResult.skipped, 1);
+  assert.deepEqual(readMemoryProfile('char-a', db).open_threads, ['用户刚新增的新待办']);
+
+  // 2) 生成期间发生回滚 -> rollback_revision 变化，跳过旧 patch
+  enqueueMemoryProfilePatchExtraction('char-a', '准备清空待办。', 'open_thread_check', db);
+  const rollbackResult = await processMemoryProfileUpdateTasks({
+    db,
+    limit: 1,
+    generatePatch: async () => {
+      rollbackMemoryProfile('char-a', checkpoint.id, db);
+      return { open_threads: [] };
+    },
+  });
+  assert.equal(rollbackResult.skipped, 1);
+  assert.deepEqual(readMemoryProfile('char-a', db).open_threads, ['旧待办']);
+
+  db.close();
+});
+
+test('buildMemoryProfilePatchPrompt 明确说明 open_threads 的省略、保留剩余项与空数组清空规则', () => {
+  const { buildMemoryProfilePatchPrompt } = requireFresh('../src/lib/memory-profile.ts');
+  const prompt = buildMemoryProfilePatchPrompt(
+    { reason: 'open_thread_check' },
+    {
+      character_id: 'char-a',
+      profile_name: '',
+      relationship_state: '',
+      recent_story_state: '',
+      emotional_baseline: '',
+      open_threads: ['周五考试'],
+      user_profile_summary: '',
+      pinned_summary: '',
+      updated_at: '2026-06-01T00:00:00.000Z',
+    },
+    '用户: 考试考完了',
+    '角色名称：艾莉丝',
+  );
+
+  assert.match(prompt, /省略\s*open_threads/);
+  assert.match(prompt, /剩余项/);
+  assert.match(prompt, /"open_threads":\s*\[\]/);
+});

@@ -640,6 +640,10 @@ export interface Settings {
   memory_trigger_keyword_enabled: boolean;
   memory_trigger_keywords: string;
   memory_max_inject: number;
+  /** 无原子记忆写入时，触发后台画像刷新的已处理用户轮次间隔（默认 6 轮）。 */
+  profile_refresh_turn_cadence?: number;
+  /** 无原子记忆写入时，触发后台作品片单刷新的已处理用户轮次间隔（默认 6 轮）。 */
+  works_refresh_turn_cadence?: number;
   // 后台 LLM 任务总时限（毫秒）；0 表示显式关闭。普通聊天不使用该设置。
   // 模型、供应商、系统提示词和思考强度在角色编辑里配置。
   memory_background_timeout_ms: number;
@@ -707,6 +711,8 @@ export const DEFAULT_SETTINGS: Settings = {
   memory_trigger_keyword_enabled: true,
   memory_trigger_keywords: '晚安',
   memory_max_inject: 30,
+  profile_refresh_turn_cadence: 6,
+  works_refresh_turn_cadence: 6,
   memory_background_timeout_ms: 1_800_000,
   theme: 'light',
   show_timestamps: true,

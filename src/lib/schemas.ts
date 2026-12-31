@@ -166,6 +166,8 @@ export const settingsUpdateSchema = z.looseObject({
   memory_trigger_keyword_enabled: z.boolean().optional(),
   memory_trigger_keywords: settingMediumTextSchema.optional(),
   memory_max_inject: settingNonNegativeNumberSchema.optional(),
+  profile_refresh_turn_cadence: settingPositiveIntegerSchema.max(1000).optional(),
+  works_refresh_turn_cadence: settingPositiveIntegerSchema.max(1000).optional(),
   memory_background_timeout_ms: settingNonNegativeIntegerSchema.optional(),
   theme: z.enum(['light', 'dark']).optional(),
   show_timestamps: z.boolean().optional(),

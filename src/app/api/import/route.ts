@@ -12,9 +12,112 @@ import { extractPngCharacterCard, isPngBuffer, PngCardError } from '@/lib/charac
 // 导入文件体积上限：200MB。
 // 合法的大库备份（多角色 + 长期对话 + 记忆）可能接近或超过 100MB；
 // 200MB 在现代服务器内存下可安全解析，同时仍能挡住明显异常的请求。
+// 注意：/api/import 已从 src/proxy.ts 的 matcher 中排除，避免 11MB proxy 缓冲截断，
+// 因此本路由自行承担 x-request-id、CSRF Content-Type 校验与 requireAuth 鉴权。
 const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
 // PNG 角色卡沿用 /api/upload 的单文件体积上限（10MB），防止超大二进制图拖垮内存或磁盘。
 const MAX_PNG_IMPORT_BYTES = 10 * 1024 * 1024;
+const REQUEST_ID_HEADER = 'x-request-id';
+
+function resolveRequestId(request: NextRequest): string {
+  const incoming = request.headers?.get(REQUEST_ID_HEADER)?.trim();
+  return incoming && /^[A-Za-z0-9._-]{1,128}$/.test(incoming) ? incoming : crypto.randomUUID();
+}
+
+function attachRequestId(response: NextResponse, requestId: string): NextResponse {
+  response.headers?.set(REQUEST_ID_HEADER, requestId);
+  return response;
+}
+
+function getRequestMimeType(request: NextRequest): string {
+  const contentType = (request.headers?.get('content-type') || '').toLowerCase();
+  return contentType.split(';', 1)[0].trim();
+}
+
+function isAllowedImportContentType(request: NextRequest): boolean {
+  const mimeType = getRequestMimeType(request);
+  // HTML form 提交无法设置 application/json 或 image/png，天然免疫跨站 form CSRF。
+  return mimeType === 'application/json' || mimeType === 'image/png';
+}
+
+function getContentLength(request: NextRequest): number | null {
+  const raw = request.headers?.get('content-length');
+  if (raw === null || raw === undefined || raw.trim() === '') return null;
+  const contentLength = Number(raw);
+  return Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : null;
+}
+
+type ReadBufferWithLimitResult =
+  | { ok: true; buffer: Buffer }
+  | { ok: false; reason: 'too_large' | 'read_error' };
+
+async function readBufferWithLimit(
+  request: NextRequest,
+  maxBytes: number,
+): Promise<ReadBufferWithLimitResult> {
+  const contentLength = getContentLength(request);
+  if (contentLength !== null && contentLength > maxBytes) {
+    await request.body?.cancel().catch(() => {});
+    return { ok: false, reason: 'too_large' };
+  }
+
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, reason: 'too_large' };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return { ok: false, reason: 'read_error' };
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (contentLength !== null && totalBytes < contentLength) {
+      return { ok: false, reason: 'too_large' };
+    }
+
+    return { ok: true, buffer: Buffer.concat(chunks, totalBytes) };
+  }
+
+  if (typeof request.arrayBuffer === 'function') {
+    try {
+      const buffer = Buffer.from(await request.arrayBuffer());
+      if (buffer.length > maxBytes) {
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, buffer };
+    } catch {
+      return { ok: false, reason: 'read_error' };
+    }
+  }
+
+  if (typeof request.text === 'function') {
+    try {
+      const buffer = Buffer.from(await request.text(), 'utf8');
+      if (buffer.length > maxBytes) {
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, buffer };
+    } catch {
+      return { ok: false, reason: 'read_error' };
+    }
+  }
+
+  return { ok: false, reason: 'read_error' };
+}
 
 async function persistPngAvatar(buffer: Buffer): Promise<{ url: string; filepath: string }> {
   const filename = `${crypto.randomUUID()}.png`;
@@ -42,58 +145,59 @@ function attachDefaultAvatarToPayload(payload: Record<string, unknown>, avatarUr
 }
 
 export async function POST(request: NextRequest) {
+  const requestId = resolveRequestId(request);
+  const respond = (response: NextResponse) => attachRequestId(response, requestId);
+
+  // 与 src/proxy.ts 保持一致：仅在启用访问密码时执行 CSRF 校验，且先于鉴权返回 415。
+  if (process.env.ACCESS_PASSWORD && !isAllowedImportContentType(request)) {
+    return respond(NextResponse.json({ error: '请求 Content-Type 不被允许' }, { status: 415 }));
+  }
+
   const unauthorized = await requireAuth(request);
-  if (unauthorized) return unauthorized;
+  if (unauthorized) return respond(unauthorized);
 
-  const contentType = (request.headers.get('content-type') || '').toLowerCase();
-  const declaredPng = contentType.startsWith('image/png');
+  const declaredPng = getRequestMimeType(request) === 'image/png';
 
-  // 提前用 Content-Length 拒绝超大请求，避免先把整个 body 读进内存才发现超限。
-  // 注：恶意 client 可能伪造 / 省略 Content-Length，因此这只是第一道闸门。
-  const contentLength = Number(request.headers.get('content-length') || '0');
-  if (contentLength > (declaredPng ? MAX_PNG_IMPORT_BYTES : MAX_IMPORT_BYTES)) {
-    return NextResponse.json({ error: '导入文件过大' }, { status: 413 });
-  }
-
-  let buffer: Buffer;
-  try {
-    if (typeof request.arrayBuffer === 'function') {
-      buffer = Buffer.from(await request.arrayBuffer());
-    } else {
-      buffer = Buffer.from(await request.text(), 'utf8');
+  // 先检查 Content-Length 快速拒绝，再通过流式字节计数读取请求体，
+  // 即使客户端使用 Transfer-Encoding: chunked 省略 Content-Length 也会在超限时立即中止。
+  const rawResult = await readBufferWithLimit(
+    request,
+    declaredPng ? MAX_PNG_IMPORT_BYTES : MAX_IMPORT_BYTES,
+  );
+  if (!rawResult.ok) {
+    if (rawResult.reason === 'too_large') {
+      const errorMessage = declaredPng ? '导入 PNG 文件过大（最大 10MB）' : '导入文件过大';
+      return respond(NextResponse.json({ error: errorMessage }, { status: 413 }));
     }
-  } catch {
-    return NextResponse.json({ error: '读取请求体失败' }, { status: 400 });
+    return respond(NextResponse.json({ error: '读取请求体失败' }, { status: 400 }));
   }
 
-  // 二次校验：即使缺失 Content-Length，也要在解析前拦截超大 body。
-  if (buffer.length > MAX_IMPORT_BYTES) {
-    return NextResponse.json({ error: '导入文件过大' }, { status: 413 });
-  }
-
+  const { buffer } = rawResult;
   const detectedPng = isPngBuffer(buffer);
   const isPng = declaredPng || detectedPng;
 
   let payload: unknown;
   if (isPng) {
     if (!detectedPng) {
-      return NextResponse.json({ error: '无效的 PNG 文件头' }, { status: 400 });
+      return respond(NextResponse.json({ error: '无效的 PNG 文件头' }, { status: 400 }));
     }
     if (buffer.length > MAX_PNG_IMPORT_BYTES) {
-      return NextResponse.json({ error: '导入 PNG 文件过大（最大 10MB）' }, { status: 413 });
+      return respond(NextResponse.json({ error: '导入 PNG 文件过大（最大 10MB）' }, { status: 413 }));
     }
     try {
       payload = extractPngCharacterCard(buffer);
     } catch (error) {
       const message = error instanceof PngCardError ? error.message : '解析 PNG 角色卡失败';
-      return NextResponse.json({ error: message }, { status: 400 });
+      return respond(NextResponse.json({ error: message }, { status: 400 }));
     }
   } else {
-    const raw = buffer.toString('utf8');
+    // TextDecoder('utf-8') 默认去除开头的 UTF-8 BOM。
+    const decoded = new TextDecoder('utf-8').decode(buffer);
+    const raw = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
     try {
       payload = JSON.parse(raw);
     } catch {
-      return NextResponse.json({ error: '无效的 JSON 格式' }, { status: 400 });
+      return respond(NextResponse.json({ error: '无效的 JSON 格式' }, { status: 400 }));
     }
   }
 
@@ -111,7 +215,7 @@ export async function POST(request: NextRequest) {
     // 非草稿模式导入 PNG 时，先校验负载，再持久化头像，避免非法卡留下孤儿头像文件。
     const prepared = prepareImport(payload, parts, targetId);
     if (!prepared.ok) {
-      return NextResponse.json(prepared.details, { status: 400 });
+      return respond(NextResponse.json(prepared.details, { status: 400 }));
     }
     const normalized = normalizeCharacterCard(payload);
     let savedAvatar: { url: string; filepath: string } | null = null;
@@ -121,11 +225,11 @@ export async function POST(request: NextRequest) {
       effectivePayload = attachDefaultAvatarToPayload(payload as Record<string, unknown>, savedAvatar.url);
     }
     const result = importBackup(getDb, effectivePayload, parts, targetId);
-    if (result.ok) return NextResponse.json(result);
+    if (result.ok) return respond(NextResponse.json(result));
     if (savedAvatar) {
       await unlink(savedAvatar.filepath).catch(() => {});
     }
-    return NextResponse.json(result.details, { status: result.missingTarget ? 404 : 400 });
+    return respond(NextResponse.json(result.details, { status: result.missingTarget ? 404 : 400 }));
   }
 
   const result = importBackup(getDb, payload, parts, targetId);
@@ -134,7 +238,7 @@ export async function POST(request: NextRequest) {
       const savedAvatar = await persistPngAvatar(buffer);
       result.characterDraft.avatar_url = savedAvatar.url;
     }
-    return NextResponse.json(result);
+    return respond(NextResponse.json(result));
   }
-  return NextResponse.json(result.details, { status: result.missingTarget ? 404 : 400 });
+  return respond(NextResponse.json(result.details, { status: result.missingTarget ? 404 : 400 }));
 }

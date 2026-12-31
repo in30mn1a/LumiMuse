@@ -742,6 +742,19 @@ export default function SettingsPage() {
               </div>
 
               <div className="space-y-3">
+                <label className="block rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
+                  <span className="mb-1.5 block">{t('settings.userName')}</span>
+                  <input
+                    type="text"
+                    value={settings.user_name}
+                    onChange={e => update('user_name', e.target.value)}
+                    placeholder={t('settings.userNamePlaceholder')}
+                    maxLength={128}
+                    className="input-rich w-full"
+                  />
+                  <span className="mt-1.5 block text-xs text-text-muted">{t('settings.userNameHint')}</span>
+                </label>
+
                 <label className="flex items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
                   <input
                     type="checkbox"

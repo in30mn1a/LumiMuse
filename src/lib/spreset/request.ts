@@ -28,8 +28,15 @@ export function messageText(content: ChatMessageContent | unknown): string {
   return '';
 }
 
-function expandUserMacro(template: string, userName: string): string {
-  return template.replace(/\{\{\s*user\s*\}\}/gi, userName);
+export interface ChatSquashOptions extends SandboxOptions {
+  charName?: string;
+}
+
+function expandSquashMacros(template: string, userName: string, charName?: string): string {
+  return template.replace(/\{\{\s*(user|char)\s*\}\}/gi, (raw, name: string) => {
+    if (name.toLowerCase() === 'user') return userName;
+    return charName !== undefined ? charName : raw;
+  });
 }
 
 /**
@@ -46,7 +53,7 @@ export function applyChatSquash(
   messages: ChatMessage[],
   squash: SpresetChatSquash,
   userName: string,
-  options: SandboxOptions = {},
+  options: ChatSquashOptions = {},
 ): ChatMessage[] {
   if (!squash.enabled) return messages;
 
@@ -60,10 +67,10 @@ export function applyChatSquash(
     ? evaluateFunction<string, string>(squash.postScript, options)
     : null;
 
-  const userPrefix = expandUserMacro(squash.userPrefix, userName);
-  const userSuffix = expandUserMacro(squash.userSuffix, userName);
-  const charPrefix = expandUserMacro(squash.charPrefix, userName);
-  const charSuffix = expandUserMacro(squash.charSuffix, userName);
+  const userPrefix = expandSquashMacros(squash.userPrefix, userName, options.charName);
+  const userSuffix = expandSquashMacros(squash.userSuffix, userName, options.charName);
+  const charPrefix = expandSquashMacros(squash.charPrefix, userName, options.charName);
+  const charSuffix = expandSquashMacros(squash.charSuffix, userName, options.charName);
 
   const out: ChatMessage[] = [];
   let buffer: string[] = [];

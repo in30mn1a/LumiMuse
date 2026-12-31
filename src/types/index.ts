@@ -532,7 +532,7 @@ export const DEFAULT_MEMORY_ENGINE_SETTINGS: MemoryEngineSettings = {
   total_retrieval_timeout_ms: 2500,
 };
 
-/** SillyTavern 预设提示词核心 marker（Q3 决策：6 条核心集） */
+/** SillyTavern 预设提示词核心 marker（含 LumiMuse 扩展 marker） */
 export const PRESET_MARKER_KEYS = [
   'charDescription',
   'charPersonality',
@@ -540,6 +540,7 @@ export const PRESET_MARKER_KEYS = [
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'charOtherInfo',
 ] as const;
 export type PresetMarkerKey = typeof PRESET_MARKER_KEYS[number];
 
@@ -649,6 +650,8 @@ export interface Settings {
   show_timestamps: boolean;
   /** 聊天气泡按 Markdown 渲染；只影响显示，不改消息原文和发给模型的内容。 */
   render_markdown: boolean;
+  /** 用户在角色对话与宏（{{user}}）中的显示名；留空时回退为「用户」。 */
+  user_name: string;
   /**
    * 用户浏览器上报的 IANA 时区（如 Asia/Tokyo），由聊天请求自动写入。
    * 后台任务（记忆提取 / 画像更新）没有客户端上下文，靠它把消息时间戳
@@ -713,6 +716,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'light',
   show_timestamps: true,
   render_markdown: false,
+  user_name: '',
   client_timezone: '',
   limit_inject: false,
   language: 'zh',

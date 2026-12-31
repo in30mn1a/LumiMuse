@@ -4,6 +4,8 @@ import type { TextHighlightRange } from '@/lib/text-highlight';
 import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
+import type { ReplySuggestionStatus } from '@/lib/reply-suggestions';
+import { fetchReplySuggestionsRefresh } from '@/lib/chat-stream-client';
 import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
 import { updateCharacterMemories } from '@/lib/character-context-cache';
 import { useConversationRuntime } from './useConversationRuntime';
@@ -22,6 +24,8 @@ const PAGE_SIZE = 60;
 export interface ChatSessionOptions {
   character: Character | null;
   conversationId: string | null;
+  userName?: string;
+  clientTimezone?: string;
   targetMessageId?: string | null;
   /** 目标消息里要居中的那张图；不传则居中整条消息 */
   targetImageId?: string | null;
@@ -40,6 +44,8 @@ export interface ChatSessionOptions {
 export function useChatSession({
   character,
   conversationId,
+  userName,
+  clientTimezone,
   targetMessageId,
   targetImageId,
   targetRequestId,
@@ -82,6 +88,8 @@ export function useChatSession({
 
   const { handleNewChat } = useNewChat({
     character,
+    userName,
+    clientTimezone,
     getNavigationGeneration,
     onManualConversationNavigation,
     selectActiveConvId: selectNewConversation,
@@ -109,20 +117,101 @@ export function useChatSession({
   });
 
   // 编辑、切换版本或删除末条后，旧建议不能用来续写当前对话。
-  const suggestions = character?.reply_suggestions_enabled && runtime.replySuggestions;
-  const last = suggestions && paging.visibleMessages.findLast(message => message.role !== 'system');
-  const quickReplies = suggestions && last && last.id === suggestions.messageId && last.content === suggestions.sourceContent
-    && (last.metadata.activeVersion ?? 0) === suggestions.version ? suggestions.items : undefined;
+  const suggestionsEnabled = Boolean(character?.reply_suggestions_enabled);
+  const lastNonSystem = paging.visibleMessages.findLast(message => message.role !== 'system');
+  const latestAssistant = lastNonSystem?.role === 'assistant' ? lastNonSystem : null;
+  const rawSuggestions = suggestionsEnabled ? runtime.replySuggestions : null;
+  const quickReplies = rawSuggestions && latestAssistant
+    && latestAssistant.id === rawSuggestions.messageId
+    && latestAssistant.content === rawSuggestions.sourceContent
+    && (latestAssistant.metadata.activeVersion ?? 0) === rawSuggestions.version
+    ? rawSuggestions.items
+    : undefined;
+  const statusMatchesTail = Boolean(
+    suggestionsEnabled
+    && latestAssistant
+    && runtime.replySuggestionTargetId === latestAssistant.id,
+  );
+  const quickReplyStatus: ReplySuggestionStatus = statusMatchesTail
+    && (runtime.replySuggestionStatus === 'loading' || runtime.replySuggestionStatus === 'error')
+    ? runtime.replySuggestionStatus
+    : quickReplies
+      ? 'ready'
+      : 'idle';
+  const quickReplyFailureReason = quickReplyStatus === 'error' ? runtime.replySuggestionFailureReason : null;
+  // 只在「角色开启建议功能 + 当前有已完成的角色回复」时提供刷新入口；
+  // 关闭开关或末条是用户发言时不显示刷新按钮。
+  const canRefreshQuickReplies = Boolean(
+    suggestionsEnabled
+    && activeConvId
+    && latestAssistant
+    && !runtime.streaming
+    && !loader.loadingThread
+    && !paging.initialMessagesLoading
+    && !loader.creating,
+  );
+
+  const onRefreshQuickReplies = useCallback(async () => {
+    if (!suggestionsEnabled || !activeConvId || !latestAssistant) return;
+    if (chatRuntimeStore.isStreaming(activeConvId)) return;
+    const targetConvId = activeConvId;
+    const targetMessageId = latestAssistant.id;
+    const targetSourceContent = latestAssistant.content;
+    const targetVersion = latestAssistant.metadata.activeVersion ?? 0;
+
+    const { controller, token } = chatRuntimeStore.beginSuggestionRefresh(targetConvId, targetMessageId);
+    try {
+      const result = await fetchReplySuggestionsRefresh(targetConvId, targetMessageId, {
+        signal: controller.signal,
+      });
+      const validItems = Array.isArray(result.items)
+        ? result.items.filter(item => typeof item === 'string' && item.trim())
+        : [];
+      if (
+        result.messageId !== targetMessageId
+        || result.version !== targetVersion
+        || validItems.length === 0
+      ) {
+        chatRuntimeStore.finishSuggestionRefresh(targetConvId, {
+          token,
+          status: 'error',
+          failureReason: 'invalid_format',
+          targetMessageId,
+        });
+        return;
+      }
+      chatRuntimeStore.finishSuggestionRefresh(targetConvId, {
+        token,
+        status: 'ready',
+        replySuggestions: {
+          messageId: result.messageId,
+          version: result.version,
+          items: validItems.slice(0, 3),
+          sourceContent: targetSourceContent,
+        },
+        targetMessageId,
+      });
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        return;
+      }
+      chatRuntimeStore.finishSuggestionRefresh(targetConvId, {
+        token,
+        status: 'error',
+        failureReason: 'request_failed',
+        targetMessageId,
+      });
+    }
+  }, [activeConvId, latestAssistant, suggestionsEnabled]);
 
   const scroll = useChatScrollController({
-    quickReplyMessageId: quickReplies && last ? last.id : null,
+    quickReplyMessageId: quickReplies && latestAssistant ? latestAssistant.id : null,
     activeConvId,
     messages: paging.messages,
     visibleMessages: paging.visibleMessages,
     hasOlderMessages: paging.hasOlderMessages,
     scrollSignal: paging.scrollSignal,
     loadOlderMessages: paging.loadOlderMessages,
-    streamingText: runtime.streamingText,
     streamingTargetId: runtime.regenerateAssistantId,
     streamingInsertAfterUserId: runtime.insertAfterUserId,
     streamingConvId: runtime.streaming ? activeConvId : null,
@@ -221,8 +310,13 @@ export function useChatSession({
       initialMessagesError: paging.initialMessagesError,
     },
     messageList: {
+      activeConvId,
       visibleMessages: paging.visibleMessages,
       quickReplies,
+      quickReplyStatus,
+      quickReplyFailureReason,
+      canRefreshQuickReplies,
+      onRefreshQuickReplies,
       onQuickReply: (text: string) => {
         if (activeConvId && chatRuntimeStore.getActiveContext().convId === activeConvId) {
           void conversation.handleSend(text);
@@ -233,7 +327,7 @@ export function useChatSession({
       loadingThread: loader.loadingThread || paging.initialMessagesLoading || loader.creating,
       loadFailed: Boolean(loader.conversationLoadError || paging.initialMessagesError),
       isStreamingHere: runtime.streaming,
-      streamingText: runtime.streamingText,
+      webSearching: runtime.webSearching,
       hiddenMessageId: runtime.regenerateAssistantId,
       streamingTargetId: runtime.regenerateAssistantId,
       streamingInsertAfterUserId: runtime.insertAfterUserId,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type SubmitEvent } from 'react';
 import type { MessageSearchResult } from '@/hooks/use-message-search';
 import { parseJsonResponse } from '@/lib/http';
 import { useTranslation } from '@/lib/i18n-context';
@@ -57,7 +57,7 @@ export default function DateJump({ characterId, onSelect, onCancel }: Props) {
     setDay(0);
   }
 
-  async function jump(event: React.FormEvent) {
+  async function jump(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (loading || !selectedDay) return;
     const controller = new AbortController();

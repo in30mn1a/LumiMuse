@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
 import type { Character } from '@/types';
 import Modal from '@/components/ui/Modal';
 import { useTranslation } from '@/lib/i18n-context';
@@ -83,7 +83,7 @@ function CharacterGroupEditorDialog({ group, layout, characterById, onSave, onDi
     return result;
   }, [layout, characterById, memberIds, group.id]);
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!normalizedName) return;
     onSave(group.id, { name: normalizedName, memberIds });

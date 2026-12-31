@@ -5,6 +5,7 @@ import Link from 'next/link';
 import CharacterList, { type SidebarChat } from './CharacterList';
 import { useTranslation } from '@/lib/i18n-context';
 import { ImageIcon, MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/components/ui/icons';
+import IconButton from '@/components/ui/IconButton';
 import { useMessageSearch, type MessageSearchResult } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import type { Character } from '@/types';
@@ -91,21 +92,24 @@ export default function Sidebar({ selectedCharacterId, onCharacterSelect, onConv
           <SearchIcon className="h-3.5 w-3.5 shrink-0 text-text-muted" />
           <input
             ref={inputRef}
+            aria-label={t('search.inputLabel')}
             value={query}
             onChange={handleQueryChange}
             onFocus={handleQueryFocus}
             onKeyDown={handleKeyDown}
             placeholder={t('search.placeholder')}
-            className="flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-muted"
+            className="min-w-0 flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-muted"
           />
           {query && (
-            <button
+            <IconButton
+              compact
               onMouseDown={e => e.preventDefault()}
               onClick={() => { setQuery(''); clearSearch(); inputRef.current?.focus(); }}
-              className="text-text-muted hover:text-text-secondary"
+              aria-label={t('search.clear')}
+              className="rounded-full text-text-muted transition-colors hover:bg-surface-3 hover:text-text-secondary"
             >
-              ×
-            </button>
+              <span aria-hidden="true" className="text-base leading-none">×</span>
+            </IconButton>
           )}
         </div>
 

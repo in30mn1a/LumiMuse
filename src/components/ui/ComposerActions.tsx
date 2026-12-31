@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef } from 'react';
+import IconButton from '@/components/ui/IconButton';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import type { ComposerAttachment } from '@/hooks/useComposerAttachments';
@@ -118,15 +119,16 @@ export function AttachmentChips({ attachments, onRemove }: AttachmentChipsProps)
         </span>
       )}
       <span className="max-w-[8rem] truncate">{att.name}</span>
-      <button
+      <IconButton
+        compact
         onClick={() => onRemove(att.id)}
-        className="ml-1 rounded-full p-0.5 text-text-muted hover:bg-red-50 hover:text-red-500"
+        className="ml-1 rounded-full text-text-muted transition-colors hover:bg-red-50 hover:text-red-500"
         aria-label={formatTemplate(t('message.removeAttachmentShort'), { name: att.name })}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-3 w-3" aria-hidden="true">
           <path d="M18 6L6 18M6 6l12 12" />
         </svg>
-      </button>
+      </IconButton>
     </div>
   ));
 }

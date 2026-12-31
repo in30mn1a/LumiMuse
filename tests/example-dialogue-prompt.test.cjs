@@ -115,3 +115,12 @@ test('renderExampleDialogue 对空白内容返回空串，角色名为空时用�
   assert.equal(renderExampleDialogue('  \n<START>\n ', '裴峥'), '');
   assert.match(renderExampleDialogue('{{char}}: 你好', ''), /角色: 你好/);
 });
+
+test('renderExampleDialogue 支持可选 userName 参数，默认回退为「用户」', () => {
+  const custom = renderExampleDialogue('<START>\n{{user}}: 早安\n{{char}}: 早安，{{user}}。', '裴峥', '小满');
+  assert.match(custom, /<example_dialogue>\n小满: 早安\n裴峥: 早安，小满。\n<\/example_dialogue>$/);
+  assert.doesNotMatch(custom, /<START>/i);
+
+  const blankUser = renderExampleDialogue('{{user}}: 晚安', '裴峥', '   ');
+  assert.match(blankUser, /<example_dialogue>\n用户: 晚安\n<\/example_dialogue>$/);
+});

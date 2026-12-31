@@ -4,6 +4,7 @@ import { Character, Message, RegexScript, Settings, MessageAttachment, WebSearch
 import { applyRegexScripts, type RegexMacroContext } from '@/lib/regex-engine';
 import { loadActiveRegexScripts } from '@/lib/regex-scripts-store';
 import { resolveActivePreset } from '@/lib/prompt-presets';
+import { resolveUserName } from '@/lib/st-macros';
 import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
@@ -19,7 +20,8 @@ import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
 import { getSummaryCoverageIds } from '@/lib/summary-context-tokens';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
-import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestions } from '@/lib/reply-suggestions';
+import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestionParseStatus, type ReplySuggestions } from '@/lib/reply-suggestions';
+import type { ChatMessage } from '@/lib/api-client';
 import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
 import {
   createMessageTokenCount,
@@ -124,7 +126,12 @@ export function finalizeAssistantResponse(
 
 export interface ChatEngineCallbacks {
   onChunk: (text: string) => void;
-  onDone: (fullText: string, tokenCount: number, suggestions?: ReplySuggestions) => Promise<void> | void;
+  onDone: (
+    fullText: string,
+    tokenCount: number,
+    suggestions?: ReplySuggestions,
+    suggestionStatus?: ReplySuggestionParseStatus,
+  ) => Promise<void> | void;
   onError: (error: Error) => void;
   /**
    * 上游返回真实 usage 时触发（流式在最后一个 chunk，非流式在响应 body）。
@@ -144,38 +151,65 @@ export type WebSearchProgress =
 
 type ChatModel = Pick<typeof apiClient, 'chatCompletion' | 'chatCompletionStream' | 'completeRequest'>;
 
-export async function runChat(
+export type ChatRunOptions = {
+  regenerateAssistantId?: string;
+  insertAssistantAfterUserId?: string;
+  skipUserInsert?: boolean;
+  attachments?: MessageAttachment[];
+  signal?: AbortSignal;
+  timeContext?: ChatTimeContext;
+  /** 手动联网开关：回复前先搜索，资料存到触发本轮回复的那条用户消息上。 */
+  webSearch?: boolean;
+  /** 行为药丸原文：只进本轮请求副本，不落库，也不参与记忆检索和联网搜索。 */
+  behaviorPill?: string;
+};
+
+type AssembleOptions = {
+  /**
+   * 只组装真实聊天上下文供派生请求（如快捷回复刷新）使用：
+   * - 不插入 user 消息、不修复 token_count、不改任何 messages / 记忆 usage_count；
+   * - 不附带对话建议指令，只取回最终的 [REPLIES] 由调用方解析；
+   * - 复用历史、总结、记忆（不改 usage_count）、片单、预设与 SPreset 运行时。
+   */
+  ephemeralPrompt?: {
+    queryText?: string;
+    replyInstruction?: string;
+    /** 建议轮即使角色开启建议，也让预设的注入触发器按 normal 评估（刷新接在末尾回复之后）。 */
+    generationType?: 'normal' | 'regenerate';
+  };
+};
+
+type PreparedChatContext = {
+  chatSettings: Settings;
+  character: Character;
+  prompt: NonNullable<Awaited<ReturnType<typeof assembleChatPrompt>>>;
+  contextMessages: Message[];
+  scope: ReturnType<typeof buildChainMessageScope>;
+  requestSuggestions: boolean;
+  activePresetId: string | null;
+  regexMacros: RegexMacroContext;
+  lastMemoryInjection?: { count: number; tokens: number; mode?: string };
+  lastWorksCatalogInjection?: { count: number; tokens: number };
+  webSearchSources?: WebSearchSource[];
+  webSearchId?: string;
+};
+
+/**
+ * 组装真实聊天上下文：runChat 与快捷回复刷新共用同一份历史/总结/记忆/片单/预设组装。
+ * persist=true 时与 master 的 runChat 前半段逐字节一致；persist=false 时绝不写库。
+ */
+async function prepareChatContext(
   conversationId: string,
+  character: Character,
+  conversationCharacterId: string,
   userContent: string,
   settings: Settings,
-  callbacks: ChatEngineCallbacks,
-  options?: {
-    regenerateAssistantId?: string;
-    insertAssistantAfterUserId?: string;
-    skipUserInsert?: boolean;
-    attachments?: MessageAttachment[];
-    signal?: AbortSignal;
-    timeContext?: ChatTimeContext;
-    /** 手动联网开关：回复前先搜索，资料存到触发本轮回复的那条用户消息上。 */
-    webSearch?: boolean;
-    /** 行为药丸原文：只进本轮请求副本，不落库，也不参与记忆检索和联网搜索。 */
-    behaviorPill?: string;
-  },
-  llm: ChatModel = apiClient,
-): Promise<void> {
+  callbacks: Pick<ChatEngineCallbacks, 'onSearch'>,
+  options: ChatRunOptions | undefined,
+  persist: boolean,
+  ephemeralPrompt?: NonNullable<AssembleOptions['ephemeralPrompt']>,
+): Promise<PreparedChatContext | null> {
   const db = getDb();
-
-  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) as { character_id: string } | undefined;
-  if (!conversation) {
-    callbacks.onError(new Error('Conversation not found'));
-    return;
-  }
-
-  const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as Character | undefined;
-  if (!character) {
-    callbacks.onError(new Error('Character not found'));
-    return;
-  }
 
   // 聊天模式已迁到角色。这里只构造本轮不可变副本，不改调用方的全局 settings；
   // 旧库/损坏导入缺字段时按产品默认 full 兜底。
@@ -198,9 +232,12 @@ export async function runChat(
   let inlinePromptAttachments: { messageId: string; attachments: MessageAttachment[] } | undefined;
 
   const activePreset = resolveActivePreset(character, chatSettings.model);
-  const regexMacros: RegexMacroContext = { charName: character.name, userName: '用户' };
+  const regexMacros: RegexMacroContext = {
+    charName: character.name,
+    userName: resolveUserName(chatSettings.user_name),
+  };
 
-  if (!options?.regenerateAssistantId && !options?.skipUserInsert) {
+  if (persist && !options?.regenerateAssistantId && !options?.skipUserInsert) {
     const userMsgId = crypto.randomUUID().slice(0, 12);
     const now = new Date().toISOString();
     const userInputScripts = loadActiveRegexScripts({
@@ -259,8 +296,7 @@ export async function runChat(
   // 目标不在本对话链内或不是 assistant 时，必须在调用 LLM 之前拒绝：
   // 否则会拿无上界的全量历史生成，落库时再覆盖别的消息或静默丢掉回复。
   if (options?.regenerateAssistantId && !regenerateTargetMessage) {
-    callbacks.onError(new Error('Regenerate target message not found'));
-    return;
+    throw new ChatTargetMessageError('Regenerate target message not found');
   }
 
   const insertAfterUserMessage = options?.insertAssistantAfterUserId
@@ -269,8 +305,7 @@ export async function runChat(
     : undefined;
   // 同上：锚点失效时落库必然失败，不能先白跑一次无上界历史的 LLM 请求。
   if (options?.insertAssistantAfterUserId && !insertAfterUserMessage) {
-    callbacks.onError(new Error('Insert anchor user message not found'));
-    return;
+    throw new ChatTargetMessageError('Insert anchor user message not found');
   }
 
   const historyUpperBound = regenerateTargetMessage
@@ -339,14 +374,16 @@ export async function runChat(
     const resolved = resolveMessageTokenCount(message);
     if (resolved.reused) return message;
     const metadata = metadataWithTokenCountProvenance(message.metadata, resolved.provenance);
-    tokenRepairs.push({
-      id: message.id,
-      tokenCount: resolved.tokenCount,
-      metadataJson: JSON.stringify(metadata),
-    });
+    if (persist) {
+      tokenRepairs.push({
+        id: message.id,
+        tokenCount: resolved.tokenCount,
+        metadataJson: JSON.stringify(metadata),
+      });
+    }
     return { ...message, token_count: resolved.tokenCount, metadata };
   });
-  if (tokenRepairs.length > 0) {
+  if (persist && tokenRepairs.length > 0) {
     const repairTokenCount = db.prepare(
       'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
     );
@@ -371,14 +408,14 @@ export async function runChat(
 
   // 触发本轮回复的用户消息：新消息、或重新生成/插入回复所对应的那条。联网资料挂在它上面。
   const replyTargetUserId = contextMessages.findLast(message => message.role === 'user')?.id;
-  if (options?.webSearch && replyTargetUserId) {
+  if (persist && options?.webSearch && replyTargetUserId) {
     callbacks.onSearch?.({ status: 'searching' });
     try {
       // 惰性导入：未开启联网的聊天不加载搜索模块。
       const { runWebSearchForChat } = await import('@/lib/search/web-search-loop');
       const searchResult = await runWebSearchForChat({
         settings,
-        characterId: conversation.character_id,
+        characterId: conversationCharacterId,
         characterName: character.name,
         messages: contextMessages,
         timeContext: effectiveTimeContext,
@@ -397,11 +434,11 @@ export async function runChat(
       callbacks.onSearch?.({ status: 'done', sources: webSearch.sources });
     } catch (error) {
       // 主人停止生成：和停在正文之前一样，直接结束本轮。
-      if (options.signal?.aborted) return;
+      if (options.signal?.aborted) return null;
       // 搜索失败不阻塞聊天：本轮不带新资料照常回复（重新生成时沿用已保存的旧资料）。
       structuredLog('warn', 'chat.web_search_failed', {
         conversationId,
-        characterId: conversation.character_id,
+        characterId: conversationCharacterId,
         // 结构化日志会抹掉错误详情；这里记下与前端提示相同的已脱敏文案，排查时才知道是哪一环失败。
         reason: publicErrorMessage(error, 'unknown'),
       }, error);
@@ -435,7 +472,9 @@ export async function runChat(
     : undefined;
   if (chatSettings.memory_inject) {
     // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
-    const queryText = userContent || contextMessages.slice(-4).map(m => m.content).join(' ');
+    const queryText = ephemeralPrompt?.queryText
+      || userContent
+      || contextMessages.slice(-4).map(m => m.content).join(' ');
     try {
       // 记忆包预算额外受当前 context_window 钳制:不超过「可用预算(context_window - max_tokens)」的一半,
       // 为系统提示、对话历史和当前用户消息留出空间,避免记忆包撑爆上下文、挤掉当前对话。
@@ -447,15 +486,16 @@ export async function runChat(
         ? { ...chatSettings, memory_engine: { ...chatSettings.memory_engine, memory_package_token_budget: memoryBudgetCap } }
         : chatSettings;
       const workingMemoryPackage = await retrieveWorkingMemoryPackage({
-        characterId: conversation.character_id,
+        characterId: conversationCharacterId,
         queryText,
         settings: retrievalSettings,
         memoryFilter,
         profileCutoff: memoryCutoff && { ...memoryCutoff, lookupSourceMessage },
+        ...(persist ? {} : { deps: { markMemoriesUsed: () => {} } }),
       });
       if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
         structuredLog('warn', 'memory.full_inject_oversize', {
-          characterId: conversation.character_id,
+          characterId: conversationCharacterId,
           tokenCount: workingMemoryPackage.tokenCount,
           budgetCap: memoryBudgetCap,
         });
@@ -471,7 +511,7 @@ export async function runChat(
       try {
         const relevantMemories = retrieveRelevantMemories(
           queryText,
-          conversation.character_id,
+          conversationCharacterId,
           chatSettings.memory_max_inject || 30,
           memoryFilter,
         );
@@ -495,7 +535,7 @@ export async function runChat(
     try {
       const catalog = loadWorksCatalogText(
         db,
-        conversation.character_id,
+        conversationCharacterId,
         memoryCutoff ? { ...memoryCutoff, lookupSourceMessage } : {},
       );
       if (catalog.count > 0 && catalog.text) {
@@ -506,7 +546,7 @@ export async function runChat(
       // 片单读取失败不阻塞聊天：本轮不带片单照常回复。
       structuredLog('warn', 'works_catalog.inject_failed', {
         conversationId,
-        characterId: conversation.character_id,
+        characterId: conversationCharacterId,
       }, error);
     }
   }
@@ -516,11 +556,17 @@ export async function runChat(
   const memoryIsStable = !lastMemoryInjection || lastMemoryInjection.mode === 'full';
 
   // 与分页列表一样按对话链的 seq 判断末条。系统备注不算后续发言。
-  const requestSuggestions = Boolean(character.reply_suggestions_enabled) && (!historicalMessage
+  const isLatestAssistant = !historicalMessage
     || !db.prepare(`SELECT 1 FROM messages WHERE ${scope.sql} AND seq > ? AND role IN ('user', 'assistant') LIMIT 1`)
-      .get(...scope.params, historicalMessage.seq));
+      .get(...scope.params, historicalMessage.seq);
+  const requestSuggestions = !ephemeralPrompt
+    && Boolean(character.reply_suggestions_enabled)
+    && isLatestAssistant;
   const prompt = await assembleChatPrompt({
-    character: { ...character, reply_suggestions_enabled: requestSuggestions },
+    character: {
+      ...character,
+      reply_suggestions_enabled: ephemeralPrompt ? false : requestSuggestions,
+    },
     messages: contextMessages,
     settings: chatSettings,
     memories: memoryContents,
@@ -528,10 +574,161 @@ export async function runChat(
     timeContext: effectiveTimeContext,
     worksCatalogText,
     behaviorPill: options?.behaviorPill,
-    generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
+    generationType: ephemeralPrompt?.generationType ?? (options?.regenerateAssistantId ? 'regenerate' : 'normal'),
     signal: options?.signal,
+    ...(ephemeralPrompt?.replyInstruction !== undefined ? { spresetReplyInstructionOverride: ephemeralPrompt.replyInstruction } : {}),
   });
-  if (!prompt) return;
+  if (!prompt) return null;
+
+  return {
+    chatSettings,
+    character,
+    prompt,
+    contextMessages,
+    scope,
+    requestSuggestions,
+    activePresetId: activePreset?.id ?? null,
+    regexMacros,
+    lastMemoryInjection,
+    lastWorksCatalogInjection,
+    webSearchSources,
+    webSearchId,
+  };
+}
+
+class ChatTargetMessageError extends Error {}
+
+/**
+ * 非持久化的聊天上下文快照：与 runChat 共用历史、总结、记忆、片单、预设与 SPreset 组装，
+ * 但不写入 user 消息、不修复 token_count、不改动记忆 usage_count、也不附加角色自带建议指令。
+ * 仅供快捷回复刷新等派生请求使用。
+ */
+export async function buildChatPromptSnapshot(
+  conversationId: string,
+  settings: Settings,
+  options?: { signal?: AbortSignal; timeContext?: ChatTimeContext; instruction?: string },
+): Promise<{
+  messages: ChatMessage[] | null;
+  runPlugin: NonNullable<Awaited<ReturnType<typeof assembleChatPrompt>>>['runPlugin'] | null;
+  chatSettings: Settings;
+  character: Character;
+  storyPlotStrip: boolean;
+  stripTags: string[];
+} | null> {
+  const db = getDb();
+  const conversation = db.prepare('SELECT character_id FROM conversations WHERE id = ?').get(conversationId) as { character_id: string } | undefined;
+  if (!conversation) return null;
+  const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as Character | undefined;
+  if (!character) return null;
+
+  const instruction = options?.instruction ?? '';
+  const prepared = await prepareChatContext(
+    conversationId,
+    character,
+    conversation.character_id,
+    '',
+    settings,
+    {},
+    { signal: options?.signal, timeContext: options?.timeContext },
+    false,
+    {
+      generationType: 'normal',
+      replyInstruction: instruction,
+    },
+  );
+  if (!prepared) return null;
+
+  const { prompt, contextMessages, chatSettings } = prepared;
+  if (prompt.runPlugin || !instruction) {
+    return {
+      messages: prompt.runPlugin ? null : prompt.messages,
+      runPlugin: prompt.runPlugin,
+      chatSettings,
+      character: prepared.character,
+      storyPlotStrip: prompt.storyPlotStrip,
+      stripTags: prompt.stripTags,
+    };
+  }
+
+  // 非 SPreset 运行时路径：对话末尾就是角色刚说完的台词时，紧接一条临时 user 发出建议指令，
+  // 避免把指令塞进更早的 user、中间隔一整段角色台词；若末尾是预设预填或工具序列，则走通用挂载保护协议结构。
+  const lastMessage = prompt.messages.at(-1);
+  const lastNonSystemHistory = contextMessages.findLast(message => message.role !== 'system');
+  const endsWithHistoryAssistant = Boolean(
+    lastMessage
+    && lastNonSystemHistory
+    && lastMessage.role === 'assistant'
+    && lastNonSystemHistory.role === 'assistant'
+    && typeof lastMessage.content === 'string'
+    && lastMessage.content.includes(lastNonSystemHistory.content),
+  );
+  let messages: ChatMessage[];
+  if (endsWithHistoryAssistant) {
+    messages = [...prompt.messages, { role: 'user', content: instruction }];
+  } else {
+    const { withReplyInstruction } = await import('@/lib/spreset/runtime');
+    const adjusted = withReplyInstruction({
+      request: { messages: prompt.messages.map(message => ({ ...message })) },
+      replyInstruction: instruction,
+    });
+    messages = Array.isArray(adjusted.messages) ? (adjusted.messages as ChatMessage[]) : prompt.messages;
+  }
+
+  return {
+    messages,
+    runPlugin: null,
+    chatSettings,
+    character: prepared.character,
+    storyPlotStrip: prompt.storyPlotStrip,
+    stripTags: prompt.stripTags,
+  };
+}
+
+export async function runChat(
+  conversationId: string,
+  userContent: string,
+  settings: Settings,
+  callbacks: ChatEngineCallbacks,
+  options?: ChatRunOptions,
+  llm: ChatModel = apiClient,
+): Promise<void> {
+  const db = getDb();
+  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) as { character_id: string } | undefined;
+  if (!conversation) {
+    callbacks.onError(new Error('Conversation not found'));
+    return;
+  }
+  const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as Character | undefined;
+  if (!character) {
+    callbacks.onError(new Error('Character not found'));
+    return;
+  }
+
+  let prepared: PreparedChatContext | null;
+  try {
+    prepared = await prepareChatContext(
+      conversationId, character, conversation.character_id, userContent, settings, callbacks, options, true,
+    );
+  } catch (error) {
+    if (error instanceof ChatTargetMessageError) {
+      callbacks.onError(new Error(error.message));
+      return;
+    }
+    throw error;
+  }
+  if (!prepared) return;
+
+  const {
+    prompt,
+    scope,
+    requestSuggestions,
+    activePresetId,
+    regexMacros,
+    lastMemoryInjection,
+    lastWorksCatalogInjection,
+    webSearchSources,
+    webSearchId,
+  } = prepared;
   const { storyPlotStrip, stripTags, runPlugin } = prompt;
   let upstreamMarker = false;
   const logSuggestions = (status: string, messageId?: string) => {
@@ -563,7 +760,7 @@ export async function runChat(
 
   const aiOutputRegexScripts = loadActiveRegexScripts({
     characterId: character.id,
-    presetId: activePreset?.id ?? null,
+    presetId: activePresetId,
     placement: 'ai_output',
   });
 
@@ -735,14 +932,23 @@ export async function runChat(
         })();
       }
     }
+    let suggestionStatus: ReplySuggestionParseStatus | undefined;
     if (requestSuggestions) {
-      const status = failed ? 'partial' : wasStopped ? 'stopped' : suggestions ? 'parsed' : missingSuggestionStatus(rawText);
-      logSuggestions(status, asstId);
+      const logStatus = failed ? 'partial' : wasStopped ? 'stopped' : suggestions ? 'parsed' : missingSuggestionStatus(rawText);
+      logSuggestions(logStatus, asstId);
+      if (!failed && !wasStopped) {
+        suggestionStatus = suggestions ? 'parsed' : missingSuggestionStatus(rawText);
+      }
     }
     if (!failed) {
-      await callbacks.onDone(fullText, tokenCount, requestSuggestions && suggestions && !wasStopped
-        ? { messageId: asstId, version, items: suggestions }
-        : undefined);
+      await callbacks.onDone(
+        fullText,
+        tokenCount,
+        requestSuggestions && suggestions && !wasStopped
+          ? { messageId: asstId, version, items: suggestions }
+          : undefined,
+        suggestionStatus,
+      );
       if (callbacks.onMemory) scheduleChatMemoryExtraction(db, conversationId, settings, callbacks.onMemory);
     }
   };

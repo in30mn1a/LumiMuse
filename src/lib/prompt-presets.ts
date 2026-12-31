@@ -13,6 +13,7 @@
 
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
+import { computeReorderedSortOrders } from '@/lib/preset-entry-order';
 import {
   presetImportWarningsSchema,
   presetInjectionTriggerSchema,
@@ -321,6 +322,46 @@ export function upsertEntry(input: UpsertEntryInput): PresetEntry {
 export function deleteEntry(entryId: string): void {
   const db = getDb();
   db.prepare('DELETE FROM prompt_preset_entries WHERE id = ?').run(entryId);
+}
+
+/**
+ * 批量原子更新预设条目的 sort_order。
+ * 要求所有 entryIds 均属于该 presetId 且不重复；不满足时返回 null，不写库。
+ * 按原槽位分配编号：被移动条目占据哪些 sort_order 槽位，重排后仍使用这组槽位值（升序）；
+ * 不在 entryIds 中的条目 sort_order 保持不变。这样单分区拖拽不会改变其他分区的相对次序，
+ * 也不会打乱全局按 sort_order 求值的变量宏槽位。
+ * 例外：预设里有重复的 sort_order 时整体重新编号，各条目的相对次序仍按上述规则。
+ */
+export function reorderEntries(presetId: string, entryIds: string[]): PresetEntry[] | null {
+  if (entryIds.length === 0) return null;
+  const seen = new Set<string>();
+  for (const entryId of entryIds) {
+    if (seen.has(entryId)) return null;
+    seen.add(entryId);
+  }
+
+  const db = getDb();
+  const now = nowIso();
+  const checkStmt = db.prepare('SELECT id FROM prompt_preset_entries WHERE id = ? AND preset_id = ?');
+  const updateStmt = db.prepare(
+    'UPDATE prompt_preset_entries SET sort_order = ?, updated_at = ? WHERE id = ? AND preset_id = ?',
+  );
+
+  const ok = db.transaction((ids: string[]) => {
+    for (const entryId of ids) {
+      if (!checkStmt.get(entryId, presetId)) return false;
+    }
+    const all = listEntries(presetId);
+    const nextOrders = computeReorderedSortOrders(all, ids);
+    for (const entry of all) {
+      const sortOrder = nextOrders.get(entry.id)!;
+      if (sortOrder !== entry.sort_order) updateStmt.run(sortOrder, now, entry.id, presetId);
+    }
+    return true;
+  })(entryIds);
+
+  if (!ok) return null;
+  return listEntries(presetId);
 }
 
 export function loadCharacterModelPresetBindings(characterId: string): CharacterModelPresetBinding[] {

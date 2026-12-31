@@ -327,6 +327,8 @@ function AgentPageInner() {
         ariaLabel={t('agent.sessions')}
         padded={false}
         initialFocus="dialog"
+        viewportBound={false}
+        scrollable={false}
         overlayClassName="fixed inset-0 z-30 bg-black/35 animate-fadeIn lg:hidden"
         dialogClassName="fixed left-0 top-0 z-40 flex h-full w-[min(20rem,85vw)] flex-col bg-surface pt-[env(safe-area-inset-top)] outline-none lg:hidden"
       >

@@ -20,7 +20,11 @@ const {
   extractReplySuggestions,
 } = require('../src/lib/reply-suggestions.ts');
 const { REASONING_SAFE_MAX_TOKENS } = require('../src/lib/api-client.ts');
+const { BackgroundLlmTimeoutError } = require('../src/lib/background-llm-deadline.ts');
+const { setStructuredLogSink } = require('../src/lib/structured-log.ts');
 const { setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
+const { estimateTokens } = require('../src/lib/token-counter.ts');
+const { UpstreamApiError, withLlmRequestModel } = require('../src/lib/upstream-error.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 
 test.afterEach(() => {
@@ -529,11 +533,17 @@ test('SPreset 路径刷新建议同样走后台任务模型：改写模型与参
   assert.deepEqual(result.items, ['好的', '走吧']);
 });
 
-test('reply-suggestions 路由在后台任务超时时返回 504 UPSTREAM_TIMEOUT', async t => {
+test('reply-suggestions 路由记录超时 504 与上游 502 结构化失败日志', async t => {
   const Module = require('node:module');
-  const { BackgroundLlmTimeoutError } = require('../src/lib/background-llm-deadline.ts');
   const routePath = path.join(root, 'src/app/api/conversations/[id]/reply-suggestions/route.ts');
   const originalLoad = Module._load;
+  const logs = [];
+  setStructuredLogSink(record => logs.push(record));
+  t.after(() => {
+    setStructuredLogSink(null);
+  });
+
+  let nextError = null;
   delete require.cache[routePath];
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === '@/lib/settings') {
@@ -543,7 +553,7 @@ test('reply-suggestions 路由在后台任务超时时返回 504 UPSTREAM_TIMEOU
       return {
         ReplySuggestionRefreshError,
         refreshConversationReplySuggestions: async () => {
-          throw new BackgroundLlmTimeoutError(1000);
+          throw nextError;
         },
       };
     }
@@ -555,13 +565,338 @@ test('reply-suggestions 路由在后台任务超时时返回 504 UPSTREAM_TIMEOU
   });
 
   const { POST } = require(routePath);
-  const req = new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message_id: 'latest-a' }),
+
+  // 1. 后台任务超时 -> 504 UPSTREAM_TIMEOUT + warn 日志
+  nextError = new BackgroundLlmTimeoutError(1000);
+  const timeoutRes = await POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-timeout' },
+      body: JSON.stringify({ message_id: 'latest-a' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(timeoutRes.status, 504);
+  const timeoutData = await timeoutRes.json();
+  assert.equal(timeoutData.code, 'UPSTREAM_TIMEOUT');
+  const timeoutLog = logs.find(entry => entry.event === 'chat.reply_suggestions.failed' && entry.fields.status === 'timeout');
+  assert.ok(timeoutLog);
+  assert.equal(timeoutLog.fields.requestId, 'req-timeout');
+  assert.equal(timeoutLog.fields.conversationId, 'conv-1');
+
+  // 2. SPreset 包装的上游 503 -> 502 + error 日志携带真实模型与上游状态
+  const spresetUpstream = withLlmRequestModel(new UpstreamApiError(503, 'API error 503: upstream busy'), 'bg-model');
+  nextError = new ReplySuggestionRefreshError(502, spresetUpstream.message, { cause: spresetUpstream });
+  const spresetErrRes = await POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-spreset-502' },
+      body: JSON.stringify({ message_id: 'latest-a' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(spresetErrRes.status, 502);
+  const spresetLog = logs.find(entry => entry.fields.requestId === 'req-spreset-502');
+  assert.ok(spresetLog);
+  assert.equal(spresetLog.event, 'chat.reply_suggestions.failed');
+  assert.equal(spresetLog.fields.model, 'bg-model');
+  assert.equal(spresetLog.fields.errorCategory, 'upstream_server');
+  assert.equal(spresetLog.fields.httpStatus, 503);
+
+  // 3. 普通路径直接抛出的上游 401 -> 502 + error 日志
+  nextError = withLlmRequestModel(new UpstreamApiError(401, 'API error 401: invalid key'), 'bg-model');
+  const authErrRes = await POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-auth-502' },
+      body: JSON.stringify({ message_id: 'latest-a' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(authErrRes.status, 502);
+  const authLog = logs.find(entry => entry.fields.requestId === 'req-auth-502');
+  assert.ok(authLog);
+  assert.equal(authLog.fields.model, 'bg-model');
+  assert.equal(authLog.fields.errorCategory, 'auth');
+  assert.equal(authLog.fields.httpStatus, 401);
+});
+
+function estimateMessagesTokens(messages) {
+  return messages.reduce((sum, message) => {
+    if (typeof message.content === 'string') return sum + estimateTokens(message.content);
+    if (Array.isArray(message.content)) {
+      return sum + message.content.reduce((partSum, part) => (
+        part?.type === 'text' && typeof part.text === 'string' ? partSum + estimateTokens(part.text) : partSum
+      ), 0);
+    }
+    return sum;
+  }, 0);
+}
+
+test('长对话刷新按后台 max_tokens 与全局后台系统提示词对齐上下文预算，输入加输出不超过 context_window', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 40, scenario: '简短场景' });
+  const longLine = '海风吹过灯塔旁的木栈道，远处的渔火一闪一闪地映在水面上。'.repeat(25);
+  for (let i = 11; i <= 50; i += 1) {
+    db.prepare('UPDATE messages SET content = ?, token_count = 0 WHERE id = ?').run(`第${i}轮：${longLine}`, `u${i}`);
+    db.prepare('UPDATE messages SET content = ?, token_count = 0 WHERE id = ?').run(`第${i}轮回复：${longLine}`, `a${i}`);
+  }
+  db.prepare(`
+    UPDATE characters
+    SET background_model = 'bg-model'
+    WHERE id = 'char-1'
+  `).run();
+  setTaskModelPrompt(db, 'background', 'bg-model', '全局后台系统约束说明。'.repeat(40));
+
+  const contextWindow = 32768;
+  const settings = makeSettings({
+    context_window: contextWindow,
+    max_tokens: 4096,
   });
-  const res = await POST(req, { params: Promise.resolve({ id: 'conv-1' }) });
-  assert.equal(res.status, 504);
-  const data = await res.json();
-  assert.equal(data.code, 'UPSTREAM_TIMEOUT');
+
+  let captured = null;
+  await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+    async chatCompletion(callSettings, messages) {
+      captured = { callSettings, messages };
+      return '[REPLIES]\n走吧\n等一下\n[/REPLIES]';
+    },
+  });
+
+  assert.ok(captured);
+  assert.equal(captured.callSettings.max_tokens, REASONING_SAFE_MAX_TOKENS);
+  const promptTokens = estimateMessagesTokens(captured.messages);
+  assert.ok(
+    promptTokens + captured.callSettings.max_tokens <= contextWindow,
+    `expected prompt(${promptTokens}) + max_tokens(${captured.callSettings.max_tokens}) <= ${contextWindow}`,
+  );
+  // 确认确实触发了裁剪（而不是本来就很短）
+  assert.ok(promptTokens > 8000, `expected long conversation near budget, got ${promptTokens}`);
+
+  // 小窗口（16384）下后台安全下限收缩到窗口一半（8192），不超窗且仍保留多条历史而非只剩保底 1 条
+  captured = null;
+  await refreshConversationReplySuggestions(
+    'conv-1',
+    makeSettings({ context_window: 16384, max_tokens: 4096 }),
+    { messageId: 'latest-a' },
+    {
+      async chatCompletion(callSettings, messages) {
+        captured = { callSettings, messages };
+        return '[REPLIES]\n走吧\n等一下\n[/REPLIES]';
+      },
+    },
+  );
+  assert.ok(captured);
+  assert.equal(captured.callSettings.max_tokens, 8192);
+  const smallPromptTokens = estimateMessagesTokens(captured.messages);
+  assert.ok(
+    smallPromptTokens + captured.callSettings.max_tokens <= 16384,
+    `expected small-window prompt(${smallPromptTokens}) + max_tokens(${captured.callSettings.max_tokens}) <= 16384`,
+  );
+  // 排除 system 和尾部刷新指令 user，保留的历史消息数必须多于 1 条
+  const historyCount = captured.messages.length - 2;
+  assert.ok(historyCount > 1, `expected > 1 history messages in 16384 window, got ${historyCount}`);
+});
+
+const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+test('普通路径：后台模型因 4xx 拒收历史图片时在同一时限内自动剥离图片重试一次；401/500 不重试', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
+  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(
+    JSON.stringify({
+      attachments: [{
+        type: 'image',
+        name: 'sunset.png',
+        mimeType: 'image/png',
+        data: TINY_PNG_DATA_URL,
+      }],
+    }),
+    'u12',
+  );
+  db.prepare("UPDATE characters SET background_model = 'text-only-bg' WHERE id = 'char-1'").run();
+
+  const settings = makeSettings({ memory_background_timeout_ms: 10000 });
+  const calls = [];
+  const result = await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+    async chatCompletion(_callSettings, messages, signal) {
+      calls.push({ messages, signal });
+      if (calls.length === 1) {
+        throw withLlmRequestModel(new UpstreamApiError(400, 'API error 400: image_url is not supported'), 'text-only-bg');
+      }
+      return '[REPLIES]\n真好看\n下次还去\n[/REPLIES]';
+    },
+  });
+
+  assert.equal(calls.length, 2);
+  assert.strictEqual(calls[0].signal, calls[1].signal, '图片降级重试必须复用同一次后台超时信号');
+  assert.ok(
+    calls[0].messages.some(m => Array.isArray(m.content) && m.content.some(part => part.type === 'image_url')),
+    '首次请求应保留历史图片',
+  );
+  assert.ok(
+    calls[1].messages.every(m => typeof m.content === 'string'),
+    '重试请求应移除 image_url 并将纯文本数组折叠为字符串',
+  );
+  assert.ok(
+    calls[1].messages.some(m => typeof m.content === 'string' && m.content.includes('图片附件已省略')),
+    '重试请求应保留图片被省略的文字说明',
+  );
+  assert.deepEqual(result.items, ['真好看', '下次还去']);
+
+  // 鉴权/服务端错误与图片无关，不应降级重试
+  for (const status of [401, 500]) {
+    let attempts = 0;
+    await assert.rejects(
+      () => refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+        async chatCompletion() {
+          attempts += 1;
+          throw new UpstreamApiError(status, `API error ${status}: failure`);
+        },
+      }),
+      err => err instanceof UpstreamApiError && err.status === status,
+    );
+    assert.equal(attempts, 1, `HTTP ${status} 不应触发图片降级重试`);
+  }
+});
+
+test('SPreset 路径：支持拒图降级重试、真实后台超时、客户端取消及上游错误转 502', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
+  db.prepare('UPDATE messages SET metadata = ? WHERE id = ?').run(
+    JSON.stringify({
+      attachments: [{
+        type: 'image',
+        name: 'beach.png',
+        mimeType: 'image/png',
+        data: TINY_PNG_DATA_URL,
+      }],
+    }),
+    'u12',
+  );
+  const extensions = {
+    SPreset: {
+      ChatSquash: { enabled: true, role: 'system' },
+      FinalRequestProcessing: {
+        enabled: true,
+        script: `({ request }) => {
+          request.tools = [
+            { type: 'function', function: { name: 'context', description: '查询', parameters: { type: 'object', properties: {} } } },
+            ...request.tools.filter(t => t.function.name === 'story_reply'),
+          ];
+          request.tool_choice = 'required';
+          return request;
+        }`,
+      },
+      OutputPreprocessing: {
+        enabled: true,
+        consumeToolCalls: true,
+        script: '({ buffer, final }) => ({ output: buffer, hold: "", state: { final } })',
+        toolCallFormatter: {
+          enabled: true,
+          script: '({ calls }) => calls.map(c => "<game>" + JSON.parse(c.arguments).content + "</game>").join("")',
+        },
+      },
+      ToolBindings: {
+        'tool-entry': {
+          enabled: true,
+          valid: true,
+          resolvedName: 'story_reply',
+          code: 'return { name: "story_reply", description: "回复工具", parameters: { type: "object", properties: { content: { type: "string" } } }, action: async () => "" }',
+        },
+      },
+    },
+  };
+  db.prepare("INSERT INTO prompt_presets (id, name, story_plot_strip, strip_tags, extensions) VALUES ('preset-sp-edge', 'SPresetEdge', 1, ?, ?)")
+    .run(JSON.stringify(['game']), JSON.stringify(extensions));
+  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, sort_order, enabled) VALUES ('tool-entry', 'preset-sp-edge', '工具条目', 'system', '工具绑定条目', 1, 1)").run();
+  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, is_marker, marker_key, sort_order, enabled) VALUES ('mk-history', 'preset-sp-edge', 'chatHistory', 'system', '', 1, 'chatHistory', 2, 1)").run();
+  db.prepare("UPDATE characters SET active_preset_id = 'preset-sp-edge', background_model = 'text-only-bg' WHERE id = 'char-1'").run();
+
+  // 1. 第 1 轮带图被 400 拒收 -> 同轮降级重试拿到 context 工具 -> 第 2 轮直接不带图拿到 story_reply
+  const bodies = [];
+  const res = await refreshConversationReplySuggestions(
+    'conv-1',
+    makeSettings({ memory_background_timeout_ms: 10000 }),
+    { messageId: 'latest-a' },
+    {
+      async chatCompletion() { throw new Error('不应走普通路径'); },
+      async completeRequest(_settings, body) {
+        bodies.push(body);
+        const hasImg = body.messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url'));
+        if (hasImg) {
+          throw withLlmRequestModel(new UpstreamApiError(400, 'API error 400: vision unsupported'), 'text-only-bg');
+        }
+        if (bodies.length === 2) {
+          return { text: '', toolCalls: [{ id: 'c1', name: 'context', arguments: '{}' }] };
+        }
+        return {
+          text: '',
+          toolCalls: [{ id: 'c2', name: 'story_reply', arguments: JSON.stringify({ content: '[REPLIES]\n继续走吧\n[/REPLIES]' }) }],
+        };
+      },
+    },
+  );
+  assert.equal(bodies.length, 3);
+  assert.ok(bodies[0].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')));
+  assert.equal(bodies[1].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')), false);
+  assert.equal(bodies[2].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')), false);
+  assert.deepEqual(res.items, ['继续走吧']);
+
+  // 2. 真实后台超时 -> 抛 BackgroundLlmTimeoutError，并中止传给 completeRequest 的 signal
+  let observedSignal = null;
+  await assert.rejects(
+    () => refreshConversationReplySuggestions(
+      'conv-1',
+      makeSettings({ memory_background_timeout_ms: 30 }),
+      { messageId: 'latest-a' },
+      {
+        async chatCompletion() { throw new Error('不应走普通路径'); },
+        completeRequest(_settings, _body, opts) {
+          observedSignal = opts?.signal ?? null;
+          return new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+          });
+        },
+      },
+    ),
+    err => err instanceof BackgroundLlmTimeoutError,
+  );
+  assert.ok(observedSignal?.aborted);
+
+  // 3. 客户端主动取消（timeout=0 同样生效）-> 抛 AbortError
+  const controller = new AbortController();
+  await assert.rejects(
+    () => refreshConversationReplySuggestions(
+      'conv-1',
+      makeSettings({ memory_background_timeout_ms: 0 }),
+      { messageId: 'latest-a', signal: controller.signal },
+      {
+        async chatCompletion() { throw new Error('不应走普通路径'); },
+        completeRequest(_settings, _body, opts) {
+          queueMicrotask(() => controller.abort());
+          return new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          });
+        },
+      },
+    ),
+    err => err?.name === 'AbortError',
+  );
+
+  // 4. 上游 503 错误 -> 包装为 ReplySuggestionRefreshError(502) 且保留原始 cause
+  const upstream503 = withLlmRequestModel(new UpstreamApiError(503, 'API error 503: overloaded'), 'text-only-bg');
+  await assert.rejects(
+    () => refreshConversationReplySuggestions(
+      'conv-1',
+      makeSettings({ memory_background_timeout_ms: 0 }),
+      { messageId: 'latest-a' },
+      {
+        async chatCompletion() { throw new Error('不应走普通路径'); },
+        async completeRequest() {
+          throw upstream503;
+        },
+      },
+    ),
+    err => err instanceof ReplySuggestionRefreshError && err.status === 502 && err.cause === upstream503,
+  );
 });

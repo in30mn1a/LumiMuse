@@ -229,6 +229,7 @@ test('runRequestSession adapts raw preset bodies to the background task model wi
     model: 'main',
     messages: presetMessages,
     max_tokens: 1024,
+    max_completion_tokens: 8000,
     stream: true,
     stream_options: { include_usage: true },
     reasoning_effort: 'max',
@@ -252,6 +253,7 @@ test('runRequestSession adapts raw preset bodies to the background task model wi
     assert.equal(call.body.model, 'bg');
     assert.equal(call.body.stream, false);
     assert.equal(Object.hasOwn(call.body, 'stream_options'), false);
+    assert.equal(Object.hasOwn(call.body, 'max_completion_tokens'), false);
     assert.equal(call.body.reasoning_effort, 'high');
     assert.equal(call.body.max_tokens, REASONING_SAFE_MAX_TOKENS);
     assert.equal(call.body.tool_choice, 'required');
@@ -264,27 +266,38 @@ test('runRequestSession adapts raw preset bodies to the background task model wi
   assert.deepEqual(presetMessages, [user]);
 });
 
-test('runRequestSession does not duplicate an already-prefixed background system prompt', async t => {
+test('runRequestSession shares one deadline across session.complete retries and exposes resolved task metadata', async t => {
   const input = fixture(t);
-  const calls = [];
+  input.settings.memory_background_timeout_ms = 10000;
+  const signals = [];
   const task = prepareBackgroundTask({ ...input, task: 'reply_suggestions' }, {
-    async completeRequest(config, body) {
-      calls.push(body);
-      return { text: 'ok', toolCalls: [], completed: true };
+    async chatCompletion(_config, messages, signal, extra, _onUsage, purpose) {
+      signals.push(signal);
+      assert.deepEqual(extra, { reasoning_effort: 'high' });
+      assert.equal(purpose, 'task');
+      assert.equal(messages[0].content, 'background prompt');
+      return signals.length === 1 ? 'first' : 'second';
     },
   });
-  const originalMessages = [
-    { role: 'system', content: 'background prompt\n\noriginal system text' },
-    user,
-  ];
-  await task.runRequestSession(async ({ completeRequest }) => {
-    await completeRequest({ model: 'main', messages: originalMessages });
-  });
+  assert.equal(task.model, 'bg');
+  assert.equal(task.maxTokens, REASONING_SAFE_MAX_TOKENS);
+  assert.equal(task.systemPrompt, 'background prompt');
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].messages[0].content, 'background prompt\n\noriginal system text');
-  assert.deepEqual(originalMessages, [
-    { role: 'system', content: 'background prompt\n\noriginal system text' },
-    user,
-  ]);
+  const out = await task.runRequestSession(async ({ signal, complete }) => {
+    assert.ok(signal);
+    const a = await complete([user]);
+    const b = await complete([user]);
+    return `${a}-${b}`;
+  });
+  assert.equal(out, 'first-second');
+  assert.equal(signals.length, 2);
+  assert.strictEqual(signals[0], signals[1]);
+
+  // 小窗口下仅 reply_suggestions 将安全下限约束到窗口一半，其他后台任务维持 16384
+  const smallWindowSettings = { ...input.settings, context_window: 16384, max_tokens: 4096 };
+  assert.equal(prepareBackgroundTask({ ...input, settings: smallWindowSettings, task: 'reply_suggestions' }).maxTokens, 8192);
+  assert.equal(prepareBackgroundTask({ ...input, settings: smallWindowSettings, task: 'extract' }).maxTokens, REASONING_SAFE_MAX_TOKENS);
+  // 缺少 context_window 时回退默认下限，不得产生 NaN
+  const noWindowSettings = { ...input.settings, context_window: undefined, max_tokens: 4096 };
+  assert.equal(prepareBackgroundTask({ ...input, settings: noWindowSettings, task: 'reply_suggestions' }).maxTokens, REASONING_SAFE_MAX_TOKENS);
 });

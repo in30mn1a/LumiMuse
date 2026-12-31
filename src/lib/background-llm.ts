@@ -41,6 +41,7 @@ type TaskInput = {
 export interface BackgroundRequestSession {
   signal?: AbortSignal;
   settings: Settings;
+  complete(messages: ChatMessage[]): Promise<string>;
   completeRequest(
     body: Record<string, unknown>,
     options?: CompletionRequestOptions,
@@ -48,6 +49,9 @@ export interface BackgroundRequestSession {
 }
 
 export interface BackgroundTask {
+  readonly model: string;
+  readonly maxTokens: number;
+  readonly systemPrompt: string;
   complete(messages: ChatMessage[], signal?: AbortSignal): Promise<string>;
   runRequestSession<T>(
     run: (session: BackgroundRequestSession) => Promise<T>,
@@ -91,13 +95,19 @@ function resolveTask(input: TaskInput, task: TaskName | 'search') {
   const promptKey = model.trim();
   const json = task === 'profile' || task === 'works' || task === 'archive';
   const floor = task === 'archive' ? REASONING_SAFE_MAX_TOKENS * 2 : REASONING_SAFE_MAX_TOKENS;
+  // 刷新建议复用聊天历史，小窗口下若把 max_tokens 固定抬到 16384 会把历史裁光并超窗，故将其下限约束在窗口的一半。
+  const effectiveFloor = task === 'reply_suggestions'
+    && Number.isFinite(base.context_window)
+    && base.context_window > 0
+    ? Math.min(floor, Math.floor(base.context_window / 2))
+    : floor;
   const settings: Settings = {
     ...base,
     api_base: endpoint.api_base,
     api_key: endpoint.api_key,
     model,
     reasoning_effort: 'default',
-    max_tokens: task === 'image_prompt' ? REASONING_SAFE_MAX_TOKENS : Math.max(base.max_tokens || 0, floor),
+    max_tokens: task === 'image_prompt' ? REASONING_SAFE_MAX_TOKENS : Math.max(base.max_tokens || 0, effectiveFloor),
     json_mode: task === 'extract' ? base.json_mode : json,
     streaming: task === 'summary',
   };
@@ -116,8 +126,6 @@ function withSystemPrompt<T extends ChatMessage | Record<string, unknown>>(
   if (!prompt) return messages;
   const first = messages[0];
   if (first?.role === 'system' && typeof first.content === 'string') {
-    // 预设或调用方若复用上一轮已注入过后台提示词的 system 消息，直接原样保留，避免每轮重复前置。
-    if (first.content === prompt || first.content.startsWith(`${prompt}\n\n`)) return messages;
     const content = first.content.trim() ? `${prompt}\n\n${first.content}` : prompt;
     return [{ ...first, content }, ...messages.slice(1)];
   }
@@ -180,6 +188,7 @@ function adaptRequestBodyForTask(
   }
   delete next.stream_options;
   delete next.reasoning_effort;
+  delete next.max_completion_tokens;
   next.model = resolved.settings.model;
   next.max_tokens = resolved.settings.max_tokens;
   next.stream = false;
@@ -204,22 +213,33 @@ export function prepareBackgroundTask(
   const resolved = resolveTask(input, input.task);
   if (!resolved) return null;
   const { settings, systemPrompt, extraBody } = resolved;
+  const completeMessages = (messages: ChatMessage[], signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const prompted = withSystemPrompt(messages, systemPrompt);
+    if (input.task === 'summary') {
+      return collectSummary(settings, prompted, signal, extraBody, transport.safeFetch ?? safeFetch);
+    }
+    return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody, undefined, 'task');
+  };
   return {
+    model: settings.model,
+    maxTokens: settings.max_tokens,
+    systemPrompt,
     complete(messages, externalSignal) {
-      const prompted = withSystemPrompt(messages, systemPrompt);
-      return runWithBackgroundLlmDeadline(settings.memory_background_timeout_ms, signal => {
-        signal?.throwIfAborted();
-        if (input.task === 'summary') {
-          return collectSummary(settings, prompted, signal, extraBody, transport.safeFetch ?? safeFetch);
-        }
-        return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody, undefined, 'task');
-      }, externalSignal);
+      return runWithBackgroundLlmDeadline(
+        settings.memory_background_timeout_ms,
+        signal => completeMessages(messages, signal),
+        externalSignal,
+      );
     },
     runRequestSession(run, externalSignal) {
       return runWithBackgroundLlmDeadline(settings.memory_background_timeout_ms, async signal => {
         const result = await run({
           signal,
           settings,
+          complete(messages) {
+            return completeMessages(messages, signal);
+          },
           completeRequest(body, options) {
             signal?.throwIfAborted();
             return (transport.completeRequest ?? completeRequest)(

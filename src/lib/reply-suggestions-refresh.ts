@@ -6,6 +6,7 @@ import type { ChatTimeContext } from '@/lib/chat-time';
 import { buildChatPromptSnapshot, finalizeAssistantResponse } from '@/lib/chat-engine';
 import { collapseDropBlocks } from '@/lib/story-plot-strip';
 import { serializeTypedMessages } from '@/lib/messages';
+import { publicErrorMessage } from '@/lib/public-error';
 import {
   ascendingMessageOrderSqlForChain,
   buildChainMessageScope,
@@ -17,15 +18,68 @@ import {
   type ReplySuggestions,
 } from '@/lib/reply-suggestions';
 import { structuredLog } from '@/lib/structured-log';
+import { estimateTokens } from '@/lib/token-counter';
+import { classifyLlmError, getLlmRequestModel } from '@/lib/upstream-error';
 
 export class ReplySuggestionRefreshError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'ReplySuggestionRefreshError';
     this.status = status;
   }
+}
+
+const OMITTED_IMAGE_NOTE = '[历史消息中的图片附件已省略：当前后台模型不支持图片输入]';
+/** 刷新指令单独作为一条消息追加时的结构开销预留（token）。 */
+const REFRESH_MESSAGE_OVERHEAD_TOKENS = 16;
+
+/** 上游拒收带图请求本身；鉴权、限流、超时、网络、服务端故障和拒答与图片无关，不降级重试。 */
+function isImageRequestRejected(error: unknown): boolean {
+  const { category } = classifyLlmError(error);
+  return category === 'upstream_client' || category === 'unknown';
+}
+
+function hasImageParts(messages: readonly { content?: unknown }[]): boolean {
+  return messages.some(message => Array.isArray(message.content)
+    && message.content.some(part => Boolean(
+      part && typeof part === 'object' && (part as { type?: unknown }).type === 'image_url',
+    )));
+}
+
+/** 剥离历史消息中的 image_url，仅剩文本段时折叠回纯字符串以兼容拒绝数组 content 的纯文本模型。 */
+function stripImageParts<T extends { content?: unknown }>(messages: readonly T[]): T[] {
+  return messages.map(message => {
+    if (!Array.isArray(message.content)) return message;
+    let imageCount = 0;
+    const textParts: string[] = [];
+    const keptParts: unknown[] = [];
+    for (const part of message.content) {
+      if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'image_url') {
+        imageCount += 1;
+        continue;
+      }
+      keptParts.push(part);
+      if (
+        part
+        && typeof part === 'object'
+        && (part as { type?: unknown }).type === 'text'
+        && typeof (part as { text?: unknown }).text === 'string'
+      ) {
+        textParts.push((part as { text: string }).text);
+      }
+    }
+    if (imageCount === 0) return message;
+    const note = imageCount > 1
+      ? `[历史消息中的 ${imageCount} 张图片附件已省略：当前后台模型不支持图片输入]`
+      : OMITTED_IMAGE_NOTE;
+    if (keptParts.length === textParts.length) {
+      const merged = [...textParts.filter(Boolean), note].join('\n\n');
+      return { ...message, content: merged };
+    }
+    return { ...message, content: [...keptParts, { type: 'text', text: note }] };
+  });
 }
 
 type CompleteRequest = typeof apiClient.completeRequest;
@@ -97,10 +151,22 @@ export async function refreshConversationReplySuggestions(
     throw new ReplySuggestionRefreshError(409, 'Target message is not the latest message');
   }
 
-  const snapshot = await buildChatPromptSnapshot(conversationId, settings, {
+  const refreshInstruction = refreshReplySuggestionInstruction();
+  // 历史裁剪与记忆预算都按 context_window - settings.max_tokens 预留输出空间：
+  // 刷新走后台任务模型时 max_tokens 至少抬到 16384，且会额外前置全局后台系统提示词和刷新指令，
+  // 这里仅对本次刷新快照对齐预算，避免长对话合计超出 context_window（主聊天不受影响）。
+  const extraReservedTokens = estimateTokens(refreshInstruction)
+    + (task.systemPrompt ? estimateTokens(`${task.systemPrompt}\n\n`) : 0)
+    + REFRESH_MESSAGE_OVERHEAD_TOKENS;
+  const snapshotSettings: Settings = {
+    ...settings,
+    max_tokens: task.maxTokens + extraReservedTokens,
+  };
+
+  const snapshot = await buildChatPromptSnapshot(conversationId, snapshotSettings, {
     signal: options?.signal,
     timeContext: options?.timeContext,
-    instruction: refreshReplySuggestionInstruction(),
+    instruction: refreshInstruction,
   });
   if (!snapshot) {
     if (options?.signal?.aborted) {
@@ -122,6 +188,7 @@ export async function refreshConversationReplySuggestions(
     // 刷新只读取结果，不执行外部绑定工具动作（executeNonReplyTools=false）。
     const runPlugin = snapshot.runPlugin;
     let runError: Error | null = null;
+    let omitImages = false;
     await task.runRequestSession(async ({ signal, settings: taskSettings, completeRequest: sendRequest }) => {
       await runPlugin({
         settings: taskSettings,
@@ -137,7 +204,36 @@ export async function refreshConversationReplySuggestions(
           signal,
         },
         complete: async (_settingsArg, body, opts) => {
-          const result = await sendRequest(body, opts);
+          const requestBody = omitImages && Array.isArray(body.messages)
+            ? { ...body, messages: stripImageParts(body.messages as Record<string, unknown>[]) }
+            : body;
+          let result: apiClient.CompletionRequestResult;
+          try {
+            result = await sendRequest(requestBody, opts);
+          } catch (error) {
+            if (
+              signal?.aborted
+              || omitImages
+              || !Array.isArray(requestBody.messages)
+              || !hasImageParts(requestBody.messages as Record<string, unknown>[])
+              || !isImageRequestRejected(error)
+            ) {
+              throw error;
+            }
+            // 不支持图片的后台模型拒收带图历史时，在同一超时时限内改为纯文本重试一次，后续工具轮次沿用。
+            omitImages = true;
+            structuredLog('warn', 'chat.reply_suggestions.images_rejected', {
+              conversationId,
+              messageId: latestNonSystem.id,
+              model: getLlmRequestModel(error) ?? task.model,
+              operation: 'refresh',
+              engine: 'spreset',
+            }, error);
+            result = await sendRequest(
+              { ...requestBody, messages: stripImageParts(requestBody.messages as Record<string, unknown>[]) },
+              opts,
+            );
+          }
           if (hasReplySuggestionMarker(result.text)) upstreamSawMarker = true;
           for (const call of result.toolCalls) {
             if (hasReplySuggestionMarker(call.arguments)) upstreamSawMarker = true;
@@ -148,10 +244,32 @@ export async function refreshConversationReplySuggestions(
       });
     }, options?.signal);
     if (runError) {
-      throw new ReplySuggestionRefreshError(502, (runError as Error).message || 'Upstream request failed');
+      throw new ReplySuggestionRefreshError(
+        502,
+        publicErrorMessage(runError, 'Upstream request failed'),
+        { cause: runError },
+      );
     }
   } else if (snapshot.messages) {
-    rawText = await task.complete(snapshot.messages, options?.signal);
+    const promptMessages = snapshot.messages;
+    rawText = await task.runRequestSession(async ({ signal, complete }) => {
+      try {
+        return await complete(promptMessages);
+      } catch (error) {
+        if (signal?.aborted || !hasImageParts(promptMessages) || !isImageRequestRejected(error)) {
+          throw error;
+        }
+        // 不支持图片的后台模型拒收带图历史时，在同一超时时限内剥离图片重试一次。
+        structuredLog('warn', 'chat.reply_suggestions.images_rejected', {
+          conversationId,
+          messageId: latestNonSystem.id,
+          model: getLlmRequestModel(error) ?? task.model,
+          operation: 'refresh',
+          engine: 'chat',
+        }, error);
+        return await complete(stripImageParts(promptMessages));
+      }
+    }, options?.signal);
   } else {
     throw new ReplySuggestionRefreshError(422, 'Failed to build prompt context');
   }

@@ -163,7 +163,7 @@ Outside `full` mode, memories are packed in layers (pinned and high-importance â
 
 - **Character profile**: a structured summary of the relationship, recent story, emotional baseline and open threads, with manual editing and version rollback.
 - **Archiving**: compresses a batch of old memories into a summary memory. The originals stay traceable and the operation can be undone.
-- **Per-character background models**: extraction, profiles, summaries, archiving and image prompts can use a different provider, model, reasoning effort and system prompt from the chat itself.
+- **Per-character background models**: extraction, profiles, summaries, archiving, refreshing reply suggestions and image prompts can use a different provider, model, reasoning effort and system prompt from the chat itself.
 - **Failures never block chat**: if vector search, reranking or a background task fails, the app falls back and the conversation continues. Failed tasks are recorded and can be handed to the Agent.
 
 ## Built-in Agent

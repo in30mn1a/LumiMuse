@@ -357,6 +357,26 @@ for (const text of ['', '  \n']) {
   });
 }
 
+test('an upstream error mid-stream persists the partial reply before the error event', async t => {
+  const { db, sessionId } = setup(t);
+  const { complete } = scripted([
+    async (_body, options) => {
+      options.onText?.('还没说完的');
+      options.onText?.('后半句没了');
+      throw new Error('API error 502: Bad Gateway');
+    },
+  ]);
+  const result = await runAgentTurn({
+    db, sessionId, userContent: '讲个故事', tools: [], settings: { ...BASE_SETTINGS, streaming: true }, complete, now,
+  });
+  assert.equal(result.status, 'error');
+  assert.deepEqual(rowsOf(db, sessionId).map(row => [row.role, row.content]), [
+    ['user', '讲个故事'],
+    ['assistant', '还没说完的后半句没了'],
+    ['event', JSON.stringify({ kind: 'error', message: 'API error 502: Bad Gateway' })],
+  ]);
+});
+
 test('tool failures go back to the model and the turn keeps going', async t => {
   const { db, sessionId } = setup(t);
   const broken = defineReadTool({

@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import type { Character, VoiceSettings } from '@/types';
+import type { CharacterDisplay, VoiceSettings } from '@/types';
+import { isFullCharacter } from '@/lib/character-detail-cache';
 import {
   voicePlayer,
   type VoicePlaybackState,
@@ -15,12 +16,13 @@ export interface AutoPlayBlockedPrompt {
 
 export function useVoicePlayback(options: {
   voiceSettings: VoiceSettings;
-  character: Character | null;
+  character: CharacterDisplay | null;
   language: 'zh' | 'en';
   onError?: (message: string) => void;
   unsupportedMessage: string;
 }) {
   const { voiceSettings, character, language, onError, unsupportedMessage } = options;
+  const fullCharacter = isFullCharacter(character) ? character : null;
   const [playback, setPlayback] = useState<VoicePlaybackState>(() => voicePlayer.getState());
   const [autoPlayBlocked, setAutoPlayBlocked] = useState<AutoPlayBlockedPrompt | null>(null);
 
@@ -46,8 +48,8 @@ export function useVoicePlayback(options: {
       text,
       voiceSettings,
       characterId: character?.id,
-      voiceId: character?.voice_id || undefined,
-      speed: character?.voice_speed,
+      voiceId: fullCharacter?.voice_id || undefined,
+      speed: fullCharacter?.voice_speed,
       language: language === 'zh' ? 'zh-CN' : 'en-US',
     });
 
@@ -72,7 +74,7 @@ export function useVoicePlayback(options: {
     }
 
     return result;
-  }, [character?.id, character?.voice_id, character?.voice_speed, language, onError, unsupportedMessage, voiceSettings]);
+  }, [character?.id, fullCharacter?.voice_id, fullCharacter?.voice_speed, language, onError, unsupportedMessage, voiceSettings]);
 
   const dismissAutoPlayBlocked = useCallback(() => {
     setAutoPlayBlocked(null);

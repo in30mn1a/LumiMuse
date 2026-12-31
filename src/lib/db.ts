@@ -854,6 +854,11 @@ function migrate(db: Database.Database): void {
     db.exec(`ALTER TABLE characters ADD COLUMN basic_info TEXT NOT NULL DEFAULT ''`);
   }
 
+  // 增量迁移：characters 表补 alternate_greetings 列（备用开场白 JSON 数组）
+  if (!charCols.some(c => c.name === 'alternate_greetings')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN alternate_greetings TEXT NOT NULL DEFAULT '[]'`);
+  }
+
   // 增量迁移：characters 表补 other_info 列（角色其他补充信息）
   if (!charCols.some(c => c.name === 'other_info')) {
     db.exec(`ALTER TABLE characters ADD COLUMN other_info TEXT NOT NULL DEFAULT ''`);

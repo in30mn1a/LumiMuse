@@ -306,16 +306,17 @@ test('刷新走 SPreset 强制回复工具路径：复用 FinalRequestProcessing
   assert.deepEqual(snapshotDbState(db), before, 'SPreset 刷新同样不得写库');
 });
 
-test('extractReplySuggestions 保留整句「」/“”，主聊天 instruction 文本与 master 逐字节一致', () => {
+test('extractReplySuggestions 保留整句「」/“”，主聊天 instruction 文本逐字节不变', () => {
   const { replySuggestionInstruction, extractReplySuggestions: extract } = require('../src/lib/reply-suggestions.ts');
   const currentSource = fs.readFileSync(path.join(root, 'src/lib/reply-suggestions.ts'), 'utf8');
-  const masterSource = require('node:child_process').execFileSync(
-    'git',
-    ['show', '5e72744:src/lib/reply-suggestions.ts'],
-    { cwd: root, encoding: 'utf8' },
+  const instructionSource = currentSource.replace(/\r\n/g, '\n')
+    .match(/export function replySuggestionInstruction\(withImage: boolean\): string \{[\s\S]*?\n\}/)[0];
+  // 固定指纹而不是读 git 历史：CI 浅克隆里没有旧提交。确实要改指令时，同步更新这里。
+  assert.equal(
+    require('node:crypto').createHash('sha256').update(instructionSource).digest('hex'),
+    '248bb39e6fa5ad787ad7c97963a53428ae959591e244723aa3fd27d9426d6923',
+    '主聊天发给上游的建议指令文本不得改变',
   );
-  const extractFnText = src => src.match(/export function replySuggestionInstruction\(withImage: boolean\): string \{[\s\S]*?\n\}/)[0];
-  assert.equal(extractFnText(currentSource), extractFnText(masterSource), '主聊天发给上游的建议指令文本不得改变');
 
   const parsed = extract('正文\n[REPLIES]\n「今晚想和你一起看星星。」\n“我才没有担心你呢。”\n『嗯，听你的』\n[/REPLIES]');
   assert.deepEqual(parsed.items, ['「今晚想和你一起看星星。」', '“我才没有担心你呢。”', '『嗯，听你的』']);

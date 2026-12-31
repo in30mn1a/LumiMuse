@@ -1,3 +1,4 @@
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { EMPTY_CHARACTER_STORED_TASK_MODELS, normalizeCharacterStoredTaskModels } from '@/lib/character-task-models';
 import type { Character } from '@/types';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
@@ -69,6 +70,7 @@ export type CharacterDraft = Pick<Character,
   'personality' |
   'scenario' |
   'greeting' |
+  'alternate_greetings' |
   'example_dialogue' |
   'system_prompt' |
   'other_info' |
@@ -90,6 +92,21 @@ export type CharacterDraft = Pick<Character,
 
 function firstText(...values: unknown[]): string {
   return values.map(value => asString(value)).find(value => value.trim()) ?? '';
+}
+
+/**
+ * 角色卡里的 avatar 字段：只有可访问的 URL（http(s)://、data:image/、站内 / 路径）才直接引用；
+ * SillyTavern 导出卡常见的 './avatar.png'、'avatar.png' 只是占位字符串，指向真实 PNG 文件本身，
+ * 返回 '' 让导入逻辑保存 PNG 里的图片数据，避免角色头像变成不存在的相对路径。
+ */
+function firstAvatar(...values: unknown[]): string {
+  return values
+    .map(value => asString(value).trim())
+    .find(value => (
+      value.length > 0
+      && value.toLowerCase() !== 'none'
+      && (/^https?:\/\//i.test(value) || /^data:image\//i.test(value) || value.startsWith('/'))
+    )) ?? '';
 }
 
 /** 备份沿用 SQLite 的 0/1，角色编辑器使用布尔值。 */
@@ -126,12 +143,16 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
   if (lumimuseCharacter && asString(lumimuseCharacter.name)) {
     return {
       name: asString(lumimuseCharacter.name),
-      avatar_url: firstText(lumimuseCharacter.avatar_url, lumimuseCharacter.avatar),
-      basic_info: asString(lumimuseCharacter.basic_info),
+      avatar_url: firstAvatar(lumimuseCharacter.avatar_url, lumimuseCharacter.avatar),
+      // V1 平铺卡或部分外部 JSON 没有 basic_info 而有 description：保留描述，不静默丢弃
+      basic_info: 'basic_info' in lumimuseCharacter
+        ? asString(lumimuseCharacter.basic_info)
+        : asString(lumimuseCharacter.description),
       personality: asString(lumimuseCharacter.personality),
       scenario: asString(lumimuseCharacter.scenario),
-      greeting: asString(lumimuseCharacter.greeting),
-      example_dialogue: asString(lumimuseCharacter.example_dialogue),
+      greeting: firstText(lumimuseCharacter.greeting, lumimuseCharacter.first_mes),
+      alternate_greetings: normalizeAlternateGreetings(lumimuseCharacter.alternate_greetings),
+      example_dialogue: firstText(lumimuseCharacter.example_dialogue, lumimuseCharacter.mes_example),
       system_prompt: asString(lumimuseCharacter.system_prompt),
       other_info: asString(lumimuseCharacter.other_info),
       image_tags: asString(lumimuseCharacter.image_tags),
@@ -148,33 +169,121 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
     };
   }
 
-  if (!data || !asString(data.name)) return null;
+  // V1 平铺角色卡：没有 data 包装，字段直接在顶层（name / description / personality / first_mes / mes_example）。
+  // 旧代码直接 return null 导致整张 V1 卡 description 等字段静默丢失。
+  if (!data || !asString(data.name)) {
+    if (asString(root.name)) {
+      return {
+        name: asString(root.name),
+        avatar_url: firstAvatar(root.avatar, root.avatar_url),
+        basic_info: asString(root.description),
+        personality: asString(root.personality),
+        scenario: asString(root.scenario),
+        greeting: firstText(root.first_mes, root.greeting),
+        alternate_greetings: normalizeAlternateGreetings(root.alternate_greetings),
+        example_dialogue: firstText(root.mes_example, root.example_dialogue),
+        system_prompt: asString(root.system_prompt),
+        other_info: joinSections([
+          ['历史后置指令', asString(root.post_history_instructions)],
+          ['作者备注', asString(root.creator_notes)],
+        ]),
+        image_tags: tagsToText(root.tags),
+        user_image_tags: '',
+        image_prompt_other_requirements: '',
+        memory_chat_injection_mode: 'full',
+        reply_suggestions_enabled: false,
+        ...EMPTY_CHARACTER_STORED_TASK_MODELS,
+      };
+    }
+    return null;
+  }
+
+  const lumimuseExt = asRecord(asRecord(data.extensions)?.lumimuse);
 
   return {
     name: asString(data.name),
-    avatar_url: firstText(data.avatar, data.avatar_url),
-    basic_info: joinSections([
-      ['角色描述', asString(data.description)],
-      ['创作者', asString(data.creator)],
-      ['版本', asString(data.character_version)],
-    ]),
+    avatar_url: firstAvatar(data.avatar, data.avatar_url),
+    basic_info: lumimuseExt && typeof lumimuseExt.basic_info === 'string'
+      ? lumimuseExt.basic_info
+      : joinSections([
+          ['角色描述', asString(data.description)],
+          ['创作者', asString(data.creator)],
+          ['版本', asString(data.character_version)],
+        ]),
     personality: asString(data.personality),
     scenario: asString(data.scenario),
     greeting: firstText(data.first_mes, data.greeting),
+    alternate_greetings: normalizeAlternateGreetings(data.alternate_greetings),
     example_dialogue: firstText(data.mes_example, data.example_dialogue),
     system_prompt: asString(data.system_prompt),
-    other_info: joinSections([
-      ['历史后置指令', asString(data.post_history_instructions)],
-      ['作者备注', asString(data.creator_notes)],
-    ]),
-    image_tags: tagsToText(data.tags),
-    user_image_tags: '',
-    image_prompt_other_requirements: '',
-    memory_chat_injection_mode: 'full',
-    reply_suggestions_enabled: false,
-    voice_id: '',
-    voice_speed: 1.0,
-    voice_auto_play: false,
+    other_info: lumimuseExt && typeof lumimuseExt.other_info === 'string'
+      ? lumimuseExt.other_info
+      : joinSections([
+          ['历史后置指令', asString(data.post_history_instructions)],
+          ['作者备注', asString(data.creator_notes)],
+        ]),
+    image_tags: lumimuseExt && typeof lumimuseExt.image_tags === 'string'
+      ? lumimuseExt.image_tags
+      : tagsToText(data.tags),
+    user_image_tags: lumimuseExt ? asString(lumimuseExt.user_image_tags) : '',
+    image_prompt_other_requirements: lumimuseExt ? asString(lumimuseExt.image_prompt_other_requirements) : '',
+    memory_chat_injection_mode: lumimuseExt
+      ? normalizeCharacterMemoryChatInjectionMode(lumimuseExt.memory_chat_injection_mode)
+      : 'full',
+    reply_suggestions_enabled: lumimuseExt
+      ? readReplySuggestionsEnabled(lumimuseExt.reply_suggestions_enabled)
+      : false,
+    voice_id: lumimuseExt ? asString(lumimuseExt.voice_id) : '',
+    voice_speed: lumimuseExt ? readVoiceSpeed(lumimuseExt.voice_speed) : 1.0,
+    voice_auto_play: lumimuseExt ? readReplySuggestionsEnabled(lumimuseExt.voice_auto_play) : false,
     ...EMPTY_CHARACTER_STORED_TASK_MODELS,
   };
+}
+
+/** SillyTavern 角色卡中存在、但 LumiMuse 角色卡导入不会写入数据库的扩展字段清单。 */
+const DROPPED_ST_FIELD_CHECKS: Array<{ key: string; present: (data: Record<string, unknown>) => boolean }> = [
+  {
+    key: 'character_book',
+    present: data => asRecord(data.character_book) !== undefined || (Array.isArray(data.character_book) && data.character_book.length > 0),
+  },
+  {
+    key: 'nickname',
+    present: data => Boolean(asString(data.nickname).trim()),
+  },
+  {
+    key: 'group_only_greetings',
+    present: data => asArray(data.group_only_greetings).some(item => Boolean(asString(item).trim())),
+  },
+  {
+    key: 'creator_notes_multilingual',
+    present: data => {
+      const record = asRecord(data.creator_notes_multilingual);
+      return Boolean(record && Object.keys(record).length > 0);
+    },
+  },
+  {
+    key: 'regex_scripts',
+    present: data => {
+      const scripts = asRecord(data.extensions)?.regex_scripts;
+      return Array.isArray(scripts) && scripts.length > 0;
+    },
+  },
+];
+
+/**
+ * 检测外部角色卡（SillyTavern JSON 或从 PNG 提取的卡）里会被 LumiMuse 丢弃的字段。
+ * LumiMuse 自身的备份格式（带 character / characters 键且无酒馆 spec）不报告，
+ * 只对带有酒馆特征字段（data 对象 / spec / character_book 等）的卡做提示，避免误报自家备份。
+ */
+export function findDroppedSillyTavernCardFields(payload: unknown): string[] {
+  const root = asRecord(payload);
+  if (!root) return [];
+  const data = asRecord(root.data);
+  if (!data) return [];
+  // 非酒馆卡（纯 LumiMuse 单角色导出也走 { character: ... }）时不提示
+  const hasStMarker = typeof root.spec === 'string' || 'first_mes' in data || 'description' in data;
+  if (!hasStMarker) return [];
+  return DROPPED_ST_FIELD_CHECKS
+    .filter(entry => entry.present(data))
+    .map(entry => entry.key);
 }

@@ -297,23 +297,6 @@ export function ImageIcon(props: IconProps) {
   );
 }
 
-export function WandIcon(props: IconProps) {
-  return (
-    <BaseIcon {...props}>
-      <path d="M15 4V2" />
-      <path d="M15 16v-2" />
-      <path d="M8 9h2" />
-      <path d="M20 9h2" />
-      <path d="M17.8 11.8L19 13" />
-      <path d="M15 9h.01" />
-      <path d="M17.8 6.2L19 5" />
-      <path d="M11 6.2L9.7 5" />
-      <path d="M11 11.8L9.7 13" />
-      <path d="M2 22l10-10" />
-    </BaseIcon>
-  );
-}
-
 export function PinIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

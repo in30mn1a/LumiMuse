@@ -573,11 +573,11 @@ test('3. Reuse prompt copies prompt to clipboard and toasts without touching Cha
   const showBtn = within(lightboxDialog).queryByRole('button', { name: zh['lightbox.showDetails'] });
   if (showBtn) await user.click(showBtn);
 
-  await user.click(within(lightboxDialog).getByRole('button', { name: zh['lightbox.reusePrompt'] }));
+  await user.click(within(lightboxDialog).getByRole('button', { name: zh['lightbox.copyPrompt'] }));
   await waitFor(() => assert.deepEqual(copied, ['1girl, solo, sunset, masterpiece']));
   assert.ok(toasts.some(entry => entry.msg === zh['lightbox.promptCopied']), `expected promptCopied toast, got ${JSON.stringify(toasts)}`);
-  assert.deepEqual(pushed, [], 'reuse prompt must not navigate away');
-  assert.ok(storedJump === null, 'reuse prompt must not write jump prefill payload');
+  assert.deepEqual(pushed, [], 'copy prompt must not navigate away');
+  assert.ok(storedJump === null, 'copy prompt must not write jump prefill payload');
   assert.ok(view.container.querySelector('textarea') === null, 'gallery must not render a prefilled chat textarea');
 });
 
@@ -617,18 +617,14 @@ test('7. Lightbox info panel is collapsed by default and toolbar stays on one li
   void view;
 });
 
-test('9. WandIcon is defined exactly once in ui/icons.tsx and exported as a working component', () => {
-  const iconsSource = fs.readFileSync(path.join(root, 'src/components/ui/icons.tsx'), 'utf8');
-  const matches = iconsSource.match(/export function WandIcon\b/g) ?? [];
-  assert.equal(matches.length, 1, `WandIcon must be defined exactly once, found ${matches.length}`);
+test('9. icons.tsx keeps the icons added by both sides of the merge', () => {
   const icons = require(path.join(root, 'src/components/ui/icons.tsx'));
-  assert.equal(typeof icons.WandIcon, 'function');
   assert.equal(typeof icons.GripVerticalIcon, 'function');
   assert.equal(typeof icons.DownloadIcon, 'function');
   assert.equal(typeof icons.UserIcon, 'function');
 });
 
-test('3c + 7b. ImageGenCard lightbox reuse copies prompt to clipboard instead of swapping into prompt editor unexpectedly', async () => {
+test('3c + 7b. ImageGenCard lightbox copies the prompt to the clipboard', async () => {
   const user = userEvent.setup({ document });
   const copied = [];
   const toasts = [];
@@ -651,7 +647,7 @@ test('3c + 7b. ImageGenCard lightbox reuse copies prompt to clipboard instead of
   await user.click(openCardBtn);
   const dialog = await waitFor(() => within(document.body).getByRole('dialog', { name: translate('message.imagePreviewTitle') }));
   const showBtn2 = within(dialog).queryByRole('button', { name: zh['lightbox.showDetails'] }); if (showBtn2) await user.click(showBtn2);
-  await user.click(within(dialog).getByRole('button', { name: zh['lightbox.reusePrompt'] }));
+  await user.click(within(dialog).getByRole('button', { name: zh['lightbox.copyPrompt'] }));
   await waitFor(() => assert.deepEqual(copied, ['danbooru tag one']));
   assert.ok(toasts.some(entry => entry.msg === zh['lightbox.promptCopied']));
 });

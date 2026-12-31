@@ -253,7 +253,7 @@ test('global-error.tsx includes a descriptive title and focusable main-content l
   assert.match(source, /<main id="main-content" tabIndex=\{-1\}/);
 });
 
-test('all eight app routes wire useDocumentTitle and a focusable #main-content landmark', () => {
+test('all nine app routes wire useDocumentTitle and a focusable #main-content landmark', () => {
   const routes = [
     'src/app/page.tsx',
     'src/app/agent/page.tsx',
@@ -263,6 +263,7 @@ test('all eight app routes wire useDocumentTitle and a focusable #main-content l
     'src/app/login/page.tsx',
     'src/app/settings/prompt-presets/page.tsx',
     'src/app/settings/prompt-presets/[id]/page.tsx',
+    'src/components/gallery/GalleryView.tsx',
   ];
 
   for (const route of routes) {

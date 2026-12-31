@@ -142,8 +142,8 @@ test('ImageLightbox renders full prompt, metadata, keyboard navigation, copy, re
   });
   assert.ok(within(dialog).getByText('Bob'));
 
-  // Reuse prompt (copies to clipboard and notifies), jump to message, set as avatar
-  await user.click(within(dialog).getByRole('button', { name: 'lightbox.reusePrompt' }));
+  // Copy the second prompt (notifies), jump to message, set as avatar
+  await user.click(within(dialog).getByRole('button', { name: 'lightbox.copyPrompt' }));
   await user.click(within(dialog).getByRole('button', { name: 'chat.imageJumpToMessage' }));
   await user.click(within(dialog).getByRole('button', { name: 'lightbox.setAsAvatar' }));
   await waitFor(() => assert.deepEqual(copiedTexts, [images[0].prompt, images[1].prompt]));

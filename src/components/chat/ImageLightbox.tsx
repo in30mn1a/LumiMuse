@@ -13,7 +13,6 @@ import {
   DownloadIcon,
   TrashIcon,
   UserIcon,
-  WandIcon,
 } from '@/components/ui/icons';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
@@ -479,17 +478,6 @@ export function ImageLightbox({
                 >
                   {copied ? <CheckIcon className="h-3.5 w-3.5 text-emerald-300" /> : <CopyIcon className="h-3.5 w-3.5" />}
                   <span>{copied ? t('lightbox.copied') : t('lightbox.copyPrompt')}</span>
-                </button>
-              )}
-
-              {img.prompt && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPrompt()}
-                  className={actionPillButton}
-                >
-                  <WandIcon className="h-3.5 w-3.5" />
-                  <span>{t('lightbox.reusePrompt')}</span>
                 </button>
               )}
 

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import type { Character } from '@/types';
 import type { GalleryImageItem } from '@/lib/generated-image-assets';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonArrayResponse, parseJsonResponse } from '@/lib/http';
 import { forgetImageBlobs, peekImageBlob, warmImageBlobs } from '@/lib/image-blob-cache';
@@ -14,6 +15,7 @@ import { clearCachedMessages } from '@/lib/chat-message-cache';
 import { useToast } from '@/components/ui/Toast';
 import ContentState from '@/components/ui/ContentState';
 import ConfirmModal from '@/components/ui/ConfirmModal';
+import IconButton from '@/components/ui/IconButton';
 import { ModalPagination } from '@/components/ui/PagePicker';
 import {
   ArrowLeftIcon,
@@ -76,6 +78,7 @@ export default function GalleryView() {
   const router = useRouter();
   const { t } = useTranslation();
   const { showToast } = useToast();
+  useDocumentTitle('gallery.title');
 
   const [characters, setCharacters] = useState<Character[]>([]);
   const [characterId, setCharacterId] = useState('');
@@ -495,7 +498,7 @@ export default function GalleryView() {
         </section>
 
         {/* 主内容区 */}
-        <main className="min-h-0" aria-busy={loading}>
+        <main id="main-content" tabIndex={-1} className="min-h-0" aria-busy={loading}>
           {loading && items.length === 0 ? (
             <div className="surface-panel">
               <ContentState mode="loading" title={t('common.loading')} />
@@ -550,27 +553,33 @@ export default function GalleryView() {
                         />
                       </button>
 
-                      {/* 多选勾选框 */}
-                      <button
-                        type="button"
-                        className={`absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border-2 transition-all ${
-                          isSelected
-                            ? 'border-accent bg-accent opacity-100'
-                            : 'border-white/85 bg-black/30 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
+                      {/* 多选勾选框：写法与聊天图片管理一致，触屏常显且可点范围足够大 */}
+                      <IconButton
+                        className={`focus-ring-photo absolute left-1.5 top-1.5 z-10 rounded-full transition-opacity ${
+                          isSelected ? 'opacity-100' : 'hover-reveal focus-visible:opacity-100'
                         }`}
                         onClick={e => {
                           e.stopPropagation();
                           toggleItemSelection(img);
                         }}
-                        aria-label={isSelected ? t('chat.imageUnselect') : t('chat.imageSelect')}
                         aria-pressed={isSelected}
+                        aria-label={t('chat.imageSelect')}
                       >
-                        {isSelected && (
-                          <svg viewBox="0 0 10 8" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
-                            <path d="M1 4l3 3 5-6" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                          </svg>
-                        )}
-                      </button>
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-5 w-5 items-center justify-center rounded-full border-2 transition-colors ${
+                            isSelected
+                              ? 'border-accent bg-accent'
+                              : 'border-white bg-black/55 shadow-[0_0_0_1px_rgba(0,0,0,0.65)]'
+                          }`}
+                        >
+                          {isSelected && (
+                            <svg viewBox="0 0 10 8" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
+                              <path d="M1 4l3 3 5-6" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          )}
+                        </span>
+                      </IconButton>
 
                       {isSelected && (
                         <div className="pointer-events-none absolute inset-0 rounded-xl ring-2 ring-accent ring-offset-1" />

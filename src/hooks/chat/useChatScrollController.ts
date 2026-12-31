@@ -783,7 +783,11 @@ export function useChatScrollController({
         && scrollTop < scrollHeight - clientHeight - 2) {
         stopResizeFollow();
       }
-      previousContentHeight = scrollHeight;
+      // 虚拟列表会在滚动监听里同步重排，滚动事件可能先于 ResizeObserver 看到内容长高。
+      // 滚位仍在原先的底部时保留旧高度，由 observer 识别这次长高并补滚。
+      const grewAtBottom = scrollHeight > previousContentHeight
+        && scrollTop >= previousContentHeight - clientHeight - 2;
+      if (!grewAtBottom) previousContentHeight = scrollHeight;
     };
 
     const observer = new ResizeObserver(() => {

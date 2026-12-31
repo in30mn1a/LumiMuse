@@ -433,4 +433,28 @@ test('proxy CSRF allows application/zip on /api/import only and keeps multipart 
     headers: { 'content-type': 'application/zip' },
   }));
   assert.equal(zipSettingsRes.status, 415);
+
+  // Because /api/import is excluded from proxy matcher, verify the route handler itself
+  // enforces CSRF (allowing application/zip, blocking multipart), auth (401), and x-request-id.
+  const importRoute = require('../src/app/api/import/route.ts');
+
+  const routeZipUnauth = await importRoute.POST(new NextRequest('http://localhost/api/import', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/zip',
+      'x-request-id': 'zip-route-unauth',
+    },
+  }));
+  assert.equal(routeZipUnauth.status, 401);
+  assert.equal(routeZipUnauth.headers.get('x-request-id'), 'zip-route-unauth');
+
+  const routeMultipartBlocked = await importRoute.POST(new NextRequest('http://localhost/api/import', {
+    method: 'POST',
+    headers: {
+      'content-type': 'multipart/form-data; boundary=---abc',
+      'x-request-id': 'zip-route-415',
+    },
+  }));
+  assert.equal(routeMultipartBlocked.status, 415);
+  assert.equal(routeMultipartBlocked.headers.get('x-request-id'), 'zip-route-415');
 });

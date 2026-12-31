@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import Modal from '@/components/ui/Modal';
 import { useTranslation } from '@/lib/i18n-context';
 
@@ -58,7 +58,7 @@ function PromptModalForm({
   const { t } = useTranslation();
   const [value, setValue] = useState(defaultValue);
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = value.trim();
     if (!trimmed) return;
@@ -76,7 +76,7 @@ function PromptModalForm({
         className="input-rich w-full"
         autoFocus
       />
-      <div className="mt-4 flex justify-end gap-2">
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           onClick={onCancel}

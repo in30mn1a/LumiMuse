@@ -1,16 +1,22 @@
 import { z } from 'zod';
 import type { AgentTool } from './types';
 
+const definitionCache = new WeakMap<AgentTool, Record<string, unknown>>();
+
 /** OpenAI 兼容的 tools 字段。 */
 export function toolDefinitions(tools: readonly AgentTool[]): Record<string, unknown>[] {
   return tools.map(tool => {
+    const cached = definitionCache.get(tool);
+    if (cached) return cached;
     const parameters: Record<string, unknown> = z.toJSONSchema(tool.schema, { target: 'draft-7', io: 'input' });
     // 部分上游（经中转的 Gemini 等）会拒绝未知的顶层关键字
     delete parameters.$schema;
-    return {
+    const definition = {
       type: 'function',
       function: { name: tool.name, description: tool.description, parameters },
     };
+    definitionCache.set(tool, definition);
+    return definition;
   });
 }
 

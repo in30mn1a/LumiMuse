@@ -5,7 +5,8 @@ import { loadSettings } from '@/lib/settings';
 import { maskSettings } from '@/lib/settings-mask';
 import { DEFAULT_SETTINGS, Settings, type WebSearchProviderId, type WebSearchSettings } from '@/types';
 import { API_KEY_MASK } from '@/lib/constants';
-import { formatZodFieldErrors, settingsUpdateSchema } from '@/lib/schemas';
+import { settingsUpdateSchema } from '@/lib/schemas';
+import { LARGE_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { requireAuth } from '@/lib/route-auth';
 
 export async function GET(request: NextRequest) {
@@ -19,20 +20,9 @@ export async function PUT(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return unauthorized;
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  const parsed = settingsUpdateSchema.safeParse(rawBody);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 }
-    );
-  }
+  // behavior_pills / artist_strings 条数不设上限且 schema 允许扩展字段，放宽到 11 MiB。
+  const parsed = await parseJsonBody(request, settingsUpdateSchema, { maxBytes: LARGE_JSON_MAX_BYTES });
+  if (!parsed.ok) return parsed.response;
 
   const updates = parsed.data as Partial<Settings>;
   const db = getDb();

@@ -14,10 +14,14 @@ import { sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { formatTemplate } from '@/lib/i18n';
-import { CheckIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
+import type { ReplySuggestionStatus } from '@/lib/reply-suggestions';
+import type { ReplySuggestionFailureReason } from '@/lib/chat-runtime-store';
+import { CheckIcon, MemoryIcon, RefreshIcon, SendIcon } from '@/components/ui/icons';
 import type { VoicePlaybackStatus } from '@/lib/voice-player';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
+import StreamingMessageBubble from './StreamingMessageBubble';
 
 interface VersionInfo {
   total: number;
@@ -31,8 +35,14 @@ export interface SearchHighlight {
 }
 
 interface Props {
+  activeConvId?: string | null;
   visibleMessages: Message[];
   quickReplies?: readonly string[];
+  quickReplyStatus?: ReplySuggestionStatus;
+  quickReplyFailureReason?: ReplySuggestionFailureReason | null;
+  canRefreshQuickReplies?: boolean;
+  onRefreshQuickReplies?: () => void;
+  onInsertQuickReply?: (text: string) => void;
   onQuickReply: (text: string) => void;
   hiddenMessageId: string | null;
   streamingTargetId: string | null;
@@ -41,22 +51,25 @@ interface Props {
   activeScrollTargetId: string | null;
   searchHighlight: SearchHighlight | null;
   isStreamingHere: boolean;
+  webSearching?: boolean;
   hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
   showTimestamps: boolean;
   renderMarkdown: boolean;
   loadingThread?: boolean;
   loadFailed?: boolean;
-  streamingText: string;
   character: Character;
-  streamingBubble: React.ReactNode;
   versionInfoByMessageId: Map<string, VersionInfo | undefined>;
   messagesEndRef: Ref<HTMLDivElement>;
   topSentinelRef: Ref<HTMLDivElement>;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   onLoadOlder: () => void;
   onEdit: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
+  onEditAndRegenerate?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete: (id: string) => void;
+  onBranchFromHere?: (id: string) => void;
+  branchDisabled?: boolean;
+  regenerateDisabled?: boolean;
   onRegenerate: (id: string) => void;
   onRegenerateFromHere: (id: string) => void;
   onSwitchVersion: (id: string, versionIndex: number) => void;
@@ -195,8 +208,14 @@ function restoreDeletionAnchor(
  */
 function ChatMessageList(
   {
+    activeConvId = null,
     visibleMessages,
     quickReplies,
+    quickReplyStatus = 'idle',
+    quickReplyFailureReason = null,
+    canRefreshQuickReplies = false,
+    onRefreshQuickReplies,
+    onInsertQuickReply,
     onQuickReply,
     hiddenMessageId,
     streamingTargetId,
@@ -205,22 +224,25 @@ function ChatMessageList(
     activeScrollTargetId,
     searchHighlight,
     isStreamingHere,
+    webSearching = false,
     hasOlderMessages,
     loadingOlderMessages,
     showTimestamps,
     renderMarkdown,
     loadingThread = false,
     loadFailed = false,
-    streamingText,
     character,
-    streamingBubble,
     versionInfoByMessageId,
     messagesEndRef,
     topSentinelRef,
     scrollContainerRef,
     onLoadOlder,
     onEdit,
+    onEditAndRegenerate,
     onDelete,
+    onBranchFromHere,
+    branchDisabled = false,
+    regenerateDisabled = false,
     onRegenerate,
     onRegenerateFromHere,
     onSwitchVersion,
@@ -394,18 +416,43 @@ function ChatMessageList(
   });
 
   // 流式生成时最后一条 bubble 高度会持续变化。ResizeObserver 已经能捕获绝大多数变化，
-  // 但纯文本追加偶尔会在同一帧内多次变化，强制在 streamingText 变化时再触发一次 re-measure，
-  // 让虚拟列表 totalSize / 后续 row 偏移及时跟上，避免「跟随滚动到底部」时少几个像素。
+  // 但纯文本追加偶尔会在同一帧内多次变化，直接订阅文本通道按帧触发 re-measure，
+  // 让虚拟列表 totalSize / 后续 row 偏移及时跟上，同时不触发 ChatView / ChatMessageList 重渲染。
   useEffect(() => {
     const activeRowId = streamingTargetId ?? streamingInsertAfterUserId;
-    if (!isStreamingHere || !activeRowId) return;
-    const idx = filtered.findIndex(m => m.id === activeRowId);
-    if (idx === -1) return;
-    // virtualItems 已渲染时才会有真实 DOM；不在窗口内则无需测量
-    if (!virtualItems.some(v => v.index === idx)) return;
-    const el = document.querySelector(`[data-virtual-index="${idx}"]`) as HTMLElement | null;
-    if (el) virtualizer.measureElement(el);
-  }, [streamingText, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualItems, virtualizer]);
+    if (!isStreamingHere || !activeRowId || !activeConvId) return;
+
+    const measureActiveRow = () => {
+      const idx = filtered.findIndex(m => m.id === activeRowId);
+      if (idx === -1) return;
+      // virtualItems 已渲染时才会有真实 DOM；不在窗口内则无需测量
+      if (!virtualizer.getVirtualItems().some(v => v.index === idx)) return;
+      const el = document.querySelector(`[data-virtual-index="${idx}"]`) as HTMLElement | null;
+      if (el) virtualizer.measureElement(el);
+    };
+
+    let measureRafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        measureActiveRow();
+        return;
+      }
+      if (measureRafId !== null) return;
+      measureRafId = requestAnimationFrame(() => {
+        measureRafId = null;
+        measureActiveRow();
+      });
+    };
+
+    measureActiveRow();
+    const unsubscribe = chatRuntimeStore.subscribeStreamingText(activeConvId, scheduleMeasure);
+    return () => {
+      unsubscribe();
+      if (measureRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(measureRafId);
+      }
+    };
+  }, [activeConvId, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualizer]);
 
   // 暴露给 React 的 row ref —— 同时收集与解绑 virtualizer 测量需要的 element。
   const setRowRef = useCallback(
@@ -415,7 +462,17 @@ function ChatMessageList(
     [virtualizer],
   );
 
-  const isEmpty = visibleMessages.length === 0 && !streamingText && !isStreamingHere;
+  const isEmpty = visibleMessages.length === 0 && !isStreamingHere;
+  const streamingBubble = isStreamingHere ? (
+    <StreamingMessageBubble
+      activeConvId={activeConvId}
+      characterName={character.name}
+      avatarUrl={character.avatar_url}
+      renderMarkdown={renderMarkdown}
+      isStreamingHere={isStreamingHere}
+      webSearching={webSearching}
+    />
+  ) : null;
 
   return (
     <div
@@ -508,7 +565,11 @@ function ChatMessageList(
                         versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
                         highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
                         onEdit={onEdit}
+                        onEditAndRegenerate={onEditAndRegenerate}
                         onDelete={onDelete}
+                        onBranchFromHere={onBranchFromHere}
+                        branchDisabled={branchDisabled}
+                        regenerateDisabled={regenerateDisabled}
                         onRegenerate={onRegenerate}
                         onRegenerateFromHere={onRegenerateFromHere}
                         onSwitchVersion={onSwitchVersion}
@@ -568,22 +629,78 @@ function ChatMessageList(
       {/* 正在生成时显示占位气泡（仅当没有对应已存在的目标消息时；否则气泡由列表内的 streamingTarget 行渲染） */}
       {isStreamingHere && !streamingTargetId && !streamingInsertAfterUserId && streamingBubble}
 
-      {quickReplies && !selectMode && (
-        <div role="group" aria-label={t('chat.quickReplies')} className="mb-4 flex flex-col items-end gap-2">
-          {[...quickReplies].sort((a, b) => Array.from(a).length - Array.from(b).length).map(text => (
-            <button
-              key={text}
-              type="button"
-              title={t('chat.sendSuggestion')}
-              onClick={() => onQuickReply(text)}
-              className="flex min-h-10 max-w-full items-center gap-2 rounded-2xl border border-accent/25 bg-accent/5 px-3.5 py-2 text-left text-sm leading-snug text-accent-dark transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
-              <SendIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
-            </button>
-          ))}
-        </div>
-      )}
+      {!selectMode && !isStreamingHere && (
+        (quickReplies && quickReplies.length > 0)
+        || (canRefreshQuickReplies && Boolean(onRefreshQuickReplies) && (quickReplyStatus === 'loading' || quickReplyStatus === 'error'))
+        || (canRefreshQuickReplies && Boolean(onRefreshQuickReplies))
+      ) && (() => {
+        const hasQuickReplies = Boolean(quickReplies && quickReplies.length > 0);
+        const failureHint = quickReplyFailureReason === 'missing_marker'
+          ? t('chat.suggestionsMissingMarker')
+          : quickReplyFailureReason === 'filtered'
+            ? t('chat.suggestionsFiltered')
+            : quickReplyFailureReason === 'invalid_format'
+              ? t('chat.suggestionsInvalidFormat')
+              : t('chat.suggestionsFailed');
+        return (
+          <div className="mb-4 flex flex-col items-end gap-2">
+            {hasQuickReplies && quickReplies && (
+              <div role="group" aria-label={t('chat.quickReplies')} className="flex max-w-full flex-col items-end gap-2">
+                {[...quickReplies].sort((a, b) => Array.from(a).length - Array.from(b).length).map(text => (
+                  <div
+                    key={text}
+                    className="inline-flex max-w-full items-stretch overflow-hidden rounded-2xl border border-accent/25 bg-accent/5 text-accent-dark transition-colors hover:border-accent/50"
+                  >
+                    <button
+                      type="button"
+                      title={t('chat.insertSuggestion')}
+                      onClick={() => (onInsertQuickReply ? onInsertQuickReply(text) : onQuickReply(text))}
+                      className="flex min-h-[40px] min-w-0 items-center px-3.5 py-2 text-left text-sm leading-snug transition-colors hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                    >
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title={t('chat.sendSuggestion')}
+                      aria-label={formatTemplate(t('chat.sendSuggestionItem'), { text })}
+                      onClick={() => onQuickReply(text)}
+                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center border-l border-accent/20 px-2 text-accent-dark/75 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                    >
+                      <SendIcon className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {(quickReplyStatus === 'loading' || quickReplyStatus === 'error' || (canRefreshQuickReplies && onRefreshQuickReplies)) && (
+              <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-text-muted">
+                {quickReplyStatus === 'error' && (
+                  <span role="status" className="text-text-muted">
+                    {failureHint}
+                  </span>
+                )}
+                {quickReplyStatus === 'loading' && (
+                  <span role="status" className="inline-flex items-center gap-1.5 text-text-muted">
+                    <RefreshIcon className="h-3.5 w-3.5 animate-spin" />
+                    <span>{t('chat.refreshingSuggestions')}</span>
+                  </span>
+                )}
+                {canRefreshQuickReplies && onRefreshQuickReplies && quickReplyStatus !== 'loading' && (
+                  <button
+                    type="button"
+                    onClick={onRefreshQuickReplies}
+                    aria-label={t('chat.refreshSuggestions')}
+                    className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-full border border-border-light bg-surface/80 px-3 text-xs text-text-secondary transition-colors hover:border-accent/40 hover:bg-accent/5 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  >
+                    <RefreshIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t('chat.refreshSuggestions')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 底部锚点：由 useChatScrollController 控制滚动到底部。 */}
       <div ref={messagesEndRef} />

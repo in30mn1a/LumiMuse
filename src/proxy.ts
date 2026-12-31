@@ -146,9 +146,11 @@ export const config = {
      * 匹配所有路径，除了：
      * - _next/static（静态文件）
      * - favicon.ico
+     * - api/import（最高 200MB 的大体积备份导入；排除在 proxy 外以避免 11MB proxy body 缓冲截断，
+     *   由 src/app/api/import/route.ts 自行执行鉴权、CSRF Content-Type 校验与 x-request-id 处理）
      * 注意：_next/image（图片优化端点）必须留在 matcher 内——
      * 它可经 `?url=` 读取 public 下的用户文件，若排除在 matcher 外会绕过鉴权。
      */
-    '/((?!_next/static|favicon.ico).*)',
+    '/((?!_next/static|favicon.ico|api/import(?:/|$)).*)',
   ],
 };

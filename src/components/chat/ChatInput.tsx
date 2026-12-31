@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { prepareAttachmentPayload } from '@/lib/attachment-payload';
@@ -12,6 +12,10 @@ import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { BehaviorPill, ReasoningEffort, VoiceSettings } from '@/types';
+
+export interface ChatInputHandle {
+  insertDraft: (text: string) => void;
+}
 
 interface Props {
   onSend: (content: string, attachments?: AttachmentItem[]) => void;
@@ -49,7 +53,7 @@ function PillIcon({ className }: { className?: string }) {
   );
 }
 
-export default function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill, voiceSettings, onBeforeVoiceRecord, onVoiceError }: Props) {
+const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill, voiceSettings, onBeforeVoiceRecord, onVoiceError }, ref) {
   const [text, setText] = useState('');
   const { attachments, attachError, uploading, handleFileChange, cancelUploads, removeAttachment, clearAttachments } = useComposerAttachments();
   const composingRef = useRef(false);
@@ -83,6 +87,25 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
     unsupportedMessage: t('voice.unsupported'),
     micPermissionErrorMessage: t('voice.micDenied'),
   });
+
+  const focusEndOnNextTextRef = useRef(false);
+
+  useImperativeHandle(ref, () => ({
+    insertDraft(draft: string) {
+      // 不丢已有草稿：输入框为空就填入，已有文字就用换行接在后面，焦点放到末尾。
+      // 函数式更新保证连续点击两条建议时，第二次拿到的是第一次追加后的草稿。
+      focusEndOnNextTextRef.current = true;
+      setText(prev => (prev.trim() ? `${prev}\n${draft}` : draft));
+    },
+  }), []);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !focusEndOnNextTextRef.current) return;
+    focusEndOnNextTextRef.current = false;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [text]);
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -264,4 +287,6 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
       </div>
     </div>
   );
-}
+});
+
+export default ChatInput;

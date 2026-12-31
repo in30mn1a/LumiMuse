@@ -41,6 +41,7 @@ function RenameConvModalInner({ initialValue, onClose, onConfirm }: InnerProps) 
     <Modal
       open
       onClose={onClose}
+      ariaLabelledBy={headingId}
       padded={false}
       closeOnBackdrop={false}
       dialogClassName="surface-panel w-full max-w-md p-5"

@@ -185,6 +185,7 @@ export const settingsUpdateSchema = z.looseObject({
   theme: z.enum(['light', 'dark']).optional(),
   show_timestamps: z.boolean().optional(),
   render_markdown: z.boolean().optional(),
+  user_name: z.string().trim().max(128).optional(),
   client_timezone: z.string().trim().refine(zone => zone === '' || isValidClientTimezone(zone)).optional(),
   limit_inject: z.boolean().optional(),
   language: z.enum(['zh', 'en']).optional(),
@@ -457,6 +458,7 @@ export const presetMarkerKeySchema = z.enum([
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'charOtherInfo',
 ]);
 
 const stripTagRuleSchema = z.string()
@@ -537,6 +539,20 @@ export const promptPresetImportSchema = z.object({
 });
 export type PromptPresetImport = z.infer<typeof promptPresetImportSchema>;
 
+export const promptPresetEntriesReorderSchema = z.object({
+  ids: z.array(z.string().min(1).max(64)).min(1).max(10_000),
+});
+export type PromptPresetEntriesReorder = z.infer<typeof promptPresetEntriesReorderSchema>;
+
+export const promptPresetPreviewSchema = z.object({
+  characterId: z.string().min(1).max(64),
+  conversationId: z.string().min(1).max(64).optional(),
+  generationType: z.enum(['normal', 'regenerate']).optional(),
+  regenerateAssistantId: z.string().min(1).max(64).optional(),
+  userName: z.string().max(MAX_NAME).optional(),
+});
+export type PromptPresetPreview = z.infer<typeof promptPresetPreviewSchema>;
+
 // --------- /api/conversations ---------
 export const conversationCreateSchema = z.object({
   character_id: z.string().min(1).max(64),
@@ -559,6 +575,15 @@ export const conversationMessageCreateSchema = z.object({
   metadata: messageMetadataSchema.optional(),
 });
 export type ConversationMessageCreate = z.infer<typeof conversationMessageCreateSchema>;
+
+// --------- /api/conversations/[id]/reply-suggestions POST ---------
+export const replySuggestionsRefreshBodySchema = z.object({
+  message_id: z.string().min(1).max(64).optional(),
+  client_now_iso: z.string().max(64).optional(),
+  client_timezone: z.string().max(128).optional(),
+  client_utc_offset_minutes: z.number().int().min(-1440).max(1440).optional(),
+});
+export type ReplySuggestionsRefreshBody = z.infer<typeof replySuggestionsRefreshBodySchema>;
 
 // --------- /api/messages POST ---------
 export const messageCreateSchema = z.object({
@@ -701,24 +726,8 @@ export const agentDocumentUpdateSchema = z.union([
 ]);
 
 // --------- 通用错误响应辅助 ---------
-/**
- * 把 zod SafeParseError 的字段错误打平成 `{ field: ["message", ...] }`。
- * 只暴露最外层 fieldErrors，避免把内部对象路径泄漏给客户端。
- */
-export function formatZodFieldErrors(error: z.ZodError): Record<string, string[]> {
-  const flat = error.flatten();
-  const result: Record<string, string[]> = {};
-  for (const [key, value] of Object.entries(flat.fieldErrors)) {
-    if (Array.isArray(value) && value.length > 0) {
-      result[key] = value as string[];
-    }
-  }
-  // formErrors 也带上一个特殊键 _form，便于客户端区分
-  if (flat.formErrors.length > 0) {
-    result._form = flat.formErrors;
-  }
-  return result;
-}
+// 实现位于轻量模块 @/lib/zod-field-errors，便于 request-json 静态复用而不必加载整份 schemas。
+export { formatZodFieldErrors } from '@/lib/zod-field-errors';
 
 // --------- /api/works 作品片单 ---------
 // 长度上限取 WORK_FIELD_LIMITS（按字符数，与自动更新的截断一致）；接口超长直接拒绝，不截断。

@@ -11,6 +11,8 @@ const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 1 });
 Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 1 });
+Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1 });
+Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 1 });
 
 const { cleanup, render, within } = require('@testing-library/react');
 const userEvent = require('@testing-library/user-event').default;

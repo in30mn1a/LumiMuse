@@ -29,8 +29,9 @@ function sleepSync(ms) {
 function removeDirIfExists(targetPath) {
   assertInsideWorkspace(targetPath);
   // Windows: better-sqlite3 / Next 进程退出后，.db-shm/.db-wal 可能仍短暂占锁。
+  // Linux: Next 退出后仍可能有文件短暂写入，删除时会报 ENOTEMPTY。
   // 清理失败不应把已成功的 smoke 断言变成整文件失败；重试后再尽力删除。
-  const maxAttempts = process.platform === 'win32' ? 8 : 1;
+  const maxAttempts = 8;
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {

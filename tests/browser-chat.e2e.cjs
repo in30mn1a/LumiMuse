@@ -95,7 +95,8 @@ async function checkChat(page) {
   const original = row(page, '模拟回复 1');
   await expect(original).toBeVisible();
   await checkReplyLayout(page, 1);
-  await button(original, '重新生成').click();
+  // 回复刚出现时页面还在滚底。Playwright 点击重试会自行滚动页面，等同于用户上翻，会让跟随停止，因此直接派发点击。
+  await button(original, '重新生成').evaluate(node => node.click());
   const updated = row(page, '模拟回复 2');
   await expect(updated).toBeVisible();
   await expect(button(page, '继续说说 2')).toBeInViewport({ timeout: 5000 });

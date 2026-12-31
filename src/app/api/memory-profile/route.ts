@@ -195,9 +195,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ ok: false, error: 'character_not_found' }, { status: 400 });
       }
 
-      // 读取角色所有 active 记忆
+      // 读取角色所有 active 记忆（rowid ASC 固定同值次序，避免新复合索引改变进入排序的扫描顺序）
       const memories = db.prepare(
-        "SELECT content, category, importance FROM memories WHERE character_id = ? AND status = 'active' ORDER BY importance DESC, updated_at DESC"
+        "SELECT content, category, importance FROM memories WHERE character_id = ? AND status = 'active' ORDER BY importance DESC, updated_at DESC, rowid ASC"
       ).all(characterId) as Array<{ content: string; category: string; importance: number }>;
 
       if (memories.length === 0) {

@@ -1426,19 +1426,19 @@ test('processMemoryProfileUpdateTasks 支持用生成 patch 清空 open_threads 
     open_threads: ['周五的期末考试'],
   }, db);
 
-  // 省略 open_threads：保持现有值不变
-  enqueueMemoryProfilePatchExtraction('char-a', '今天只是普通闲聊。', 'turn_cadence', db);
+  // 省略 open_threads（只更新其他字段也算「没有变化」，不得清空）：
+  enqueueMemoryProfilePatchExtraction('char-a', '今天只是普通闲聊。', 'memory_extraction', db);
   const omitResult = await processMemoryProfileUpdateTasks({
     db,
     limit: 1,
-    generatePatch: async () => parseMemoryProfilePatchResponse('{"patch":{}}'),
+    generatePatch: async () => parseMemoryProfilePatchResponse('{"patch":{"recent_story_state":"主人在闲聊"}}'),
   });
-  assert.equal(omitResult.skipped, 1);
+  assert.equal(omitResult.processed, 1);
   assert.deepEqual(readMemoryProfile('char-a', db).open_threads, ['周五的期末考试']);
-  assert.equal(getMemoryProfileVersions('char-a', db).length, 0);
+  assert.deepEqual(parseMemoryProfilePatchResponse('{"patch":{}}'), {});
 
-  // 返回 {"relationship_state":"","open_threads":[]}：清空 open_threads，同时不抹掉 narrative 字段
-  enqueueMemoryProfilePatchExtraction('char-a', '考试已经考完了！', 'open_thread_check', db);
+  // 返回 {"relationship_state":"","open_threads":[]}：模型明确清空 open_threads，同时不抹掉 narrative 字段
+  enqueueMemoryProfilePatchExtraction('char-a', '考试已经考完了！', 'memory_extraction', db);
   const clearResult = await processMemoryProfileUpdateTasks({
     db,
     limit: 1,
@@ -1450,8 +1450,9 @@ test('processMemoryProfileUpdateTasks 支持用生成 patch 清空 open_threads 
   assert.equal(clearResult.processed, 1);
   assert.equal(afterClear.relationship_state, '稳定陪伴');
   assert.deepEqual(afterClear.open_threads, []);
-  assert.equal(versions.length, 1);
+  assert.equal(versions.length, 2);
   assert.deepEqual(versions[0].snapshot.open_threads, []);
+  assert.deepEqual(versions[1].snapshot.open_threads, ['周五的期末考试']);
 
   db.close();
 });
@@ -1474,7 +1475,7 @@ test('清空 open_threads 的生成 patch 仍受并发冲突与回滚版本保�
   const checkpoint = createMemoryProfileVersion('char-a', 'manual_checkpoint', undefined, db);
 
   // 1) 生成期间用户手动改了 open_threads -> 冲突保护保留用户新值
-  enqueueMemoryProfilePatchExtraction('char-a', '旧待办结束了。', 'open_thread_check', db);
+  enqueueMemoryProfilePatchExtraction('char-a', '旧待办结束了。', 'memory_extraction', db);
   const conflictResult = await processMemoryProfileUpdateTasks({
     db,
     limit: 1,
@@ -1487,7 +1488,7 @@ test('清空 open_threads 的生成 patch 仍受并发冲突与回滚版本保�
   assert.deepEqual(readMemoryProfile('char-a', db).open_threads, ['用户刚新增的新待办']);
 
   // 2) 生成期间发生回滚 -> rollback_revision 变化，跳过旧 patch
-  enqueueMemoryProfilePatchExtraction('char-a', '准备清空待办。', 'open_thread_check', db);
+  enqueueMemoryProfilePatchExtraction('char-a', '准备清空待办。', 'memory_extraction', db);
   const rollbackResult = await processMemoryProfileUpdateTasks({
     db,
     limit: 1,
@@ -1505,7 +1506,7 @@ test('清空 open_threads 的生成 patch 仍受并发冲突与回滚版本保�
 test('buildMemoryProfilePatchPrompt 明确说明 open_threads 的省略、保留剩余项与空数组清空规则', () => {
   const { buildMemoryProfilePatchPrompt } = requireFresh('../src/lib/memory-profile.ts');
   const prompt = buildMemoryProfilePatchPrompt(
-    { reason: 'open_thread_check' },
+    { reason: 'memory_extraction' },
     {
       character_id: 'char-a',
       profile_name: '',

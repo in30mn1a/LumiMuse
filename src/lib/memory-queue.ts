@@ -20,10 +20,6 @@ import { enqueueWorksCatalogUpdate, triggerWorksCatalogQueue } from '@/lib/works
 import { structuredLog } from '@/lib/structured-log';
 import { formatExtractionTimestamp } from '@/lib/chat-time';
 import { isMessageMemoryExtracted, parseMessageMetadata } from '@/lib/messages';
-import { MEMORY_PROCESSED_SQL } from '@/lib/memory-extraction-scope';
-
-export const DEFAULT_PROFILE_REFRESH_TURN_CADENCE = 6;
-export const DEFAULT_WORKS_REFRESH_TURN_CADENCE = 6;
 
 const extractionTaskQueue = createDbTaskQueue({
   table: 'memory_tasks',
@@ -188,227 +184,12 @@ function hasRepairableExtractionCandidate(db: ReturnType<typeof getDb>, taskId: 
   return Boolean(row);
 }
 
-type RefreshBoundary = {
-  sourceMsgIds: string[];
-  timestampMs: number | null;
-};
-
-function resolveTurnCadence(value: unknown, fallback: number): number {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 1) {
-    return value;
-  }
-  return fallback;
-}
-
 function isConversationMemoryIgnored(db: ReturnType<typeof getDb>, conversationId: string): boolean {
   if (!hasTable(db, 'conversations')) return false;
   const row = db.prepare('SELECT ignore_memory FROM conversations WHERE id = ?').get(conversationId) as
     | { ignore_memory: number | null }
     | undefined;
   return Boolean(row?.ignore_memory);
-}
-
-function hasActiveOpenThreads(db: ReturnType<typeof getDb>, characterId: string): boolean {
-  if (!hasTable(db, 'character_memory_profiles')) return false;
-  const row = db.prepare(
-    'SELECT open_threads FROM character_memory_profiles WHERE character_id = ?'
-  ).get(characterId) as { open_threads: string | null } | undefined;
-  if (!row?.open_threads) return false;
-  try {
-    const parsed = JSON.parse(row.open_threads);
-    return Array.isArray(parsed) && parsed.some(item => typeof item === 'string' && item.trim().length > 0);
-  } catch {
-    return false;
-  }
-}
-
-function hasActiveProfileUpdateTask(db: ReturnType<typeof getDb>, characterId: string): boolean {
-  if (!hasTable(db, 'character_memory_profile_update_tasks')) return false;
-  const row = db.prepare(`
-    SELECT id FROM character_memory_profile_update_tasks
-    WHERE character_id = ? AND status IN ('pending', 'processing')
-    LIMIT 1
-  `).get(characterId);
-  return Boolean(row);
-}
-
-function hasActiveWorksUpdateTask(db: ReturnType<typeof getDb>, characterId: string): boolean {
-  if (!hasTable(db, 'character_works_update_tasks')) return false;
-  const row = db.prepare(`
-    SELECT id FROM character_works_update_tasks
-    WHERE character_id = ? AND status IN ('pending', 'processing')
-    LIMIT 1
-  `).get(characterId);
-  return Boolean(row);
-}
-
-function extractStringIds(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const ids: string[] = [];
-  for (const item of value) {
-    if (typeof item === 'string' && item.trim()) {
-      ids.push(item);
-    } else if (Array.isArray(item)) {
-      for (const nested of item) {
-        if (typeof nested === 'string' && nested.trim()) ids.push(nested);
-      }
-    }
-  }
-  return ids;
-}
-
-function getLastProfileRefreshBoundary(db: ReturnType<typeof getDb>, characterId: string): RefreshBoundary | null {
-  if (hasTable(db, 'character_memory_profile_update_tasks')) {
-    const taskRow = db.prepare(`
-      SELECT patch_json, source_time, created_at
-      FROM character_memory_profile_update_tasks
-      WHERE character_id = ? AND status = 'done'
-      ORDER BY id DESC
-      LIMIT 1
-    `).get(characterId) as { patch_json: string | null; source_time: string | null; created_at: string | null } | undefined;
-    if (taskRow) {
-      let sourceMsgIds: string[] = [];
-      if (taskRow.patch_json) {
-        try {
-          const parsed = JSON.parse(taskRow.patch_json) as { source_msg_ids?: unknown };
-          sourceMsgIds = extractStringIds(parsed?.source_msg_ids);
-        } catch {
-          sourceMsgIds = [];
-        }
-      }
-      return {
-        sourceMsgIds,
-        timestampMs: parseStoredTimestamp(taskRow.source_time) ?? parseStoredTimestamp(taskRow.created_at),
-      };
-    }
-  }
-
-  if (hasTable(db, 'character_memory_profiles')) {
-    const profileRow = db.prepare(`
-      SELECT source_time, source_msg_ids
-      FROM character_memory_profiles
-      WHERE character_id = ?
-    `).get(characterId) as { source_time?: string | null; source_msg_ids?: string | null } | undefined;
-    if (profileRow && (profileRow.source_time || profileRow.source_msg_ids)) {
-      let sourceMsgIds: string[] = [];
-      if (profileRow.source_msg_ids) {
-        try {
-          sourceMsgIds = extractStringIds(JSON.parse(profileRow.source_msg_ids));
-        } catch {
-          sourceMsgIds = [];
-        }
-      }
-      const timestampMs = parseStoredTimestamp(profileRow.source_time);
-      if (sourceMsgIds.length > 0 || timestampMs !== null) {
-        return { sourceMsgIds, timestampMs };
-      }
-    }
-  }
-
-  return null;
-}
-
-function getLastWorksRefreshBoundary(db: ReturnType<typeof getDb>, characterId: string): RefreshBoundary | null {
-  if (!hasTable(db, 'character_works_update_tasks')) return null;
-  const taskRow = db.prepare(`
-    SELECT source_msg_ids, source_time, created_at
-    FROM character_works_update_tasks
-    WHERE character_id = ? AND status = 'done'
-    ORDER BY id DESC
-    LIMIT 1
-  `).get(characterId) as { source_msg_ids: string | null; source_time: string | null; created_at: string | null } | undefined;
-  if (!taskRow) return null;
-
-  let sourceMsgIds: string[] = [];
-  if (taskRow.source_msg_ids) {
-    try {
-      sourceMsgIds = extractStringIds(JSON.parse(taskRow.source_msg_ids));
-    } catch {
-      sourceMsgIds = [];
-    }
-  }
-  return {
-    sourceMsgIds,
-    timestampMs: parseStoredTimestamp(taskRow.source_time) ?? parseStoredTimestamp(taskRow.created_at),
-  };
-}
-
-function countProcessedUserTurnsSince(
-  db: ReturnType<typeof getDb>,
-  conversationId: string,
-  boundary: RefreshBoundary | null,
-): number {
-  const scope = resolveMessageScope(db, conversationId);
-
-  if (boundary && boundary.sourceMsgIds.length > 0) {
-    const row = db.prepare(`
-      SELECT MAX(seq) AS max_seq
-      FROM messages
-      WHERE ${scope.sql}
-        AND id IN (SELECT value FROM json_each(?))
-    `).get(...scope.params, JSON.stringify(boundary.sourceMsgIds)) as { max_seq: number | null } | undefined;
-    if (typeof row?.max_seq === 'number' && Number.isFinite(row.max_seq) && row.max_seq > 0) {
-      const countRow = db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM messages
-        WHERE ${scope.sql}
-          AND role = 'user'
-          AND (${MEMORY_PROCESSED_SQL})
-          AND seq > ?
-      `).get(...scope.params, row.max_seq) as { cnt: number };
-      return countRow.cnt;
-    }
-  }
-
-  if (boundary && boundary.timestampMs !== null) {
-    const rows = db.prepare(`
-      SELECT created_at
-      FROM messages
-      WHERE ${scope.sql}
-        AND role = 'user'
-        AND (${MEMORY_PROCESSED_SQL})
-    `).all(...scope.params) as { created_at: string }[];
-    let count = 0;
-    for (const row of rows) {
-      const ms = parseStoredTimestamp(row.created_at);
-      if (ms !== null && ms > boundary.timestampMs) count += 1;
-    }
-    return count;
-  }
-
-  const countRow = db.prepare(`
-    SELECT COUNT(*) AS cnt
-    FROM messages
-    WHERE ${scope.sql}
-      AND role = 'user'
-      AND (${MEMORY_PROCESSED_SQL})
-  `).get(...scope.params) as { cnt: number };
-  return countRow.cnt;
-}
-
-function resolveZeroInsertProfileRefreshReason(
-  db: ReturnType<typeof getDb>,
-  characterId: string,
-  conversationId: string,
-  profileCadence: number,
-): 'open_thread_check' | 'turn_cadence' | null {
-  if (hasActiveProfileUpdateTask(db, characterId)) return null;
-  if (hasActiveOpenThreads(db, characterId)) return 'open_thread_check';
-  const boundary = getLastProfileRefreshBoundary(db, characterId);
-  const turnsSinceRefresh = countProcessedUserTurnsSince(db, conversationId, boundary);
-  return turnsSinceRefresh >= profileCadence ? 'turn_cadence' : null;
-}
-
-function shouldEnqueueWorksByCadence(
-  db: ReturnType<typeof getDb>,
-  characterId: string,
-  conversationId: string,
-  worksCadence: number,
-): boolean {
-  if (hasActiveWorksUpdateTask(db, characterId)) return false;
-  const boundary = getLastWorksRefreshBoundary(db, characterId);
-  const turnsSinceRefresh = countProcessedUserTurnsSince(db, conversationId, boundary);
-  return turnsSinceRefresh >= worksCadence;
 }
 
 /**
@@ -676,8 +457,8 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
         throw new Error('repairable memory extraction candidate created; task remains retryable');
       }
 
-      // 标记用户消息已处理：有实际写入时仅标 memory_extracted，无写入时保留 noop 时间戳语义，
-      // 以便后续 cadence 统计把本轮已处理轮次计入，且不阻塞解耦后的画像/片单刷新判定。
+      // 标记用户消息已处理：有实际写入时标 memory_extracted，无写入时保留 noop 时间戳语义，
+      // 避免把没有产生记忆的消息当成「未提取」反复重跑提取。
       const hasAtomicMemoryChanges = insertCount > 0 || mergeCount > 0;
       if (hasAtomicMemoryChanges) {
         markIncludedUserMessagesProcessed(db, messages, includedCompleteUserIds);
@@ -685,27 +466,13 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
         markIncludedUserMessagesProcessed(db, messages, includedCompleteUserIds, new Date().toISOString());
       }
 
-      const conversationIgnored = !hasAtomicMemoryChanges && isConversationMemoryIgnored(db, task.conversation_id);
-      const profileCadence = resolveTurnCadence(
-        settings.profile_refresh_turn_cadence,
-        DEFAULT_PROFILE_REFRESH_TURN_CADENCE,
-      );
-      const worksCadence = resolveTurnCadence(
-        settings.works_refresh_turn_cadence,
-        DEFAULT_WORKS_REFRESH_TURN_CADENCE,
-      );
+      // 画像与片单每批提取后都入队（零写入批次也刷新，不漏看任何一批对话）。
+      // 「不提取记忆」（ignore_memory）的对话：零写入时不触发额外画像刷新；片单入队自身始终拦截 ignore_memory。
+      const allowZeroInsertProfileRefresh = hasAtomicMemoryChanges || !isConversationMemoryIgnored(db, task.conversation_id);
 
-      // 角色画像更新：有新记忆/合并时照常入队；无原子记忆写入时，非 ignore_memory 对话在
-      // 存在活跃 open_threads 或距上次画像刷新达到轮次阈值（且无 pending/processing 重复任务）时触发刷新。
-      const profileRefreshReason = hasAtomicMemoryChanges
-        ? 'memory_extraction'
-        : conversationIgnored
-          ? null
-          : resolveZeroInsertProfileRefreshReason(db, task.character_id, task.conversation_id, profileCadence);
-
-      if (profileRefreshReason) {
+      if (allowZeroInsertProfileRefresh) {
         try {
-          enqueueMemoryProfilePatchExtraction(task.character_id, convText, profileRefreshReason, db, profileSource);
+          enqueueMemoryProfilePatchExtraction(task.character_id, convText, 'memory_extraction', db, profileSource);
           triggerMemoryProfileQueue();
         } catch (profileErr) {
           structuredLog('error', 'memory.profile.enqueue_failed', {
@@ -718,31 +485,25 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
         }
       }
 
-      // 作品片单更新：有新记忆/合并时照常入队；无原子记忆写入时按轮次阈值解耦触发。
-      // 独立 try/catch：失败不得影响提取结果，也不得影响上面的画像入队。
-      // 「不提取记忆」的对话由上面的 conversationIgnored 与 enqueueWorksCatalogUpdate 双重拦截。
-      const shouldEnqueueWorks = hasAtomicMemoryChanges
-        || (!conversationIgnored && shouldEnqueueWorksByCadence(db, task.character_id, task.conversation_id, worksCadence));
-
-      if (shouldEnqueueWorks) {
-        try {
-          const worksTaskId = enqueueWorksCatalogUpdate(task.character_id, {
-            sourceText: convText,
-            sourceMsgIds: Object.values(messageRefs),
-            // 与 messageRefs 的末条来源保持一致，空正文没有进入提取文本。
-            sourceTime: messages.findLast(message => message.content)?.created_at ?? null,
-            conversationId: task.conversation_id,
-          }, db);
-          if (worksTaskId !== null) triggerWorksCatalogQueue();
-        } catch (worksErr) {
-          structuredLog('error', 'memory.works_catalog.enqueue_failed', {
-            taskId: task.id,
-            characterId: task.character_id,
-            conversationId: task.conversation_id,
-            operation: 'enqueue_works_catalog_update',
-            status: 'failed',
-          }, worksErr);
-        }
+      // 独立 try/catch：片单入队失败不得影响提取结果，也不得影响上面的画像入队。
+      // 「不提取记忆」的对话由 enqueueWorksCatalogUpdate 自己跳过（手动提取接口不检查该开关）。
+      try {
+        const worksTaskId = enqueueWorksCatalogUpdate(task.character_id, {
+          sourceText: convText,
+          sourceMsgIds: Object.values(messageRefs),
+          // 与 messageRefs 的末条来源保持一致，空正文没有进入提取文本。
+          sourceTime: messages.findLast(message => message.content)?.created_at ?? null,
+          conversationId: task.conversation_id,
+        }, db);
+        if (worksTaskId !== null) triggerWorksCatalogQueue();
+      } catch (worksErr) {
+        structuredLog('error', 'memory.works_catalog.enqueue_failed', {
+          taskId: task.id,
+          characterId: task.character_id,
+          conversationId: task.conversation_id,
+          operation: 'enqueue_works_catalog_update',
+          status: 'failed',
+        }, worksErr);
       }
 
       // 把合并数量写回任务，供外部轮询

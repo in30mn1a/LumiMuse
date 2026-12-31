@@ -224,11 +224,19 @@ test('ImageManagerModal gallery selection button uses IconButton, reveals on foc
 
   const selectBtn = view.getByRole('button', { name: 'chat.imageSelect' });
   assert.equal(selectBtn.getAttribute('type'), 'button');
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'false');
   assert.ok(selectBtn.classList.contains('hit-target-min'));
   assert.ok(selectBtn.classList.contains('focus-visible:opacity-100'));
 
   fireEvent.click(selectBtn);
-  assert.ok(view.getByRole('button', { name: 'chat.imageUnselect' }));
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(selectBtn.getAttribute('aria-label'), 'chat.imageSelect');
   // Clicking the selection button must not open the full-tile preview dialog.
   assert.equal(view.queryByRole('dialog'), null);
+
+  // chat.imageUnselect 已不再使用：中英文案和组件引用都已清理
+  const i18nSrc = fs.readFileSync(path.join(root, 'src/lib/i18n.ts'), 'utf8');
+  const modalSrc = fs.readFileSync(path.join(root, 'src/components/chat/ImageManagerModal.tsx'), 'utf8');
+  assert.equal(i18nSrc.includes("'chat.imageUnselect':"), false);
+  assert.equal(/imageUnselect(?!All)/.test(modalSrc), false);
 });

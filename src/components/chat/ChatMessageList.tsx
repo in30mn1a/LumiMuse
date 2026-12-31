@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent, type Ref, type RefObject } from 'react';
 import { useVirtualizer, type VirtualItem, type Virtualizer } from '@tanstack/react-virtual';
-import type { Message, Character } from '@/types';
+import type { Message, CharacterSummary } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatDateLabel, getVersionInfo, isSameDay } from '@/lib/chat-view-utils';
 import {
@@ -57,7 +57,7 @@ interface Props {
   loadingThread?: boolean;
   loadFailed?: boolean;
   streamingSpeaker?: StreamingSpeaker | null;
-  character: Character | null;
+  character: CharacterSummary | null;
   speakerLookup?: ReadonlyMap<string, { name: string; avatar_url: string | null }>;
   versionInfoByMessageId: Map<string, VersionInfo | undefined>;
   messagesEndRef: Ref<HTMLDivElement>;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { BehaviorPill, Character, ChatRoom } from '@/types';
+import type { BehaviorPill, Character, CharacterDisplay, ChatRoom } from '@/types';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
@@ -22,9 +22,11 @@ import { useNewChat } from '@/hooks/chat/useNewChat';
 const PAGE_SIZE = 60;
 
 export interface ChatSessionOptions {
-  character: Character | null;
+  character: CharacterDisplay | null;
   room?: ChatRoom | null;
   conversationId: string | null;
+  /** 建对话前补取或后台拉取到完整角色详情时通知首页同步状态。 */
+  ensureCharacterDetail?: (character: CharacterDisplay) => Character | null | Promise<Character | null>;
   userName?: string;
   clientTimezone?: string;
   targetMessageId?: string | null;
@@ -55,6 +57,7 @@ export function useChatSession({
   onSearchTargetConsumed,
   onManualConversationNavigation,
   getNavigationGeneration,
+  ensureCharacterDetail,
 }: ChatSessionOptions) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -95,6 +98,7 @@ export function useChatSession({
     clientTimezone,
     getNavigationGeneration,
     onManualConversationNavigation,
+    ensureCharacterDetail,
     selectActiveConvId: selectNewConversation,
     finishConversationListUpdate: loader.finishConversationListUpdate,
     refreshConversationState: loader.refreshConversationState,
@@ -120,7 +124,7 @@ export function useChatSession({
   });
 
   // 编辑、切换版本或删除末条后，旧建议不能用来续写当前对话。
-  const suggestionsEnabled = Boolean(character?.reply_suggestions_enabled);
+  const suggestionsEnabled = Boolean(character && 'reply_suggestions_enabled' in character && character.reply_suggestions_enabled);
   const lastNonSystem = paging.visibleMessages.findLast(message => message.role !== 'system');
   const latestAssistant = lastNonSystem?.role === 'assistant' ? lastNonSystem : null;
   const rawSuggestions = suggestionsEnabled ? runtime.replySuggestions : null;
@@ -244,7 +248,7 @@ export function useChatSession({
     t,
   });
   const messages = useChatMessageActions({
-    watchRegeneratedReplies: character?.reply_suggestions_enabled ? scroll.watchRegeneratedReplies : undefined,
+    watchRegeneratedReplies: character && 'reply_suggestions_enabled' in character && character.reply_suggestions_enabled ? scroll.watchRegeneratedReplies : undefined,
     pollMemoryTask: memory.pollMemoryTask,
     refreshMessagesForConversation: paging.refreshMessagesForConversation,
     refreshMessageCountsForConversation: paging.refreshMessageCountsForConversation,

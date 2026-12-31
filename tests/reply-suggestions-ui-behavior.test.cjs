@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const Module = require('node:module');
 const path = require('node:path');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
 const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
@@ -19,6 +20,16 @@ global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 global.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
 
 const React = require('react');
+// 这两个包只有 ESM 版本，Node 20.18 不能 require；本文件不测 Markdown 渲染，用桩代替。
+const mocks = {
+  'react-markdown': { __esModule: true, default: ({ children }) => React.createElement('div', null, children) },
+  'remark-gfm': { __esModule: true, default: () => {} },
+};
+const originalLoad = Module._load;
+Module._load = function load(request, ...args) {
+  if (Object.prototype.hasOwnProperty.call(mocks, request)) return mocks[request];
+  return originalLoad.call(this, request, ...args);
+};
 const { act, fireEvent, render, renderHook, waitFor, within } = require('@testing-library/react');
 
 const root = path.resolve(__dirname, '..');
@@ -38,6 +49,7 @@ test.afterEach(async () => {
 
 test.after(() => {
   delete global.IS_REACT_ACT_ENVIRONMENT;
+  Module._load = originalLoad;
   restoreDom();
 });
 

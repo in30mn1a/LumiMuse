@@ -1,8 +1,9 @@
 'use client';
 
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
+import DropdownMenu from '@/components/ui/DropdownMenu';
 import {
   CheckSquareIcon,
   ChevronDownIcon,
@@ -16,10 +17,10 @@ import {
   SummaryIcon,
   TrashIcon,
 } from '@/components/ui/icons';
-import type { Character, ChatRoom, Conversation } from '@/types';
+import type { CharacterSummary, ChatRoom, Conversation } from '@/types';
 
 interface Props {
-  character: Character | null;
+  character: CharacterSummary | null;
   room?: ChatRoom | null;
   activeConversation: Conversation | null;
   memoryCount: number;
@@ -76,29 +77,6 @@ function ChatHeaderImpl({
 }: Props) {
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-        moreTriggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [moreOpen]);
 
   const conversationTitle = activeConversation?.title || (room ? room.name : t('chat.noConversationTitle'));
   const displayName = room ? room.name : (character?.name ?? '');
@@ -106,12 +84,6 @@ function ChatHeaderImpl({
   const desktopSubtitle = room
     ? `${room.name} · ${room.members.length} ${t('room.membersUnit')}`
     : `${character?.name ?? ''} · ${memoryCount} ${t('memory.count')}`;
-  const runMenuAction = (action: () => void) => {
-    // 菜单项即将卸载，先让弹窗记录仍存在的焦点恢复目标。
-    moreTriggerRef.current?.focus();
-    setMoreOpen(false);
-    action();
-  };
 
   return (
     <header className="relative z-10 flex flex-none flex-wrap items-center border-b border-border-light bg-surface lg:gap-2 lg:pl-4 lg:pr-3">
@@ -183,85 +155,72 @@ function ChatHeaderImpl({
             <ImageIcon className="h-5 w-5" />
           </button>
         )}
-        <div className="relative" ref={moreMenuRef}>
-          <button
-            ref={moreTriggerRef}
-            type="button"
-            onClick={() => setMoreOpen(prev => !prev)}
-            className={ICON_BUTTON}
-            title={t('common.more')}
-            aria-label={t('common.more')}
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-          >
-            <span aria-hidden="true" className="text-xl leading-none">⋯</span>
+        <DropdownMenu
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          triggerClassName={ICON_BUTTON}
+          triggerTitle={t('common.more')}
+          triggerLabel={t('common.more')}
+          triggerContent={<span aria-hidden="true" className="text-xl leading-none">⋯</span>}
+        >
+          <button type="button" role="menuitem" onClick={onNewChat} disabled={creating} className={MENU_ITEM}>
+            {creating ? <span className="spinner-sm" aria-hidden="true" /> : <PlusIcon className="h-4 w-4 text-text-muted" />}
+            <span>{t('chat.newChat')}</span>
           </button>
-          {moreOpen && (
-            <div
-              role="menu"
-              className="absolute right-0 top-full z-50 mt-1 min-w-[12rem] overflow-hidden rounded-2xl border border-border-light bg-surface py-1 shadow-lg"
-            >
-              <button type="button" role="menuitem" onClick={() => runMenuAction(onNewChat)} disabled={creating} className={MENU_ITEM}>
-                {creating ? <span className="spinner-sm" aria-hidden="true" /> : <PlusIcon className="h-4 w-4 text-text-muted" />}
-                <span>{t('chat.newChat')}</span>
-              </button>
-              <button type="button" role="menuitem" onClick={() => runMenuAction(onRename)} disabled={!activeConversation} className={MENU_ITEM}>
-                <PencilIcon className="h-4 w-4 text-text-muted" />
-                <span>{t('chat.renameTitle')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => runMenuAction(onSummarize)}
-                disabled={!activeConversation || isStreamingHere || summarizing}
-                className={`${MENU_ITEM} lg:hidden`}
-              >
-                {summarizing ? <span className="spinner-sm" aria-hidden="true" /> : <SummaryIcon className="h-4 w-4 text-text-muted" />}
-                <span>{summarizing ? t('chat.summarizing') : t('chat.summarize')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => runMenuAction(onDuplicate)}
-                disabled={!activeConversation || isStreamingHere || duplicating}
-                className={MENU_ITEM}
-              >
-                {duplicating ? <span className="spinner-sm" aria-hidden="true" /> : <DuplicateIcon className="h-4 w-4 text-text-muted" />}
-                <span>{duplicating ? t('chat.duplicating') : t('chat.duplicate')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => runMenuAction(onSelectMessages)}
-                disabled={!canSelectMessages}
-                className={MENU_ITEM}
-              >
-                <CheckSquareIcon className="h-4 w-4 text-text-muted" />
-                <span>{t('chat.selectMessages')}</span>
-              </button>
-              <Link
-                href={activeConversation ? `/agent?conversation=${encodeURIComponent(activeConversation.id)}` : '/agent'}
-                role="menuitem"
-                onClick={() => setMoreOpen(false)}
-                className={MENU_ITEM}
-              >
-                <SparkIcon className="h-4 w-4 text-text-muted" />
-                <span>{t('chat.openAgent')}</span>
-              </Link>
-              <div className="my-1 h-px bg-border-light" role="separator" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => runMenuAction(onRequestDelete)}
-                disabled={!activeConversation}
-                className={`${MENU_ITEM} !text-danger`}
-              >
-                <TrashIcon className="h-4 w-4" />
-                <span>{t('common.delete')}</span>
-              </button>
-            </div>
-          )}
-        </div>
+          <button type="button" role="menuitem" onClick={onRename} disabled={!activeConversation} className={MENU_ITEM}>
+            <PencilIcon className="h-4 w-4 text-text-muted" />
+            <span>{t('chat.renameTitle')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onSummarize}
+            disabled={!activeConversation || isStreamingHere || summarizing}
+            className={`${MENU_ITEM} lg:hidden`}
+          >
+            {summarizing ? <span className="spinner-sm" aria-hidden="true" /> : <SummaryIcon className="h-4 w-4 text-text-muted" />}
+            <span>{summarizing ? t('chat.summarizing') : t('chat.summarize')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onDuplicate}
+            disabled={!activeConversation || isStreamingHere || duplicating}
+            className={MENU_ITEM}
+          >
+            {duplicating ? <span className="spinner-sm" aria-hidden="true" /> : <DuplicateIcon className="h-4 w-4 text-text-muted" />}
+            <span>{duplicating ? t('chat.duplicating') : t('chat.duplicate')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onSelectMessages}
+            disabled={!canSelectMessages}
+            className={MENU_ITEM}
+          >
+            <CheckSquareIcon className="h-4 w-4 text-text-muted" />
+            <span>{t('chat.selectMessages')}</span>
+          </button>
+          <Link
+            href={activeConversation ? `/agent?conversation=${encodeURIComponent(activeConversation.id)}` : '/agent'}
+            role="menuitem"
+            className={MENU_ITEM}
+          >
+            <SparkIcon className="h-4 w-4 text-text-muted" />
+            <span>{t('chat.openAgent')}</span>
+          </Link>
+          <div className="my-1 h-px bg-border-light" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onRequestDelete}
+            disabled={!activeConversation}
+            className={`${MENU_ITEM} !text-danger`}
+          >
+            <TrashIcon className="h-4 w-4" />
+            <span>{t('common.delete')}</span>
+          </button>
+        </DropdownMenu>
       </div>
     </header>
   );

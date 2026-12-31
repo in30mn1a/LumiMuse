@@ -5,17 +5,18 @@ import Link from 'next/link';
 import CharacterList, { type SidebarChat } from './CharacterList';
 import ChatRoomList from './ChatRoomList';
 import { useTranslation } from '@/lib/i18n-context';
-import { MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/components/ui/icons';
+import { ImageIcon, MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/components/ui/icons';
+import InlineNotice from '@/components/ui/InlineNotice';
 import IconButton from '@/components/ui/IconButton';
 import { useMessageSearch, type MessageSearchResult } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
-import type { Character, ChatRoom } from '@/types';
+import type { CharacterSummary, ChatRoom } from '@/types';
 
 type SearchResult = MessageSearchResult;
 
 interface Props {
   selectedCharacterId: string | null;
-  onCharacterSelect: (id: string, character: Character) => void;
+  onCharacterSelect: (id: string, character: CharacterSummary) => void;
   selectedRoomId?: string | null;
   onRoomSelect?: (room: ChatRoom) => void;
   onRoomUpdated?: (room: ChatRoom) => void;
@@ -132,17 +133,12 @@ export default function Sidebar({
         {/* 搜索结果下拉面板 */}
         {showPanel && (
           <div className="absolute left-3 right-3 top-full z-50 -mt-2 overflow-hidden rounded-2xl border border-border-light bg-surface shadow-lg">
-            {loading && (
-              <div className="px-4 py-3 text-center text-xs text-text-muted">{t('common.loading')}</div>
-            )}
-            {!loading && error && (
-              <div className="px-4 py-3 text-center text-xs text-danger" role="alert">
-                {`${t('common.loadFailed')}: ${error}`}
-              </div>
-            )}
-            {!loading && !error && results.length === 0 && (
-              <div className="px-4 py-3 text-center text-xs text-text-muted">{t('search.noResults')}</div>
-            )}
+            <InlineNotice tone="status" as="div" className="px-4 py-3 text-center text-xs text-text-muted">
+              {loading ? t('common.loading') : !error && results.length === 0 ? t('search.noResults') : null}
+            </InlineNotice>
+            <InlineNotice tone="error" as="div" className="px-4 py-3 text-center text-xs text-danger">
+              {!loading && error ? `${t('common.loadFailed')}: ${error}` : null}
+            </InlineNotice>
             {!loading && results.length > 0 && (
               <div data-sidebar-scroll className="max-h-[60vh] overflow-y-auto overscroll-contain">
                 {results.map(r => (
@@ -199,6 +195,13 @@ export default function Sidebar({
 
       <div className="border-t border-border-light p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <div className="grid gap-0.5">
+          <Link
+            href="/gallery"
+            className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary"
+          >
+            <ImageIcon className="h-4 w-4 shrink-0 text-accent-dark" />
+            <span className="flex-1">{t('sidebar.gallery')}</span>
+          </Link>
           <Link
             href="/memories"
             className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-text-secondary transition-colors hover:bg-surface-2 hover:text-text-primary"

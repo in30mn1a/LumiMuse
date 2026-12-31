@@ -383,6 +383,7 @@ export const characterCreateSchema = z.object({
   personality: z.string().max(MAX_LARGE_TEXT).optional(),
   scenario: z.string().max(MAX_MEDIUM_TEXT).optional(),
   greeting: z.string().max(MAX_MEDIUM_TEXT).optional(),
+  alternate_greetings: z.array(z.string().max(MAX_MEDIUM_TEXT)).max(100).optional(),
   example_dialogue: z.string().max(MAX_MEDIUM_TEXT).optional(),
   system_prompt: z.string().max(MAX_LARGE_TEXT).optional(),
   other_info: z.string().max(MAX_MEDIUM_TEXT).optional(),

@@ -9,6 +9,7 @@ import { useComposerAttachments } from '@/hooks/useComposerAttachments';
 import { SendIcon, StopIcon, XIcon } from '@/components/ui/icons';
 import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components/ui/ComposerActions';
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
+import InlineNotice from '@/components/ui/InlineNotice';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { BehaviorPill, ReasoningEffort } from '@/types';
 
@@ -162,9 +163,9 @@ const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend
           </div>
         )}
 
-        {attachError && (
-          <p className="mb-2 text-xs text-red-500">{attachError}</p>
-        )}
+        <InlineNotice tone="error" as="p" className="mb-2 text-xs text-red-500">
+          {attachError || null}
+        </InlineNotice>
 
         {/* 外框圆角 = 内边距 + 按钮半径（手机 0.375 + 1.125 = 1.5rem、桌面 0.5 + 1.25 = 1.75rem），转角同心；工具行控件同高并居中对齐 */}
         <div className="relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 rounded-[1.5rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:rounded-[1.75rem] md:p-2">

@@ -509,6 +509,19 @@ export const promptPresetImportSchema = z.object({
 });
 export type PromptPresetImport = z.infer<typeof promptPresetImportSchema>;
 
+export const promptPresetEntriesReorderSchema = z.object({
+  ids: z.array(z.string().min(1).max(64)).min(1).max(10_000),
+});
+export type PromptPresetEntriesReorder = z.infer<typeof promptPresetEntriesReorderSchema>;
+
+export const promptPresetPreviewSchema = z.object({
+  characterId: z.string().min(1).max(64),
+  conversationId: z.string().min(1).max(64).optional(),
+  generationType: z.enum(['normal', 'regenerate']).optional(),
+  userName: z.string().max(MAX_NAME).optional(),
+});
+export type PromptPresetPreview = z.infer<typeof promptPresetPreviewSchema>;
+
 // --------- /api/conversations ---------
 export const conversationCreateSchema = z.object({
   character_id: z.string().min(1).max(64),

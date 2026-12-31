@@ -1299,3 +1299,169 @@ test('新建的空预设详情不显示兼容报告', async () => {
   assert.equal(view.queryByRole('heading', { name: 'Preset compatibility' }), null);
   assert.equal(view.queryByText(REPORT_TRANSLATIONS['preset.noEnabledEntries']), null);
 });
+
+test('预设详情支持搜索与筛选，筛选激活时暂停拖拽排序并在清除后恢复', async () => {
+  const entries = [
+    { ...ENTRY, id: 'e1', name: 'System Prompt', role: 'system', content: 'core rules', enabled: true, sort_order: 0, token_count: 12, injection_trigger: [] },
+    { ...ENTRY, id: 'e2', name: 'Regen Guard', role: 'user', content: 'retry hint', enabled: false, sort_order: 10, token_count: 8, injection_trigger: ['regenerate'] },
+  ];
+  global.fetch = async url => {
+    const requestUrl = String(url);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}`) return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries`) return jsonResponse({ entries, total_enabled_tokens: 12 });
+    throw new Error(`unexpected fetch: ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    translations: {
+      'preset.dragHandleLabel': 'Drag to reorder: {name}',
+      'preset.dragPausedLabel': 'Clear filters to reorder: {name}',
+      'preset.tokenCount': '{count} tokens',
+      'preset.enabledTokensSummary': '{enabled} / {total} entries enabled · {tokens} tokens',
+      'preset.triggerBadge': 'trigger: {trigger}',
+    },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+
+  await view.findByText('System Prompt');
+  assert.ok(view.getByText('Regen Guard'));
+  assert.ok(view.getByText('1 / 2 entries enabled · 12 tokens'));
+  assert.ok(view.getByText('12 tokens'));
+  assert.ok(view.getByText('8 tokens'));
+  assert.ok(view.getByText('trigger: regenerate'));
+
+  // Drag handle enabled when no filter is active
+  const dragHandle = view.getByRole('button', { name: 'Drag to reorder: System Prompt' });
+  assert.equal(dragHandle.disabled, false);
+
+  // Filter by search query
+  const searchInput = view.getByPlaceholderText('preset.searchPlaceholder');
+  fireEvent.change(searchInput, { target: { value: 'Regen' } });
+  assert.equal(view.queryByText('System Prompt'), null);
+  assert.ok(view.getByText('Regen Guard'));
+  assert.ok(view.getByText('preset.filterActiveDragHint'));
+
+  // Drag handle disabled while filter is active
+  const pausedHandle = view.getByRole('button', { name: 'Clear filters to reorder: Regen Guard' });
+  assert.equal(pausedHandle.disabled, true);
+
+  // Clear filters restores full list and re-enables drag handles
+  fireEvent.click(view.getByRole('button', { name: 'preset.clearFilters' }));
+  assert.ok(view.getByText('System Prompt'));
+  assert.equal(view.getByRole('button', { name: 'Drag to reorder: System Prompt' }).disabled, false);
+});
+
+test('预设详情编辑弹窗支持配置 injection_trigger 并通过 PATCH 持久化', async () => {
+  let savedPayload = null;
+  let currentEntries = [
+    { ...ENTRY, id: 'e1', name: 'Reminder', role: 'system', content: 'stay sharp', enabled: true, sort_order: 10, token_count: 5, injection_trigger: [] },
+  ];
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return jsonResponse({ entries: currentEntries });
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries/e1` && method === 'PATCH') {
+      savedPayload = JSON.parse(init.body);
+      currentEntries = currentEntries.map(item => ({ ...item, ...savedPayload }));
+      return jsonResponse(currentEntries[0]);
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    translations: {
+      'preset.triggerNormal': 'normal',
+      'preset.triggerRegenerate': 'regenerate',
+      'preset.triggerBadge': 'trigger: {trigger}',
+    },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByText('Reminder');
+
+  fireEvent.click(view.getByRole('button', { name: 'preset.edit: Reminder' }));
+  const regenCheckbox = await view.findByLabelText('regenerate');
+  assert.equal(regenCheckbox.checked, false);
+  fireEvent.click(regenCheckbox);
+  assert.equal(regenCheckbox.checked, true);
+
+  fireEvent.click(view.getByRole('button', { name: 'preset.save' }));
+  await waitFor(() => assert.deepEqual(savedPayload?.injection_trigger, ['regenerate']));
+  await view.findByText('trigger: regenerate');
+});
+
+test('组装调试器面板默认折叠，展开后加载角色与对话并展示干跑组装结果', async () => {
+  let previewRequestBody = null;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return jsonResponse({ entries: [{ ...ENTRY, token_count: 6 }] });
+    }
+    if (requestUrl === '/api/characters' && method === 'GET') {
+      return jsonResponse([{ id: 'char-1', name: 'Luna' }]);
+    }
+    if (requestUrl.startsWith('/api/conversations?character_id=char-1') && method === 'GET') {
+      return jsonResponse([{ id: 'conv-1', title: 'Moonlit Chat' }]);
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/preview` && method === 'POST') {
+      previewRequestBody = JSON.parse(init.body);
+      return jsonResponse({
+        presetId: PRESET.id,
+        characterId: 'char-1',
+        conversationId: 'conv-1',
+        generationType: 'regenerate',
+        messages: [
+          { index: 0, role: 'system', content: 'Assembled system prompt for Luna', tokenCount: 15 },
+          { index: 1, role: 'user', content: 'Hello Luna!', tokenCount: 4 },
+        ],
+        markers: [
+          { key: 'charDescription', present: true, enabled: true, hasContent: true, expanded: true },
+          { key: 'chatHistory', present: true, enabled: true, hasContent: true, expanded: true },
+        ],
+        totals: {
+          messageCount: 2,
+          totalTokens: 19,
+          enabledEntryCount: 1,
+          enabledEntryTokens: 6,
+        },
+      });
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    translations: {
+      'preset.debuggerSummaryMessages': '{count} assembled messages',
+      'preset.debuggerSummaryTokens': '{tokens} total tokens',
+      'preset.tokenCount': '{count} tokens',
+    },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByRole('heading', { name: PRESET.name });
+
+  // Expand debugger panel
+  fireEvent.click(view.getByRole('button', { name: 'preset.debuggerExpand' }));
+  await view.findByRole('option', { name: 'Luna' });
+  await view.findByRole('option', { name: 'Moonlit Chat' });
+
+  fireEvent.change(view.getByLabelText('preset.debuggerConversation'), { target: { value: 'conv-1' } });
+  fireEvent.change(view.getByLabelText('preset.debuggerGenerationType'), { target: { value: 'regenerate' } });
+  fireEvent.click(view.getByRole('button', { name: 'preset.debuggerRun' }));
+
+  await view.findByText('Assembled system prompt for Luna');
+  assert.ok(view.getByText('Hello Luna!'));
+  assert.ok(view.getByText('2 assembled messages'));
+  assert.ok(view.getByText('19 total tokens'));
+  assert.deepEqual(previewRequestBody, {
+    characterId: 'char-1',
+    conversationId: 'conv-1',
+    generationType: 'regenerate',
+  });
+});

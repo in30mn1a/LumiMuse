@@ -322,6 +322,39 @@ export function deleteEntry(entryId: string): void {
   db.prepare('DELETE FROM prompt_preset_entries WHERE id = ?').run(entryId);
 }
 
+/**
+ * 批量原子更新预设条目的 sort_order。
+ * 要求所有 entryIds 均属于该 presetId 且不重复；不满足时返回 null，不写库。
+ */
+export function reorderEntries(presetId: string, entryIds: string[]): PresetEntry[] | null {
+  if (entryIds.length === 0) return null;
+  const seen = new Set<string>();
+  for (const entryId of entryIds) {
+    if (seen.has(entryId)) return null;
+    seen.add(entryId);
+  }
+
+  const db = getDb();
+  const now = nowIso();
+  const checkStmt = db.prepare('SELECT id FROM prompt_preset_entries WHERE id = ? AND preset_id = ?');
+  const updateStmt = db.prepare(
+    'UPDATE prompt_preset_entries SET sort_order = ?, updated_at = ? WHERE id = ? AND preset_id = ?',
+  );
+
+  const ok = db.transaction((ids: string[]) => {
+    for (const entryId of ids) {
+      if (!checkStmt.get(entryId, presetId)) return false;
+    }
+    for (let i = 0; i < ids.length; i += 1) {
+      updateStmt.run(i * 10, now, ids[i], presetId);
+    }
+    return true;
+  })(entryIds);
+
+  if (!ok) return null;
+  return listEntries(presetId);
+}
+
 export function loadCharacterModelPresetBindings(characterId: string): CharacterModelPresetBinding[] {
   const db = getDb();
   const rows = db.prepare(

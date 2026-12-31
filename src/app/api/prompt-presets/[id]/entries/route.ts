@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPreset, listEntries, upsertEntry } from '@/lib/prompt-presets';
 import { formatZodFieldErrors, promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { estimateTokens } from '@/lib/token-counter';
 
-/** GET /api/prompt-presets/[id]/entries — 列出条目（按 sort_order 升序） */
+/** GET /api/prompt-presets/[id]/entries — 列出条目（按 sort_order 升序，附精确 token 计数） */
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -10,7 +11,15 @@ export async function GET(
   const { id } = await params;
   const preset = getPreset(id);
   if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  return NextResponse.json({ entries: listEntries(id) });
+  const entries = listEntries(id).map(entry => ({
+    ...entry,
+    token_count: estimateTokens(entry.content),
+  }));
+  const total_enabled_tokens = entries.reduce(
+    (sum, entry) => sum + (entry.enabled ? entry.token_count : 0),
+    0,
+  );
+  return NextResponse.json({ entries, total_enabled_tokens });
 }
 
 /** POST /api/prompt-presets/[id]/entries — 新增条目 */
@@ -60,5 +69,5 @@ export async function POST(
     enabled: body.enabled,
     sort_order: body.sort_order,
   });
-  return NextResponse.json(entry, { status: 201 });
+  return NextResponse.json({ ...entry, token_count: estimateTokens(entry.content) }, { status: 201 });
 }

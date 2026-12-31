@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPreset, listEntries, upsertEntry } from '@/lib/prompt-presets';
-import { formatZodFieldErrors, promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { promptPresetEntryUpsertSchema } from '@/lib/schemas';
+import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
+import { estimateTokens } from '@/lib/token-counter';
 
-/** GET /api/prompt-presets/[id]/entries — 列出条目（按 sort_order 升序） */
+/** GET /api/prompt-presets/[id]/entries — 列出条目（按 sort_order 升序，附精确 token 计数） */
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -10,7 +12,15 @@ export async function GET(
   const { id } = await params;
   const preset = getPreset(id);
   if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  return NextResponse.json({ entries: listEntries(id) });
+  const entries = listEntries(id).map(entry => ({
+    ...entry,
+    token_count: estimateTokens(entry.content),
+  }));
+  const total_enabled_tokens = entries.reduce(
+    (sum, entry) => sum + (entry.enabled ? entry.token_count : 0),
+    0,
+  );
+  return NextResponse.json({ entries, total_enabled_tokens });
 }
 
 /** POST /api/prompt-presets/[id]/entries — 新增条目 */
@@ -22,19 +32,8 @@ export async function POST(
   const preset = getPreset(id);
   if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = promptPresetEntryUpsertSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema, { maxBytes: MEDIUM_JSON_MAX_BYTES });
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
 
   // 自动计算 sort_order：取现有 max(sort_order) + 10
@@ -60,5 +59,5 @@ export async function POST(
     enabled: body.enabled,
     sort_order: body.sort_order,
   });
-  return NextResponse.json(entry, { status: 201 });
+  return NextResponse.json({ ...entry, token_count: estimateTokens(entry.content) }, { status: 201 });
 }

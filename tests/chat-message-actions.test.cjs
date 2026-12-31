@@ -840,3 +840,118 @@ test('web-search deletion sends the empty legacy identifier and refreshes the or
   assert.deepEqual(refreshed, ['conv child']);
   assert.deepEqual(toasts, [{ messageText: 'message.webSearchDeleteConflict', type: 'error' }]);
 });
+
+test('handleEditAndRegenerate saves via PUT and immediately triggers regeneration with the updated content', async () => {
+  const useChatMessageActions = loadHook();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+    if (url === '/api/messages/user-nearest') {
+      return new Response(JSON.stringify({
+        ...message('user-nearest', 'user', 'updated prompt'),
+        deletedUrls: [],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: 'stop after capture' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const { result } = renderHook(() => useChatMessageActions(createOptions()));
+  let saved;
+  await act(async () => {
+    saved = await result.current.handleEditAndRegenerate('user-nearest', 'updated prompt', []);
+  });
+
+  assert.equal(saved, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, '/api/messages/user-nearest');
+  assert.equal(calls[0].method, 'PUT');
+  assert.deepEqual(calls[0].body, { content: 'updated prompt', attachments: [] });
+  assert.equal(calls[1].url, '/api/chat');
+  assert.equal(calls[1].body.content, 'updated prompt');
+  assert.equal(calls[1].body.regenerate_assistant_id, 'assistant-target');
+  assert.equal(calls[1].body.skip_user_insert, true);
+});
+
+test('handleEditAndRegenerate inserts a new assistant reply when no assistant follows the edited user message', async () => {
+  const useChatMessageActions = loadHook();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+    if (url === '/api/messages/user-tail') {
+      return new Response(JSON.stringify({
+        ...message('user-tail', 'user', 'edited tail'),
+        deletedUrls: [],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: 'stop after capture' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const options = createOptions({
+    messages: [
+      message('user-older', 'user', 'older'),
+      message('user-tail', 'user', 'tail'),
+    ],
+  });
+  const { result } = renderHook(() => useChatMessageActions(options));
+  let saved;
+  await act(async () => {
+    saved = await result.current.handleEditAndRegenerate('user-tail', 'edited tail', []);
+  });
+
+  assert.equal(saved, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, '/api/chat');
+  assert.equal(calls[1].body.content, 'edited tail');
+  assert.equal(calls[1].body.insert_assistant_after_user_id, 'user-tail');
+  assert.equal(calls[1].body.skip_user_insert, true);
+});
+
+test('handleEditAndRegenerate returns false and skips regeneration when PUT fails', async () => {
+  const useChatMessageActions = loadHook();
+  const calls = [];
+  const toasts = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method });
+    return new Response(JSON.stringify({ error: 'save failed' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const { result } = renderHook(() => useChatMessageActions(createOptions({
+    showToast: (messageText, type) => toasts.push({ messageText, type }),
+  })));
+  let saved;
+  await act(async () => {
+    saved = await result.current.handleEditAndRegenerate('user-nearest', 'draft text', []);
+  });
+
+  assert.equal(saved, false);
+  assert.deepEqual(calls, [{ url: '/api/messages/user-nearest', method: 'PUT' }]);
+  assert.deepEqual(toasts, [{ messageText: 'save failed', type: 'error' }]);
+});
+
+test('handleEditAndRegenerate skips when conversation is streaming or duplicating', async () => {
+  const useChatMessageActions = loadHook();
+  const { chatRuntimeStore } = require('../src/lib/chat-runtime-store.ts');
+  let fetchCalled = false;
+  global.fetch = async () => {
+    fetchCalled = true;
+    return new Response('{}', { status: 200 });
+  };
+
+  const { result } = renderHook(() => useChatMessageActions(createOptions()));
+  chatRuntimeStore.setCharFlag('char-a', 'duplicating', true);
+  let saved;
+  await act(async () => {
+    saved = await result.current.handleEditAndRegenerate('user-nearest', 'draft', []);
+  });
+  assert.equal(saved, false);
+  assert.equal(fetchCalled, false);
+});

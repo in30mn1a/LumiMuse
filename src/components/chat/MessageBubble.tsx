@@ -10,7 +10,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { splitByHighlightRanges, type TextHighlightRange } from '@/lib/text-highlight';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersion } from '@/lib/generated-image-assets';
-import { CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
+import { BranchIcon, CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
 import MessageMarkdown from '@/components/chat/MessageMarkdown';
@@ -36,7 +36,12 @@ interface Props {
   highlightRanges?: readonly TextHighlightRange[] | null;
   /** 返回（或 resolve 为）false 表示保存失败，编辑框保持打开并保留草稿；不返回值视为成功 */
   onEdit?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
+  /** 仅用户消息：保存编辑并立即重新生成回复；返回 false 表示保存失败并保留草稿 */
+  onEditAndRegenerate?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete?: (id: string) => void;
+  onBranchFromHere?: (id: string) => void;
+  branchDisabled?: boolean;
+  regenerateDisabled?: boolean;
   onRegenerate?: (id: string) => void;
   onRegenerateFromHere?: (id: string) => void;
   onSwitchVersion?: (id: string, versionIndex: number) => void;
@@ -195,16 +200,20 @@ function SummaryCard({
           {!editing && !selectionMode && (
             <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => setEditing(true)}
                 className="rounded-lg p-1 text-text-muted/50 transition-colors hover:bg-accent/10 hover:text-accent-dark"
                 title={t('memory.edit')}
+                aria-label={t('memory.edit')}
               >
                 <PencilIcon className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 onClick={() => onDelete?.(message.id)}
                 className="rounded-lg p-1 text-text-muted/50 transition-colors hover:bg-red-50 hover:text-red-400"
                 title={t('memory.delete')}
+                aria-label={t('memory.delete')}
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
@@ -220,6 +229,7 @@ function SummaryCard({
         {editing ? (
           <div className="flex flex-col gap-2">
             <textarea
+              aria-label={t('message.editSummaryLabel')}
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
               onKeyDown={e => {
@@ -331,7 +341,11 @@ function MessageBubbleInner({
   versionInfo,
   highlightRanges,
   onEdit,
+  onEditAndRegenerate,
   onDelete,
+  onBranchFromHere,
+  branchDisabled = false,
+  regenerateDisabled = false,
   onRegenerate,
   onRegenerateFromHere,
   onSwitchVersion,
@@ -409,14 +423,17 @@ function MessageBubbleInner({
     setEditing(true);
   };
 
-  const handleEditSave = async () => {
+  const handleEditSave = async (regenerate = false) => {
     if (savingEdit) return;
+    if (regenerate && (!isUser || !onEditAndRegenerate || regenerateDisabled)) return;
     if (editContent.trim() || editAttachments.length > 0) {
       setSavingEdit(true);
       try {
         // 始终传 editAttachments（即使是空数组），让 API 能清除旧附件
         // 等保存结果：明确得到 false 才算失败，留在编辑态保住草稿
-        const saved = await onEdit?.(message.id, editContent.trim(), editAttachments);
+        const saved = regenerate
+          ? await onEditAndRegenerate?.(message.id, editContent.trim(), editAttachments)
+          : await onEdit?.(message.id, editContent.trim(), editAttachments);
         if (saved === false) return;
       } finally {
         setSavingEdit(false);
@@ -428,7 +445,11 @@ function MessageBubbleInner({
   const handleEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      handleEditSave();
+      if (e.shiftKey && isUser && onEditAndRegenerate) {
+        if (!regenerateDisabled) void handleEditSave(true);
+        return;
+      }
+      void handleEditSave(false);
     }
     if (e.key === 'Escape') {
       setEditing(false);
@@ -476,9 +497,10 @@ function MessageBubbleInner({
 
         {/* ── 顶部 meta 行：角色名 + 时间 + 操作按钮 ── */}
         <div className={`message-meta flex items-center gap-2 whitespace-nowrap ${isUser ? 'text-white/75' : 'text-text-muted'}`}>
-          <span className="font-medium">{roleLabel}</span>
+          {/* 名字过长时截断，保证时间和操作按钮留在气泡内；上下内边距避免裁掉字形，负外边距抵消行高变化 */}
+          <span className="-my-0.5 min-w-0 truncate py-0.5 font-medium">{roleLabel}</span>
           {showTimestamps && message.created_at && (
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex shrink-0 items-center gap-1">
               <ClockIcon className="h-3 w-3" />
               {formatTime(message.created_at)}
             </span>
@@ -487,7 +509,7 @@ function MessageBubbleInner({
           {/* 操作按钮：PC hover 淡入，移动端点击切换 */}
           {!isStreaming && !isLoading && !editing && !selectionMode && (
             <div
-              className={`ml-auto flex items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
+              className={`ml-auto flex shrink-0 items-center gap-0.5 transition-opacity duration-150 ${isUser ? 'flex-row-reverse' : ''} ${showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'}`}
               onClick={e => e.stopPropagation()}
             >
               {/* 复制：已复制时显示 ✓，失败时提示手动复制 */}
@@ -522,6 +544,19 @@ function MessageBubbleInner({
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
+
+              {/* 从此处分支 */}
+              {onBranchFromHere && (
+                <button
+                  onClick={() => onBranchFromHere(message.id)}
+                  disabled={branchDisabled}
+                  className={`${isUser ? btnUser : btnAssistant} disabled:cursor-not-allowed disabled:opacity-40`}
+                  title={t('message.branchFromHere')}
+                  aria-label={t('message.branchFromHere')}
+                >
+                  <BranchIcon className="h-3.5 w-3.5" />
+                </button>
+              )}
 
               {/* 用户消息：重新回答 */}
               {isUser && (
@@ -593,6 +628,7 @@ function MessageBubbleInner({
             )}
             <textarea
               ref={editTextareaRef}
+              aria-label={t('message.edit')}
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
               onKeyDown={handleEditKeyDown}
@@ -604,11 +640,12 @@ function MessageBubbleInner({
               rows={3}
               autoFocus
             />
-            <div className="mt-2 flex items-center justify-end gap-2">
-              <span className={`text-xs ${isUser ? 'text-white/40' : 'text-text-muted/60'}`}>
-                {t('message.editKeyHint')}
+            <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+              <span className={`text-xs ${isUser ? 'text-white/50' : 'text-text-muted/60'}`}>
+                {t(isUser && onEditAndRegenerate ? 'message.editKeyHintUser' : 'message.editKeyHint')}
               </span>
               <button
+                type="button"
                 onClick={() => setEditing(false)}
                 className={`rounded-lg px-3 py-1 text-xs transition-colors ${
                   isUser ? 'text-white/70 hover:bg-white/20' : 'text-text-muted hover:bg-surface/60 dark:hover:bg-white/10'
@@ -617,7 +654,8 @@ function MessageBubbleInner({
                 {t('common.cancel')}
               </button>
               <button
-                onClick={handleEditSave}
+                type="button"
+                onClick={() => void handleEditSave(false)}
                 disabled={savingEdit}
                 className={`rounded-lg px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   isUser ? 'bg-white/25 text-white hover:bg-white/35' : 'bg-accent-solid text-white hover:bg-accent-dark'
@@ -625,6 +663,16 @@ function MessageBubbleInner({
               >
                 {t('common.save')}
               </button>
+              {isUser && onEditAndRegenerate && (
+                <button
+                  type="button"
+                  onClick={() => void handleEditSave(true)}
+                  disabled={savingEdit || regenerateDisabled}
+                  className="rounded-lg bg-white px-3 py-1 text-xs font-medium text-[var(--bubble-user-bg)] transition-colors hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {t('message.saveAndRegenerate')}
+                </button>
+              )}
             </div>
           </div>
         ) : isLoading ? (

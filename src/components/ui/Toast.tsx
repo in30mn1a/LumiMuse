@@ -22,6 +22,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from '@/lib/i18n-context';
 
 export type ToastType = 'success' | 'error' | 'info';
@@ -73,9 +74,11 @@ function ToastViewport({
   onDismiss: (id: number) => void;
 }) {
   const { t } = useTranslation();
-  if (items.length === 0) return null;
-  return (
-    <div className="pointer-events-none fixed bottom-6 left-1/2 z-[100] flex -translate-x-1/2 flex-col items-center gap-2">
+  if (items.length === 0 || typeof document === 'undefined') return null;
+  // Portal 到 body 顶层并标记 data-modal-exempt：Modal 背景隔离只处理 body 直接子节点，
+  // inert / aria-hidden 一旦加在祖先上就不可被子节点豁免，因此 Toast 必须独立于页面根容器挂载。
+  return createPortal(
+    <div data-modal-exempt="true" className="pointer-events-none fixed bottom-6 left-1/2 z-[100] flex -translate-x-1/2 flex-col items-center gap-2">
       {items.map(item => (
         <div
           key={item.id}
@@ -101,7 +104,8 @@ function ToastViewport({
           </button>
         </div>
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

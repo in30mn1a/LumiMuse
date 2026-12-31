@@ -98,7 +98,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
 
   const nowExpr = timestampMode === 'sqlite_now' ? `datetime('now')` : null;
 
-  function bindNow(db: Database.Database): { sql: string; params: unknown[] } {
+  function bindNow(): { sql: string; params: unknown[] } {
     if (nowExpr) return { sql: nowExpr, params: [] };
     return { sql: '?', params: [new Date().toISOString()] };
   }
@@ -141,7 +141,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
           if (failed) {
             const reviveEntries = Object.entries(options.reviveColumns || {});
             for (const [key] of reviveEntries) assertSafeIdent(key, 'column');
-            const now = bindNow(db);
+            const now = bindNow();
             const setParts = [
               `status = 'pending'`,
               `claim_token = NULL`,
@@ -163,7 +163,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
         }
       }
 
-      const now = bindNow(db);
+      const now = bindNow();
       const keys = columnEntries.map(([key]) => quoteIdent(key));
       const placeholders = columnEntries.map(() => '?');
       // created_at / updated_at：若调用方未提供则由模块补上
@@ -229,7 +229,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
          ${limitSql}`,
       ).all(...params, ...(limit === null ? [] : [limit])) as Array<{ id: number }>;
 
-      const now = bindNow(db);
+      const now = bindNow();
       for (const row of rows) {
         // 不在 claim 时清 error_message：部分旧表/精简 fixture 可能无该列；
         // 完成/失败路径会写入最终诊断字段。
@@ -279,7 +279,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
     if (!task.claim_token) return false;
     const extra = Object.entries(options.columns || {});
     for (const [key] of extra) assertSafeIdent(key, 'column');
-    const now = bindNow(db);
+    const now = bindNow();
     const extraSql = extra.map(([key]) => `${quoteIdent(key)} = ?`).join(', ');
     const result = db.prepare(
       `UPDATE ${table}
@@ -306,7 +306,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
     errorMessage: string,
   ): boolean {
     if (!task.claim_token) return false;
-    const now = bindNow(db);
+    const now = bindNow();
     const retrySql = incrementRetryOnFail ? 'retry_count = retry_count + 1,' : '';
     const result = db.prepare(
       `UPDATE ${table}
@@ -337,7 +337,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
     if (!task.claim_token) return false;
     const extra = Object.entries(options.columns || {});
     for (const [key] of extra) assertSafeIdent(key, 'column');
-    const now = bindNow(db);
+    const now = bindNow();
     const retrySql = options.incrementRetry ? 'retry_count = retry_count + 1,' : '';
     const extraSql = extra.map(([key]) => `${quoteIdent(key)} = ?`).join(', ');
     const result = db.prepare(
@@ -361,7 +361,7 @@ export function createDbTaskQueue(config: DbTaskQueueConfig) {
   }
 
   function recoverStale(db: Database.Database): number {
-    const now = bindNow(db);
+    const now = bindNow();
     const result = db.prepare(
       `UPDATE ${table}
        SET status = 'pending',

@@ -224,11 +224,13 @@ test('ImageManagerModal gallery selection button uses IconButton, reveals on foc
 
   const selectBtn = view.getByRole('button', { name: 'chat.imageSelect' });
   assert.equal(selectBtn.getAttribute('type'), 'button');
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'false');
   assert.ok(selectBtn.classList.contains('hit-target-min'));
   assert.ok(selectBtn.classList.contains('focus-visible:opacity-100'));
 
   fireEvent.click(selectBtn);
-  assert.ok(view.getByRole('button', { name: 'chat.imageUnselect' }));
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(selectBtn.getAttribute('aria-label'), 'chat.imageSelect');
   // Clicking the selection button must not open the full-tile preview dialog.
   assert.equal(view.queryByRole('dialog'), null);
 });

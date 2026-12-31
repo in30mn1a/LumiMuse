@@ -206,7 +206,7 @@ export function ModelPicker({
                 return (
                   <li
                     key={model}
-                    className={`group flex w-full items-center text-left text-xs transition-colors focus-within:bg-accent/10 ${
+                    className={`group flex w-full items-center text-left text-xs transition-colors ${
                       isSelected
                         ? 'bg-accent/10 text-accent-dark font-medium'
                         : 'text-text-secondary hover:bg-accent/5'
@@ -222,7 +222,7 @@ export function ModelPicker({
                       onClick={() => handleSelectModel(model)}
                       onFocus={() => setActiveIndex(index)}
                       onKeyDown={(e) => handleDialogModelButtonKeyDown(e, index)}
-                      className="min-w-0 flex-1 cursor-pointer truncate py-1.5 pl-3 text-left outline-none"
+                      className="min-w-0 flex-1 cursor-pointer truncate py-1.5 pl-3 text-left"
                     >
                       {model}
                     </button>
@@ -237,10 +237,10 @@ export function ModelPicker({
                       aria-pressed={isPinned}
                       aria-label={pinLabel}
                       title={pinLabel}
-                      className={`mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-accent/50 ${
+                      className={`mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md transition-opacity focus-visible:opacity-100 focus-visible:-outline-offset-2 ${
                         isPinned
                           ? 'text-accent-dark'
-                          : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`
+                          : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'hover-reveal opacity-0 group-hover:opacity-100'}`
                       }`}
                     >
                       <PinIcon className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
@@ -266,7 +266,7 @@ export function ModelPicker({
                     onClick={() => handleSelectModel(model)}
                     onFocus={() => setActiveIndex(index)}
                     onKeyDown={(e) => handleListboxOptionKeyDown(e, index, model)}
-                    className={`flex w-full cursor-pointer items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
+                    className={`flex w-full cursor-pointer items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors ${
                       isSelected
                         ? 'bg-accent/10 text-accent-dark font-medium'
                         : 'text-text-secondary hover:bg-accent/5'
@@ -374,7 +374,7 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
                   onClick={() => handleSelectEffort(effort)}
                   onFocus={() => setActiveIndex(index)}
                   onKeyDown={(e) => handleEffortOptionKeyDown(e, index, effort)}
-                  className={`w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
+                  className={`w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors ${
                     isSelected
                       ? 'bg-accent/10 text-accent-dark font-medium'
                       : 'text-text-secondary hover:bg-accent/5'

@@ -138,8 +138,10 @@ test('宏摘走用户正文后，生图指令不新增 user，保留图片时放
   const current = makeMessage(1, 'user', 'CURRENT');
   const assemble = () => assembler.assemblePresetPrompt(makeCharacter(), [current], settings, '', undefined, preset, entries);
   const textOnly = await assemble();
-  assert.equal(textOnly.some(message => message.role === 'user'), false);
-  assert.equal(textOnly[0].content, 'CURRENT');
+  assert.ok(textOnly.some(message => message.role === 'system' && message.content === 'CURRENT'));
+  const textOnlyUsers = textOnly.filter(message => message.role === 'user');
+  assert.equal(textOnlyUsers.length, 1, '纯文本首轮被搬进 system 后仍应有一条承载本轮指令的 user');
+  assert.match(textOnlyUsers[0].content, /\[IMG\]/);
 
   const data = 'data:image/png;base64,QUJD';
   current.metadata.attachments = [{ type: 'image', name: 'photo.png', data }];
@@ -1310,7 +1312,11 @@ test('show_timestamps=true 时非法 created_at 回退字符串也能干净摘�
   );
 
   assertCleanChatMessages(result);
-  assert.equal(result.filter(m => m.role === 'user').length, 0, '非法时间前缀也应随原轮次一起删除');
+  assert.equal(
+    result.some(m => m.role === 'user' && typeof m.content === 'string' && TIMESTAMP_ONLY_RE.test(m.content.trim())),
+    false,
+    '非法时间前缀不应残留成 user 轮次',
+  );
   const joined = flattenTexts(result).join('\n');
   assert.equal(joined.includes('not-a-valid-date-fallback'), false, '不应残留非法时间戳前缀');
   assert.equal((joined.match(/INVALID_DATE_USER_TEXT/g) || []).length, 1);
@@ -1348,7 +1354,10 @@ for (const [label, attachments] of [
     const images = result.flatMap(m => Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url') : []);
     assert.equal(images.length, attachments.filter(a => a.type === 'image').length);
     if (!attachments.some(a => a.type === 'image')) {
-      assert.equal(result.filter(m => m.role === 'user').length, 0, '无图片/搜索/说明时应完整删除原 user 轮次');
+      for (const user of result.filter(m => m.role === 'user')) {
+        assert.ok(!String(user.content).includes('[2026-08-30 Sun 10:50]') && !String(user.content).includes('TS_ATT_QUESTION'),
+          '原轮次正文与时间戳应完整摘除，不残留在任何 user 上');
+      }
     } else {
       const imageUser = result.find(m => m.role === 'user' && Array.isArray(m.content));
       assert.ok(imageUser, '含图片时保留多模态 user 轮次');
@@ -1505,5 +1514,103 @@ test('show_timestamps=true 时 {{lastUserMessage}} 移入 system 后 lastUserIsS
   assert.ok(reportedStale, '应通过 onStaleUser 报告旧 user');
   assert.equal(reportedStale.content, '[2026-08-30 Sun 10:40] 旧问题');
   assert.equal(String(reportedStale.content).includes('[REPLIES]'), false, '回复提醒不应挂到旧 user 上');
+});
+
+// ── 当前轮 user 被 {{lastUserMessage}} 搬进 system 后的收尾归属 ────────────────────
+
+const INLINE_IMAGE_USER_MARK = '在以上角色对话正文之后';
+
+for (const show_timestamps of [true, false]) {
+  for (const withPill of [false, true]) {
+    test(`当前轮 user 移入 system 时生图指令不挂到旧 user（show_timestamps=${show_timestamps}, pill=${withPill}）`, async () => {
+      const preset = lib.createPreset({ name: `system-last-user-image-${show_timestamps}-${withPill}` });
+      lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', is_marker: true, marker_key: 'chatHistory', sort_order: 10 });
+      lib.upsertEntry({ preset_id: preset.id, name: 'Current', role: 'system', content: '<input>{{lastUserMessage}}</input>', sort_order: 20 });
+
+      const result = await assembler.assemblePresetPrompt(
+        makeCharacter(),
+        [
+          { ...makeMessage(1, 'user', 'OLD_USER_TURN'), created_at: '2026-08-30T01:40:00.000Z' },
+          { ...makeMessage(2, 'assistant', 'OLD_ASSISTANT_TURN'), created_at: '2026-08-30T01:41:00.000Z' },
+          { ...makeMessage(3, 'user', 'CURRENT_USER_TURN'), created_at: '2026-08-30T01:50:00.000Z' },
+        ],
+        {
+          ...DEFAULT_SETTINGS,
+          show_timestamps,
+          image_gen: { ...DEFAULT_SETTINGS.image_gen, enabled: true, inline_prompt: true, inline_prompt_position: 'last_user' },
+        },
+        '',
+        TOKYO_TIME,
+        preset,
+        lib.loadEnabledEntries(preset.id),
+        withPill ? { behaviorPillText: 'CURRENT_TURN_PILL' } : undefined,
+      );
+
+      assertCleanChatMessages(result);
+      const texts = flattenTexts(result);
+      const macroIdx = texts.findIndex(text => text.includes('<input>CURRENT_USER_TURN</input>'));
+      assert.ok(macroIdx >= 0, '宏 system 条目应包含本轮原话');
+      const oldUser = result.find(m => m.role === 'user' && texts[result.indexOf(m)].includes('OLD_USER_TURN'));
+      assert.ok(oldUser, '旧 user 历史应保留');
+      const oldText = typeof oldUser.content === 'string' ? oldUser.content : '';
+      assert.equal(oldText.includes(INLINE_IMAGE_USER_MARK), false, '生图指令不得挂到更早的旧 user 上');
+      assert.equal(oldText.includes('CURRENT_TURN_PILL'), false, '行为药丸不得挂到更早的旧 user 上');
+
+      const imageMessages = result.filter(m => flattenTexts([m]).some(t => t.includes(INLINE_IMAGE_USER_MARK) && m.role === 'user'));
+      assert.equal(imageMessages.length, 1, '完整生图指令应恰好挂在一条 user 消息上');
+      assert.ok(result.indexOf(imageMessages[0]) > macroIdx, '承载生图指令的 user 应位于本轮宏内容之后（属于当前轮）');
+      if (withPill) {
+        assert.ok(flattenTexts([imageMessages[0]]).join('\n').includes('CURRENT_TURN_PILL'), '有药丸时药丸与生图指令应同挂本轮新 user');
+      }
+    });
+
+    test(`当前轮 user 移入 system 的新对话首轮至少有一条 user（show_timestamps=${show_timestamps}, inline=${withPill}）`, async () => {
+      const preset = lib.createPreset({ name: `first-turn-no-user-${show_timestamps}-${withPill}` });
+      lib.upsertEntry({ preset_id: preset.id, name: 'History', role: 'system', is_marker: true, marker_key: 'chatHistory', sort_order: 10 });
+      lib.upsertEntry({ preset_id: preset.id, name: 'Current', role: 'system', content: '<input>{{lastUserMessage}}</input>', sort_order: 20 });
+
+      const result = await assembler.assemblePresetPrompt(
+        makeCharacter(),
+        [{ ...makeMessage(1, 'user', 'FIRST_TURN_USER_WORDS'), created_at: '2026-08-30T01:50:00.000Z' }],
+        {
+          ...DEFAULT_SETTINGS,
+          show_timestamps,
+          image_gen: { ...DEFAULT_SETTINGS.image_gen, enabled: withPill, inline_prompt: withPill, inline_prompt_position: 'last_user' },
+        },
+        '',
+        TOKYO_TIME,
+        preset,
+        lib.loadEnabledEntries(preset.id),
+      );
+
+      assertCleanChatMessages(result);
+      const users = result.filter(m => m.role === 'user');
+      assert.ok(users.length >= 1, '新对话首轮请求里不能一条 user 都没有');
+      for (const user of users) {
+        assert.equal(flattenTexts([user]).some(t => TIMESTAMP_ONLY_RE.test(t.trim())), false, '不能只剩孤儿时间戳 user');
+      }
+      const joined = flattenTexts(result).join('\n');
+      assert.ok(joined.includes('FIRST_TURN_USER_WORDS'), '本轮原话仍在请求中');
+      if (withPill) {
+        const imgUsers = users.filter(u => flattenTexts([u]).some(t => t.includes(INLINE_IMAGE_USER_MARK)));
+        assert.equal(imgUsers.length, 1, '首轮开启生图时完整生图指令也不能丢失');
+      }
+    });
+  }
+}
+
+test('buildHistoryMessages 元数据只保留收尾需要的字段，不含 timestampPrefix 与 macroBody', async () => {
+  const { buildHistoryMessages } = require('@/lib/prompt-messages');
+  const current = { ...makeMessage(1, 'user', '正文'), created_at: '2026-08-30T01:50:00.000Z' };
+  const { history, metadata } = await buildHistoryMessages(
+    [current],
+    { ...DEFAULT_SETTINGS, show_timestamps: true },
+    TOKYO_TIME,
+    0,
+  );
+  assert.equal(history.length, 1);
+  for (const meta of metadata.values()) {
+    assert.deepEqual(Object.keys(meta).sort(), ['unreadableImageNotes', 'webSearchBlock']);
+  }
 });
 

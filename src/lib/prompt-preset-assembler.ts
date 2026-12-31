@@ -531,18 +531,26 @@ export async function assemblePresetPrompt(
   }
 
   // {{lastUserMessage}} 会把原话搬进别的条目，历史里的原消息随之被摘掉。最后一条 user 之后若还有
-  // 承载原话的宏条目或更早的历史，它就不属于本轮，药丸不能挂上去（否则会变成对旧消息的要求）。
+  // 承载原话的宏条目或更早的历史，它就不属于本轮，本轮药丸/生图指令不能挂上去（否则会变成对旧消息的要求）。
   // 这里按渲染期精确追踪的消息对象判断，不用子串 includes：否则主人发「好」「继续」等短词时，
-  // 后续无关的 system/assistant 条目恰好包含该字会被误判。
-  const lastUserIsStale = Boolean(behaviorPillText || instructions.replyReminder || options?.deferredReplyInstruction)
-    && usesLastUserMessageMacro
-    && result.findLastIndex(message => message.role === 'user') < result.findLastIndex(message => (
-      history.includes(message) || macroUserCarriers.has(message)
-    ));
+  // 后续无关的 system/assistant 条目恰好包含该字会被误判；也不依赖残留的孤儿时间戳充当 user。
+  const lastUserIndex = result.findLastIndex(message => message.role === 'user');
+  const lastUser = lastUserIndex >= 0 ? result[lastUserIndex] : undefined;
+  // stripMacroUser 对当前轮原消息要么整条删除、要么换成只含图片/资料的残余对象，不会保留 history 中的原引用；
+  // 所以结果里最后一条 user 若仍是 history 原对象，一定是更早的历史轮次。
+  const lastUserIsStale = Boolean(usesLastUserMessageMacro && lastUserRaw)
+    && (!lastUser
+      || history.includes(lastUser)
+      || lastUserIndex < result.findLastIndex(message => (
+        history.includes(message) || macroUserCarriers.has(message)
+      )));
 
   result.push({ role: 'system', content: instructions.system });
   const assembled = finishPrompt(result, instructions, { kind: 'preset', lastUserIsStale });
-  // 行为药丸在这种布局下已生成本轮 user。脚本失败重装时也要刷新判断。
-  options?.onStaleUser?.(lastUserIsStale && !behaviorPillText ? assembled.findLast(m => m.role === 'user') : undefined);
+  // 新建了本轮 user（药丸或生图指令）时回复提醒跟它一起；只有旧 user 时报告给运行时避开。
+  const createsCurrentTurnUser = lastUserIsStale && Boolean(behaviorPillText || instructions.userImage);
+  options?.onStaleUser?.(
+    lastUserIsStale && !createsCurrentTurnUser ? assembled.findLast(m => m.role === 'user') : undefined,
+  );
   return assembled;
 }

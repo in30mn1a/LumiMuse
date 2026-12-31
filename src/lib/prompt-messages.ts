@@ -35,10 +35,6 @@ export function normalizeMemoryContextText(memoryText: string): string {
 }
 
 export interface HistoryMessageMetadata {
-  /** 时间戳前缀（如 `[2026-08-30 Sun 10:50] `）；未启用或无 created_at 时为空串。 */
-  timestampPrefix: string;
-  /** 供 {{lastUserMessage}} 等宏消费的原始正文（用户文本 + 文本附件，不含时间戳与非宏内容）。 */
-  macroBody: string;
   /** 联网资料块（非宏内容，宏摘除正文后需保留）。 */
   webSearchBlock: string;
   /** 不可读图片附件说明（非宏内容，宏摘除正文后需保留）。 */
@@ -93,8 +89,6 @@ export async function buildHistoryMessages(
       const summaryMessage: ChatMessage = { role: 'assistant', content: `[对话总结]\n${message.content}` };
       history.unshift(summaryMessage);
       metadata.set(summaryMessage, {
-        timestampPrefix: '',
-        macroBody: message.content,
         webSearchBlock: '',
         unreadableImageNotes: [],
       });
@@ -102,12 +96,10 @@ export async function buildHistoryMessages(
     }
 
     // 时间戳前缀
-    let timestampPrefix = '';
     let textContent = message.content;
     if (settings.show_timestamps && message.created_at) {
       const timestamp = formatChatTimestamp(message.created_at, timeContext);
-      timestampPrefix = `[${timestamp}] `;
-      textContent = `${timestampPrefix}${message.content}`;
+      textContent = `[${timestamp}] ${message.content}`;
     }
 
     // 联网资料排在正文和文本附件之后，并通过结构化元数据记录，供预设宏安全剥离正文与时间戳。
@@ -115,7 +107,6 @@ export async function buildHistoryMessages(
 
     // 附件处理：只有用户消息才可能有附件
     const attachments = meta.attachments;
-    const macroBody = buildMessageTokenCountContent(message.content, message.role, attachments);
     const unreadableImageNotes: string[] = [];
     if (message.role === 'user' && attachments && attachments.length > 0) {
       let hasImage = false;
@@ -168,8 +159,6 @@ export async function buildHistoryMessages(
     const chatMessage: ChatMessage = { role: message.role as 'user' | 'assistant', content };
     history.unshift(chatMessage);
     metadata.set(chatMessage, {
-      timestampPrefix,
-      macroBody,
       webSearchBlock,
       unreadableImageNotes,
     });
@@ -250,15 +239,22 @@ export function finishPrompt(
 ): ChatMessage[] {
   const merged = mergeConsecutiveRoles(messages);
   if (layout.kind === 'standard') attachText(merged, layout.tailBlock, 'before');
-  if (behaviorPillText && layout.kind === 'preset' && layout.lastUserIsStale) {
-    merged.push({ role: 'user', content: behaviorPillText });
-  } else {
-    attachText(merged, behaviorPillText, 'after');
+  if (layout.kind === 'preset' && layout.lastUserIsStale) {
+    // 原话被 {{lastUserMessage}} 移走，剩余的最后一条 user 属于更早的历史（或已被整条摘掉）。
+    // 药丸、生图指令和回复提醒都属于本轮：不污染旧 user，也不静默丢弃，需要承载体时新建本轮 user。
+    if (behaviorPillText || userImage) {
+      merged.push({
+        role: 'user',
+        content: [behaviorPillText, replyReminder, userImage].filter(Boolean).join('\n\n'),
+      });
+    } else if (!merged.some(message => message.role === 'user')) {
+      // 首轮唯一的 user 被宏搬进 system 且没有本轮指令可挂时，补一条最小 user，避免请求一条 user 都没有。
+      merged.push({ role: 'user', content: '（请根据最新输入回应。）' });
+    }
+    return merged;
   }
-  // 原话被预设移到 system 时不能把提醒挂在旧消息上，仍保留系统指令。
-  if (layout.kind === 'standard' || !layout.lastUserIsStale || behaviorPillText) {
-    attachText(merged, replyReminder, layout.kind === 'preset' ? 'preset-image' : 'after');
-  }
+  attachText(merged, behaviorPillText, 'after');
+  attachText(merged, replyReminder, layout.kind === 'preset' ? 'preset-image' : 'after');
   attachText(merged, userImage, layout.kind === 'preset' ? 'preset-image' : 'after');
   return merged;
 }

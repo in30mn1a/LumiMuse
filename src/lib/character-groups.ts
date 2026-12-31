@@ -375,15 +375,15 @@ export function sameCharacterLayout(a: CharacterLayoutEntry[], b: CharacterLayou
  * 与服务端写入规则一致：顶层按位置编号，组内成员从 0 编号；
  * 布局里没出现的角色（例如别处刚新建的）原样保留。
  */
-export function applyCharacterLayout(
-  characters: Character[],
+export function applyCharacterLayout<T extends LayoutCharacter>(
+  characters: T[],
   groups: CharacterGroup[],
   layout: CharacterLayoutEntry[],
   now: string = new Date().toISOString(),
-): { characters: Character[]; groups: CharacterGroup[] } {
+): { characters: T[]; groups: CharacterGroup[] } {
   const characterById = new Map(characters.map(character => [character.id, character]));
   const groupById = new Map(groups.map(group => [group.id, group]));
-  const nextCharacters: Character[] = [];
+  const nextCharacters: T[] = [];
   const nextGroups: CharacterGroup[] = [];
   const placed = new Set<string>();
 

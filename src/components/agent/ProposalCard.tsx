@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   proposalItemTarget,
   type ProposalEvidenceMemory,
@@ -73,7 +73,7 @@ interface Props {
 }
 
 /** 修改提案卡片：逐项勾选后统一批准，已生效的项可以撤销。 */
-export default function ProposalCard({ proposalId, initialView, busy = false, decidable = true, onDecided }: Props) {
+const ProposalCard = memo(function ProposalCard({ proposalId, initialView, busy = false, decidable = true, onDecided }: Props) {
   const { t } = useTranslation();
   const [view, setView] = useState<ProposalView | null>(initialView ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -299,4 +299,6 @@ export default function ProposalCard({ proposalId, initialView, busy = false, de
       )}
     </section>
   );
-}
+});
+
+export default ProposalCard;

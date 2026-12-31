@@ -28,7 +28,7 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Character, CharacterGroup, Conversation } from '@/types';
+import { Character, CharacterGroup, CharacterSummary, Conversation } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { formatShortDate } from '@/lib/chat-view-utils';
@@ -107,7 +107,7 @@ export interface SidebarChat {
 
 interface Props {
   selectedId: string | null;
-  onSelect: (id: string, character: Character) => void;
+  onSelect: (id: string, character: CharacterSummary) => void;
   chat?: SidebarChat | null;
 }
 
@@ -186,9 +186,9 @@ function ConversationRows({ id, chat }: { id: string; chat: SidebarChat }) {
 }
 
 interface CardProps {
-  character: Character;
+  character: CharacterSummary;
   selected: boolean;
-  onSelect: (id: string, character: Character) => void;
+  onSelect: (id: string, character: CharacterSummary) => void;
   actionMenuLabel: string;
   actionMenuItems: ActionMenuItem[];
   /** 正被另一个角色拖到上面：松手就会合并成分组 */
@@ -199,7 +199,7 @@ interface CardProps {
   attached?: boolean;
 }
 
-/** 单张可拖拽角色卡片：卡片本体作为拖拽手柄，右侧操作菜单独立可点 */
+/** 单张可拖拽角色卡片：主按钮负责选择与拖拽排序，右侧操作菜单作为兄弟元素避免嵌套交互控件 */
 function SortableCharacterCard({
   character,
   selected,
@@ -214,6 +214,7 @@ function SortableCharacterCard({
     attributes,
     listeners,
     setNodeRef,
+    setActivatorNodeRef,
     transform,
     transition,
     isDragging,
@@ -232,71 +233,68 @@ function SortableCharacterCard({
     <div
       ref={setNodeRef}
       style={style}
-      className={`group flex w-full items-center gap-3 px-2 py-1.5 text-left transition-colors duration-200 ${
+      // h-14（56px）与 master 的 py-1.5 + min-h-11 及拖拽预览一致；左右内边距移进主按钮，消除不可点空隙
+      className={`group flex h-14 w-full items-center pr-2 text-left transition-colors duration-200 ${
         attached && !isDragging ? 'rounded-t-xl' : 'rounded-xl'
       } ${
         combineTarget
           ? 'bg-accent/12 ring-2 ring-accent'
           : selected ? 'bg-accent/10' : 'hover:bg-surface-2'
-      } ${isDragging ? `cursor-grabbing ${overlayDrag ? '' : 'bg-surface shadow-lg'}` : 'cursor-grab'}`}
-      // 拖拽 listeners 只挂在卡片本体，编辑按钮自行 stopPropagation 即可豁免
-      {...attributes}
-      {...listeners}
-      onClick={() => {
-        if (isDragging) return;
-        onSelect(character.id, character);
-      }}
-      // Enter 保留角色选择语义；其余按键继续交给 dnd-kit，避免覆盖 KeyboardSensor listener。
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          if (isDragging) return;
-          e.preventDefault();
-          onSelect(character.id, character);
-          return;
-        }
-        listeners?.onKeyDown?.(e);
-      }}
-      role="button"
-      tabIndex={0}
+      } ${isDragging ? (overlayDrag ? '' : 'bg-surface shadow-lg') : ''}`}
     >
-      <div
-        className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl ${
-          selected ? 'bg-accent-solid text-white' : 'bg-surface-2 text-text-secondary'
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        {...attributes}
+        {...listeners}
+        onClick={() => {
+          if (isDragging) return;
+          onSelect(character.id, character);
+        }}
+        // Enter 保留角色选择语义；其余按键继续交给 dnd-kit，避免覆盖 KeyboardSensor listener。
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            if (isDragging) return;
+            e.preventDefault();
+            onSelect(character.id, character);
+            return;
+          }
+          listeners?.onKeyDown?.(e);
+        }}
+        className={`flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-xl py-1.5 pl-2 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
-        {character.avatar_url ? (
-          <img
-            src={character.avatar_url}
-            alt={character.name}
-            className="h-full w-full object-cover"
-            loading="lazy"
-            draggable={false}
-          />
-        ) : (
-          <span className="text-sm font-semibold">{character.name[0]}</span>
-        )}
-      </div>
+        <div
+          className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl ${
+            selected ? 'bg-accent-solid text-white' : 'bg-surface-2 text-text-secondary'
+          }`}
+        >
+          {character.avatar_url ? (
+            <img
+              src={character.avatar_url}
+              alt={character.name}
+              className="h-full w-full object-cover"
+              loading="lazy"
+              draggable={false}
+            />
+          ) : (
+            <span className="text-sm font-semibold">{character.name[0]}</span>
+          )}
+        </div>
 
-      <div className="min-w-0 flex-1">
-        <span className={`block truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
-      </div>
+        <div className="min-w-0 flex-1">
+          <span className={`block truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
+        </div>
+      </button>
 
-      <div
-        // 操作按钮要避开拖拽手势：阻止 pointerdown 冒泡到卡片，否则 dnd-kit 会把按下当成开始拖
-        onPointerDown={e => e.stopPropagation()}
-        onMouseDown={e => e.stopPropagation()}
-        onTouchStart={e => e.stopPropagation()}
-        onClick={e => e.stopPropagation()}
-        className="shrink-0"
-      >
-        <ActionMenu triggerLabel={actionMenuLabel} items={actionMenuItems} />
-      </div>
+      <ActionMenu triggerLabel={actionMenuLabel} items={actionMenuItems} />
     </div>
   );
 }
 
 /** 分组页拖动时跟手的卡片副本（不受列表滚动区裁切，能拖到标题栏上） */
-function CharacterCardPreview({ character, selected }: { character: Character; selected: boolean }) {
+function CharacterCardPreview({ character, selected }: { character: CharacterSummary; selected: boolean }) {
   return (
     <div className="flex w-full cursor-grabbing items-center gap-3 rounded-xl bg-surface px-2 py-1.5 shadow-lg ring-1 ring-border-light">
       <div
@@ -319,7 +317,7 @@ function CharacterCardPreview({ character, selected }: { character: Character; s
 }
 
 /** 分组图标：最多四个成员头像拼成 2×2 */
-function GroupAvatarStack({ members, highlighted = false }: { members: Character[]; highlighted?: boolean }) {
+function GroupAvatarStack({ members, highlighted = false }: { members: CharacterSummary[]; highlighted?: boolean }) {
   return (
     <div
       aria-hidden="true"
@@ -355,7 +353,7 @@ function MemberCount({ count }: { count: number }) {
 
 interface GroupRowProps {
   group: CharacterGroupEntry;
-  members: Character[];
+  members: CharacterSummary[];
   /** 选中的角色在这个分组里 */
   containsSelected: boolean;
   /** 正被角色拖到上面：松手就会加入 */
@@ -441,7 +439,7 @@ function SortableGroupRow({
 
 interface GroupHeaderProps {
   group: CharacterGroupEntry;
-  members: Character[];
+  members: CharacterSummary[];
   /** 正在拖动组内成员：标题栏变成「移出分组」的落点 */
   dragging: boolean;
   /** 被拖的成员此刻就在标题栏上 */
@@ -507,7 +505,7 @@ function siblingKeys(snapshot: ListSnapshot): Set<string> {
 export default function CharacterList({ selectedId, onSelect, chat }: Props) {
   const router = useRouter();
   // 优先用模块缓存做首屏，避免移动端 Modal 重挂载时空白闪一下
-  const [characters, setCharacters] = useState<Character[]>(() => getCharacterListCache() ?? []);
+  const [characters, setCharacters] = useState<CharacterSummary[]>(() => getCharacterListCache() ?? []);
   const [groups, setGroups] = useState<CharacterGroup[]>(() => getCharacterGroupsCache() ?? []);
   const [listError, setListError] = useState('');
   const [loading, setLoading] = useState(() => getCharacterListCache() === null);
@@ -809,7 +807,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     }));
   };
 
-  const moveGroupMemberByOffset = (group: CharacterGroupEntry, character: Character, offset: -1 | 1) => {
+  const moveGroupMemberByOffset = (group: CharacterGroupEntry, character: CharacterSummary, offset: -1 | 1) => {
     const index = group.members.indexOf(character.id);
     const targetIndex = index + offset;
     if (index < 0 || targetIndex < 0 || targetIndex >= group.members.length) return;
@@ -823,7 +821,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     }));
   };
 
-  const handleAddCharacterToGroup = (character: Character, targetGroup: CharacterGroupEntry) => {
+  const handleAddCharacterToGroup = (character: CharacterSummary, targetGroup: CharacterGroupEntry) => {
     const next = insertIntoGroup(layout, character.id, targetGroup.id, targetGroup.members.length);
     if (sameCharacterLayout(next, layout)) return;
     void commitLayout(layout, next);
@@ -833,7 +831,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     }));
   };
 
-  const handleRemoveCharacterFromGroup = (character: Character, group: CharacterGroupEntry) => {
+  const handleRemoveCharacterFromGroup = (character: CharacterSummary, group: CharacterGroupEntry) => {
     const next = moveCharacterToTopLevel(layout, character.id, groupKey(group.id), 'after');
     if (sameCharacterLayout(next, layout)) return;
     void commitLayout(layout, next);
@@ -850,12 +848,12 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
 
   const membersOf = (group: CharacterGroupEntry) => group.members
     .map(id => characterById.get(id))
-    .filter((member): member is Character => Boolean(member));
+    .filter((member): member is CharacterSummary => Boolean(member));
 
   const combineTargetId = dropIntent?.kind === 'combine' ? dropIntent.targetId : null;
   const joinGroupId = dropIntent?.kind === 'join' ? dropIntent.groupId : null;
 
-  const buildCharacterMenuItems = (character: Character, index: number, total: number): ActionMenuItem[] => {
+  const buildCharacterMenuItems = (character: CharacterSummary, index: number, total: number): ActionMenuItem[] => {
     const items: ActionMenuItem[] = [
       {
         type: 'link',
@@ -965,7 +963,7 @@ export default function CharacterList({ selectedId, onSelect, chat }: Props) {
     },
   ];
 
-  const renderCharacter = (character: Character, index: number, total: number) => {
+  const renderCharacter = (character: CharacterSummary, index: number, total: number) => {
     const sidebarChat = chat && chat.characterId === character.id && selectedId === character.id ? chat : null;
     return (
       <Fragment key={character.id}>

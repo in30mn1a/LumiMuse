@@ -207,7 +207,7 @@ test('ActionMenu supports keyboard navigation (Enter, Space, Arrow keys, Home, E
   await view.findByText('Carol');
 
   const aliceTrigger = view.getByRole('button', { name: 'Actions for Alice' });
-  const aliceCard = aliceTrigger.closest('[aria-roledescription="sortable"]');
+  const aliceCard = view.getByText('Alice').closest('[aria-roledescription="sortable"]');
 
   // Open with Space: must NOT start dnd-kit keyboard drag or select Alice
   aliceTrigger.focus();

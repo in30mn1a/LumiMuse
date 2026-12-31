@@ -7,27 +7,29 @@ export type DuplicateMode = 'linked' | 'full';
 
 interface Props {
   open: boolean;
+  isBranch?: boolean;
   onClose: () => void;
   onConfirm: (mode: DuplicateMode) => void | Promise<void>;
 }
 
 /**
- * 复制对话的方式选择弹窗。
+ * 复制对话（或从指定消息分支）的方式选择弹窗。
  * 视觉外壳复用通用 <Modal>（焦点陷阱 / ESC / Portal），与 DeleteConvModal 保持一致。
  */
-export default function DuplicateConvModal({ open, onClose, onConfirm }: Props) {
+export default function DuplicateConvModal({ open, isBranch = false, onClose, onConfirm }: Props) {
   const { t } = useTranslation();
 
+  const modalTitle = t(isBranch ? 'chat.branchModalTitle' : 'chat.duplicateModalTitle');
   const options: { mode: DuplicateMode; title: string; desc: string }[] = [
     {
       mode: 'linked',
-      title: t('chat.duplicateModeLinked'),
-      desc: t('chat.duplicateModeLinkedDesc'),
+      title: t(isBranch ? 'chat.branchModeLinked' : 'chat.duplicateModeLinked'),
+      desc: t(isBranch ? 'chat.branchModeLinkedDesc' : 'chat.duplicateModeLinkedDesc'),
     },
     {
       mode: 'full',
-      title: t('chat.duplicateModeFull'),
-      desc: t('chat.duplicateModeFullDesc'),
+      title: t(isBranch ? 'chat.branchModeFull' : 'chat.duplicateModeFull'),
+      desc: t(isBranch ? 'chat.branchModeFullDesc' : 'chat.duplicateModeFullDesc'),
     },
   ];
 
@@ -35,12 +37,12 @@ export default function DuplicateConvModal({ open, onClose, onConfirm }: Props) 
     <Modal
       open={open}
       onClose={onClose}
-      ariaLabel={t('chat.duplicateModalTitle')}
+      ariaLabel={modalTitle}
       padded={false}
       closeOnBackdrop={false}
       dialogClassName="surface-panel w-full max-w-md p-5"
     >
-      <h3 className="section-title text-xl">{t('chat.duplicateModalTitle')}</h3>
+      <h3 className="section-title text-xl">{modalTitle}</h3>
 
       <div className="mt-4 flex flex-col gap-2">
         {options.map(option => (

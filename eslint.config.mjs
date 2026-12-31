@@ -6,6 +6,12 @@ const config = [
   },
   ...nextVitals,
   {
+    files: ['**/*.{js,jsx,mjs,ts,tsx,mts,cts}'],
+    rules: {
+      'jsx-a11y/label-has-associated-control': ['error', { depth: 3 }],
+    },
+  },
+  {
     files: ['src/app/layout.tsx'],
     rules: {
       '@next/next/no-page-custom-font': 'off',

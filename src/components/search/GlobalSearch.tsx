@@ -99,6 +99,7 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
           <SearchIcon className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             ref={inputRef}
+            aria-label={t('search.inputLabel')}
             value={query}
             onFocus={() => setDateOpen(false)}
             onKeyDown={handleKeyDown}

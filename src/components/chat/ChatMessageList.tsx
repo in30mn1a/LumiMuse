@@ -633,13 +633,14 @@ function ChatMessageList(
                 {[...quickReplies].sort((a, b) => Array.from(a).length - Array.from(b).length).map(text => (
                   <div
                     key={text}
-                    className="inline-flex max-w-full items-stretch overflow-hidden rounded-2xl border border-accent/25 bg-accent/5 text-accent-dark transition-colors hover:border-accent/50"
+                    className="inline-flex max-w-full items-center rounded-[23px] border border-accent/20 bg-accent/6 p-0.5 text-accent-dark shadow-[0_1px_2px_rgba(60,40,110,0.04)] transition-colors hover:border-accent/40 has-[>[data-suggestion-insert]:hover]:bg-accent/10 has-[>[data-suggestion-insert]:active]:bg-accent/12 dark:bg-accent/8 dark:shadow-none dark:has-[>[data-suggestion-insert]:hover]:bg-accent/12 dark:has-[>[data-suggestion-insert]:active]:bg-accent/15"
                   >
                     <button
                       type="button"
+                      data-suggestion-insert=""
                       title={t('chat.insertSuggestion')}
                       onClick={() => (onInsertQuickReply ? onInsertQuickReply(text) : onQuickReply(text))}
-                      className="flex min-h-[40px] min-w-0 items-center px-3.5 py-2 text-left text-sm leading-snug transition-colors hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                      className="flex min-h-[40px] min-w-0 cursor-pointer items-center rounded-[20px] py-2 pl-3.5 pr-1.5 text-left text-sm leading-snug focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                     >
                       <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
                     </button>
@@ -648,9 +649,14 @@ function ChatMessageList(
                       title={t('chat.sendSuggestion')}
                       aria-label={formatTemplate(t('chat.sendSuggestionItem'), { text })}
                       onClick={() => onQuickReply(text)}
-                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center border-l border-accent/20 px-2 text-accent-dark/75 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                      className="group/send flex min-h-[40px] min-w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                     >
-                      <SendIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span
+                        aria-hidden="true"
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-surface text-accent shadow-[0_1px_2px_rgba(60,40,110,0.09)] ring-1 ring-accent/15 transition-all duration-150 group-hover/send:bg-accent-solid group-hover/send:text-white group-hover/send:shadow-sm group-hover/send:ring-transparent group-active/send:scale-95 group-active/send:bg-accent-solid group-active/send:text-white dark:bg-accent/16 dark:text-accent dark:shadow-none dark:ring-0 dark:group-hover/send:bg-accent-solid dark:group-hover/send:text-white dark:group-active/send:bg-accent-solid dark:group-active/send:text-white"
+                      >
+                        <SendIcon className="h-[15px] w-[15px] shrink-0 -translate-x-[0.5px] translate-y-[0.5px]" />
+                      </span>
                     </button>
                   </div>
                 ))}

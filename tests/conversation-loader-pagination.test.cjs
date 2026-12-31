@@ -803,6 +803,16 @@ test('conversation loader applies character context cache before network resolve
   }
 });
 
+async function waitForCondition(predicate, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms`);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 test('conversation loader ignores stale network when character switches quickly', async () => {
   const originalFetch = global.fetch;
   const {
@@ -817,11 +827,31 @@ test('conversation loader ignores stale network when character switches quickly'
     'char-a': new Promise(resolve => { releasers['char-a'] = resolve; }),
     'char-b': new Promise(resolve => { releasers['char-b'] = resolve; }),
   };
+  /** @type {Record<string, () => void>} */
+  const fetchStartedResolvers = {};
+  /** @type {Record<string, Promise<void>>} */
+  const fetchStarted = {
+    'char-a': new Promise(resolve => { fetchStartedResolvers['char-a'] = resolve; }),
+    'char-b': new Promise(resolve => { fetchStartedResolvers['char-b'] = resolve; }),
+  };
+  /** @type {Record<string, number>} */
+  const startedFetches = { 'char-a': 0, 'char-b': 0 };
+  /** @type {Record<string, number>} */
+  const completedFetches = { 'char-a': 0, 'char-b': 0 };
 
   global.fetch = async input => {
     const url = new URL(String(input), 'http://test.local');
     const characterId = url.searchParams.get('character_id') || 'unknown';
+    if (Object.prototype.hasOwnProperty.call(startedFetches, characterId)) {
+      startedFetches[characterId] += 1;
+      if (startedFetches[characterId] === 2) {
+        fetchStartedResolvers[characterId]?.();
+      }
+    }
     await gates[characterId];
+    if (Object.prototype.hasOwnProperty.call(completedFetches, characterId)) {
+      completedFetches[characterId] += 1;
+    }
     if (url.pathname === '/api/memories') {
       return jsonResponse([]);
     }
@@ -864,21 +894,28 @@ test('conversation loader ignores stale network when character switches quickly'
     runtime.render();
     // 关键：等 char-a 的 revalidate 定时器真正触发、fetch 已在飞（挂在 gate 上）后再切换角色。
     // 若立即切换，effect cleanup 会 clearTimeout 取消 char-a 的请求，测不到「过期响应被丢弃」。
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await fetchStarted['char-a'];
     selected = { id: 'char-b', name: 'B' };
     runtime.render();
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await fetchStarted['char-b'];
 
     // 判别性顺序：先放行 char-b 让新角色应用完成，再放行 char-a——
     // 过期响应**最后**到达仍不得覆盖（若无 seq/characterRef 守卫，char-a 会覆盖终态，此测试必挂）
     releasers['char-b']();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    runtime.render();
+    await waitForCondition(() => {
+      runtime.render();
+      return completedFetches['char-b'] >= 2 && runtime.current.activeConvId === 'conv-char-b';
+    }, 'char-b state to settle');
     assert.equal(runtime.current.activeConvId, 'conv-char-b', 'char-b must be applied first');
 
     releasers['char-a']();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    runtime.render();
+    let staleSettledTicks = 0;
+    await waitForCondition(() => {
+      runtime.render();
+      if (completedFetches['char-a'] < 2) return false;
+      staleSettledTicks += 1;
+      return staleSettledTicks >= 2;
+    }, 'stale char-a response to settle');
 
     assert.equal(runtime.current.activeConvId, 'conv-char-b', 'stale char-a response must be dropped');
     assert.equal(runtime.current.conversations[0]?.character_id, 'char-b');

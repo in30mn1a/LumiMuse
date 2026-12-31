@@ -405,7 +405,9 @@ test('discard rejects a late imported form while preserving the completed import
   });
   fireEvent.click(view.getByRole('button', { name: 'import.apply' }));
   fireEvent.click(view.getByRole('button', { name: 'common.cancel' }));
-  fireEvent.click(view.getByRole('button', { name: 'common.discardChanges' }));
+  // The busy import modal marks background document.body siblings aria-hidden/inert;
+  // query with hidden: true to still exercise the late-import vs discard race guard.
+  fireEvent.click(view.getByRole('button', { name: 'common.discardChanges', hidden: true }));
   fireEvent.click(view.getByRole('button', { name: 'common.confirm' }));
   await act(async () => { release(); });
   assert.equal(view.getByPlaceholderText('editor.namePlaceholder').value, 'New Character');

@@ -3,8 +3,9 @@ import { getDb } from '@/lib/db';
 import { Character } from '@/types';
 import { collectCharacterLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { presentCharacter, serializeReasoningMap } from '@/lib/character-task-models';
-import { characterUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { characterUpdateSchema } from '@/lib/schemas';
 import { normalizePersonaId, personaExists } from '@/lib/personas';
+import { MEDIUM_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import {
   attachCharacterPresetBindings,
   findMissingBindingPresetId,
@@ -28,19 +29,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = characterUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  // image_prompt_other_requirements 在 schema 中未设长度上限，放宽到 4 MiB。
+  const parsed = await parseJsonBody(request, characterUpdateSchema, { maxBytes: MEDIUM_JSON_MAX_BYTES });
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();
 

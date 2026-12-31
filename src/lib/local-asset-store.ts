@@ -87,7 +87,7 @@ function* referencedUrls(db: Database) {
   yield* agentAttachmentUrls(db);
 }
 
-const MAX_SQL_NEEDLES = 500;
+const MAX_SQL_NEEDLES = 4;
 
 function assetIdentity(url: string) {
   const asset = resolveLocalAssetUrl(url);
@@ -95,19 +95,25 @@ function assetIdentity(url: string) {
 }
 
 function extractFilterNeedles(identities: Iterable<string>): string[] {
+  const list = [...identities];
   const leaves = new Set<string>();
-  for (const identity of identities) {
+  const collectDirNeedles = () => {
+    // 退化为目录前缀 token（generated/avatars/attachments 均为 ASCII 固定目录名，不会被 JSON 转义），保持每张表仅执行一次查询。
+    const dirs = new Set<string>();
+    for (const id of list) {
+      const firstSlash = id.indexOf('/');
+      if (firstSlash > 0) dirs.add(id.slice(0, firstSlash));
+    }
+    return [...dirs];
+  };
+  for (const identity of list) {
     const slash = identity.lastIndexOf('/');
     const leaf = slash === -1 ? identity : identity.slice(slash + 1);
+    // 非 ASCII 或引号等字符在 JSON 中可能被转义为 \uXXXX 或 \"，按叶子文件名筛会漏判引用，退化为按目录名筛。
+    if (leaf && !/^[A-Za-z0-9._-]+$/.test(leaf)) return collectDirNeedles();
     if (leaf) leaves.add(leaf);
     if (leaves.size > MAX_SQL_NEEDLES) {
-      // 超出单次 SQL 绑定上限时退化为目录前缀 token，保持每张表仅执行一次查询。
-      const dirs = new Set<string>();
-      for (const id of identities) {
-        const firstSlash = id.indexOf('/');
-        if (firstSlash > 0) dirs.add(id.slice(0, firstSlash));
-      }
-      return [...dirs];
+      return collectDirNeedles();
     }
   }
   return [...leaves];

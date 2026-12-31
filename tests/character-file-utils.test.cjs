@@ -510,3 +510,137 @@ test('deleteUnreferencedLocalAssets re-checks only candidate rows with filtered 
     assert.match(sql, /\binstr\s*\(/i, sql);
   }
 });
+
+const { parseStoredAttachments } = require(path.resolve(__dirname, '../src/lib/attachment-payload.ts'));
+const { collectMessageLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
+
+// 与 master 的全表扫描口径完全一致的参照实现，用来判定 SQL 预筛是否会漏判引用。
+function fullScanUnreferenced(db, candidates) {
+  const remaining = new Map();
+  for (const url of candidates) {
+    const asset = resolveLocalAssetUrl(url);
+    const identity = asset && `${asset.dir}/${asset.filename}`;
+    if (identity && !remaining.has(identity)) remaining.set(identity, url);
+  }
+  if (remaining.size === 0) return [];
+
+  const mark = url => {
+    const asset = resolveLocalAssetUrl(url);
+    if (asset) remaining.delete(`${asset.dir}/${asset.filename}`);
+  };
+  for (const { avatar_url } of db.prepare('SELECT avatar_url FROM characters').iterate()) {
+    if (avatar_url) mark(avatar_url);
+  }
+  for (const message of db.prepare('SELECT metadata, content FROM messages').iterate()) {
+    for (const url of collectMessageLocalAssetUrls(message)) mark(url);
+    const raw = typeof message.metadata === 'string' ? message.metadata : JSON.stringify(message.metadata);
+    if (raw) {
+      for (const url of collectLocalAssetUrlsFromContent(raw)) mark(url);
+    }
+  }
+  for (const row of db.prepare('SELECT attachments_json FROM agent_messages WHERE attachments_json IS NOT NULL').iterate()) {
+    for (const attachment of parseStoredAttachments(row.attachments_json)) {
+      if (attachment.type === 'image' && attachment.url) mark(attachment.url);
+    }
+  }
+  return [...remaining.values()];
+}
+
+function createAssetTables(db) {
+  db.exec(`
+    CREATE TABLE characters (avatar_url TEXT);
+    CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+  `);
+}
+
+test('SQL prefilter still protects non-ASCII and quote-containing filenames inside JSON strings', () => {
+  const db = new Database(':memory:');
+  try {
+    createAssetTables(db);
+    const unicodeName = '图片-记忆-01.png';
+    const unicodeUrl = `/api/files/generated/char-1/${unicodeName}`;
+    // 显式转义为非 ASCII 的 \uXXXX 序列，模拟 JSON 文本里中文被转义的历史/外部写入
+    const unicodeEscapedJson = JSON.stringify({ generatedImages: [{ url: unicodeUrl }] })
+      .replace(/[^\x00-\x7F]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+    assert.ok(unicodeEscapedJson.includes('\\u56fe'), unicodeEscapedJson);
+
+    const quoteName = 'say"hi".png';
+    const quoteUrl = `/api/files/attachments/${quoteName}`;
+    const quoteEscapedJson = JSON.stringify({ attachments: [{ url: quoteUrl }] });
+    assert.ok(quoteEscapedJson.includes('\\"'), quoteEscapedJson);
+
+    db.prepare('INSERT INTO characters VALUES (?)').run(`/api/files/avatars/${quoteName}`);
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(unicodeEscapedJson, '普通对话');
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(quoteEscapedJson, '正文无路径');
+    db.prepare('INSERT INTO agent_messages VALUES (?, ?)').run(
+      'sess-quote',
+      JSON.stringify([{ type: 'image', url: `/api/files/attachments/agent"say.png` }]),
+    );
+
+    const candidates = [
+      unicodeUrl,
+      `/generated/char-1/${unicodeName}`,
+      quoteUrl,
+      `/api/files/avatars/${quoteName}`,
+      '/api/files/attachments/agent"say.png',
+      '/api/files/generated/char-1/truly-orphan.png',
+      '/api/files/attachments/truly-orphan-图.png',
+    ];
+    const actual = filterUnreferencedLocalAssetUrls(db, candidates);
+    assert.deepEqual(actual, fullScanUnreferenced(db, candidates));
+    assert.deepEqual(actual, [
+      '/api/files/generated/char-1/truly-orphan.png',
+      '/api/files/attachments/truly-orphan-图.png',
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('SQL prefilter matches full-table scan across 1, 4, 5, 100, and 500 candidates (safe and special filenames)', () => {
+  const db = new Database(':memory:');
+  try {
+    createAssetTables(db);
+    const dirs = ['avatars', 'attachments', 'generated'];
+    const makePool = () => Array.from({ length: 600 }, (_, i) => {
+      const dir = dirs[i % dirs.length];
+      const name = i % 7 === 0
+        ? `图片${i}"特殊.png`
+        : `asset-${i % 50}_${(i * 13) % 17}.png`;
+      const sub = dir === 'generated' ? `char-${i % 5}/` : '';
+      return `/api/files/${dir}/${sub}${name}`;
+    });
+    const pool = makePool();
+
+    // 用一部分非候选 URL 填库（含转义与非转义形式、正文 URL、头像与 Agent 附件），制造噪声行
+    for (let i = 0; i < 80; i++) {
+      const poolUrl = pool[(i * 11 + 3) % pool.length];
+      const parsed = resolveLocalAssetUrl(poolUrl);
+      const rawUrl = `/${parsed.dir}/${parsed.filename}`;
+      const meta = i % 3 === 0
+        ? JSON.stringify({ versions: [{ attachments: [{ url: rawUrl }] }] })
+        : JSON.stringify({ note: '无关', custom: rawUrl }).replace(/[^\x00-\x7F]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+      const content = i % 4 === 0 ? `看图 ${rawUrl}?v=2` : `第 ${i} 条普通消息`;
+      db.prepare('INSERT INTO messages VALUES (?, ?)').run(meta, content);
+      if (i % 10 === 0) {
+        db.prepare('INSERT INTO characters VALUES (?)').run(rawUrl);
+      }
+      if (i % 15 === 0) {
+        db.prepare('INSERT INTO agent_messages VALUES (?, ?)').run('s1', JSON.stringify([{ type: 'image', url: rawUrl }]));
+      }
+    }
+
+    for (const n of [1, 4, 5, 100, 500]) {
+      const candidates = pool.slice(0, n);
+      const expected = fullScanUnreferenced(db, candidates);
+      assert.deepEqual(filterUnreferencedLocalAssetUrls(db, candidates), expected, `candidate count ${n}`);
+
+      // 打乱候选顺序并混入重复项、别名路径，仍应与全表扫描一致
+      const shuffled = [...candidates].reverse().flatMap(u => [u.replace('/api/files/', '/'), u]);
+      assert.deepEqual(filterUnreferencedLocalAssetUrls(db, shuffled), fullScanUnreferenced(db, shuffled), `shuffled ${n}`);
+    }
+  } finally {
+    db.close();
+  }
+});

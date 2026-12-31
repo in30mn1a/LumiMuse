@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import type { AgentMessageView } from '@/lib/agent/messages';
 import type { AgentSession } from '@/lib/agent/store';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
@@ -25,6 +26,7 @@ import { useAgentModel } from '@/hooks/agent/useAgentModel';
 import { useAgentSessions } from '@/hooks/agent/useAgentSessions';
 
 const DESKTOP_LAYOUT_QUERY = '(min-width: 1024px)';
+const EMPTY_MESSAGES: AgentMessageView[] = [];
 
 function sessionHref(id: string | null): string {
   return id ? `/agent?session=${encodeURIComponent(id)}` : '/agent';
@@ -135,13 +137,17 @@ function AgentPageInner() {
     navigateSession(id);
   };
 
-  const handleSend = async (content: string, attachments?: AttachmentItem[]): Promise<boolean> => {
+  const handleSend = async (
+    content: string,
+    attachments?: AttachmentItem[],
+    waitForWrites: (preparing: Promise<unknown>) => Promise<boolean> = agentModel.waitForModelWrites,
+  ): Promise<boolean> => {
     if (sendPendingRef.current) return false;
     sendPendingRef.current = true;
     setSendPending(true);
     try {
       const sessionReady = ensureSession();
-      const [target, modelSaved] = await Promise.all([sessionReady, agentModel.waitForModelWrites(sessionReady)]);
+      const [target, modelSaved] = await Promise.all([sessionReady, waitForWrites(sessionReady)]);
       if (!modelSaved || !target || !mountedRef.current || locationRef.current.revision !== target.revision) return false;
       const failure = await chat.send(target.id, content, {
         attachments,
@@ -200,7 +206,10 @@ function AgentPageInner() {
   };
 
   // 决定结果已作为事件写入会话；「批准并继续」接着开始下一轮
-  const handleProposalDecided = async (continueNext: boolean) => {
+  const handleProposalDecided = async (
+    continueNext: boolean,
+    waitForWrites: (preparing: Promise<unknown>) => Promise<boolean>,
+  ) => {
     const target = locationRef.current;
     await chat.reload();
     if (
@@ -209,9 +218,20 @@ function AgentPageInner() {
       && locationRef.current.sessionId === target.sessionId
       && locationRef.current.revision === target.revision
     ) {
-      void handleSend(t('agent.proposal.continuePrompt'));
+      void handleSend(t('agent.proposal.continuePrompt'), undefined, waitForWrites);
     }
   };
+  const handleProposalDecidedRef = useRef(handleProposalDecided);
+  useEffect(() => {
+    handleProposalDecidedRef.current = handleProposalDecided;
+  });
+  const { waitForModelWrites } = agentModel;
+  const onProposalDecided = useCallback((continueNext: boolean) => {
+    void handleProposalDecidedRef.current(continueNext, waitForModelWrites);
+  }, [waitForModelWrites]);
+  const onUndoCompaction = useCallback((messageId: number) => {
+    if (activeId) setPendingUndo({ sessionId: activeId, messageId });
+  }, [activeId]);
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
@@ -280,7 +300,8 @@ function AgentPageInner() {
     && !hasUndecidedProposal(chat.detail?.messages ?? []);
 
   let body: ReactNode;
-  if (activeId && chat.loadError) {
+  // 已有实时内容在展示时（流式中或收尾重读失败保留的末段），不用全屏错误页把内容顶掉
+  if (activeId && chat.loadError && !chat.live) {
     body = (
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ContentState
@@ -300,13 +321,13 @@ function AgentPageInner() {
     body = (
       <AgentMessageList
         key={activeId ?? ''}
-        messages={chat.detail?.messages ?? []}
+        messages={chat.detail?.messages ?? EMPTY_MESSAGES}
         live={chat.live}
         emptyState={emptyState}
         proposalBusy={sendPending || chat.sending || chat.serverRunning}
         runningOnServer={chat.serverRunning}
-        onProposalDecided={continueNext => void handleProposalDecided(continueNext)}
-        onUndoCompaction={messageId => activeId && setPendingUndo({ sessionId: activeId, messageId })}
+        onProposalDecided={onProposalDecided}
+        onUndoCompaction={onUndoCompaction}
       />
     );
   }
@@ -395,7 +416,7 @@ function AgentPageInner() {
 
         <AgentComposer
           busy={sendPending || chat.sending || chat.serverRunning}
-          canStop={chat.live !== null || chat.serverRunning || chat.compacting}
+          canStop={(chat.live !== null && !chat.live.finished) || chat.serverRunning || chat.compacting}
           onSend={handleSend}
           onStop={chat.stop}
           model={agentModel}

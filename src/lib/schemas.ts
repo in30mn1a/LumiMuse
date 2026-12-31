@@ -535,6 +535,9 @@ export type ConversationMessageCreate = z.infer<typeof conversationMessageCreate
 // --------- /api/conversations/[id]/reply-suggestions POST ---------
 export const replySuggestionsRefreshBodySchema = z.object({
   message_id: z.string().min(1).max(64).optional(),
+  client_now_iso: z.string().max(64).optional(),
+  client_timezone: z.string().max(128).optional(),
+  client_utc_offset_minutes: z.number().int().min(-1440).max(1440).optional(),
 });
 export type ReplySuggestionsRefreshBody = z.infer<typeof replySuggestionsRefreshBodySchema>;
 

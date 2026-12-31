@@ -34,9 +34,16 @@ export async function POST(
   const settings = loadSettings();
 
   try {
+    const { client_now_iso, client_timezone, client_utc_offset_minutes } = parsed.data;
+    const timeContext = (client_now_iso || client_timezone) ? {
+      clientNowIso: client_now_iso,
+      timeZone: client_timezone,
+      utcOffsetMinutes: client_utc_offset_minutes,
+    } : undefined;
     const result = await refreshConversationReplySuggestions(id, settings, {
       messageId: parsed.data.message_id,
       signal: request.signal,
+      timeContext,
     });
     return NextResponse.json(result);
   } catch (error) {

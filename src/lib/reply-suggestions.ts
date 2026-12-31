@@ -16,24 +16,38 @@ export function replySuggestionInstruction(withImage: boolean): string {
 三条写法都要像同一个用户，内容各有不同。每条独占一行，不加编号、外层引号、时间戳或解释。建议仅供用户选择，不属于剧情，正文里不要代替用户发言。`;
 }
 
+/** 快捷回复「刷新」专用指令：不续写角色正文，直接产出建议；主聊天指令文本保持逐字节不变。 */
+export function refreshReplySuggestionInstruction(): string {
+  return `（系统附加要求，不算跳出角色）现在不要续写角色正文，也不要写任何解释或开场白，只输出 [REPLIES] 和 [/REPLIES] 包裹的三条用户下一轮可以直接发送的回复。
+先回看对话中用户本人最近的发言，尤其是相似情境下的原话。沿用用户的语言、称呼、人称、语气、标点和篇幅，留意用户如何穿插对白、括号动作和内心旁白。历史不足时参考本轮用户原话。不要照抄旧句，也不要模仿角色的文风。
+从用户当下的视角和知情范围出发，接着用户正在做的事写。用户惯用括号叙述时，可以整条只写（动作或想法），不必开口或提问。不要回应用户不知道的事，也不要替角色决定反应。
+三条写法都要像同一个用户，内容各有不同。每条独占一行，不加编号、外层引号、时间戳或解释。建议仅供用户选择，不属于剧情。`;
+}
+
 const OPEN = /\[REPLIES[ \t]*\]/i;
 const CLOSE_GLOBAL = /\[\/REPLIES[ \t]*\]/gi;
-const LIST_PREFIX = /^(?:[-*•·]\s+|[（(]\d+[)）][.、:：]?\s*|\d+(?:[、)）:：](?!\d)|\.(?!\d))\s*)/;
-const OUTER_QUOTE_PAIRS: readonly [string, string][] = [
-  ['"', '"'],
-  ["'", "'"],
-  ['“', '”'],
-  ['‘', '’'],
-  ['「', '」'],
-  ['『', '』'],
-];
+const NUMBERED_PREFIX = /^(?:[（(]\d+[)）][.、:：]?\s*|\d+(?:[、)）:：](?!\d)|\.(?!\d))\s*)/;
+const BULLET_PREFIX = /^(?:[-*•·]\s+)/;
+// 只剥 ASCII 直引号；中文「」『』“”‘’是用户语气的一部分，整句外层引号原样保留。
+const ASCII_OUTER_QUOTES = ['"', "'"] as const;
 
-function stripOuterQuotes(line: string): string {
-  let current = line.trim();
-  for (const [open, close] of OUTER_QUOTE_PAIRS) {
-    if (current.length >= 2 && current.startsWith(open) && current.endsWith(close)) {
-      const inner = current.slice(open.length, current.length - close.length).trim();
-      if (inner && !inner.includes(close)) {
+// 模型在列表前后多写的客套/说明行，例如「以下是三条建议：」「用户回复建议：」「Here are 3 suggestions:」。
+// 只匹配明确的元话语（建议/回复/选项等标题词），避免误删用户真实会说的短句。
+const META_WORD = '(?:建议|回复|选项|台词|方案|suggestion|reply|response|option)';
+const META_PREAMBLE_RE = new RegExp([
+  `^[\\s*#]*(?:以下是|如下是|这是|为你准备|给你|为您准备|下面(?:是|给出)|这里(?:是|给出)).*${META_WORD}.*[:：\\s*#]*$`,
+  `^[\\s*#]*(?:好的|当然|没问题|可以)[，,：:\\s]*(?:以下是|这是|给你)?[^\\n]*${META_WORD}[^\\n]*[:：*]*$`,
+  `^[\\s*#]*(?:用户(?:下一轮)?(?:的)?|角色(?:下一轮)?(?:的)?)?(?:${META_WORD})+(?:示例|参考|备选)?(?:如下)?\\s*[:：]\\s*[*#]*$`,
+  '^[\\s*#]*(?:here\\s+are\\b|these\\s+are\\b|sure\\b|certainly\\b)[^\\n]*\\b(?:suggestions?|repl(?:y|ies)|options?|responses?)\\b[^\\n]*$',
+  '^[\\s*#]*(?:reply\\s+suggestions?|suggestions?|options?)\\s*[:：]\\s*[*#]*$',
+].join('|'), 'i');
+
+function stripAsciiOuterQuotes(line: string): string {
+  let current = line;
+  for (const quote of ASCII_OUTER_QUOTES) {
+    if (current.length >= 2 && current.startsWith(quote) && current.endsWith(quote)) {
+      const inner = current.slice(1, -1).trim();
+      if (inner && !inner.includes(quote)) {
         current = inner;
         break;
       }
@@ -42,15 +56,53 @@ function stripOuterQuotes(line: string): string {
   return current;
 }
 
-/** 清理列表前缀与外层引号，按原顺序去重并保留 1 至 3 条非空建议。 */
+/** 清理列表前缀、跳过明显开场白，按原顺序去重并保留 1 至 3 条非空建议。 */
 export function parseReplySuggestionLines(raw: string): string[] {
+  const entries: Array<{ text: string; kind: 'numbered' | 'bullet' | 'plain' }> = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const isNumbered = NUMBERED_PREFIX.test(trimmed);
+    const isBullet = !isNumbered && BULLET_PREFIX.test(trimmed);
+    const withoutList = trimmed.replace(NUMBERED_PREFIX, '').replace(BULLET_PREFIX, '');
+    const cleaned = stripAsciiOuterQuotes(withoutList).trim();
+    if (cleaned) {
+      entries.push({ text: cleaned, kind: isNumbered ? 'numbered' : isBullet ? 'bullet' : 'plain' });
+    }
+  }
+
+  const filterMeta = (source: typeof entries) => {
+    const nonMeta = source.filter(entry => !META_PREAMBLE_RE.test(entry.text));
+    let list = nonMeta.length > 0 ? nonMeta : source;
+    // 带编号列表里，第一条编号之前的无格式说明行通常是开场白（保留 bullet，因为混用列表符号也是正常建议）；
+    // 最后一条编号之后的无格式说明行通常是结束语。
+    const firstNumbered = list.findIndex(entry => entry.kind === 'numbered');
+    let lastNumbered = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].kind === 'numbered') {
+        lastNumbered = i;
+        break;
+      }
+    }
+    if (firstNumbered >= 1 && list.filter(entry => entry.kind === 'numbered').length >= 2) {
+      const leadingIsPreamble = list.slice(0, firstNumbered).some(entry => entry.kind === 'plain');
+      if (leadingIsPreamble) list = list.slice(firstNumbered);
+    }
+    if (lastNumbered >= 0) {
+      const lastNow = list.reduce((acc, entry, idx) => (entry.kind === 'numbered' ? idx : acc), -1);
+      if (lastNow >= 0 && lastNow < list.length - 1 && list.slice(lastNow + 1).every(entry => entry.kind === 'plain')) {
+        list = list.slice(0, lastNow + 1);
+      }
+    }
+    return list.length > 0 ? list : source;
+  };
+
   const seen = new Set<string>();
   const items: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const cleaned = stripOuterQuotes(line.trim().replace(LIST_PREFIX, ''));
-    if (!cleaned || seen.has(cleaned)) continue;
-    seen.add(cleaned);
-    items.push(cleaned);
+  for (const entry of filterMeta(entries)) {
+    if (seen.has(entry.text)) continue;
+    seen.add(entry.text);
+    items.push(entry.text);
     if (items.length === 3) break;
   }
   return items;

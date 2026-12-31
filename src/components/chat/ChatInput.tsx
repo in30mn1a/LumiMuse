@@ -58,22 +58,24 @@ const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend
   const [enterInsertsNewline, setEnterInsertsNewline] = useState(false);
   const { t } = useTranslation();
 
+  const focusEndOnNextTextRef = useRef(false);
+
   useImperativeHandle(ref, () => ({
     insertDraft(draft: string) {
-      setText(draft);
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      requestAnimationFrame(() => {
-        const current = textareaRef.current;
-        if (!current) return;
-        current.style.height = '0px';
-        current.style.height = `${Math.min(current.scrollHeight, 180)}px`;
-        current.focus();
-        current.setSelectionRange(draft.length, draft.length);
-      });
+      // 不丢已有草稿：输入框为空就填入，已有文字就用换行接在后面，焦点放到末尾。
+      // 函数式更新保证连续点击两条建议时，第二次拿到的是第一次追加后的草稿。
+      focusEndOnNextTextRef.current = true;
+      setText(prev => (prev.trim() ? `${prev}\n${draft}` : draft));
     },
   }), []);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !focusEndOnNextTextRef.current) return;
+    focusEndOnNextTextRef.current = false;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [text]);
 
   useEffect(() => {
     if (!textareaRef.current) return;

@@ -296,9 +296,9 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       const current = convEntries.get(convId);
       if (current && current.replySuggestionStatus === 'loading') {
         patchConvEntry(convId, {
-          replySuggestionStatus: current.replySuggestions ? 'ready' : 'idle',
-          replySuggestionFailureReason: null,
-          replySuggestionTargetId: current.replySuggestions?.messageId ?? null,
+          replySuggestionStatus: current.replySuggestions ? 'ready' : (current.replySuggestionFailureReason ? 'error' : 'idle'),
+          replySuggestionFailureReason: current.replySuggestionFailureReason ?? null,
+          replySuggestionTargetId: current.replySuggestions?.messageId ?? current.replySuggestionTargetId ?? null,
         });
       }
     }
@@ -596,11 +596,16 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       const token = nextSuggestionToken++;
       const controller = new AbortController();
       suggestionAbortControllers.set(convId, { controller, token });
+      const prev = convEntries.get(convId);
+      // 刷新期间保留旧建议：只对齐仍属于当前目标的旧建议归属，不清空内容。
+      const keepSuggestions = prev?.replySuggestions && prev.replySuggestions.messageId === targetMessageId
+        ? prev.replySuggestions
+        : null;
       patchConvEntry(convId, {
-        replySuggestions: null,
+        replySuggestions: keepSuggestions,
         replySuggestionStatus: 'loading',
         replySuggestionFailureReason: null,
-        replySuggestionTargetId: targetMessageId,
+        replySuggestionTargetId: keepSuggestions ? targetMessageId : prev?.replySuggestionTargetId ?? null,
       });
       return { controller, token };
     },
@@ -610,13 +615,23 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       if (!tracked || tracked.token !== options.token) return;
       suggestionAbortControllers.delete(convId);
       if (isStreaming(convId)) return;
-      const nextSuggestions = options.status === 'ready' ? (options.replySuggestions ?? null) : null;
-      const nextStatus: ReplySuggestionStatus = nextSuggestions ? 'ready' : options.status === 'ready' ? 'idle' : options.status;
+      const prev = convEntries.get(convId);
+      // 只有成功才替换建议；失败/取消时原样保留原三条与对应归属，同时记录失败原因供提示展示。
+      if (options.status !== 'ready' || !options.replySuggestions) {
+        const keepSuggestions = prev?.replySuggestions ?? null;
+        patchConvEntry(convId, {
+          replySuggestions: keepSuggestions,
+          replySuggestionStatus: options.status === 'error' ? 'error' : (keepSuggestions ? 'ready' : 'idle'),
+          replySuggestionFailureReason: options.status === 'error' ? (options.failureReason ?? 'request_failed') : null,
+          replySuggestionTargetId: keepSuggestions?.messageId ?? (options.status === 'error' ? (options.targetMessageId ?? null) : null),
+        });
+        return;
+      }
       patchConvEntry(convId, {
-        replySuggestions: nextSuggestions,
-        replySuggestionStatus: nextStatus,
-        replySuggestionFailureReason: nextStatus === 'error' ? (options.failureReason ?? 'request_failed') : null,
-        replySuggestionTargetId: nextSuggestions?.messageId ?? (nextStatus === 'error' ? (options.targetMessageId ?? null) : null),
+        replySuggestions: options.replySuggestions,
+        replySuggestionStatus: 'ready',
+        replySuggestionFailureReason: null,
+        replySuggestionTargetId: options.replySuggestions.messageId,
       });
     },
 

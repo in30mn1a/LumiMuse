@@ -615,8 +615,7 @@ function ChatMessageList(
 
       {!selectMode && !isStreamingHere && (
         (quickReplies && quickReplies.length > 0)
-        || quickReplyStatus === 'loading'
-        || quickReplyStatus === 'error'
+        || (canRefreshQuickReplies && Boolean(onRefreshQuickReplies) && (quickReplyStatus === 'loading' || quickReplyStatus === 'error'))
         || (canRefreshQuickReplies && Boolean(onRefreshQuickReplies))
       ) && (() => {
         const hasQuickReplies = Boolean(quickReplies && quickReplies.length > 0);
@@ -640,7 +639,7 @@ function ChatMessageList(
                       type="button"
                       title={t('chat.insertSuggestion')}
                       onClick={() => (onInsertQuickReply ? onInsertQuickReply(text) : onQuickReply(text))}
-                      className="flex min-h-10 min-w-0 items-center px-3.5 py-2 text-left text-sm leading-snug transition-colors hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                      className="flex min-h-[40px] min-w-0 items-center px-3.5 py-2 text-left text-sm leading-snug transition-colors hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                     >
                       <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
                     </button>
@@ -649,7 +648,7 @@ function ChatMessageList(
                       title={t('chat.sendSuggestion')}
                       aria-label={formatTemplate(t('chat.sendSuggestionItem'), { text })}
                       onClick={() => onQuickReply(text)}
-                      className="flex min-h-10 shrink-0 items-center justify-center border-l border-accent/20 px-2.5 text-accent-dark/75 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center border-l border-accent/20 px-2 text-accent-dark/75 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                     >
                       <SendIcon className="h-3.5 w-3.5 shrink-0" />
                     </button>
@@ -674,7 +673,8 @@ function ChatMessageList(
                   <button
                     type="button"
                     onClick={onRefreshQuickReplies}
-                    className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-border-light bg-surface/80 px-2.5 py-1 text-xs text-text-secondary transition-colors hover:border-accent/40 hover:bg-accent/5 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    aria-label={t('chat.refreshSuggestions')}
+                    className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-full border border-border-light bg-surface/80 px-3 text-xs text-text-secondary transition-colors hover:border-accent/40 hover:bg-accent/5 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     <RefreshIcon className="h-3.5 w-3.5 shrink-0" />
                     <span>{t('chat.refreshSuggestions')}</span>

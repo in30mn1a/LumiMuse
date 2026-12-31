@@ -1,7 +1,9 @@
 import { getDb } from '@/lib/db';
-import type { Character, Message, Settings } from '@/types';
+import type { Message, Settings } from '@/types';
 import * as apiClient from '@/lib/api-client';
-import type { ChatMessage } from '@/lib/api-client';
+import type { ChatTimeContext } from '@/lib/chat-time';
+import { buildChatPromptSnapshot, finalizeAssistantResponse } from '@/lib/chat-engine';
+import { collapseDropBlocks } from '@/lib/story-plot-strip';
 import { serializeTypedMessages } from '@/lib/messages';
 import {
   ascendingMessageOrderSqlForChain,
@@ -12,12 +14,10 @@ import {
   extractReplySuggestions,
   hasReplySuggestionMarker,
   parseReplySuggestionLines,
-  replySuggestionInstruction,
+  refreshReplySuggestionInstruction,
   type ReplySuggestions,
 } from '@/lib/reply-suggestions';
 import { structuredLog } from '@/lib/structured-log';
-
-const MAX_CONTEXT_MESSAGES = 24;
 
 export class ReplySuggestionRefreshError extends Error {
   readonly status: number;
@@ -29,47 +29,27 @@ export class ReplySuggestionRefreshError extends Error {
   }
 }
 
-type CompletionModel = Pick<typeof apiClient, 'chatCompletion'>;
+type CompleteRequest = typeof apiClient.completeRequest;
+type RefreshModel = {
+  chatCompletion: typeof apiClient.chatCompletion;
+  completeRequest?: CompleteRequest;
+};
 
-function buildSuggestionOnlyPrompt(character: Character, recentMessages: Message[]): ChatMessage[] {
-  const systemLines: string[] = [
-    '你正在为角色扮演对话生成“用户下一轮可以直接发送的回复建议”。',
-    '不要续写角色正文，不要解释，也不要输出多余内容。',
-  ];
-  if (character.name?.trim()) {
-    systemLines.push(`角色名称：${character.name.trim()}`);
-  }
-  if (character.scenario?.trim()) {
-    systemLines.push(`场景背景：${character.scenario.trim().slice(0, 600)}`);
-  }
-
-  const promptMessages: ChatMessage[] = [
-    { role: 'system', content: systemLines.join('\n') },
-  ];
-
-  for (const message of recentMessages) {
-    if (message.role !== 'user' && message.role !== 'assistant') continue;
-    const content = message.content.trim();
-    if (!content) continue;
-    promptMessages.push({ role: message.role, content });
-  }
-
-  promptMessages.push({
-    role: 'user',
-    content: `请基于以上对话，只生成用户下一轮可以直接发送的回复建议，不要续写角色回复。\n\n${replySuggestionInstruction(false)}`,
-  });
-
-  return promptMessages;
-}
-
+/**
+ * 手动刷新快捷回复：
+ * - 上下文复用 buildChatPromptSnapshot（与真实聊天一致的历史、总结、性格、记忆、片单、预设和 SPreset 运行时），
+ *   不设消息条数或场景字数上限；
+ * - 不写聊天记录、不修复消息 metadata、不增加记忆 usage_count，也不触发记忆提取。
+ */
 export async function refreshConversationReplySuggestions(
   conversationId: string,
   settings: Settings,
   options?: {
     messageId?: string;
     signal?: AbortSignal;
+    timeContext?: ChatTimeContext;
   },
-  llm: CompletionModel = apiClient,
+  llm: RefreshModel = apiClient,
 ): Promise<ReplySuggestions> {
   const db = getDb();
 
@@ -79,8 +59,8 @@ export async function refreshConversationReplySuggestions(
     throw new ReplySuggestionRefreshError(404, 'Conversation not found');
   }
 
-  const character = db.prepare('SELECT * FROM characters WHERE id = ?')
-    .get(conversation.character_id) as Character | undefined;
+  const character = db.prepare('SELECT id, reply_suggestions_enabled FROM characters WHERE id = ?')
+    .get(conversation.character_id) as { id: string; reply_suggestions_enabled: number } | undefined;
   if (!character) {
     throw new ReplySuggestionRefreshError(404, 'Character not found');
   }
@@ -106,22 +86,92 @@ export async function refreshConversationReplySuggestions(
     throw new ReplySuggestionRefreshError(409, 'Target message is not the latest message');
   }
 
-  const nonSystemMessages = allMessages.filter(message => message.role === 'user' || message.role === 'assistant');
-  const recentMessages = nonSystemMessages.slice(-MAX_CONTEXT_MESSAGES);
-  const promptMessages = buildSuggestionOnlyPrompt(character, recentMessages);
+  const snapshot = await buildChatPromptSnapshot(conversationId, settings, {
+    signal: options?.signal,
+    timeContext: options?.timeContext,
+    instruction: refreshReplySuggestionInstruction(),
+  });
+  if (!snapshot) {
+    if (options?.signal?.aborted) {
+      throw new ReplySuggestionRefreshError(499, 'Request aborted');
+    }
+    throw new ReplySuggestionRefreshError(422, 'Failed to build prompt context');
+  }
 
-  const rawText = await llm.chatCompletion(settings, promptMessages, options?.signal);
-  const extracted = extractReplySuggestions(rawText);
-  const items = extracted.items
-    ?? (!hasReplySuggestionMarker(rawText) ? parseReplySuggestionLines(rawText) : []);
+  const chatSettings: Settings = {
+    ...snapshot.chatSettings,
+    streaming: false,
+    json_mode: false,
+  };
+
+  let rawText = '';
+  let upstreamSawMarker = false;
+  const completeOptions = {
+    onText: (text: string) => {
+      if (!upstreamSawMarker && hasReplySuggestionMarker(text)) upstreamSawMarker = true;
+    },
+  };
+  if (snapshot.runPlugin) {
+    // SPreset 运行时：用真实预设产出的 request（含预设自定义 tool_choice 与回复工具）。
+    // 刷新只读取结果，不执行外部绑定工具动作（executeNonReplyTools=false）。
+    let runError: Error | null = null;
+    await snapshot.runPlugin({
+      settings: chatSettings,
+      callbacks: {
+        onChunk: completeOptions.onText,
+        onDone: text => {
+          rawText = text;
+        },
+        onPartial: () => {},
+        onError: error => {
+          runError = error;
+        },
+        signal: options?.signal,
+      },
+      complete: async (settingsArg, body, opts) => {
+        const result = await (llm.completeRequest ?? apiClient.completeRequest)(settingsArg, body, opts);
+        if (hasReplySuggestionMarker(result.text)) upstreamSawMarker = true;
+        for (const call of result.toolCalls) {
+          if (hasReplySuggestionMarker(call.arguments)) upstreamSawMarker = true;
+        }
+        return result;
+      },
+      executeNonReplyTools: false,
+    });
+    if (runError) {
+      throw new ReplySuggestionRefreshError(502, (runError as Error).message || 'Upstream request failed');
+    }
+  } else if (snapshot.messages) {
+    rawText = await llm.chatCompletion(chatSettings, snapshot.messages, options?.signal);
+  } else {
+    throw new ReplySuggestionRefreshError(422, 'Failed to build prompt context');
+  }
+
+  // 与真实聊天一致的剥离与解析（时间戳、预设包装容器、[REPLIES]、[IMG]）。
+  const finalized = finalizeAssistantResponse(rawText, {
+    storyPlotStrip: snapshot.storyPlotStrip,
+    stripTags: snapshot.stripTags,
+    characterImageTags: snapshot.character.image_tags ?? '',
+    userImageTags: snapshot.character.user_image_tags ?? '',
+    replySuggestionsEnabled: true,
+  });
+  const fullText = finalized.fullText;
+  const items = finalized.suggestions
+    ?? (!hasReplySuggestionMarker(rawText) ? parseReplySuggestionLines(fullText) : []);
 
   if (!items || items.length === 0) {
+    const stripped = snapshot.storyPlotStrip
+      ? collapseDropBlocks(rawText, snapshot.stripTags)
+      : rawText;
+    const status = !hasReplySuggestionMarker(rawText) && !upstreamSawMarker
+      ? 'missing_marker'
+      : (!hasReplySuggestionMarker(stripped) ? 'filtered' : 'invalid_format');
     structuredLog('info', 'chat.reply_suggestions', {
       conversationId,
       messageId: latestNonSystem.id,
-      status: hasReplySuggestionMarker(rawText) ? 'invalid_format' : 'missing_marker',
+      status,
       operation: 'refresh',
-      engine: 'chat',
+      engine: snapshot.runPlugin ? 'spreset' : 'chat',
     });
     throw new ReplySuggestionRefreshError(422, 'Failed to parse reply suggestions');
   }
@@ -135,7 +185,7 @@ export async function refreshConversationReplySuggestions(
     messageId: latestNonSystem.id,
     status: 'parsed',
     operation: 'refresh',
-    engine: 'chat',
+    engine: snapshot.runPlugin ? 'spreset' : 'chat',
   });
 
   return {

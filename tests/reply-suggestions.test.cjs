@@ -68,7 +68,7 @@ test('extractReplySuggestions parses unclosed [REPLIES] blocks up to EOF or [IMG
   assert.deepEqual(beforeImg.items, ['我带相机。', '一起等日出？']);
 });
 
-test('extractReplySuggestions strips bullets, varied numbering, and outer quotes without breaking numbers or internal quotes', () => {
+test('extractReplySuggestions strips bullets and numbering but keeps Chinese corner/curly quotes intact', () => {
   const varied = extractReplySuggestions([
     '正文',
     '[REPLIES]',
@@ -78,7 +78,7 @@ test('extractReplySuggestions strips bullets, varied numbering, and outer quotes
     '[/REPLIES]',
   ].join('\n'));
   assert.equal(varied.body, '正文');
-  assert.deepEqual(varied.items, ['好呀', '明天见', '一起去散步']);
+  assert.deepEqual(varied.items, ['好呀', '‘明天见’', '「一起去散步」']);
 
   const morePrefixes = parseReplySuggestionLines([
     '1: “没问题”',
@@ -86,7 +86,7 @@ test('extractReplySuggestions strips bullets, varied numbering, and outer quotes
     '(3) 3.5 公里有点远',
     '4) 第四条会被截断',
   ].join('\n'));
-  assert.deepEqual(morePrefixes, ['没问题', '走吧', '3.5 公里有点远']);
+  assert.deepEqual(morePrefixes, ['“没问题”', '『走吧』', '3.5 公里有点远']);
 
   const preserveTimeAndInternalQuotes = parseReplySuggestionLines([
     '12:30 见吧',
@@ -94,6 +94,43 @@ test('extractReplySuggestions strips bullets, varied numbering, and outer quotes
     '• 好的',
   ].join('\n'));
   assert.deepEqual(preserveTimeAndInternalQuotes, ['12:30 见吧', '"A" 和 "B" 我都要', '好的']);
+});
+
+test('parseReplySuggestionLines preserves whole-line Chinese quotes and skips model preamble lines', () => {
+  assert.deepEqual(parseReplySuggestionLines([
+    '「今晚月色真好。」',
+    '“那我们出去走走？”',
+    '『好呀』',
+  ].join('\n')), ['「今晚月色真好。」', '“那我们出去走走？”', '『好呀』']);
+
+  // 模型多写的开场白不能占掉第一条
+  assert.deepEqual(parseReplySuggestionLines([
+    '好的，以下是三条回复建议：',
+    '第一条真正的建议',
+    '第二条真正的建议',
+    '第三条真正的建议',
+  ].join('\n')), ['第一条真正的建议', '第二条真正的建议', '第三条真正的建议']);
+
+  assert.deepEqual(parseReplySuggestionLines([
+    '以下是 3 条回复建议：',
+    '1. 「我不去」',
+    '2. （摇了摇头）',
+    '3. 明天再说',
+  ].join('\n')), ['「我不去」', '（摇了摇头）', '明天再说']);
+
+  assert.deepEqual(parseReplySuggestionLines([
+    'Here are 3 suggestions:',
+    '1. Stay here',
+    '2. Go home',
+    '3. Sleep early',
+  ].join('\n')), ['Stay here', 'Go home', 'Sleep early']);
+
+  assert.deepEqual(parseReplySuggestionLines([
+    '用户回复建议：',
+    '「那就一起去吧。」',
+    '（轻轻点头）',
+    '明天再说',
+  ].join('\n')), ['「那就一起去吧。」', '（轻轻点头）', '明天再说']);
 });
 
 test('extractReplySuggestions never leaks [REPLIES], [/REPLIES], or partial [REPL markers', () => {

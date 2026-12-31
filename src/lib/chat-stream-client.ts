@@ -107,7 +107,7 @@ export async function fetchReplySuggestionsRefresh(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message_id: messageId }),
+      body: JSON.stringify({ message_id: messageId, ...buildClientTimePayload() }),
       signal: options?.signal,
     },
   );

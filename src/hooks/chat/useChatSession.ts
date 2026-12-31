@@ -126,12 +126,15 @@ export function useChatSession({
     && latestAssistant
     && runtime.replySuggestionTargetId === latestAssistant.id,
   );
-  const quickReplyStatus: ReplySuggestionStatus = quickReplies
-    ? 'ready'
-    : statusMatchesTail && (runtime.replySuggestionStatus === 'loading' || runtime.replySuggestionStatus === 'error')
-      ? runtime.replySuggestionStatus
+  const quickReplyStatus: ReplySuggestionStatus = statusMatchesTail
+    && (runtime.replySuggestionStatus === 'loading' || runtime.replySuggestionStatus === 'error')
+    ? runtime.replySuggestionStatus
+    : quickReplies
+      ? 'ready'
       : 'idle';
   const quickReplyFailureReason = quickReplyStatus === 'error' ? runtime.replySuggestionFailureReason : null;
+  // 只在「角色开启建议功能 + 当前有已完成的角色回复」时提供刷新入口；
+  // 关闭开关或末条是用户发言时不显示刷新按钮。
   const canRefreshQuickReplies = Boolean(
     suggestionsEnabled
     && activeConvId

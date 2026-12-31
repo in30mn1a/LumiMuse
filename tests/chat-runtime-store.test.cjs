@@ -146,26 +146,28 @@ test('suggestion refresh tracks loading/ready/error status and cancels on conver
   assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'ready');
   assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed);
 
-  // Conversation switch aborts in-flight refresh so stale chips never appear
+  // Conversation switch aborts in-flight refresh so stale results never overwrite; previous suggestions stay intact
   const r2 = store.beginSuggestionRefresh('conv-a', 'm1');
   assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'loading');
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed, '刷新 loading 期间必须保留原三条建议');
   store.setActiveContext('char-1', 'conv-b');
   assert.equal(r2.controller.signal.aborted, true);
-  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'idle');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'ready');
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed);
   store.finishSuggestionRefresh('conv-a', {
     token: r2.token,
     status: 'ready',
-    replySuggestions: refreshed,
+    replySuggestions: { ...refreshed, items: ['迟到替换'] },
     targetMessageId: 'm1',
   });
-  assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed, '被取消的刷新迟到结果不得覆盖');
 
   // Starting a new chat stream aborts in-flight refresh and ignores stale completion
   store.setActiveContext('char-1', 'conv-a');
   const r3 = store.beginSuggestionRefresh('conv-a', 'm1');
   const s2 = store.beginStream('conv-a');
   assert.equal(r3.controller.signal.aborted, true);
-  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'idle');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'idle', '新一轮聊天开始后旧建议按原逻辑清空');
   store.finishSuggestionRefresh('conv-a', {
     token: r3.token,
     status: 'ready',
@@ -174,6 +176,20 @@ test('suggestion refresh tracks loading/ready/error status and cancels on conver
   });
   assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
   store.finishStream('conv-a', { token: s2.token });
+
+  // Refresh failure keeps the original three suggestions and surfaces error reason
+  const s3 = store.beginStream('conv-a');
+  store.finishStream('conv-a', { token: s3.token, replySuggestions: refreshed });
+  const r5 = store.beginSuggestionRefresh('conv-a', 'm1');
+  store.finishSuggestionRefresh('conv-a', {
+    token: r5.token,
+    status: 'error',
+    failureReason: 'request_failed',
+    targetMessageId: 'm1',
+  });
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed, '刷新失败后必须保留原三条建议');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'error');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionFailureReason, 'request_failed');
 });
 
 test('stale token from a previous stream cannot mutate or finish a newer stream on the same conversation', () => {

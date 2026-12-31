@@ -170,6 +170,7 @@ export const settingsUpdateSchema = z.looseObject({
   theme: z.enum(['light', 'dark']).optional(),
   show_timestamps: z.boolean().optional(),
   render_markdown: z.boolean().optional(),
+  user_name: z.string().trim().max(128).optional(),
   client_timezone: z.string().trim().refine(zone => zone === '' || isValidClientTimezone(zone)).optional(),
   limit_inject: z.boolean().optional(),
   language: z.enum(['zh', 'en']).optional(),
@@ -429,6 +430,7 @@ export const presetMarkerKeySchema = z.enum([
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'charOtherInfo',
 ]);
 
 const stripTagRuleSchema = z.string()

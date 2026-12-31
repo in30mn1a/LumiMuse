@@ -296,9 +296,9 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       const current = convEntries.get(convId);
       if (current && current.replySuggestionStatus === 'loading') {
         patchConvEntry(convId, {
-          replySuggestionStatus: current.replySuggestions ? 'ready' : (current.replySuggestionFailureReason ? 'error' : 'idle'),
-          replySuggestionFailureReason: current.replySuggestionFailureReason ?? null,
-          replySuggestionTargetId: current.replySuggestions?.messageId ?? current.replySuggestionTargetId ?? null,
+          replySuggestionStatus: current.replySuggestions ? 'ready' : 'idle',
+          replySuggestionFailureReason: null,
+          replySuggestionTargetId: current.replySuggestions?.messageId ?? null,
         });
       }
     }
@@ -605,7 +605,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         replySuggestions: keepSuggestions,
         replySuggestionStatus: 'loading',
         replySuggestionFailureReason: null,
-        replySuggestionTargetId: keepSuggestions ? targetMessageId : prev?.replySuggestionTargetId ?? null,
+        replySuggestionTargetId: targetMessageId,
       });
       return { controller, token };
     },

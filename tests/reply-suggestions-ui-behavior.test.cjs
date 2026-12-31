@@ -263,6 +263,33 @@ test('useChatSession：刷新 loading 和刷新失败都保留原三条建议，
   assert.equal(result.current.messageList.quickReplyStatus, 'ready');
 });
 
+test('useChatSession：当前没有建议时（如重新打开页面后）点刷新也显示生成中，取消后恢复，成功后给出建议', async t => {
+  const initial = makeSessionMessages();
+  let resolveRefresh = null;
+  mockSessionFetch(t, initial, () => new Promise(resolve => { resolveRefresh = resolve; }));
+  seedChat('char-1', 'conv-1', initial);
+
+  const character = { id: 'char-1', name: '小满', reply_suggestions_enabled: true };
+  const { result } = renderHook(() => useChatSession({ character, conversationId: 'conv-1' }));
+  await waitFor(() => assert.equal(result.current.messageList.canRefreshQuickReplies, true));
+  assert.equal(result.current.messageList.quickReplies, undefined);
+
+  act(() => { void result.current.messageList.onRefreshQuickReplies(); });
+  assert.equal(result.current.messageList.quickReplyStatus, 'loading');
+
+  act(() => { chatRuntimeStore.abortSuggestionRefresh('conv-1'); });
+  assert.equal(result.current.messageList.quickReplyStatus, 'idle');
+  assert.equal(chatRuntimeStore.getConvSnapshot('conv-1').replySuggestionTargetId, null);
+
+  act(() => { void result.current.messageList.onRefreshQuickReplies(); });
+  assert.equal(result.current.messageList.quickReplyStatus, 'loading');
+  await act(async () => {
+    resolveRefresh(Response.json({ messageId: 'a-last', version: 0, items: ['新建议一', '新建议二', '新建议三'] }));
+  });
+  await waitFor(() => assert.deepEqual(result.current.messageList.quickReplies, ['新建议一', '新建议二', '新建议三']));
+  assert.equal(result.current.messageList.quickReplyStatus, 'ready');
+});
+
 test('useChatSession：角色未开启回复建议功能时，即使历史接口或运行时残留状态也不显示刷新', async t => {
   const initial = makeSessionMessages();
   mockSessionFetch(t, initial, () => Response.json({}));

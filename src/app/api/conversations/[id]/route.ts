@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { collectConversationLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
-import { conversationUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { conversationUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { findChildConversations } from '@/lib/conversation-chain';
 
 export async function GET(
@@ -60,19 +61,8 @@ export async function PUT(
 ) {
   const { id } = await params;
   const db = getDb();
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = conversationUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, conversationUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const updates: string[] = [];
   const values: unknown[] = [];

@@ -10,6 +10,7 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const nextCli = path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
 const SERVER_TIMEOUT_MS = Number(process.env.SMOKE_SERVER_TIMEOUT_MS || 120_000);
 const KEEP_TMP = process.env.SMOKE_KEEP_TMP === '1';
+const MAX_STARTUP_ATTEMPTS = 3;
 
 function assertInsideWorkspace(targetPath) {
   const resolved = path.resolve(targetPath);
@@ -156,7 +157,11 @@ async function waitForServer(baseUrl, child, buildId) {
     }
     if (response?.status === 200) {
       // 端口可能被另一个实例占用，确认是本次启动的服务后才能写入测试数据。
-      assert.equal(response.json?.build, buildId, `Unexpected server on ${baseUrl}`);
+      if (response.json?.build !== buildId) {
+        const mismatch = new Error(`Unexpected server on ${baseUrl}: expected build ${buildId}, got ${response.json?.build}`);
+        mismatch.code = 'BUILD_ID_MISMATCH';
+        throw mismatch;
+      }
       return;
     }
     if (response) lastError = new Error(`Unexpected /api/health status ${response.status}`);
@@ -188,7 +193,17 @@ function spawnCommand(command, args, options = {}) {
   return { child, done, getOutput: () => ({ stdout, stderr }) };
 }
 
-function terminateProcessTree(child) {
+function isPortConflictOutput(output) {
+  const combined = `${output?.stdout || ''}\n${output?.stderr || ''}`;
+  return /\bEADDRINUSE\b|address already in use|port\s+\d+\s+is\s+(?:already\s+)?in\s+use/i.test(combined);
+}
+
+function isRetryableStartupError(error, output) {
+  if (error?.code === 'BUILD_ID_MISMATCH' || error?.code === 'EADDRINUSE') return true;
+  return isPortConflictOutput(output);
+}
+
+function terminateProcessTree(child, signal = 'SIGTERM') {
   if (!child || !child.pid || child.exitCode !== null) return;
   if (process.platform === 'win32') {
     spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
@@ -197,20 +212,46 @@ function terminateProcessTree(child) {
     });
     return;
   }
-  child.kill('SIGTERM');
+  try {
+    child.kill(signal);
+  } catch (error) {
+    if (!error || error.code !== 'ESRCH') throw error;
+  }
 }
 
 async function waitForDoneWithTimeout(done, timeoutMs) {
   let timeout;
   try {
     return await Promise.race([
-      done,
+      done.then(result => ({ ...result, timedOut: false })),
       new Promise(resolve => {
-        timeout = setTimeout(() => resolve({ code: -1, stdout: '', stderr: `Timed out after ${timeoutMs}ms` }), timeoutMs);
+        timeout = setTimeout(() => resolve({
+          code: -1,
+          stdout: '',
+          stderr: `Timed out after ${timeoutMs}ms`,
+          timedOut: true,
+        }), timeoutMs);
       }),
     ]);
   } finally {
     if (timeout) clearTimeout(timeout);
+  }
+}
+
+async function stopServer(server, {
+  waitMs = process.platform === 'win32' ? 15_000 : 5_000,
+  killWaitMs = 2_000,
+} = {}) {
+  if (!server) return;
+  terminateProcessTree(server.child, 'SIGTERM');
+  // 给 Windows 一点时间释放 SQLite WAL/SHM 句柄，再删临时目录。
+  const result = await waitForDoneWithTimeout(server.done, waitMs).catch(() => ({ timedOut: true }));
+  if (process.platform !== 'win32' && result?.timedOut && server.child.exitCode === null) {
+    terminateProcessTree(server.child, 'SIGKILL');
+    await waitForDoneWithTimeout(server.done, killWaitMs).catch(() => {});
+  }
+  if (process.platform === 'win32') {
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
 }
 
@@ -239,43 +280,70 @@ async function withIsolatedNext(name, run, { port = 0, env = {} } = {}) {
   const tmpRoot = fs.mkdtempSync(path.join(scratch, name + '-'));
   await prepareIsolatedProject(tmpRoot);
 
-  port ||= await findFreePort();
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const buildId = randomBytes(12).toString('hex');
-  const server = spawnCommand(
-    process.execPath,
-    [nextCli, 'dev', tmpRoot, '--turbopack', '-p', String(port), '-H', '127.0.0.1'],
-    {
-      cwd: tmpRoot,
-      env: {
-        ...process.env,
-        ...env,
-        LUMIMUSE_BUILD_SHA: buildId,
-        NODE_ENV: 'development',
-        ACCESS_PASSWORD: '',
-      },
-    },
-  );
+  const useEphemeralPort = !port;
+  const maxAttempts = useEphemeralPort ? MAX_STARTUP_ATTEMPTS : 1;
+  let server = null;
+  let baseUrl = '';
 
   try {
-    await waitForServer(baseUrl, server.child, buildId);
-    return await run(baseUrl, tmpRoot);
-  } catch (error) {
-    const output = server.getOutput();
-    console.error(output.stdout.slice(-4000));
-    console.error(output.stderr.slice(-4000));
-    throw error;
-  } finally {
-    terminateProcessTree(server.child);
-    // 给 Windows 一点时间释放 SQLite WAL/SHM 句柄，再删临时目录。
-    await waitForDoneWithTimeout(server.done, process.platform === 'win32' ? 15_000 : 5_000).catch(() => {});
-    if (process.platform === 'win32') {
-      await new Promise(resolve => setTimeout(resolve, 500));
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const activePort = useEphemeralPort ? await findFreePort() : port;
+      baseUrl = `http://127.0.0.1:${activePort}`;
+      const buildId = randomBytes(12).toString('hex');
+      server = spawnCommand(
+        process.execPath,
+        [nextCli, 'dev', tmpRoot, '--turbopack', '-p', String(activePort), '-H', '127.0.0.1'],
+        {
+          cwd: tmpRoot,
+          env: {
+            ...process.env,
+            ...env,
+            LUMIMUSE_BUILD_SHA: buildId,
+            NODE_ENV: 'development',
+            ACCESS_PASSWORD: '',
+          },
+        },
+      );
+
+      try {
+        await waitForServer(baseUrl, server.child, buildId);
+        break;
+      } catch (error) {
+        const failedServer = server;
+        server = null;
+        await stopServer(failedServer);
+        const output = failedServer.getOutput();
+        if (useEphemeralPort && attempt < maxAttempts && isRetryableStartupError(error, output)) {
+          console.warn(`[isolated-next] startup attempt ${attempt}/${maxAttempts} hit port/server conflict on ${baseUrl}; retrying with a new port`);
+          continue;
+        }
+        console.error(output.stdout.slice(-4000));
+        console.error(output.stderr.slice(-4000));
+        throw error;
+      }
     }
+
+    try {
+      return await run(baseUrl, tmpRoot);
+    } catch (error) {
+      const output = server.getOutput();
+      console.error(output.stdout.slice(-4000));
+      console.error(output.stderr.slice(-4000));
+      throw error;
+    }
+  } finally {
+    await stopServer(server);
     if (!KEEP_TMP) {
       removeDirIfExists(tmpRoot);
     }
   }
 }
 
-module.exports = { requestJson, withIsolatedNext };
+module.exports = {
+  isRetryableStartupError,
+  requestJson,
+  stopServer,
+  terminateProcessTree,
+  waitForServer,
+  withIsolatedNext,
+};

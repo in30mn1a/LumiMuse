@@ -2,23 +2,9 @@ import type Database from 'better-sqlite3';
 import { inferMemoryDefaults, normalizeMemoryCategory } from '@/lib/memory-category';
 import { scheduleMemoryIndex } from '@/lib/memory-index';
 import type { MemoryArchiveSourceMemory } from '@/lib/memory-archive';
+import { toSourceMemory, type MemorySourceRow } from '@/lib/memory-row-parsers';
 import type { MemoryCreate, MemoryUpdate } from '@/lib/schemas';
-import type { Memory, MemoryCategory, MemoryKind, MemoryStatus } from '@/types';
-
-type MemorySourceRow = {
-  id: string;
-  category: MemoryCategory;
-  content: string;
-  confidence: number;
-  tags: string;
-  source_msg_ids: string;
-  memory_kind: MemoryKind;
-  importance: number;
-  emotional_weight: number;
-  status: MemoryStatus;
-  pinned: number;
-  metadata: string;
-};
+import type { Memory, MemoryStatus } from '@/types';
 
 export type MemoryUpdateResult = 'updated' | 'no_fields' | 'not_found';
 
@@ -46,45 +32,6 @@ export type MemoryBusinessSnapshot = Record<BusinessSnapshotField, unknown>;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseStringArray(value: unknown): string[] {
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
-  if (typeof value !== 'string') return [];
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseMetadata(value: unknown): Record<string, unknown> {
-  if (isObject(value)) return value;
-  if (typeof value !== 'string') return {};
-  try {
-    const parsed = JSON.parse(value);
-    return isObject(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function toSourceMemory(row: MemorySourceRow): MemoryArchiveSourceMemory {
-  return {
-    id: row.id,
-    category: row.category,
-    content: row.content,
-    confidence: row.confidence,
-    tags: parseStringArray(row.tags),
-    source_msg_ids: parseStringArray(row.source_msg_ids),
-    memory_kind: row.memory_kind,
-    importance: row.importance,
-    emotional_weight: row.emotional_weight,
-    status: row.status,
-    pinned: row.pinned === 1,
-    metadata: parseMetadata(row.metadata),
-  };
 }
 
 export function applyMemoryUpdate(

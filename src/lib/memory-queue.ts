@@ -187,6 +187,14 @@ function hasRepairableExtractionCandidate(db: ReturnType<typeof getDb>, taskId: 
   return Boolean(row);
 }
 
+function isConversationMemoryIgnored(db: ReturnType<typeof getDb>, conversationId: string): boolean {
+  if (!hasTable(db, 'conversations')) return false;
+  const row = db.prepare('SELECT ignore_memory FROM conversations WHERE id = ?').get(conversationId) as
+    | { ignore_memory: number | null }
+    | undefined;
+  return Boolean(row?.ignore_memory);
+}
+
 /**
  * 组装提取参考的两段材料。
  *
@@ -452,16 +460,20 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
         throw new Error('repairable memory extraction candidate created; task remains retryable');
       }
 
-      // 只有实际产生了提取结果（新条目或合并）才标记消息为已提取
-      // 这里的判断使用真实的 insertCount（实际写入 DB 的新记忆数）和
-      // mergeCount（实际更新的已有记忆数），而不是 LLM 解析出的原始条目数；
-      // 后者会在 LLM 反复返回与已有记忆完全等同内容时虚报"提取成功"。
-      if (insertCount > 0 || mergeCount > 0) {
+      // 标记用户消息已处理：有实际写入时标 memory_extracted，无写入时保留 noop 时间戳语义，
+      // 避免把没有产生记忆的消息当成「未提取」反复重跑提取。
+      const hasAtomicMemoryChanges = insertCount > 0 || mergeCount > 0;
+      if (hasAtomicMemoryChanges) {
         markIncludedUserMessagesProcessed(db, messages, includedCompleteUserIds);
+      } else {
+        markIncludedUserMessagesProcessed(db, messages, includedCompleteUserIds, new Date().toISOString());
+      }
 
-        // 提取产生了新记忆 → 入队角色画像更新（用本轮对话文本作为信号）并异步触发处理。
-        // 画像 patch 是较慢的后台 LLM 调用，trigger 为 fire-and-forget；失败不得影响提取主流程。
-        // 已提交恢复路径也允许再入队：画像队列自身有去重/幂等保护，丢一次补一次更安全。
+      // 画像与片单每批提取后都入队（零写入批次也刷新，不漏看任何一批对话）。
+      // 「不提取记忆」（ignore_memory）的对话：零写入时不触发额外画像刷新；片单入队自身始终拦截 ignore_memory。
+      const allowZeroInsertProfileRefresh = hasAtomicMemoryChanges || !isConversationMemoryIgnored(db, task.conversation_id);
+
+      if (allowZeroInsertProfileRefresh) {
         try {
           enqueueMemoryProfilePatchExtraction(task.character_id, convText, 'memory_extraction', db, profileSource);
           triggerMemoryProfileQueue();
@@ -474,29 +486,27 @@ async function processOneExtractionTask(): Promise<{ claimed: number }> {
             status: 'failed',
           }, profileErr);
         }
+      }
 
-        // 同一轮对话入队作品片单更新。独立 try/catch：失败不得影响提取结果，也不得影响上面的画像入队。
-        // 「不提取记忆」的对话由 enqueueWorksCatalogUpdate 自己跳过（手动提取接口不检查该开关）。
-        try {
-          const worksTaskId = enqueueWorksCatalogUpdate(task.character_id, {
-            sourceText: convText,
-            sourceMsgIds: Object.values(messageRefs),
-            // 与 messageRefs 的末条来源保持一致，空正文没有进入提取文本。
-            sourceTime: messages.findLast(message => message.content)?.created_at ?? null,
-            conversationId: task.conversation_id,
-          }, db);
-          if (worksTaskId !== null) triggerWorksCatalogQueue();
-        } catch (worksErr) {
-          structuredLog('error', 'memory.works_catalog.enqueue_failed', {
-            taskId: task.id,
-            characterId: task.character_id,
-            conversationId: task.conversation_id,
-            operation: 'enqueue_works_catalog_update',
-            status: 'failed',
-          }, worksErr);
-        }
-      } else {
-        markIncludedUserMessagesProcessed(db, messages, includedCompleteUserIds, new Date().toISOString());
+      // 独立 try/catch：片单入队失败不得影响提取结果，也不得影响上面的画像入队。
+      // 「不提取记忆」的对话由 enqueueWorksCatalogUpdate 自己跳过（手动提取接口不检查该开关）。
+      try {
+        const worksTaskId = enqueueWorksCatalogUpdate(task.character_id, {
+          sourceText: convText,
+          sourceMsgIds: Object.values(messageRefs),
+          // 与 messageRefs 的末条来源保持一致，空正文没有进入提取文本。
+          sourceTime: messages.findLast(message => message.content)?.created_at ?? null,
+          conversationId: task.conversation_id,
+        }, db);
+        if (worksTaskId !== null) triggerWorksCatalogQueue();
+      } catch (worksErr) {
+        structuredLog('error', 'memory.works_catalog.enqueue_failed', {
+          taskId: task.id,
+          characterId: task.character_id,
+          conversationId: task.conversation_id,
+          operation: 'enqueue_works_catalog_update',
+          status: 'failed',
+        }, worksErr);
       }
 
       // 把合并数量写回任务，供外部轮询

@@ -122,9 +122,9 @@ function ChatHeaderImpl({
           </button>
         )}
         <button
+          type="button"
           onClick={onOpenConvDrawer}
           className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 text-left transition-colors hover:bg-surface-2 lg:flex-none lg:max-w-full lg:px-2"
-          aria-label={t('chat.switchConversation')}
           title={t('chat.switchConversation')}
         >
           <span className="flex h-[2.125rem] w-[2.125rem] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-accent/12 lg:hidden">
@@ -132,7 +132,7 @@ function ChatHeaderImpl({
               // eslint-disable-next-line @next/next/no-img-element
               <img src={displayAvatar} alt="" className="h-full w-full object-cover" loading="lazy" />
             ) : (
-              <span className="text-sm font-semibold text-accent-dark">{displayName[0]}</span>
+              <span className="text-sm font-semibold text-accent-dark" aria-hidden="true">{displayName[0]}</span>
             )}
           </span>
           <span className="min-w-0 lg:hidden">
@@ -151,6 +151,7 @@ function ChatHeaderImpl({
               {desktopSubtitle}
             </span>
           </span>
+          <span className="sr-only">{` ${t('chat.switchConversation')}`}</span>
         </button>
       </div>
 

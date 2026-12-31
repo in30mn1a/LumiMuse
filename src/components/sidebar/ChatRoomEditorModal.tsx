@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import Modal from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { useTranslation } from '@/lib/i18n-context';
@@ -30,6 +30,10 @@ function ChatRoomEditorForm({
   const { t } = useTranslation();
   const { showToast } = useToast();
   const isEdit = Boolean(room);
+  const nameId = useId();
+  const scenarioId = useId();
+  const turnModeId = useId();
+  const maxTurnsId = useId();
 
   const [characters, setCharacters] = useState<Character[]>([]);
   const [loadingChars, setLoadingChars] = useState(true);
@@ -203,10 +207,11 @@ function ChatRoomEditorForm({
 
       <div className="space-y-4">
         <div>
-          <label className="mb-1 block text-xs font-medium text-text-secondary">
+          <label htmlFor={nameId} className="mb-1 block text-xs font-medium text-text-secondary">
             {t('room.nameLabel')}
           </label>
           <input
+            id={nameId}
             type="text"
             value={name}
             onChange={e => setName(e.target.value)}
@@ -216,10 +221,11 @@ function ChatRoomEditorForm({
         </div>
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-text-secondary">
+          <label htmlFor={scenarioId} className="mb-1 block text-xs font-medium text-text-secondary">
             {t('room.scenarioLabel')}
           </label>
           <textarea
+            id={scenarioId}
             value={scenario}
             onChange={e => setScenario(e.target.value)}
             placeholder={t('room.scenarioPlaceholder')}
@@ -230,10 +236,11 @@ function ChatRoomEditorForm({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-medium text-text-secondary">
+            <label htmlFor={turnModeId} className="mb-1 block text-xs font-medium text-text-secondary">
               {t('room.turnModeLabel')}
             </label>
             <select
+              id={turnModeId}
               value={turnMode}
               onChange={e => setTurnMode(e.target.value as ChatRoomTurnMode)}
               className="w-full rounded-xl border border-border-light bg-surface-2 px-3 py-2 text-sm text-text-primary outline-none focus:border-accent/50"
@@ -245,10 +252,11 @@ function ChatRoomEditorForm({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-text-secondary">
+            <label htmlFor={maxTurnsId} className="mb-1 block text-xs font-medium text-text-secondary">
               {t('room.maxTurnsLabel')}
             </label>
             <input
+              id={maxTurnsId}
               type="number"
               min={1}
               max={5}

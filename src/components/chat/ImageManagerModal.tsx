@@ -414,18 +414,29 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                   const globalIndex = currentPage * PAGE_SIZE + indexInPage;
                   const key = img.url;
                   const isSelected = selected.has(key);
+                  const trimmedTitle = (img.conversationTitle ?? '').trim();
+                  const positionLabel = formatTemplate(t('chat.imagePreviewAlt'), {
+                    current: globalIndex + 1,
+                    total: images.length,
+                  });
+                  const imageAlt = trimmedTitle || positionLabel;
+                  const viewLargeLabel = trimmedTitle
+                    ? `${t('chat.imageViewLarge')}: ${trimmedTitle} (${globalIndex + 1}/${images.length})`
+                    : `${t('chat.imageViewLarge')}: ${positionLabel}`;
                   return (
                     <div key={key} className="group relative aspect-square overflow-hidden rounded-xl">
                       <button
+                        type="button"
                         className="block h-full w-full"
                         onClick={() => {
                           setPreviewControlsShown(false);
                           setPreviewIndex(globalIndex);
                         }}
-                        aria-label={t('chat.imageViewLarge')}
+                        aria-label={viewLargeLabel}
                       >
                         <CachedGalleryImage
                           url={img.url}
+                          alt={imageAlt}
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                           // 首屏网格用 eager，避免 lazy 在弹窗刚打开时还不触发解码
                           loading={indexInPage < PAGE_SIZE ? 'eager' : 'lazy'}

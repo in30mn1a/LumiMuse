@@ -465,7 +465,7 @@ test('ResetExtractionModal keeps one in-flight load across unrelated parent re-r
       extractionItem({ id: 'u2', preview: 'newer done', extracted: true }),
     ]);
   });
-  const rows = view.getAllByRole('button').filter(button => /older pending|newer done/.test(button.textContent));
+  const rows = view.getAllByRole('checkbox').filter(row => /older pending|newer done/.test(row.textContent));
   assert.deepEqual(rows.map(row => row.textContent.includes('newer done')), [true, false], 'newest message is listed first');
   assert.match(rows[0].textContent, /✓/);
   assert.match(rows[1].textContent, /○/);

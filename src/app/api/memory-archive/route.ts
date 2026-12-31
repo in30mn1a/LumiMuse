@@ -188,7 +188,7 @@ export async function POST(request: NextRequest) {
       FROM memories
       WHERE character_id = ? AND status = 'active' AND pinned = 0
         AND json_extract(metadata, '$.archiveRole') IS NULL
-      ORDER BY importance ASC, updated_at ASC
+      ORDER BY importance ASC, updated_at ASC, rowid ASC
     `).all(characterId) as Array<{
       id: string; category: string; content: string;
       importance: number; emotional_weight: number; memory_kind: string; created_at: string;

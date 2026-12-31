@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { agentSessionCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
-import { readJsonObject } from '@/lib/request-json';
+import { agentSessionCreateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { createAgentSession, listAgentSessions } from '@/lib/agent/store';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -21,15 +21,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = agentSessionCreateSchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, agentSessionCreateSchema);
+  if (!parsed.ok) return parsed.response;
   const session = createAgentSession(getDb(), parsed.data, new Date().toISOString());
   return NextResponse.json(session, { status: 201 });
 }

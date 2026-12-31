@@ -7,7 +7,8 @@ import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
 import { loadSettings } from '@/lib/settings';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import { serializeTypedMessages } from '@/lib/messages';
-import { formatZodFieldErrors, summarizeBodySchema } from '@/lib/schemas';
+import { summarizeBodySchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { publicErrorMessage } from '@/lib/public-error';
 import { readMemoryProfile, renderMemoryProfile } from '@/lib/memory-profile';
 import {
@@ -18,20 +19,8 @@ import {
 } from '@/lib/conversation-chain';
 
 export async function POST(request: NextRequest) {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  const parsed = summarizeBodySchema.safeParse(rawBody);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 }
-    );
-  }
+  const parsed = await parseJsonBody(request, summarizeBodySchema);
+  if (!parsed.ok) return parsed.response;
 
   const { conversation_id } = parsed.data;
   if (!conversation_id) {

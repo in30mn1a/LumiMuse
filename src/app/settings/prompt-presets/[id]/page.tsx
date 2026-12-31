@@ -1,17 +1,48 @@
 'use client';
 
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import ContentState from '@/components/ui/ContentState';
+import FormField from '@/components/ui/FormField';
+import Modal from '@/components/ui/Modal';
 import NumberInput from '@/components/ui/NumberInput';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { use } from 'react';
+import {
+  DndContext,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
-import { ArrowLeftIcon, CheckIcon, PencilIcon, XIcon } from '@/components/ui/icons';
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  GripVerticalIcon,
+  PencilIcon,
+  SearchIcon,
+  XIcon,
+} from '@/components/ui/icons';
+import { comparePresetEntryOrder, computeReorderedSortOrders } from '@/lib/preset-entry-order';
 import { LEGACY_STORY_PLOT_TAGS, usesLegacyStoryPlotRules } from '@/lib/story-plot-strip';
+import { estimateClientTokens } from '@/lib/token-counter-client';
 import PresetCompatibilityReport from '@/components/ui/PresetCompatibilityReport';
+import AssemblyDebuggerPanel from '@/components/presets/AssemblyDebuggerPanel';
 import { usePromptPresetLifecycle } from '@/hooks/settings/usePromptPresetLifecycle';
 import type { PromptPreset } from '@/types';
 
@@ -28,12 +59,95 @@ interface PresetEntry {
   injection_depth: number;
   injection_order: number;
   forbid_overrides: boolean;
+  injection_trigger?: string[];
   enabled: boolean;
   sort_order: number;
+  token_count?: number;
 }
+
+const KNOWN_TRIGGERS = ['normal', 'regenerate'] as const;
+
+type RoleFilter = 'all' | 'system' | 'user' | 'assistant';
+type StatusFilter = 'all' | 'enabled' | 'disabled';
+type TriggerFilter = 'all' | 'always' | 'normal' | 'regenerate';
 
 interface Props {
   params: Promise<{ id: string }>;
+}
+
+function normalizeEntry(entry: PresetEntry): PresetEntry {
+  return {
+    ...entry,
+    injection_trigger: Array.isArray(entry.injection_trigger) ? entry.injection_trigger : [],
+  };
+}
+
+function getEntryTokenCount(entry: PresetEntry): number {
+  if (typeof entry.token_count === 'number' && Number.isFinite(entry.token_count)) {
+    return entry.token_count;
+  }
+  return estimateClientTokens(entry.content);
+}
+
+function matchesEntryFilters(
+  entry: PresetEntry,
+  query: string,
+  roleFilter: RoleFilter,
+  statusFilter: StatusFilter,
+  triggerFilter: TriggerFilter,
+): boolean {
+  if (roleFilter !== 'all' && entry.role !== roleFilter) return false;
+  if (statusFilter === 'enabled' && !entry.enabled) return false;
+  if (statusFilter === 'disabled' && entry.enabled) return false;
+  const triggers = entry.injection_trigger ?? [];
+  if (triggerFilter === 'always' && triggers.length > 0) return false;
+  if (triggerFilter === 'normal' && !triggers.includes('normal')) return false;
+  if (triggerFilter === 'regenerate' && !triggers.includes('regenerate')) return false;
+  if (query) {
+    const lower = query.toLowerCase();
+    const inName = entry.name.toLowerCase().includes(lower);
+    const inContent = entry.content.toLowerCase().includes(lower);
+    const inMarker = (entry.marker_key ?? '').toLowerCase().includes(lower);
+    if (!inName && !inContent && !inMarker) return false;
+  }
+  return true;
+}
+
+/** 条目编辑器草稿字段；dirty 比较只看这几项，不受未编辑字段影响 */
+const ENTRY_DRAFT_FIELDS = [
+  'name',
+  'content',
+  'role',
+  'injection_position',
+  'injection_depth',
+  'injection_order',
+  'injection_trigger',
+  'sort_order',
+] as const;
+
+function buildEntryDraft(entry: PresetEntry): Partial<PresetEntry> {
+  return {
+    name: entry.name,
+    content: entry.content,
+    role: entry.role,
+    injection_position: entry.injection_position,
+    injection_depth: entry.injection_depth,
+    injection_order: entry.injection_order,
+    injection_trigger: [...(entry.injection_trigger ?? [])],
+    sort_order: entry.sort_order,
+  };
+}
+
+function isEntryDraftDirty(draft: Partial<PresetEntry>, initialDraft: Partial<PresetEntry> | null): boolean {
+  if (!initialDraft) return false;
+  return ENTRY_DRAFT_FIELDS.some(field => {
+    if (field === 'injection_trigger') {
+      const a = draft.injection_trigger ?? [];
+      const b = initialDraft.injection_trigger ?? [];
+      return a.length !== b.length || a.some((item, index) => item !== b[index]);
+    }
+    return draft[field] !== initialDraft[field];
+  });
 }
 
 /**
@@ -50,56 +164,115 @@ function isStripTagEffective(tag: string, legacyMode: boolean): boolean {
 interface EntryRowProps {
   entry: PresetEntry;
   pending: boolean;
+  dragDisabled: boolean;
+  filterActive: boolean;
   t: ReturnType<typeof useTranslation>['t'];
   onToggle: (entry: PresetEntry) => void;
   onEdit: (entry: PresetEntry) => void;
   onDelete: (entry: PresetEntry) => void;
 }
 
-function EntryRow({ entry, pending, t, onToggle, onEdit, onDelete }: EntryRowProps) {
+function EntryRow({
+  entry,
+  pending,
+  dragDisabled,
+  filterActive,
+  t,
+  onToggle,
+  onEdit,
+  onDelete,
+}: EntryRowProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: entry.id, disabled: dragDisabled });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.6 : 1,
+    zIndex: isDragging ? 10 : 'auto',
+  };
+
   const toggleLabel = `${entry.enabled ? t('preset.enabled') : t('preset.disabled')}: ${entry.name}`;
   const editLabel = `${t('preset.edit')}: ${entry.name}`;
   const deleteLabel = `${t('preset.delete')}: ${entry.name}`;
+  const dragLabel = formatTemplate(
+    t(filterActive ? 'preset.dragPausedLabel' : 'preset.dragHandleLabel'),
+    { name: entry.name },
+  );
+  const tokenCount = getEntryTokenCount(entry);
+  const triggers = entry.injection_trigger ?? [];
   const iconButtonClassName = 'soft-button h-11 min-h-11 w-11 min-w-11 shrink-0 touch-manipulation rounded-xl p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0';
 
   return (
     <li
+      ref={setNodeRef}
+      style={style}
       className={`flex flex-col gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-start sm:justify-between ${
         entry.enabled
           ? 'border-border-light bg-surface'
           : 'border-border-light bg-surface-2'
       }`}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="line-clamp-2 basis-full break-words text-sm font-medium text-text-primary sm:basis-auto"
-            title={entry.name}
-          >
-            {entry.name}
-          </span>
-          <span className={`rounded-full px-2 py-0.5 text-xs ${
-            entry.role === 'system' ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' :
-            entry.role === 'user' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' :
-            'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-          }`}>
-            {entry.role}
-          </span>
-          {entry.is_marker && entry.marker_key && (
-            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" title={t('preset.markerHint')}>
-              marker: {entry.marker_key}
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <button
+          type="button"
+          className={`${iconButtonClassName} soft-button-secondary cursor-grab active:cursor-grabbing`}
+          disabled={dragDisabled}
+          aria-label={dragLabel}
+          title={dragLabel}
+          {...attributes}
+          {...(dragDisabled ? {} : listeners)}
+        >
+          <GripVerticalIcon className="h-5 w-5" />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="line-clamp-2 basis-full break-words text-sm font-medium text-text-primary sm:basis-auto"
+              title={entry.name}
+            >
+              {entry.name}
             </span>
-          )}
-          {entry.injection_position === 1 && (
-            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs text-rose-700 dark:bg-rose-900/30 dark:text-rose-300" title={t('preset.inChatHint')}>
-              in-chat d{entry.injection_depth}/o{entry.injection_order}
+            <span className={`rounded-full px-2 py-0.5 text-xs ${
+              entry.role === 'system' ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' :
+              entry.role === 'user' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' :
+              'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+            }`}>
+              {entry.role}
             </span>
+            {entry.is_marker && entry.marker_key && (
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" title={t('preset.markerHint')}>
+                marker: {entry.marker_key}
+              </span>
+            )}
+            {entry.injection_position === 1 && (
+              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs text-rose-700 dark:bg-rose-900/30 dark:text-rose-300" title={t('preset.inChatHint')}>
+                in-chat d{entry.injection_depth}/o{entry.injection_order}
+              </span>
+            )}
+            {triggers.map(trigger => (
+              <span
+                key={trigger}
+                className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+              >
+                {formatTemplate(t('preset.triggerBadge'), { trigger })}
+              </span>
+            ))}
+            <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-text-secondary">
+              {formatTemplate(t('preset.tokenCount'), { count: tokenCount })}
+            </span>
+            <span className="text-xs text-text-muted">#{entry.sort_order}</span>
+          </div>
+          {entry.content && (
+            <p className="mt-1 line-clamp-2 text-xs text-text-muted">{entry.content}</p>
           )}
-          <span className="text-xs text-text-muted">#{entry.sort_order}</span>
         </div>
-        {entry.content && (
-          <p className="mt-1 line-clamp-2 text-xs text-text-muted">{entry.content}</p>
-        )}
       </div>
       <div className="flex shrink-0 items-center gap-2 self-end sm:self-auto">
         <button
@@ -146,6 +319,10 @@ export default function PresetDetailPage({ params }: Props) {
   const { id } = use(params);
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const searchInputId = useId();
+  const roleFilterId = useId();
+  const statusFilterId = useId();
+  const triggerFilterId = useId();
 
   const [preset, setPreset] = useState<Pick<PromptPreset,
     'id' | 'name' | 'description' | 'story_plot_strip' | 'strip_tags' | 'import_warnings'
@@ -154,6 +331,19 @@ export default function PresetDetailPage({ params }: Props) {
   const [entries, setEntries] = useState<PresetEntry[]>([]);
   const [editingEntry, setEditingEntry] = useState<PresetEntry | null>(null);
   const [draft, setDraft] = useState<Partial<PresetEntry>>({});
+  const [initialDraft, setInitialDraft] = useState<Partial<PresetEntry> | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [triggerFilter, setTriggerFilter] = useState<TriggerFilter>('all');
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const loadPresetDetail = useCallback(async (signal: AbortSignal, isCurrent: () => boolean) => {
     const [presetRes, entriesRes] = await Promise.all([
@@ -173,7 +363,11 @@ export default function PresetDetailPage({ params }: Props) {
       ...presetData,
       strip_tags: Array.isArray(presetData.strip_tags) ? presetData.strip_tags : [],
     });
-    setEntries(Array.isArray(entriesData.entries) ? entriesData.entries : []);
+    setEntries(
+      Array.isArray(entriesData.entries)
+        ? (entriesData.entries as PresetEntry[]).map(normalizeEntry)
+        : [],
+    );
   }, [id]);
 
   const {
@@ -300,16 +494,44 @@ export default function PresetDetailPage({ params }: Props) {
 
   const handleEditClick = (entry: PresetEntry) => {
     withScrollPreserved(() => {
+      const nextDraft = buildEntryDraft(entry);
       setEditingEntry(entry);
-      setDraft({
-        name: entry.name,
-        content: entry.content,
-        role: entry.role,
-        injection_position: entry.injection_position,
-        injection_depth: entry.injection_depth,
-        injection_order: entry.injection_order,
-        sort_order: entry.sort_order,
-      });
+      setDraft(nextDraft);
+      setInitialDraft(nextDraft);
+      setConfirmDiscardOpen(false);
+    });
+  };
+
+  // 任何关闭编辑器的方式都先经过这里：未保存内容需先确认放弃，保存中一律不关
+  const requestCloseEditor = () => {
+    if (pendingActionRef.current) return;
+    if (isEntryDraftDirty(draft, initialDraft)) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    withScrollPreserved(() => setEditingEntry(null));
+  };
+
+  const editorDirty = editingEntry !== null && isEntryDraftDirty(draft, initialDraft);
+
+  // 有未保存修改时拦截浏览器刷新/关闭/前进后退，避免绕过确认丢稿
+  useEffect(() => {
+    if (!editorDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [editorDirty]);
+
+  const toggleDraftTrigger = (trigger: (typeof KNOWN_TRIGGERS)[number]) => {
+    setDraft(current => {
+      const existing = Array.isArray(current.injection_trigger) ? current.injection_trigger : [];
+      const next = existing.includes(trigger)
+        ? existing.filter(item => item !== trigger)
+        : [...existing, trigger];
+      return { ...current, injection_trigger: next };
     });
   };
 
@@ -381,6 +603,71 @@ export default function PresetDetailPage({ params }: Props) {
     });
   };
 
+  const trimmedQuery = searchQuery.trim();
+  const isFilterActive = Boolean(
+    trimmedQuery || roleFilter !== 'all' || statusFilter !== 'all' || triggerFilter !== 'all',
+  );
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setRoleFilter('all');
+    setStatusFilter('all');
+    setTriggerFilter('all');
+  };
+
+  const handleReorderSection = async (position: 0 | 1, event: DragEndEvent) => {
+    if (isFilterActive) return;
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+
+    const sectionEntries = entries.filter(e => e.injection_position === position);
+    const oldIndex = sectionEntries.findIndex(e => e.id === String(active.id));
+    const newIndex = sectionEntries.findIndex(e => e.id === String(over.id));
+    if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return;
+
+    if (!beginAction(`reorder:${position}`)) return;
+    const previousEntries = entries;
+    const reorderedIds = arrayMove(sectionEntries, oldIndex, newIndex).map(entry => entry.id);
+    const nextOrders = computeReorderedSortOrders(entries, reorderedIds);
+    const optimisticEntries = entries
+      .map(entry => ({ ...entry, sort_order: nextOrders.get(entry.id)! }))
+      .sort(comparePresetEntryOrder);
+
+    await withScrollPreserved(async () => {
+      setEntries(optimisticEntries);
+      try {
+        const res = await fetch(`/api/prompt-presets/${id}/entries/reorder`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: reorderedIds }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({})) as { error?: unknown };
+          throw new Error(typeof err.error === 'string' && err.error ? err.error : `HTTP ${res.status}`);
+        }
+        const data = await res.json().catch(() => null) as { entries?: PresetEntry[] } | null;
+        if (data && Array.isArray(data.entries)) {
+          setEntries(data.entries.map(normalizeEntry));
+        }
+        showToast(t('preset.reorderSuccess'), 'success');
+      } catch (err) {
+        setEntries(previousEntries);
+        showToast(`${t('preset.reorderError')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      } finally {
+        finishAction();
+      }
+    });
+  };
+
+  const enabledCount = useMemo(
+    () => entries.filter(entry => entry.enabled).length,
+    [entries],
+  );
+  const totalEnabledTokens = useMemo(
+    () => entries.reduce((sum, entry) => sum + (entry.enabled ? getEntryTokenCount(entry) : 0), 0),
+    [entries],
+  );
+
   if (loading) return (
     <div className="app-shell min-h-dvh px-4 py-4" aria-busy="true">
       <div className="surface-panel mx-auto max-w-5xl">
@@ -406,6 +693,13 @@ export default function PresetDetailPage({ params }: Props) {
   const legacyStoryPlotMode = usesLegacyStoryPlotRules(preset.strip_tags);
   const relativeEntries = entries.filter(e => e.injection_position === 0);
   const inChatEntries = entries.filter(e => e.injection_position === 1);
+  const visibleRelativeEntries = relativeEntries.filter(
+    e => matchesEntryFilters(e, trimmedQuery, roleFilter, statusFilter, triggerFilter),
+  );
+  const visibleInChatEntries = inChatEntries.filter(
+    e => matchesEntryFilters(e, trimmedQuery, roleFilter, statusFilter, triggerFilter),
+  );
+  const dragDisabled = pendingAction !== null || isFilterActive;
 
   return (
     <div className="app-shell min-h-dvh px-4 py-4">
@@ -418,6 +712,13 @@ export default function PresetDetailPage({ params }: Props) {
                 {preset.description && (
                   <p className="mt-1 break-words text-sm leading-relaxed text-text-secondary">{preset.description}</p>
                 )}
+                <p className="mt-1.5 text-xs font-medium text-text-secondary">
+                  {formatTemplate(t('preset.enabledTokensSummary'), {
+                    enabled: enabledCount,
+                    total: entries.length,
+                    tokens: totalEnabledTokens,
+                  })}
+                </p>
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-2 sm:justify-end">
                 <Link href="/settings/prompt-presets" className="soft-button soft-button-secondary shrink-0 px-3 py-2">
@@ -516,10 +817,84 @@ export default function PresetDetailPage({ params }: Props) {
 
         <PresetCompatibilityReport
           total={entries.length}
-          enabled={entries.filter(entry => entry.enabled).length}
+          enabled={enabledCount}
           warnings={preset.import_warnings}
           t={t}
         />
+
+        <AssemblyDebuggerPanel presetId={preset.id} t={t} />
+
+        <section className="surface-panel p-4" aria-label={t('preset.searchPlaceholder')}>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 sm:items-center">
+            <div className="relative sm:col-span-5">
+              <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+              <input
+                id={searchInputId}
+                type="search"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder={t('preset.searchPlaceholder')}
+                aria-label={t('preset.searchPlaceholder')}
+                className="input-rich pl-9 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <select
+                id={roleFilterId}
+                value={roleFilter}
+                onChange={e => setRoleFilter(e.target.value as RoleFilter)}
+                aria-label={t('preset.filterRole')}
+                className="input-rich text-sm"
+              >
+                <option value="all">{t('preset.filterRoleAll')}</option>
+                <option value="system">system</option>
+                <option value="user">user</option>
+                <option value="assistant">assistant</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <select
+                id={statusFilterId}
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value as StatusFilter)}
+                aria-label={t('preset.filterStatus')}
+                className="input-rich text-sm"
+              >
+                <option value="all">{t('preset.filterStatusAll')}</option>
+                <option value="enabled">{t('preset.enabled')}</option>
+                <option value="disabled">{t('preset.disabled')}</option>
+              </select>
+            </div>
+            <div className="sm:col-span-3 flex items-center gap-2">
+              <select
+                id={triggerFilterId}
+                value={triggerFilter}
+                onChange={e => setTriggerFilter(e.target.value as TriggerFilter)}
+                aria-label={t('preset.filterTrigger')}
+                className="input-rich min-w-0 flex-1 text-sm"
+              >
+                <option value="all">{t('preset.filterTriggerAll')}</option>
+                <option value="always">{t('preset.filterTriggerAlways')}</option>
+                <option value="normal">{t('preset.filterTriggerNormal')}</option>
+                <option value="regenerate">{t('preset.filterTriggerRegenerate')}</option>
+              </select>
+              {isFilterActive && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="soft-button soft-button-secondary shrink-0 px-2.5 py-2 text-xs"
+                >
+                  {t('preset.clearFilters')}
+                </button>
+              )}
+            </div>
+          </div>
+          {isFilterActive && (
+            <p className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              {t('preset.filterActiveDragHint')}
+            </p>
+          )}
+        </section>
 
         <section className="surface-panel p-5">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -533,59 +908,106 @@ export default function PresetDetailPage({ params }: Props) {
             </button>
           </div>
           <p className="mt-1 text-xs text-text-muted">{t('preset.relativeHint')}</p>
-          <ul className="mt-3 space-y-2">
-            {relativeEntries.length === 0 && <li><ContentState mode="empty" title={t('preset.noEntries')} /></li>}
-            {relativeEntries.map(e => (
-              <EntryRow
-                key={e.id}
-                entry={e}
-                pending={pendingAction !== null}
-                t={t}
-                onToggle={toggleEnabled}
-                onEdit={handleEditClick}
-                onDelete={handleDelete}
-              />
-            ))}
-          </ul>
+          {relativeEntries.length === 0 ? (
+            <ul className="mt-3 space-y-2">
+              <li><ContentState mode="empty" title={t('preset.noEntries')} /></li>
+            </ul>
+          ) : visibleRelativeEntries.length === 0 ? (
+            <ul className="mt-3 space-y-2">
+              <li><ContentState mode="empty" title={t('preset.noMatchingEntries')} /></li>
+            </ul>
+          ) : (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragEnd={event => { void handleReorderSection(0, event); }}
+            >
+              <SortableContext
+                items={visibleRelativeEntries.map(e => e.id)}
+                strategy={verticalListSortingStrategy}
+              >
+                <ul className="mt-3 space-y-2">
+                  {visibleRelativeEntries.map(e => (
+                    <EntryRow
+                      key={e.id}
+                      entry={e}
+                      pending={pendingAction !== null}
+                      dragDisabled={dragDisabled}
+                      filterActive={isFilterActive}
+                      t={t}
+                      onToggle={toggleEnabled}
+                      onEdit={handleEditClick}
+                      onDelete={handleDelete}
+                    />
+                  ))}
+                </ul>
+              </SortableContext>
+            </DndContext>
+          )}
         </section>
 
         <section className="surface-panel p-5">
           <h2 className="min-w-0 break-words text-base font-semibold text-text-primary">{t('preset.inChatEntries')}</h2>
           <p className="mt-1 text-xs text-text-muted">{t('preset.inChatHint2')}</p>
-          <ul className="mt-3 space-y-2">
-            {inChatEntries.length === 0 && <li><ContentState mode="empty" title={t('preset.noEntries')} /></li>}
-            {inChatEntries.map(e => (
-              <EntryRow
-                key={e.id}
-                entry={e}
-                pending={pendingAction !== null}
-                t={t}
-                onToggle={toggleEnabled}
-                onEdit={handleEditClick}
-                onDelete={handleDelete}
-              />
-            ))}
-          </ul>
+          {inChatEntries.length === 0 ? (
+            <ul className="mt-3 space-y-2">
+              <li><ContentState mode="empty" title={t('preset.noEntries')} /></li>
+            </ul>
+          ) : visibleInChatEntries.length === 0 ? (
+            <ul className="mt-3 space-y-2">
+              <li><ContentState mode="empty" title={t('preset.noMatchingEntries')} /></li>
+            </ul>
+          ) : (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragEnd={event => { void handleReorderSection(1, event); }}
+            >
+              <SortableContext
+                items={visibleInChatEntries.map(e => e.id)}
+                strategy={verticalListSortingStrategy}
+              >
+                <ul className="mt-3 space-y-2">
+                  {visibleInChatEntries.map(e => (
+                    <EntryRow
+                      key={e.id}
+                      entry={e}
+                      pending={pendingAction !== null}
+                      dragDisabled={dragDisabled}
+                      filterActive={isFilterActive}
+                      t={t}
+                      onToggle={toggleEnabled}
+                      onEdit={handleEditClick}
+                      onDelete={handleDelete}
+                    />
+                  ))}
+                </ul>
+              </SortableContext>
+            </DndContext>
+          )}
         </section>
 
         {editingEntry && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl bg-surface p-6 shadow-xl">
-              <h3 className="text-lg font-semibold text-text-primary">
-                {formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
-              </h3>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryName')}</label>
+          <Modal
+            open
+            onClose={requestCloseEditor}
+            suspended={confirmDiscardOpen}
+            title={formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
+            maxWidth="max-w-2xl"
+            closeOnBackdrop={false}
+            initialFocus="dialog"
+          >
+            <div className="flex flex-col gap-4">
+              <FormField label={t('preset.entryName')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                 <input
                   className="input-rich"
                   value={draft.name ?? ''}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                   disabled={pendingAction !== null}
                 />
-              </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryRole')}</label>
+              </FormField>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <FormField label={t('preset.entryRole')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <select
                     className="input-rich"
                     value={draft.role ?? 'user'}
@@ -596,9 +1018,8 @@ export default function PresetDetailPage({ params }: Props) {
                     <option value="user">user</option>
                     <option value="assistant">assistant</option>
                   </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryPos')}</label>
+                </FormField>
+                <FormField label={t('preset.entryPos')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <select
                     className="input-rich"
                     value={draft.injection_position ?? 0}
@@ -608,41 +1029,61 @@ export default function PresetDetailPage({ params }: Props) {
                     <option value={0}>{t('preset.posRelative')}</option>
                     <option value={1}>{t('preset.posInChat')}</option>
                   </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entrySortOrder')}</label>
+                </FormField>
+                <FormField label={t('preset.entrySortOrder')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <NumberInput
                     className="input-rich"
                     value={draft.sort_order ?? 0}
                     onValueChange={v => setDraft({ ...draft, sort_order: v })}
                     disabled={pendingAction !== null}
                   />
-                </div>
+                </FormField>
               </div>
               {(draft.injection_position ?? 0) === 1 && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryDepth')}</label>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField label={t('preset.entryDepth')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                     <NumberInput
                       className="input-rich"
                       value={draft.injection_depth ?? 4}
                       onValueChange={v => setDraft({ ...draft, injection_depth: v })}
                       disabled={pendingAction !== null}
                     />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryOrder')}</label>
+                  </FormField>
+                  <FormField label={t('preset.entryOrder')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                     <NumberInput
                       className="input-rich"
                       value={draft.injection_order ?? 100}
                       onValueChange={v => setDraft({ ...draft, injection_order: v })}
                       disabled={pendingAction !== null}
                     />
-                  </div>
+                  </FormField>
                 </div>
               )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryContent')}</label>
+              <fieldset className="rounded-xl border border-border-light bg-surface-2 px-3 py-2.5">
+                <legend className="px-1 text-xs font-medium text-text-secondary">{t('preset.entryTriggers')}</legend>
+                <div className="mt-1 flex flex-wrap gap-4">
+                  <label className="flex items-center gap-2 text-xs text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={(draft.injection_trigger ?? []).includes('normal')}
+                      onChange={() => toggleDraftTrigger('normal')}
+                      disabled={pendingAction !== null}
+                    />
+                    <span>{t('preset.triggerNormal')}</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={(draft.injection_trigger ?? []).includes('regenerate')}
+                      onChange={() => toggleDraftTrigger('regenerate')}
+                      disabled={pendingAction !== null}
+                    />
+                    <span>{t('preset.triggerRegenerate')}</span>
+                  </label>
+                </div>
+                <p className="mt-1.5 text-xs text-text-muted">{t('preset.entryTriggersHint')}</p>
+              </fieldset>
+              <FormField label={t('preset.entryContent')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                 <textarea
                   rows={12}
                   className="textarea-rich font-mono text-sm"
@@ -650,10 +1091,10 @@ export default function PresetDetailPage({ params }: Props) {
                   onChange={(e) => setDraft({ ...draft, content: e.target.value })}
                   disabled={pendingAction !== null}
                 />
-              </div>
-              <div className="flex justify-end gap-2">
+              </FormField>
+              <div className="flex flex-wrap justify-end gap-2">
                 <button
-                  onClick={() => withScrollPreserved(() => setEditingEntry(null))}
+                  onClick={requestCloseEditor}
                   className="soft-button soft-button-secondary"
                   disabled={pendingAction !== null}
                 >
@@ -668,8 +1109,20 @@ export default function PresetDetailPage({ params }: Props) {
                 </button>
               </div>
             </div>
-          </div>
+          </Modal>
         )}
+        <ConfirmModal
+          open={confirmDiscardOpen}
+          title={t('common.unsavedChanges')}
+          message={t('common.discardChangesConfirm')}
+          danger
+          confirmLabel={t('common.discardChanges')}
+          onConfirm={() => {
+            setConfirmDiscardOpen(false);
+            withScrollPreserved(() => setEditingEntry(null));
+          }}
+          onCancel={() => setConfirmDiscardOpen(false)}
+        />
       </div>
     </div>
   );

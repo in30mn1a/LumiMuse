@@ -70,7 +70,7 @@ function formatTemplate(template, values) {
   );
 }
 
-function loadUiModule(relativePath, { unwrapParams = false, translations = {} } = {}) {
+function loadUiModule(relativePath, { unwrapParams = false, translations = {}, extraMocks = {} } = {}) {
   const toastCalls = [];
   const translate = key => translations[key] ?? key;
   const showToast = (...args) => toastCalls.push(args);
@@ -79,6 +79,7 @@ function loadUiModule(relativePath, { unwrapParams = false, translations = {} } 
     : React;
 
   Module._load = function loadWithMocks(request, parent, isMain) {
+    if (Object.prototype.hasOwnProperty.call(extraMocks, request)) return extraMocks[request];
     if (request === 'react' && unwrapParams) return reactForPage;
     if (request === 'next/link') {
       return {
@@ -596,6 +597,101 @@ test('预设详情新增和保存都用 pending guard 防止重复写请求', as
     await saveRequest.promise;
   });
   await waitFor(() => assert.equal(view.queryByRole('button', { name: 'preset.save' }), null));
+});
+
+test('预设详情条目编辑器通过共享 Modal 渲染，支持 ESC 关闭并具备移动端响应式网格', async () => {
+  const inChatEntry = { ...ENTRY, id: 'entry-inchat', name: 'In-chat Entry', injection_position: 1 };
+  global.fetch = async url => {
+    const requestUrl = String(url);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}`) return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries`) {
+      return jsonResponse({ entries: [inChatEntry] });
+    }
+    throw new Error(`unexpected fetch: ${requestUrl}`);
+  };
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', { unwrapParams: true });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  const editButton = await view.findByRole('button', { name: `preset.edit: ${inChatEntry.name}` });
+
+  fireEvent.click(editButton);
+
+  const dialog = view.getByRole('dialog');
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.match(dialog.className, /max-h-\[calc\(100dvh-2rem\)\]/);
+  assert.match(dialog.className, /\boverflow-y-auto\b/);
+
+  const grids = Array.from(dialog.querySelectorAll('.grid'));
+  assert.equal(grids.length, 2);
+  assert.match(grids[0].className, /\bgrid-cols-1\b/);
+  assert.match(grids[0].className, /\bsm:grid-cols-3\b/);
+  assert.match(grids[1].className, /\bgrid-cols-1\b/);
+  assert.match(grids[1].className, /\bsm:grid-cols-2\b/);
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null));
+});
+
+test('预设条目编辑器打开时聚焦容器，点遮罩不关，Esc/取消遇脏草稿先确认且可保留草稿', async () => {
+  let patchCalls = 0;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    if ((init.method || 'GET') === 'PATCH') {
+      patchCalls += 1;
+      return jsonResponse({ ok: true });
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}`) return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries`) {
+      return jsonResponse({ entries: [ENTRY] });
+    }
+    throw new Error(`unexpected fetch: ${requestUrl}`);
+  };
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', { unwrapParams: true });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  const editButton = await view.findByRole('button', { name: `preset.edit: ${ENTRY.name}` });
+
+  fireEvent.click(editButton);
+  const dialog = view.getByRole('dialog');
+  // 打开时聚焦 dialog 容器本身而不是名称输入框（手机上不弹键盘）
+  await waitFor(() => assert.ok(document.activeElement === dialog));
+
+  const nameInput = view.getByRole('textbox', { name: 'preset.entryName' });
+  fireEvent.change(nameInput, { target: { value: '未保存的名称' } });
+
+  // 点遮罩不关闭编辑器，也不弹确认
+  fireEvent.click(dialog.parentElement);
+  assert.ok(view.getByRole('dialog'));
+  assert.ok(view.queryByRole('button', { name: 'common.discardChanges' }) === null);
+  assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, '未保存的名称');
+
+  // 有脏草稿时 Esc 打开放弃确认；先取消确认应回到编辑器且草稿仍在
+  fireEvent.keyDown(document, { key: 'Escape' });
+  const discardConfirm = await view.findByRole('button', { name: 'common.discardChanges' });
+  assert.ok(view.getByText('common.unsavedChanges'));
+  fireEvent.click(view.getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('button', { name: 'common.discardChanges' }) === null));
+  assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, '未保存的名称');
+
+  // 点「取消」按钮遇到脏草稿同样先确认；确认放弃后编辑器关闭、不写库
+  fireEvent.click(view.getByRole('button', { name: 'preset.cancel' }));
+  const confirmDiscard = await view.findByRole('button', { name: 'common.discardChanges' });
+  fireEvent.click(confirmDiscard);
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  assert.equal(patchCalls, 0);
+
+  // 重新打开后草稿已重置为原始值
+  fireEvent.click(editButton);
+  assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, ENTRY.name);
+
+  // 仅修改触发条件（勾选复选框）同样视为脏草稿：Esc 先弹确认、取消确认后勾选保留
+  const regenCheckbox = view.getByLabelText('preset.triggerRegenerate');
+  assert.equal(regenCheckbox.checked, false);
+  fireEvent.click(regenCheckbox);
+  assert.equal(regenCheckbox.checked, true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await view.findByRole('button', { name: 'common.discardChanges' });
+  fireEvent.click(view.getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('button', { name: 'common.discardChanges' }) === null));
+  assert.equal(view.getByLabelText('preset.triggerRegenerate').checked, true);
 });
 
 test('预设详情条目使用移动端友好的可访问图标操作', async () => {
@@ -1214,6 +1310,319 @@ test('新建的空预设详情不显示兼容报告', async () => {
   await view.findByRole('heading', { name: PRESET.name });
   assert.equal(view.queryByRole('heading', { name: 'Preset compatibility' }), null);
   assert.equal(view.queryByText(REPORT_TRANSLATIONS['preset.noEnabledEntries']), null);
+});
+
+test('预设详情支持搜索与筛选，筛选激活时暂停拖拽排序并在清除后恢复', async () => {
+  const entries = [
+    { ...ENTRY, id: 'e1', name: 'System Prompt', role: 'system', content: 'core rules', enabled: true, sort_order: 0, token_count: 12, injection_trigger: [] },
+    { ...ENTRY, id: 'e2', name: 'Regen Guard', role: 'user', content: 'retry hint', enabled: false, sort_order: 10, token_count: 8, injection_trigger: ['regenerate'] },
+  ];
+  global.fetch = async url => {
+    const requestUrl = String(url);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}`) return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries`) return jsonResponse({ entries, total_enabled_tokens: 12 });
+    throw new Error(`unexpected fetch: ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    translations: {
+      'preset.dragHandleLabel': 'Drag to reorder: {name}',
+      'preset.dragPausedLabel': 'Clear filters to reorder: {name}',
+      'preset.tokenCount': '{count} tokens',
+      'preset.enabledTokensSummary': '{enabled} / {total} entries enabled · {tokens} tokens',
+      'preset.triggerBadge': 'trigger: {trigger}',
+    },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+
+  await view.findByText('System Prompt');
+  assert.ok(view.getByText('Regen Guard'));
+  assert.ok(view.getByText('1 / 2 entries enabled · 12 tokens'));
+  assert.ok(view.getByText('12 tokens'));
+  assert.ok(view.getByText('8 tokens'));
+  assert.ok(view.getByText('trigger: regenerate'));
+
+  // Drag handle enabled when no filter is active
+  const dragHandle = view.getByRole('button', { name: 'Drag to reorder: System Prompt' });
+  assert.equal(dragHandle.disabled, false);
+
+  // Filter by search query
+  const searchInput = view.getByPlaceholderText('preset.searchPlaceholder');
+  fireEvent.change(searchInput, { target: { value: 'Regen' } });
+  assert.equal(view.queryByText('System Prompt'), null);
+  assert.ok(view.getByText('Regen Guard'));
+  assert.ok(view.getByText('preset.filterActiveDragHint'));
+
+  // Drag handle disabled while filter is active
+  const pausedHandle = view.getByRole('button', { name: 'Clear filters to reorder: Regen Guard' });
+  assert.equal(pausedHandle.disabled, true);
+
+  // Clear filters restores full list and re-enables drag handles
+  fireEvent.click(view.getByRole('button', { name: 'preset.clearFilters' }));
+  assert.ok(view.getByText('System Prompt'));
+  assert.equal(view.getByRole('button', { name: 'Drag to reorder: System Prompt' }).disabled, false);
+});
+
+test('预设详情编辑弹窗支持配置 injection_trigger 并通过 PATCH 持久化', async () => {
+  let savedPayload = null;
+  let currentEntries = [
+    { ...ENTRY, id: 'e1', name: 'Reminder', role: 'system', content: 'stay sharp', enabled: true, sort_order: 10, token_count: 5, injection_trigger: [] },
+  ];
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return jsonResponse({ entries: currentEntries });
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries/e1` && method === 'PATCH') {
+      savedPayload = JSON.parse(init.body);
+      currentEntries = currentEntries.map(item => ({ ...item, ...savedPayload }));
+      return jsonResponse(currentEntries[0]);
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    translations: {
+      'preset.triggerNormal': 'normal',
+      'preset.triggerRegenerate': 'regenerate',
+      'preset.triggerBadge': 'trigger: {trigger}',
+    },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByText('Reminder');
+
+  fireEvent.click(view.getByRole('button', { name: 'preset.edit: Reminder' }));
+  const regenCheckbox = await view.findByLabelText('regenerate');
+  assert.equal(regenCheckbox.checked, false);
+  fireEvent.click(regenCheckbox);
+  assert.equal(regenCheckbox.checked, true);
+
+  fireEvent.click(view.getByRole('button', { name: 'preset.save' }));
+  await waitFor(() => assert.deepEqual(savedPayload?.injection_trigger, ['regenerate']));
+  await view.findByText('trigger: regenerate');
+});
+
+test('组装调试器面板默认折叠，展开后加载角色与对话并展示干跑组装结果', async () => {
+  let previewRequestBody = null;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return jsonResponse({ entries: [{ ...ENTRY, token_count: 6 }] });
+    }
+    if (requestUrl === '/api/characters' && method === 'GET') {
+      return jsonResponse([{ id: 'char-1', name: 'Luna' }]);
+    }
+    if (requestUrl.startsWith('/api/conversations?character_id=char-1') && method === 'GET') {
+      return jsonResponse([{ id: 'conv-1', title: 'Moonlit Chat' }]);
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/preview` && method === 'POST') {
+      previewRequestBody = JSON.parse(init.body);
+      return jsonResponse({
+        presetId: PRESET.id,
+        characterId: 'char-1',
+        conversationId: 'conv-1',
+        generationType: 'regenerate',
+        messages: [
+          { index: 0, role: 'system', content: 'Assembled system prompt for Luna', tokenCount: 15 },
+          { index: 1, role: 'user', content: 'Hello Luna!', tokenCount: 4 },
+        ],
+        markers: [
+          { key: 'charDescription', present: true, enabled: true, hasContent: true, expanded: true },
+          { key: 'chatHistory', present: true, enabled: true, hasContent: true, expanded: true },
+        ],
+        totals: {
+          messageCount: 2,
+          totalTokens: 19,
+          enabledEntryCount: 1,
+          enabledEntryTokens: 6,
+        },
+      });
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    translations: {
+      'preset.debuggerSummaryMessages': '{count} assembled messages',
+      'preset.debuggerSummaryTokens': '{tokens} total tokens',
+      'preset.tokenCount': '{count} tokens',
+    },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByRole('heading', { name: PRESET.name });
+
+  // Expand debugger panel
+  fireEvent.click(view.getByRole('button', { name: 'preset.debuggerExpand' }));
+  await view.findByRole('option', { name: 'Luna' });
+  await view.findByRole('option', { name: 'Moonlit Chat' });
+
+  fireEvent.change(view.getByLabelText('preset.debuggerConversation'), { target: { value: 'conv-1' } });
+  fireEvent.change(view.getByLabelText('preset.debuggerGenerationType'), { target: { value: 'regenerate' } });
+  fireEvent.click(view.getByRole('button', { name: 'preset.debuggerRun' }));
+
+  await view.findByText('Assembled system prompt for Luna');
+  assert.ok(view.getByText('Hello Luna!'));
+  assert.ok(view.getByText('2 assembled messages'));
+  assert.ok(view.getByText('19 total tokens'));
+  assert.deepEqual(previewRequestBody, {
+    characterId: 'char-1',
+    conversationId: 'conv-1',
+    generationType: 'regenerate',
+  });
+});
+
+test('组装调试器展开后说明预览不执行 SPreset 请求脚本（中英文文案齐全）', () => {
+  const { zh, en } = require('../src/lib/i18n.ts').default;
+  assert.equal(typeof zh['preset.debuggerScriptNotice'], 'string');
+  assert.equal(typeof en['preset.debuggerScriptNotice'], 'string');
+  assert.ok(zh['preset.debuggerScriptNotice'].includes('SPreset'));
+  assert.ok(zh['preset.debuggerScriptNotice'].includes('不会执行'));
+  assert.ok(en['preset.debuggerScriptNotice'].includes('SPreset'));
+  assert.ok(en['preset.debuggerScriptNotice'].includes('does not'));
+
+  const AssemblyDebuggerPanel = require('../src/components/presets/AssemblyDebuggerPanel.tsx').default;
+  const originalFetch = global.fetch;
+  global.fetch = async () => jsonResponse([]);
+  try {
+    const viewZh = render(React.createElement(AssemblyDebuggerPanel, {
+      presetId: 'preset-a',
+      t: key => zh[key] || key,
+    }));
+    fireEvent.click(viewZh.getByRole('button', { name: zh['preset.debuggerExpand'] }));
+    assert.ok(viewZh.getByText(zh['preset.debuggerScriptNotice']));
+    viewZh.unmount();
+
+    const viewEn = render(React.createElement(AssemblyDebuggerPanel, {
+      presetId: 'preset-a',
+      t: key => en[key] || key,
+    }));
+    fireEvent.click(viewEn.getByRole('button', { name: en['preset.debuggerExpand'] }));
+    assert.ok(viewEn.getByText(en['preset.debuggerScriptNotice']));
+    viewEn.unmount();
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('聊天内注入分区拖拽排序只提交本分区顺序，且乐观更新不改动其他分区的 sort_order', async () => {
+  const originalDndCore = require('@dnd-kit/core');
+  const dragHandlers = [];
+  const dndCoreMock = {
+    ...originalDndCore,
+    DndContext: ({ children, onDragEnd }) => {
+      dragHandlers.push(onDragEnd);
+      return React.createElement('div', null, children);
+    },
+  };
+
+  let currentEntries = [
+    { ...ENTRY, id: 'r1', name: 'R1', injection_position: 0, sort_order: 0 },
+    { ...ENTRY, id: 'c1', name: 'C1', injection_position: 1, sort_order: 10 },
+    { ...ENTRY, id: 'r2', name: 'R2', injection_position: 0, sort_order: 20 },
+    { ...ENTRY, id: 'c2', name: 'C2', injection_position: 1, sort_order: 30 },
+    { ...ENTRY, id: 'r3', name: 'R3', injection_position: 0, sort_order: 40 },
+  ];
+  let reorderBody = null;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return jsonResponse({ entries: currentEntries });
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries/reorder` && method === 'PUT') {
+      reorderBody = JSON.parse(init.body);
+      // 后端按槽位语义返回排序后的全量条目
+      const posMap = new Map();
+      const all = [...currentEntries].sort((a, b) => a.sort_order - b.sort_order);
+      const movedSet = new Set(reorderBody.ids);
+      const slots = all.filter(e => movedSet.has(e.id)).map(e => e.sort_order).sort((a, b) => a - b);
+      const reorderedItems = reorderBody.ids.map((id, i) => {
+        const found = currentEntries.find(e => e.id === id);
+        return { ...found, sort_order: slots[i] };
+      });
+      reorderedItems.forEach(item => posMap.set(item.id, item.sort_order));
+      currentEntries = all.map(e => posMap.has(e.id) ? { ...e, sort_order: posMap.get(e.id) } : e).sort((a, b) => a.sort_order - b.sort_order);
+      return jsonResponse({ ok: true, entries: currentEntries });
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    extraMocks: { '@dnd-kit/core': dndCoreMock },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByText('R1');
+  assert.equal(dragHandlers.length, 2);
+
+  // 触发普通分区（第 1 个 DndContext）把 R3 拖到 R1 的位置
+  await act(async () => {
+    await dragHandlers[0]({ active: { id: 'r3' }, over: { id: 'r1' } });
+  });
+
+  assert.deepEqual(reorderBody, { ids: ['r3', 'r1', 'r2'] });
+  // 其他分区条目 sort_order 不变（c1=10, c2=30），R 分区占据 0/20/40 槽位
+  assert.deepEqual(currentEntries.map(e => [e.id, e.sort_order]), [
+    ['r3', 0], ['c1', 10], ['r1', 20], ['c2', 30], ['r2', 40],
+  ]);
+});
+
+test('dragging entries that share a sort_order shows the new order before the server replies', async () => {
+  const originalDndCore = require('@dnd-kit/core');
+  const dragHandlers = [];
+  const dndCoreMock = {
+    ...originalDndCore,
+    DndContext: ({ children, onDragEnd }) => {
+      dragHandlers.push(onDragEnd);
+      return React.createElement('div', null, children);
+    },
+  };
+  const entries = [
+    { ...ENTRY, id: 'e1', name: 'Alpha', injection_position: 0, sort_order: 10 },
+    { ...ENTRY, id: 'e2', name: 'Bravo', injection_position: 0, sort_order: 10 },
+    { ...ENTRY, id: 'e3', name: 'Charlie', injection_position: 0, sort_order: 20 },
+  ];
+  let failSave = null;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') return jsonResponse({ entries });
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries/reorder` && method === 'PUT') {
+      return new Promise(resolve => { failSave = () => resolve(jsonResponse({ error: 'save failed' }, 500)); });
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    extraMocks: { '@dnd-kit/core': dndCoreMock },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByText('Alpha');
+  const shownOrder = () => ['Alpha', 'Bravo', 'Charlie']
+    .sort((a, b) => view.container.textContent.indexOf(a) - view.container.textContent.indexOf(b));
+  assert.deepEqual(shownOrder(), ['Alpha', 'Bravo', 'Charlie']);
+
+  let saving;
+  await act(async () => {
+    saving = dragHandlers[0]({ active: { id: 'e2' }, over: { id: 'e1' } });
+  });
+  assert.deepEqual(shownOrder(), ['Bravo', 'Alpha', 'Charlie']);
+
+  await act(async () => {
+    failSave();
+    await saving;
+  });
+  assert.deepEqual(shownOrder(), ['Alpha', 'Bravo', 'Charlie']);
 });
 
 test('usePromptPresetLifecycle 忽略迟到的成功与失败响应并中止旧请求', async () => {

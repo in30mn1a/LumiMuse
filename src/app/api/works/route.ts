@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { formatZodFieldErrors, workCreateSchema } from '@/lib/schemas';
-import { readJsonObject } from '@/lib/request-json';
+import { workCreateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { createWork, findMatchingWork, listWorks, WorkValidationError } from '@/lib/works-catalog';
 import { workConflictResponse } from './works-route-helpers';
 
@@ -15,15 +15,8 @@ export async function GET(request: NextRequest) {
 
 /** 主人手动新增条目。同角色同类型下名称或别名撞上已有条目（含已移除的）时返回 409，提示改为编辑或恢复。 */
 export async function POST(request: NextRequest) {
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = workCreateSchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, workCreateSchema);
+  if (!parsed.ok) return parsed.response;
   const input = parsed.data;
   const db = getDb();
   if (!db.prepare('SELECT 1 FROM characters WHERE id = ?').get(input.character_id)) {

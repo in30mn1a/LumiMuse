@@ -397,3 +397,167 @@ test('/api/conversations/[id]/duplicate full mode preserves linked seq order for
   assert.deepEqual(copied.map(row => row.seq), [1, 2, 3, 4, 5]);
   assert.equal(full.parent_id, null);
 });
+
+test('/api/conversations/[id]/duplicate linked mode with upToMessageId sets parent_seq_end and hides later messages', async () => {
+  const db = createDb();
+  const route = loadRoute(db);
+  const { resolveMessageScope } = require('../src/lib/conversation-chain.ts');
+
+  const response = await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-2' }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(payload.parent_id, 'conv-original');
+  assert.equal(payload.parent_seq_end, 9);
+
+  const scope = resolveMessageScope(db, payload.id);
+  const visible = db.prepare(`SELECT id FROM messages WHERE ${scope.sql} ORDER BY seq ASC`).all(...scope.params);
+  assert.deepEqual(visible.map(row => row.id), ['msg-1', 'msg-2']);
+});
+
+test('/api/conversations/[id]/duplicate linked mode preserves cumulative minimum bounds when branching a linked conversation', async () => {
+  const db = createDb();
+  const route = loadRoute(db);
+  const { resolveConversationChain, resolveMessageScope } = require('../src/lib/conversation-chain.ts');
+
+  const branchA = await (await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-2' }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  )).json();
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES ('msg-branch-a', ?, 'user', '分支A新增', 2, '2026-07-11T01:00:00.000Z', 10, '{}')
+  `).run(branchA.id);
+
+  // Branch from an inherited ancestor message (msg-1, seq=7) inside branchA
+  const branchB = await (await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-1' }),
+    { params: Promise.resolve({ id: branchA.id }) },
+  )).json();
+
+  assert.equal(branchB.parent_id, branchA.id);
+  assert.equal(branchB.parent_seq_end, 7);
+
+  const chain = resolveConversationChain(db, branchB.id);
+  assert.deepEqual(chain, [
+    { conversationId: 'conv-original', seqEnd: 7 },
+    { conversationId: branchA.id, seqEnd: 7 },
+    { conversationId: branchB.id, seqEnd: null },
+  ]);
+
+  const scope = resolveMessageScope(db, branchB.id);
+  const visible = db.prepare(`SELECT id FROM messages WHERE ${scope.sql} ORDER BY seq ASC`).all(...scope.params);
+  assert.deepEqual(visible.map(row => row.id), ['msg-1']);
+});
+
+test('/api/conversations/[id]/duplicate full mode with upToMessageId copies only up to cutoff and remaps summarizedIds', async () => {
+  const db = createDb();
+  const route = loadRoute(db);
+
+  db.prepare("UPDATE messages SET metadata = ? WHERE id = 'msg-2'").run(JSON.stringify({
+    summarizedIds: ['msg-1', 'msg-3'],
+  }));
+
+  const response = await route.POST(
+    jsonRequest({ mode: 'full', upToMessageId: 'msg-2' }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(payload.parent_id, null);
+
+  const copied = db.prepare(
+    'SELECT id, content, seq, metadata FROM messages WHERE conversation_id = ? ORDER BY seq ASC',
+  ).all(payload.id);
+  assert.deepEqual(copied.map(row => row.content), ['第一条', '第二条']);
+  assert.deepEqual(copied.map(row => row.seq), [1, 2]);
+  // msg-3 was after the cutoff, so summarizedIds must only contain the remapped id for msg-1
+  assert.deepEqual(JSON.parse(copied[1].metadata), {
+    summarizedIds: [copied[0].id],
+  });
+});
+
+test('/api/conversations/[id]/duplicate supports upToSeq in linked and full modes', async () => {
+  const db = createDb();
+  const route = loadRoute(db);
+
+  const linkedResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToSeq: 9 }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(linkedResp.status, 201);
+  const linked = await linkedResp.json();
+  assert.equal(linked.parent_seq_end, 9);
+
+  // upToSeq above chainMaxSeq is capped to chainMaxSeq so future parent messages do not leak
+  const cappedResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToSeq: 999 }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(cappedResp.status, 201);
+  assert.equal((await cappedResp.json()).parent_seq_end, 11);
+
+  const fullResp = await route.POST(
+    jsonRequest({ mode: 'full', upToSeq: 8 }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(fullResp.status, 201);
+  const full = await fullResp.json();
+  const copied = db.prepare('SELECT content, seq FROM messages WHERE conversation_id = ? ORDER BY seq ASC').all(full.id);
+  assert.deepEqual(copied.map(row => row.content), ['第一条']);
+  assert.deepEqual(copied.map(row => row.seq), [1]);
+});
+
+test('/api/conversations/[id]/duplicate rejects invalid cutoff inputs with 400 and out-of-chain upToMessageId with 404', async () => {
+  const db = createDb();
+  const route = loadRoute(db);
+
+  // Both upToMessageId and upToSeq -> 400
+  const bothResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-1', upToSeq: 7 }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(bothResp.status, 400);
+
+  // Invalid upToSeq (negative / non-integer) -> 400
+  const negSeqResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToSeq: -1 }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(negSeqResp.status, 400);
+
+  const floatSeqResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToSeq: 7.5 }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(floatSeqResp.status, 400);
+
+  // Empty upToMessageId -> 400
+  const emptyIdResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: '   ' }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(emptyIdResp.status, 400);
+
+  // Non-existent message -> 404
+  const missingResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-does-not-exist' }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  );
+  assert.equal(missingResp.status, 404);
+
+  // Message in parent conversation past parent_seq_end is outside visible chain -> 404
+  const linkedBranch = await (await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-1' }),
+    { params: Promise.resolve({ id: 'conv-original' }) },
+  )).json();
+  const hiddenParentMsgResp = await route.POST(
+    jsonRequest({ mode: 'linked', upToMessageId: 'msg-3' }),
+    { params: Promise.resolve({ id: linkedBranch.id }) },
+  );
+  assert.equal(hiddenParentMsgResp.status, 404);
+});

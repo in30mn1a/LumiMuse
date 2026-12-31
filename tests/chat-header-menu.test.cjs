@@ -131,3 +131,18 @@ test('more menu links to the Agent with the active conversation', async () => {
   const link = view.getByRole('menuitem', { name: 'chat.openAgent' });
   assert.equal(link.getAttribute('href'), '/agent?conversation=menu-conversation');
 });
+
+test('conversation switcher button preserves visible character name and title in its accessible name', () => {
+  const view = render(React.createElement(Harness));
+  const switcher = view.getByRole('button', { name: /Alice.*Conversation.*chat\.switchConversation/ });
+  assert.equal(switcher.getAttribute('aria-label'), null, 'switcher must not override visible text with aria-label');
+  assert.equal(switcher.getAttribute('title'), 'chat.switchConversation');
+
+  const avatarInitial = switcher.querySelector('span[aria-hidden="true"]');
+  assert.ok(avatarInitial, 'fallback avatar initial must be hidden from assistive technology');
+  assert.equal(avatarInitial.textContent, 'A');
+
+  const srSuffix = switcher.querySelector('.sr-only');
+  assert.ok(srSuffix, 'switcher must include an sr-only action hint');
+  assert.equal(srSuffix.textContent.trim(), 'chat.switchConversation');
+});

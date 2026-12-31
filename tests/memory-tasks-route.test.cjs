@@ -1363,7 +1363,7 @@ function loadRealDbInTempDir(tempDir) {
 
 test('real db migration creates memory task diagnostic columns', t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-'));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   const db = loadRealDbInTempDir(tempDir);
   let columns;
@@ -1385,7 +1385,7 @@ test('real db migration creates memory task diagnostic columns', t => {
 
 test('real db migration backfills memory task diagnostic columns on legacy tables', t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-legacy-'));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   const dataDir = path.join(tempDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });

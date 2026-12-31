@@ -182,7 +182,8 @@ async function withCapturedConsoleError(callback) {
   }
 }
 
-const SAFETY_TIMEOUT_MS = 5000;
+// 小于 ComfyUI 2s 的轮询间隔，确保「等待不响应取消」的回归会在超时内暴露。
+const SAFETY_TIMEOUT_MS = 1000;
 
 async function raceWithTimeout(promise, sentinel, timeoutMs = SAFETY_TIMEOUT_MS) {
   let timer;

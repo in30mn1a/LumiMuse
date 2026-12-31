@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        node-version: [20.18, 24]
+        node-version: [24]
 
     steps:
       - name: Checkout
@@ -55,8 +55,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          # 与 Ubuntu matrix 的 LTS 侧对齐；完整 20.18/24 矩阵仍由 verify 承担。
-          node-version: 20.18
+          # 与 Ubuntu verify 的 Node 24 LTS 基线对齐。
+          node-version: 24
           cache: npm
 
       - name: Install dependencies

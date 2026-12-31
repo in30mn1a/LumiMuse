@@ -717,7 +717,7 @@ test('release docs structure contract describes proxy trust, env file override, 
   assert.match(docs, /TRUST_PROXY_HOPS/);
   assert.match(docs, /不得.*直连|must not be reachable directly|must not expose.*direct/i);
   assert.match(docs, /LUMIMUSE_ENV_FILE/);
-  assert.match(docs, /20\.18/);
+  assert.doesNotMatch(docs, /20\.18/);
   assert.match(docs, /Node 24/);
   assert.match(compose, /\$\{LUMIMUSE_ENV_FILE:-\.env\.local\}/);
   assert.match(`${entrypoint}\n${docs}`, /ACCESS_PASSWORD/);

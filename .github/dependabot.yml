@@ -18,7 +18,7 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
-    # 生产镜像固定 node:20-slim；major 跳到 26 需单独评估引擎/原生模块兼容。
+    # 生产镜像固定 node:24-slim；major 跳到 26 需单独评估引擎/原生模块兼容。
     ignore:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]

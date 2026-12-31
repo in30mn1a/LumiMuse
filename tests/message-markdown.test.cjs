@@ -368,12 +368,20 @@ test('only unordered task lists hide their markers', () => {
 test('the chat view applies the setting to both saved and streaming bubbles', () => {
   const read = file => fs.readFileSync(path.join(root, 'src/components/chat', file), 'utf8');
   const chatView = read('ChatView.tsx');
+  const messageList = read('ChatMessageList.tsx');
+  const streamingBubble = read('StreamingMessageBubble.tsx');
   assert.match(chatView, /useState\(readRenderMarkdownCache\)/);
   assert.match(chatView, /setRenderMarkdown\(s\.render_markdown \?\? false\);\s*writeRenderMarkdownCache\(s\.render_markdown \?\? false\);/);
-  assert.equal(
-    chatView.match(/renderMarkdown=\{renderMarkdown\}/g)?.length,
-    2,
-    'ChatMessageList and the streaming bubble must use the same mode, or text re-flows when a reply finishes',
+  assert.match(
+    chatView,
+    /<ChatMessageList[\s\S]*?renderMarkdown=\{renderMarkdown\}/,
+    'ChatView must pass renderMarkdown to ChatMessageList',
   );
-  assert.match(read('ChatMessageList.tsx'), /<MessageBubble[\s\S]*?renderMarkdown=\{renderMarkdown\}/);
+  assert.match(
+    messageList,
+    /<StreamingMessageBubble[\s\S]*?renderMarkdown=\{renderMarkdown\}/,
+    'ChatMessageList must pass renderMarkdown to StreamingMessageBubble so text does not re-flow when a reply finishes',
+  );
+  assert.match(messageList, /<MessageBubble[\s\S]*?renderMarkdown=\{renderMarkdown\}/);
+  assert.match(streamingBubble, /<MessageBubble[\s\S]*?renderMarkdown=\{renderMarkdown\}/);
 });

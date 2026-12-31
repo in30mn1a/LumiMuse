@@ -1,5 +1,11 @@
-import { MEMORY_STATUSES, type MemoryCategory, type MemoryKind, type MemoryStatus } from '@/types';
+import type { MemoryCategory, MemoryKind, MemoryStatus } from '@/types';
 import type Database from 'better-sqlite3';
+import {
+  isMemoryStatus,
+  parseJsonObject,
+  toSourceMemory,
+  type MemorySourceRow,
+} from '@/lib/memory-row-parsers';
 
 export interface MemoryArchiveSourceMemory {
   id: string;
@@ -93,69 +99,16 @@ export interface MemoryArchiveBatch {
   updated_at: string;
 }
 
-type MemoryRow = {
-  id: string;
+type MemoryRow = MemorySourceRow & {
   character_id: string;
-  category: MemoryCategory;
-  content: string;
-  confidence: number;
-  tags: string;
-  source_msg_ids: string;
-  memory_kind: MemoryKind;
-  importance: number;
-  emotional_weight: number;
-  status: MemoryStatus;
-  pinned: number;
   last_used_at: string | null;
   usage_count: number;
-  metadata: string;
   created_at: string;
   updated_at: string;
 };
 
-function isMemoryStatus(value: unknown): value is MemoryStatus {
-  return typeof value === 'string' && (MEMORY_STATUSES as readonly string[]).includes(value);
-}
-
 function uniqueStrings(values: string[]): string[] {
   return [...new Set(values)];
-}
-
-function parseJsonArray(value: string): string[] {
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseJsonObject(value: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function toSourceMemory(row: MemoryRow): MemoryArchiveSourceMemory {
-  return {
-    id: row.id,
-    category: row.category,
-    content: row.content,
-    confidence: row.confidence,
-    tags: parseJsonArray(row.tags),
-    source_msg_ids: parseJsonArray(row.source_msg_ids),
-    memory_kind: row.memory_kind,
-    importance: row.importance,
-    emotional_weight: row.emotional_weight,
-    status: row.status,
-    pinned: row.pinned === 1,
-    metadata: parseJsonObject(row.metadata),
-  };
 }
 
 export function planMemorySummaryArchive(params: PlanMemorySummaryArchiveParams): MemoryArchivePlan {

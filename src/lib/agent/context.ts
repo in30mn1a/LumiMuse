@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import {
   buildChatRequestBody,
@@ -27,6 +28,7 @@ import {
   type StoredToolCall,
 } from './messages';
 import { buildAgentSystemPrompt, type AgentPromptSkill } from './prompt';
+import { publishAgentRunContext } from './runs';
 import { readLatestAgentTaskPlan } from './task-plan';
 import {
   appendAgentMessage,
@@ -174,13 +176,88 @@ function publicLastUsage(last: AgentLastUsage | null): AgentContextStatus['last_
   };
 }
 
+const MAX_ENTRY_TOKEN_CACHE_SIZE = 4096;
+const MAX_FIXED_TOKEN_CACHE_SIZE = 128;
+
+class LruCache<K, V> {
+  private readonly entries = new Map<K, V>();
+
+  constructor(private readonly maxSize: number) {}
+
+  get(key: K): V | undefined {
+    const value = this.entries.get(key);
+    if (value === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    return value;
+  }
+
+  set(key: K, value: V): void {
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    } else if (this.entries.size >= this.maxSize) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, value);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
+const entryTokenCache = new LruCache<string, number>(MAX_ENTRY_TOKEN_CACHE_SIZE);
+const fixedTokenCache = new LruCache<string, number>(MAX_FIXED_TOKEN_CACHE_SIZE);
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('base64url');
+}
+
+function getFixedTokens(systemPrompt: string, definitions: ReturnType<typeof toolDefinitions> | undefined): number {
+  const serializedDefinitions = definitions ? JSON.stringify(definitions) : '';
+  const digest = createHash('sha256')
+    .update(systemPrompt)
+    .update('\0')
+    .update(serializedDefinitions)
+    .digest('base64url');
+  let count = fixedTokenCache.get(digest);
+  if (count === undefined) {
+    count = estimateTokens(systemPrompt) + (serializedDefinitions ? estimateTokens(serializedDefinitions) : 0);
+    fixedTokenCache.set(digest, count);
+  }
+  return count;
+}
+
+/** 仅供测试清理进程内 token 缓存。 */
+export function __clearAgentTokenCachesForTests(): void {
+  entryTokenCache.clear();
+  fixedTokenCache.clear();
+}
+
+/** 仅供测试检查进程内 token 缓存上限与命中规模。 */
+export function __getAgentTokenCacheStatsForTests() {
+  return {
+    entrySize: entryTokenCache.size,
+    entryMaxSize: MAX_ENTRY_TOKEN_CACHE_SIZE,
+    fixedSize: fixedTokenCache.size,
+    fixedMaxSize: MAX_FIXED_TOKEN_CACHE_SIZE,
+  };
+}
+
 function createTokenCounter() {
-  const cache = new Map<number, number>();
   return (entry: ContextEntry) => {
-    let count = cache.get(entry.key);
+    const serialized = JSON.stringify(entry.message);
+    const imageCount = entry.images?.length ?? 0;
+    const cacheKey = `${entry.key}:${imageCount}:${sha256(serialized)}`;
+    let count = entryTokenCache.get(cacheKey);
     if (count === undefined) {
-      count = estimateTokens(JSON.stringify(entry.message)) + (entry.images?.length ?? 0) * IMAGE_TOKEN_ESTIMATE;
-      cache.set(entry.key, count);
+      count = estimateTokens(serialized) + imageCount * IMAGE_TOKEN_ESTIMATE;
+      entryTokenCache.set(cacheKey, count);
     }
     return count;
   };
@@ -613,7 +690,7 @@ function createSessionContext(input: AgentContextInput, session: AgentSession) {
     characterName,
     conversationId: session.conversation_id,
   });
-  const fixedTokens = estimateTokens(systemPrompt) + (definitions ? estimateTokens(JSON.stringify(definitions)) : 0);
+  const fixedTokens = getFixedTokens(systemPrompt, definitions);
   const reserve = Math.max(settings.max_tokens || 0, REASONING_SAFE_MAX_TOKENS);
   // 小窗口下即便输出预留很大，也给输入留一半空间。
   const inputBudget = Math.max(window - reserve, Math.floor(window / 2));
@@ -730,12 +807,13 @@ function createSessionContext(input: AgentContextInput, session: AgentSession) {
 export function getAgentContextStatus(
   db: Database.Database,
   sessionId: string,
-  input: AgentContextOptions,
+  input: AgentContextOptions & { rows?: readonly AgentMessageRow[] },
 ): AgentContextStatus | null {
   const session = getAgentSession(db, sessionId);
   if (!session) return null;
   const context = createSessionContext({ ...input, db }, session);
-  return context.measure(listAgentMessages(db, sessionId), { nextTurn: true }).status;
+  const rows = input.rows ?? listAgentMessages(db, sessionId);
+  return context.measure(rows, { nextTurn: true }).status;
 }
 
 /** 空闲会话的手动压缩，包含刚结束的完整轮次。调用方必须持有会话运行锁。 */
@@ -781,7 +859,7 @@ export function createAgentTurnContext(
   let overLimitNoted = false;
 
   async function prepareRequest() {
-    const rows = listAgentMessages(db, session.id);
+    let rows = listAgentMessages(db, session.id);
     let current = context.measure(rows, { withoutImages });
     if (current.total > current.rawLimit && !compactionFailed) {
       const pending = compactableRows(rows, userMessageId);
@@ -790,7 +868,8 @@ export function createAgentTurnContext(
         try {
           const record = await context.compact(pending, current, 'auto');
           events.onCompaction?.({ phase: 'done', ...record });
-          current = context.measure(listAgentMessages(db, session.id), { withoutImages });
+          rows = listAgentMessages(db, session.id);
+          current = context.measure(rows, { withoutImages });
         } catch (error) {
           if (signal?.aborted) return null;
           structuredLog('warn', 'agent.compaction_failed', { ...context.logFields(error), operation: 'auto' }, error);
@@ -807,6 +886,7 @@ export function createAgentTurnContext(
       overLimitNoted = true;
       events.onNote?.(CONTEXT_OVER_LIMIT_NOTE);
     }
+    publishAgentRunContext(session.id, folded.status, rows.at(-1)?.id ?? 0, rows.length);
     events.onContext?.(folded.status);
 
     const { messages, hasImages } = await attachImages(folded.messages, current.entries, resolvedImages);

@@ -301,7 +301,7 @@ export function ImageGenSettingsSection({
                     <option value="native">Native</option>
                   </select>
                 </div>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label htmlFor="settings-image-nai-steps" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAISteps')}</label>
                     <NumberInput
@@ -418,6 +418,7 @@ export function ImageGenSettingsSection({
                   <div className="space-y-2">
                     <div className="flex items-center gap-2">
                       <select
+                        aria-label={t('settings.artistStringsPresetLabel')}
                         value={selectedPresetId}
                         onChange={e => handleSelectPreset(e.target.value)}
                         className="select-rich flex-1"
@@ -438,6 +439,7 @@ export function ImageGenSettingsSection({
                     <div className="flex items-center gap-2">
                       <div className="flex items-center gap-1 flex-1">
                         <input
+                          aria-label={t('settings.artistStringsNamePlaceholder')}
                           value={presetName}
                           onChange={e => setPresetName(e.target.value)}
                           placeholder={t('settings.artistStringsNamePrompt')}

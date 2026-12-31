@@ -1,9 +1,11 @@
 import { Memory, Settings } from '@/types';
-import { getDb } from '@/lib/db';
 import { estimateTokens } from '@/lib/token-counter';
-import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { readMemoryProfile, renderMemoryProfile } from '@/lib/memory-profile';
-import { resolveMemoryEngineConfig } from '@/lib/memory-retrieval';
+import {
+  loadDefaultMemoriesByIds,
+  loadDefaultPriorityMemories,
+  resolveMemoryEngineConfig,
+} from '@/lib/memory-retrieval';
 import {
   decodeEmbeddingRows,
   embedTexts,
@@ -65,38 +67,6 @@ export interface ExtractionReferenceDeps {
 
 /** 每个候选向量召回的条数；候选数 × 该值构成召回池，最终仍由 token 预算裁剪。 */
 const PER_CANDIDATE_RECALL_LIMIT = 12;
-
-function loadDefaultPriorityMemories(characterId: string): Memory[] {
-  const db = getDb();
-  const rows = db.prepare(
-    `SELECT * FROM memories
-     WHERE character_id = ?
-       AND status = 'active'
-       AND (
-         COALESCE(pinned, 0) > 0
-         OR COALESCE(importance, 0) >= 0.85
-         OR memory_kind = 'character_promise'
-       )
-     ORDER BY
-       COALESCE(pinned, 0) DESC,
-       COALESCE(importance, 0) DESC,
-       updated_at DESC`,
-  ).all(characterId) as Memory[];
-  return rows.map(normalizeMemoryRow);
-}
-
-function loadDefaultMemoriesByIds(ids: string[]): Memory[] {
-  if (ids.length === 0) return [];
-  const db = getDb();
-  const placeholders = ids.map(() => '?').join(',');
-  const rows = db.prepare(
-    `SELECT * FROM memories WHERE status = 'active' AND id IN (${placeholders})`,
-  ).all(...ids) as Memory[];
-  const order = new Map(ids.map((id, index) => [id, index]));
-  return rows
-    .map(normalizeMemoryRow)
-    .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-}
 
 /** 渲染带稳定编号的一行；编号是模型指认 supersede/upsert 目标的唯一凭据。 */
 function renderMemoryLine(memory: Memory, index: number): string {

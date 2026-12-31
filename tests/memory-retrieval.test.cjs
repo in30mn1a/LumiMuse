@@ -4839,3 +4839,33 @@ test('memory_package_token_budget 超大值不再被钳制,预算大小由用户
   const config = resolveMemoryEngineConfig({ memory_engine: { memory_package_token_budget: 999999 } });
   assert.equal(config.memory_package_token_budget, 999999);
 });
+
+test('resolveMemoryEngineConfig 继承 DEFAULT_MEMORY_ENGINE_SETTINGS 并保留默认字段语义', () => {
+  const { resolveMemoryEngineConfig } = require('../src/lib/memory-retrieval.ts');
+  const { DEFAULT_MEMORY_ENGINE_SETTINGS } = require('../src/types/index.ts');
+
+  const emptyConfig = resolveMemoryEngineConfig({});
+  assert.equal(emptyConfig.enabled, false);
+  assert.equal(emptyConfig.embedding_dimension, DEFAULT_MEMORY_ENGINE_SETTINGS.embedding_dimension);
+  assert.equal(emptyConfig.profile_token_budget, 1200);
+  assert.equal(emptyConfig.retrieval_token_budget, DEFAULT_MEMORY_ENGINE_SETTINGS.retrieval_token_budget);
+  assert.equal(emptyConfig.vector_top_k, DEFAULT_MEMORY_ENGINE_SETTINGS.vector_top_k);
+  assert.equal(emptyConfig.keyword_top_k, DEFAULT_MEMORY_ENGINE_SETTINGS.keyword_top_k);
+  assert.equal(emptyConfig.reranker_top_k, DEFAULT_MEMORY_ENGINE_SETTINGS.reranker_top_k);
+  assert.equal(emptyConfig.final_top_k, DEFAULT_MEMORY_ENGINE_SETTINGS.final_top_k);
+  assert.equal(emptyConfig.embedding_timeout_ms, DEFAULT_MEMORY_ENGINE_SETTINGS.embedding_timeout_ms);
+  assert.equal(emptyConfig.reranker_timeout_ms, DEFAULT_MEMORY_ENGINE_SETTINGS.reranker_timeout_ms);
+  assert.equal(emptyConfig.total_retrieval_timeout_ms, DEFAULT_MEMORY_ENGINE_SETTINGS.total_retrieval_timeout_ms);
+
+  const partialConfig = resolveMemoryEngineConfig({
+    memory_engine: {
+      embedding_dimension: 1024,
+      profile_token_budget: 0,
+    },
+  });
+  assert.equal(partialConfig.enabled, true);
+  assert.equal(partialConfig.embedding_dimension, 1024);
+  assert.equal(partialConfig.profile_token_budget, 1200);
+  assert.equal(partialConfig.memory_package_token_budget, DEFAULT_MEMORY_ENGINE_SETTINGS.memory_package_token_budget);
+});
+

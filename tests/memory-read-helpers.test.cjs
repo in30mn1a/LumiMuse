@@ -14,6 +14,10 @@ const { stopMemoryIndexProcessing } = require('../src/lib/memory-index/worker.ts
 const { searchMessages } = require('../src/lib/message-search.ts');
 const { getMemorySystemStatus } = require('../src/lib/memory-status.ts');
 const { recallMemoriesByVector } = require('../src/lib/memory-extraction-reference.ts');
+const {
+  loadDefaultMemoriesByIds,
+  loadDefaultPriorityMemories,
+} = require('../src/lib/memory-retrieval.ts');
 const { embeddingToBlob } = require('../src/lib/memory-embeddings.ts');
 
 function createDb(t) {
@@ -222,4 +226,60 @@ test('recallMemoriesByVector decodes each embedding_blob once across multiple qu
   assert.equal(blobReadCounts.get('m-a'), 1);
   assert.equal(blobReadCounts.get('m-b'), 1);
   assert.equal(blobReadCounts.get('m-c'), 1);
+});
+
+test('loadDefaultPriorityMemories filters active priority rows for the character and preserves sort order', t => {
+  const db = createDb(t);
+  const insert = db.prepare(`
+    INSERT INTO memories (
+      id, character_id, category, content, status, pinned, importance, memory_kind, updated_at
+    ) VALUES (?, ?, 'preference', ?, ?, ?, ?, ?, ?)
+  `);
+
+  insert.run('pinned-older', 'char-1', 'pinned older', 'active', 1, 0.2, 'fact', '2026-03-01T00:00:00.000Z');
+  insert.run('pinned-higher', 'char-1', 'pinned higher', 'active', 2, 0.1, 'fact', '2026-03-01T00:00:00.000Z');
+  insert.run('important-newer', 'char-1', 'important newer', 'active', 0, 0.9, 'fact', '2026-03-03T00:00:00.000Z');
+  insert.run('important-older', 'char-1', 'important older', 'active', 0, 0.9, 'fact', '2026-03-02T00:00:00.000Z');
+  insert.run('threshold-85', 'char-1', 'exact threshold', 'active', 0, 0.85, 'fact', '2026-03-04T00:00:00.000Z');
+  insert.run('promise-low', 'char-1', 'character promise', 'active', 0, 0.3, 'character_promise', '2026-03-05T00:00:00.000Z');
+
+  // Excluded rows: non-priority active, inactive priority, and other character priority.
+  insert.run('regular-active', 'char-1', 'regular memory', 'active', 0, 0.84, 'fact', '2026-03-06T00:00:00.000Z');
+  insert.run('inactive-pinned', 'char-1', 'retired pinned', 'superseded', 1, 0.95, 'character_promise', '2026-03-06T00:00:00.000Z');
+  insert.run('other-char-pinned', 'char-2', 'other char', 'active', 1, 0.99, 'character_promise', '2026-03-06T00:00:00.000Z');
+
+  const memories = loadDefaultPriorityMemories('char-1');
+  assert.deepEqual(
+    memories.map(memory => memory.id),
+    [
+      'pinned-higher',
+      'pinned-older',
+      'important-newer',
+      'important-older',
+      'threshold-85',
+      'promise-low',
+    ],
+  );
+  assert.equal(memories[0].pinned, true);
+  assert.equal(memories[5].pinned, false);
+});
+
+test('loadDefaultMemoriesByIds handles empty arrays, filters to active rows, and preserves input order', t => {
+  const db = createDb(t);
+  const insert = db.prepare(`
+    INSERT INTO memories (id, character_id, category, content, status, pinned)
+    VALUES (?, 'char-1', 'preference', ?, ?, ?)
+  `);
+
+  insert.run('m-1', 'first', 'active', 0);
+  insert.run('m-2', 'second', 'active', 1);
+  insert.run('m-3', 'third', 'active', 0);
+  insert.run('m-retired', 'retired', 'superseded', 1);
+
+  assert.deepEqual(loadDefaultMemoriesByIds([]), []);
+
+  const memories = loadDefaultMemoriesByIds(['m-3', 'm-retired', 'missing-id', 'm-1', 'm-2']);
+  assert.deepEqual(memories.map(memory => memory.id), ['m-3', 'm-1', 'm-2']);
+  assert.equal(memories[2].pinned, true);
+  assert.equal(memories[0].pinned, false);
 });

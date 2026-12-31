@@ -39,6 +39,11 @@ export type UniqueGeneratedImageItem = GeneratedImageReference & {
   references: Array<GeneratedImageReference>;
 };
 
+export type GalleryImageItem = UniqueGeneratedImageItem & {
+  characterId: string;
+  characterName: string;
+};
+
 type RemoveTarget = {
   urls?: Set<string>;
   imageId?: string;
@@ -186,6 +191,9 @@ export function collectUniqueGeneratedImageItems(rows: Array<GeneratedImageRow>)
   const byUrl = new Map<string, UniqueGeneratedImageItem>();
 
   for (const row of rows) {
+    if (typeof row.metadata === 'string' && !row.metadata.includes('"generatedImages"')) {
+      continue;
+    }
     const meta = parseMetadata(row.metadata);
     const generatedImages = sanitizeGeneratedImages(meta.generatedImages);
 

@@ -37,15 +37,15 @@ test('CI includes a Windows gate that does not block docker-smoke', () => {
 
   assert.notEqual(windowsJob, '', 'expected a separate verify-windows job');
   assert.match(windowsJob, /runs-on:\s*windows-2022\b/);
-  assert.match(windowsJob, /node-version:\s*['"]?20\.18['"]?\b/);
+  assert.match(windowsJob, /node-version:\s*['"]?24['"]?\b/);
   assert.match(windowsJob, /npm ci\b/);
   assert.match(windowsJob, /npm run lint\b/);
   assert.match(windowsJob, /npm test\b/);
   assert.match(windowsJob, /npm run build\b/);
   assert.doesNotMatch(windowsJob, /needs:\s*/);
 
-  // Ubuntu verify keeps the full Node matrix; Windows is a single LTS sample.
-  assert.match(ubuntuJob, /node-version:\s*\[20\.18,\s*24\]/);
+  // Ubuntu verify and Windows both run on the Node 24 LTS baseline.
+  assert.match(ubuntuJob, /node-version:\s*\[24\]/);
 
   // docker-smoke stays gated only on the Ubuntu verify matrix.
   assert.match(dockerJob, /needs:\s*verify\b/);
@@ -53,9 +53,9 @@ test('CI includes a Windows gate that does not block docker-smoke', () => {
   assert.doesNotMatch(dockerJob, /needs:\s*verify-windows\b/);
 });
 
-test('Docker stages pin node:20-slim to one multi-architecture manifest digest', () => {
+test('Docker stages pin node:24-slim to one multi-architecture manifest digest', () => {
   const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
-  const fromReferences = [...dockerfile.matchAll(/^FROM\s+node:20-slim@sha256:([0-9a-f]{64})\s+AS\s+\w+\s*$/gm)];
+  const fromReferences = [...dockerfile.matchAll(/^FROM\s+node:24-slim@sha256:([0-9a-f]{64})\s+AS\s+\w+\s*$/gm)];
 
   assert.equal(fromReferences.length, 3, 'all three Node stages must pin a digest');
   assert.equal(new Set(fromReferences.map((match) => match[1])).size, 1);

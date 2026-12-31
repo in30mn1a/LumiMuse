@@ -867,6 +867,7 @@ const translations: Record<Lang, Record<string, string>> = {
     'export.stJsonHint': '导出兼容 SillyTavern V2/V3 的 JSON 角色卡，包含主开场白与全部备用开场白。',
     'export.stPngHint': '导出内嵌 ccv3 与 chara 元数据的 PNG 角色卡，可直接分享或导入 SillyTavern。',
     'export.stPngFallbackNotice': '当前角色头像不是 PNG 格式。导出时会先在浏览器中把头像转换为 PNG 再嵌入角色卡，不会替换成默认占位图。',
+    'export.stPngDefaultAvatarNotice': '当前角色还没有设置头像，导出时会使用内置默认封面。',
     'export.pngConvertFailed': '头像转 PNG 失败，未导出默认占位图，请重试或先更换头像',
 
 
@@ -2297,6 +2298,7 @@ const translations: Record<Lang, Record<string, string>> = {
     'export.stJsonHint': 'Exports a SillyTavern V2/V3 compatible JSON character card including first_mes and all alternate greetings.',
     'export.stPngHint': 'Exports a PNG character card with embedded ccv3 and chara metadata chunks ready for SillyTavern.',
     'export.stPngFallbackNotice': 'This character\'s avatar is not a PNG. It will be converted to PNG in your browser before being embedded in the card, so the default placeholder is never substituted.',
+    'export.stPngDefaultAvatarNotice': 'This character has no avatar yet. A default card cover will be used for the export.',
     'export.pngConvertFailed': 'Failed to convert avatar to PNG. No placeholder image was exported; retry or change the avatar first',
 
 

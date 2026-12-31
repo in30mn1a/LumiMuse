@@ -249,7 +249,6 @@ test.beforeEach(() => {
   latestDrawer = null;
   clearCachedMessages();
   clearCharacterContext();
-  clearCharacterDetailCache();
   chatRuntimeStore.reset();
 });
 
@@ -258,7 +257,6 @@ test.afterEach(() => {
   global.fetch = originalFetch;
   clearCachedMessages();
   clearCharacterContext();
-  clearCharacterDetailCache();
   chatRuntimeStore.reset();
 });
 

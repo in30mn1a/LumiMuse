@@ -1,5 +1,8 @@
 import { detectImageFormat } from '@/lib/image-format';
 
+/** 头像最长边上限：JPEG 转 PNG 后体积可能膨胀几十 MB，压到 1536px 内可控制在 11MB proxy 缓冲与 10MB 再导入上限之内。 */
+export const MAX_AVATAR_PNG_EDGE = 1536;
+
 /**
  * 在浏览器端将非 PNG 头像（JPEG / WebP / GIF）转换为 PNG Blob。
  * 纯 Canvas API 实现，不引入任何第三方依赖。
@@ -40,13 +43,19 @@ export async function convertAvatarToPngBlob(avatarUrl: string): Promise<Blob> {
       throw new Error('无法解码角色头像图片');
     }
 
-    canvas.width = drawWidth;
-    canvas.height = drawHeight;
+    // 长边超过 1536 像素时等比缩小（小图不放大）
+    const longestEdge = Math.max(drawWidth, drawHeight);
+    const scale = longestEdge > MAX_AVATAR_PNG_EDGE ? MAX_AVATAR_PNG_EDGE / longestEdge : 1;
+    const targetWidth = Math.max(1, Math.round(drawWidth * scale));
+    const targetHeight = Math.max(1, Math.round(drawHeight * scale));
+
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       throw new Error('浏览器不支持 Canvas 图像转换');
     }
-    ctx.drawImage(drawable, 0, 0, drawWidth, drawHeight);
+    ctx.drawImage(drawable, 0, 0, targetWidth, targetHeight);
 
     const pngBlob = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob(result => resolve(result), 'image/png');

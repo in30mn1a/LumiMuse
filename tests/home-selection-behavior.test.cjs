@@ -48,7 +48,6 @@ function loadTypeScript(module, filename) {
 
 require.extensions['.ts'] = loadTypeScript;
 require.extensions['.tsx'] = loadTypeScript;
-const { clearCharacterDetailCache } = require('../src/lib/character-detail-cache.ts');
 
 function createDeferred() {
   let resolve;
@@ -126,7 +125,20 @@ function createFetchHarness() {
     });
   }
 
-  return { fetch, pending, reject, requests, resolve, resolveHttpError };
+  async function settleAllPending() {
+    const pendingRequests = requests.filter(request => !request.settled);
+    for (const request of pendingRequests) request.settled = true;
+    if (pendingRequests.length > 0) {
+      await act(async () => {
+        for (const request of pendingRequests) {
+          request.deferred.resolve(jsonResponse({ error: 'aborted by test cleanup' }, { status: 499 }));
+        }
+        await new Promise(resolveImmediate => setImmediate(resolveImmediate));
+      });
+    }
+  }
+
+  return { fetch, pending, reject, requests, resolve, resolveHttpError, settleAllPending };
 }
 
 function loadHome() {
@@ -249,7 +261,6 @@ for (const responseOrder of ['older-first', 'newer-first']) {
     const originalFetch = global.fetch;
     global.fetch = fetchHarness.fetch;
 
-    clearCharacterDetailCache();
     try {
       const { getSidebarProps, view } = await renderInitializedHome(fetchHarness);
 
@@ -304,6 +315,7 @@ for (const responseOrder of ['older-first', 'newer-first']) {
       });
     } finally {
       cleanup();
+      await fetchHarness.settleAllPending();
       global.fetch = originalFetch;
     }
   });
@@ -313,7 +325,6 @@ for (const responseOrder of ['older-first', 'newer-first']) {
     const originalFetch = global.fetch;
     global.fetch = fetchHarness.fetch;
 
-    clearCharacterDetailCache();
     try {
       const { getSidebarProps, view } = await renderInitializedHome(fetchHarness);
 
@@ -362,14 +373,13 @@ for (const responseOrder of ['older-first', 'newer-first']) {
       });
     } finally {
       cleanup();
+      await fetchHarness.settleAllPending();
       global.fetch = originalFetch;
     }
   });
 }
 
 test('home selection failures preserve the previous complete selection', async () => {
-  clearCharacterDetailCache();
-  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   global.fetch = fetchHarness.fetch;
@@ -400,13 +410,12 @@ test('home selection failures preserve the previous complete selection', async (
     assertSelection(view, previousSelection);
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     global.fetch = originalFetch;
   }
 });
 
 test('reselecting the same search result creates a distinct jump request that can be consumed safely', async () => {
-  clearCharacterDetailCache();
-  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   global.fetch = fetchHarness.fetch;
@@ -436,13 +445,12 @@ test('reselecting the same search result creates a distinct jump request that ca
     assert.equal(readSelection(view).targetMessageId, null);
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     global.fetch = originalFetch;
   }
 });
 
 test('jumping to an image targets its card, and a later search jump drops the image target', async () => {
-  clearCharacterDetailCache();
-  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   global.fetch = fetchHarness.fetch;
@@ -463,12 +471,12 @@ test('jumping to an image targets its card, and a later search jump drops the im
     assert.equal(getChatViewProps().targetImageId, undefined, 'a search jump must center the message, not the old image');
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     global.fetch = originalFetch;
   }
 });
 
 async function withLastChatStorage(run, { desktop = true } = {}) {
-  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   const previousLocalStorage = Object.getOwnPropertyDescriptor(global, 'localStorage');
@@ -491,6 +499,7 @@ async function withLastChatStorage(run, { desktop = true } = {}) {
     await run(fetchHarness);
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     window.localStorage.clear();
     global.fetch = originalFetch;
     if (previousLocalStorage) Object.defineProperty(global, 'localStorage', previousLocalStorage);

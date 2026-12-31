@@ -243,17 +243,6 @@ function isUsableCardObject(value: Record<string, unknown>): boolean {
   return typeof value.name === 'string' && Boolean(value.name.trim());
 }
 
-function tryDecodeCardChunk(text: string | null, keyword: string): Record<string, unknown> | null {
-  if (text === null) return null;
-  try {
-    const parsed = decodeBase64CardJson(text, keyword);
-    return isUsableCardObject(parsed) ? parsed : null;
-  } catch {
-    // 单个候选块内容损坏不判死刑：继续尝试下一个块（ccv3 → chara 回退）
-    return null;
-  }
-}
-
 /**
  * 专为角色卡提取设计的块解析：非文本块（如 IHDR / IDAT / IEND）严格校验 CRC-32 与边界；
  * 文本块（tEXt / iTXt / zTXt）若 CRC 损坏则跳过该块继续解析后续块，
@@ -321,34 +310,59 @@ export function extractPngCharacterCard(buffer: Buffer): Record<string, unknown>
       throw error;
     }
   }
-  const ccv3Candidates: string[] = [];
-  const charaCandidates: string[] = [];
 
+  const ccv3Chunks: PngChunk[] = [];
+  const charaChunks: PngChunk[] = [];
   for (const chunk of chunks) {
     const keywordLower = readChunkKeyword(chunk);
-    if (!keywordLower || !CARD_KEYWORDS.has(keywordLower)) continue;
-    const parsed = parseTextChunk(chunk);
-    if (!parsed) continue;
-    if (keywordLower === 'ccv3') {
-      ccv3Candidates.push(parsed.text);
-    } else if (keywordLower === 'chara') {
-      charaCandidates.push(parsed.text);
+    if (keywordLower === 'ccv3') ccv3Chunks.push(chunk);
+    else if (keywordLower === 'chara') charaChunks.push(chunk);
+  }
+
+  if (ccv3Chunks.length === 0 && charaChunks.length === 0) {
+    throw new PngCardError('PNG 文件中未找到角色卡数据（chara 或 ccv3）');
+  }
+
+  // 逐个候选块尝试：解压失败、格式非法或 Base64/JSON 损坏都只跳过该块继续尝试下一个；
+  // 记录具体失败原因，若全部候选不可用则把最有诊断价值的原因报出来（优先解压超限）。
+  let firstError: string | null = null;
+  let sizeLimitError: string | null = null;
+
+  const tryChunk = (chunk: PngChunk): Record<string, unknown> | null => {
+    const label = readChunkKeyword(chunk) === 'ccv3' ? 'ccv3' : 'chara';
+    try {
+      const parsed = parseTextChunk(chunk);
+      if (!parsed) {
+        firstError ??= `PNG ${label} 文本块结构不完整`;
+        return null;
+      }
+      const card = decodeBase64CardJson(parsed.text, label);
+      if (!isUsableCardObject(card)) {
+        firstError ??= `PNG ${label} 块缺少角色名称（name）`;
+        return null;
+      }
+      return card;
+    } catch (error) {
+      const message = error instanceof PngCardError ? error.message : `PNG ${label} 块解析失败`;
+      if (/上限/.test(message)) {
+        sizeLimitError ??= message;
+      } else {
+        firstError ??= message;
+      }
+      return null;
     }
-  }
+  };
 
-  for (const text of ccv3Candidates) {
-    const card = tryDecodeCardChunk(text, 'ccv3');
+  for (const chunk of ccv3Chunks) {
+    const card = tryChunk(chunk);
     if (card) return card;
   }
-  for (const text of charaCandidates) {
-    const card = tryDecodeCardChunk(text, 'chara');
+  for (const chunk of charaChunks) {
+    const card = tryChunk(chunk);
     if (card) return card;
   }
 
-  if (ccv3Candidates.length > 0 || charaCandidates.length > 0) {
-    throw new PngCardError('PNG 角色卡数据损坏或格式无效（ccv3 与 chara 均不可用）');
-  }
-  throw new PngCardError('PNG 文件中未找到角色卡数据（chara 或 ccv3）');
+  throw new PngCardError(sizeLimitError ?? firstError ?? 'PNG 角色卡数据损坏或格式无效（ccv3 与 chara 均不可用）');
 }
 
 function encodeTextChunk(keyword: string, text: string): Buffer {

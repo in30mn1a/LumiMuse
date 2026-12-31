@@ -350,7 +350,6 @@ test.beforeEach(() => {
   homeMode = false;
   clearCachedMessages();
   clearCharacterContext();
-  clearCharacterDetailCache();
   chatRuntimeStore.reset();
   setupHomeDom();
 });
@@ -360,7 +359,6 @@ test.afterEach(() => {
   global.fetch = originalFetch;
   clearCachedMessages();
   clearCharacterContext();
-  clearCharacterDetailCache();
   chatRuntimeStore.reset();
 });
 
@@ -710,4 +708,74 @@ test('summary-only useNewChat aborts cleanly if user switches character while de
 
   assert.equal(postConversationCount, 0, 'abandoned character must not get a new conversation after detail arrives');
   assert.equal(chatRuntimeStore.getCharFlags('A').creating, false);
+});
+
+// ── 6. 详情结果不跨时间缓存：编辑设定回来/重复选中同一角色都拿到最新详情 ────────
+
+test('leaving Home, editing character greeting and coming back then New Chat writes the new greeting', async () => {
+  const net = createNetwork();
+  net.setCharacter(makeFull('A', { greeting: '旧开场白', system_prompt: 'S'.repeat(10) }));
+  let firstDetailRequests = net.detailCalls.length;
+
+  const first = render(React.createElement(Home));
+  await act(async () => {
+    latestSidebar.onCharacterSelect('A', makeSummary('A'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+  });
+  await waitFor(() => assert.equal(readCurrentCharacter()?.greeting, '旧开场白'));
+
+  // 模拟进入 /characters/A 编辑并保存开场白，再客户端路由回到首页（卸载后重新挂载）
+  act(() => { first.unmount(); });
+  net.setCharacter(makeFull('A', { greeting: '新开场白（编辑后）', system_prompt: 'S'.repeat(80) }));
+
+  const second = render(React.createElement(Home));
+  await act(async () => {
+    latestSidebar.onCharacterSelect('A', makeSummary('A'));
+  });
+  await act(async () => {
+    latestHeader.onNewChat();
+  });
+  await waitFor(() => assert.equal(net.greetingPosts.length, 1));
+  assert.equal(net.greetingPosts[0].content, '新开场白（编辑后）');
+  assert.ok(net.detailCalls.length > firstDetailRequests, 'returning to Home must issue fresh character detail requests');
+  act(() => { second.unmount(); });
+});
+
+test('reselecting the same character while mounted refetches detail, keeps showing old detail meanwhile and adopts new detail', async () => {
+  const net = createNetwork();
+  net.setCharacter(makeFull('A', { greeting: '第一版开场白', system_prompt: 'S'.repeat(10) }));
+
+  render(React.createElement(Home));
+  await act(async () => {
+    latestSidebar.onCharacterSelect('A', makeSummary('A'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+  });
+  await waitFor(() => assert.equal(readCurrentCharacter()?.greeting, '第一版开场白'));
+  const callsBeforeSecondSelect = net.detailCalls.filter(id => id === 'A').length;
+
+  // 模拟在别处改了角色开场白和设定；第二次选中时详情响应挂起，验证不会退回摘要或闪空
+  const gate = deferred();
+  net.setDetailHandler('A', () => gate.promise.then(() => json(makeFull('A', {
+    greeting: '第二版开场白',
+    system_prompt: 'S'.repeat(90),
+  }))));
+
+  await act(async () => {
+    latestSidebar.onCharacterSelect('A', makeSummary('A'));
+  });
+
+  assert.ok(
+    net.detailCalls.filter(id => id === 'A').length > callsBeforeSecondSelect,
+    'reselecting the same character must trigger a fresh detail request',
+  );
+  assert.equal(readCurrentCharacter()?.id, 'A');
+  assert.equal(readCurrentCharacter()?.greeting, '第一版开场白', 'must keep displaying the previously loaded detail while revalidating');
+  const tokensWhileLoading = latestHeader.status.props.tokenCount;
+
+  await act(async () => {
+    gate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 20));
+  });
+  await waitFor(() => assert.equal(readCurrentCharacter()?.greeting, '第二版开场白'));
+  assert.ok(latestHeader.status.props.tokenCount > tokensWhileLoading, 'token stats must update to the new character settings');
 });

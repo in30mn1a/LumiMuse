@@ -595,3 +595,169 @@ test('CharacterExportDialog converts non-PNG avatar on client and shows an error
   assert.equal(clickedDownloads.length, 0, 'must NOT download any card (especially not a grey fallback) when conversion fails');
   assert.ok(dialog.getByRole('alert').textContent.includes('export.pngConvertFailed'), 'explicit conversion error must be shown to user');
 });
+
+// ── 候选块解压/解析失败时回退到其它候选块（含压缩损坏与解压超限） ─────────────
+
+test('corrupt compressed ccv3 (bad zlib stream in iTXt and zTXt) falls back to intact chara', () => {
+  const goodChara = { spec: 'chara_card_v2', data: { name: 'GoodChara', first_mes: 'chara 正常' } };
+  const badZlib = Buffer.from('这不是合法的 zlib 压缩流，字节损坏', 'utf8');
+
+  const pngItxt = insertRawBeforeIend(createFallbackCardPng(), [
+    encodePngChunk('iTXt', Buffer.concat([
+      Buffer.from('ccv3\0', 'latin1'),
+      Buffer.from([1, 0, 0, 0]),
+      badZlib,
+    ])),
+    makeTtextChunk('chara', Buffer.from(JSON.stringify(goodChara)).toString('base64')),
+  ]);
+  assert.equal(extractPngCharacterCard(pngItxt).data.name, 'GoodChara');
+
+  const pngZtxt = insertRawBeforeIend(createFallbackCardPng(), [
+    encodePngChunk('zTXt', Buffer.concat([
+      Buffer.from('ccv3\0\0', 'latin1'),
+      badZlib,
+    ])),
+    makeTtextChunk('chara', Buffer.from(JSON.stringify(goodChara)).toString('base64')),
+  ]);
+  assert.equal(extractPngCharacterCard(pngZtxt).data.name, 'GoodChara');
+});
+
+test('over-limit compressed ccv3 falls back to intact chara without allocating the full decompressed buffer', () => {
+  // 40MB 全零压缩后仅约 40KB，但解压超过 32MiB 上限
+  const bomb = zlib.deflateSync(Buffer.alloc(40 * 1024 * 1024, 0));
+  const goodChara = { spec: 'chara_card_v2', data: { name: 'SurvivorChara', first_mes: '幸存' } };
+  const png = insertRawBeforeIend(createFallbackCardPng(), [
+    encodePngChunk('iTXt', Buffer.concat([
+      Buffer.from('ccv3\0', 'latin1'),
+      Buffer.from([1, 0, 0, 0]),
+      bomb,
+    ])),
+    makeTtextChunk('chara', Buffer.from(JSON.stringify(goodChara)).toString('base64')),
+  ]);
+
+  const rssBefore = process.memoryUsage().rss;
+  const extracted = extractPngCharacterCard(png);
+  const rssGrowth = process.memoryUsage().rss - rssBefore;
+
+  assert.equal(extracted.data.name, 'SurvivorChara');
+  assert.ok(rssGrowth < 128 * 1024 * 1024, `RSS growth during bomb fallback should stay well below 128MB, got ${rssGrowth}`);
+});
+
+test('when only an over-limit ccv3 chunk exists, error preserves the size-limit reason instead of a generic message', () => {
+  const bomb = zlib.deflateSync(Buffer.alloc(40 * 1024 * 1024, 0));
+  const png = insertRawBeforeIend(createFallbackCardPng(), [
+    encodePngChunk('zTXt', Buffer.concat([
+      Buffer.from('ccv3\0\0', 'latin1'),
+      bomb,
+    ])),
+  ]);
+
+  assert.throws(() => extractPngCharacterCard(png), (err) => {
+    assert.ok(err instanceof PngCardError);
+    assert.match(err.message, /上限|limit/i, `expected size limit reason to be preserved, got: ${err.message}`);
+    return true;
+  });
+});
+
+// ── 3. 无头像提示与「非 PNG 头像」提示区分开 ──────────────────────────────────
+
+test('CharacterExportDialog distinguishes missing avatar (default cover) from non-PNG avatar', () => {
+  const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+  const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
+  const restore = installDomTestEnvironment();
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const React = require('react');
+  const { render, fireEvent, within, cleanup } = require('@testing-library/react');
+  const { CharacterExportDialog } = require('../src/components/characters/CharacterExportDialog.tsx');
+
+  try {
+    const noAvatar = render(React.createElement(CharacterExportDialog, {
+      characterId: 'char-none',
+      avatarUrl: null,
+      onClose() {},
+    }));
+    const dialogNone = within(noAvatar.getByRole('dialog'));
+    fireEvent.change(dialogNone.getByLabelText('export.formatLabel'), { target: { value: 'st_png' } });
+
+    // 没有头像时：不能显示「当前角色头像不是 PNG 格式」，应显示「使用默认封面」文案
+    assert.ok(dialogNone.queryByText('export.stPngFallbackNotice') === null);
+    assert.ok(dialogNone.getByText('export.stPngDefaultAvatarNotice'), 'missing-avatar notice must be shown');
+    cleanup();
+
+    const jpgAvatar = render(React.createElement(CharacterExportDialog, {
+      characterId: 'char-jpg',
+      avatarUrl: '/api/files/avatars/a.jpg',
+      onClose() {},
+    }));
+    const dialogJpg = within(jpgAvatar.getByRole('dialog'));
+    fireEvent.change(dialogJpg.getByLabelText('export.formatLabel'), { target: { value: 'st_png' } });
+    assert.ok(dialogJpg.getByText('export.stPngFallbackNotice'), 'non-PNG avatar notice must still show for jpeg avatars');
+    assert.ok(dialogJpg.queryByText('export.stPngDefaultAvatarNotice') === null);
+    cleanup();
+
+    // 中英文 i18n 文案检查
+    const zh = require('../src/lib/i18n.ts').default.zh;
+    const en = require('../src/lib/i18n.ts').default.en;
+    assert.ok(zh['export.stPngDefaultAvatarNotice'].includes('默认') || zh['export.stPngDefaultAvatarNotice'].includes('封面'));
+    assert.ok(/default/i.test(en['export.stPngDefaultAvatarNotice']));
+  } finally {
+    cleanup();
+    restore();
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  }
+});
+
+// ── 4. avatar-to-png 长边不超过 1536 像素，小图不放大 ─────────────────────────
+
+test('convertAvatarToPngBlob scales long edge down to 1536 proportionally and never upscales small images', async () => {
+  const { convertAvatarToPngBlob } = require('../src/lib/avatar-to-png.ts');
+  const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const pngBytes = new Uint8Array(createFallbackCardPng());
+
+  const originalFetch = global.fetch;
+  const originalCreateImageBitmap = global.createImageBitmap;
+  const hadDoc = typeof global.document !== 'undefined';
+  const originalDoc = global.document;
+  const origDocCreateElement = originalDoc?.createElement?.bind(originalDoc);
+
+  try {
+    global.fetch = async () => new Response(fakeJpeg, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      drawnArgs: null,
+      getContext: () => ({
+        drawImage(_img, _x, _y, w, h) { fakeCanvas.drawnArgs = [w, h]; },
+      }),
+      toBlob: cb => cb(new Blob([pngBytes], { type: 'image/png' })),
+    };
+    const doc = originalDoc || { createElement: () => fakeCanvas };
+    global.document = doc;
+    doc.createElement = tag => (tag === 'canvas' ? fakeCanvas : (origDocCreateElement ? origDocCreateElement(tag) : fakeCanvas));
+
+    // 3072×1024 -> 1536×512
+    global.createImageBitmap = async () => ({ width: 3072, height: 1024, close() {} });
+    await convertAvatarToPngBlob('/api/files/avatars/wide.jpg');
+    assert.equal(fakeCanvas.width, 1536);
+    assert.equal(fakeCanvas.height, 512);
+    assert.deepEqual(fakeCanvas.drawnArgs, [1536, 512]);
+
+    // 1024×3072 -> 512×1536
+    global.createImageBitmap = async () => ({ width: 1024, height: 3072, close() {} });
+    await convertAvatarToPngBlob('/api/files/avatars/tall.jpg');
+    assert.equal(fakeCanvas.width, 512);
+    assert.equal(fakeCanvas.height, 1536);
+
+    // 小图 512×256 不放大
+    global.createImageBitmap = async () => ({ width: 512, height: 256, close() {} });
+    await convertAvatarToPngBlob('/api/files/avatars/small.jpg');
+    assert.equal(fakeCanvas.width, 512);
+    assert.equal(fakeCanvas.height, 256);
+  } finally {
+    global.fetch = originalFetch;
+    global.createImageBitmap = originalCreateImageBitmap;
+    if (originalDoc) originalDoc.createElement = origDocCreateElement;
+    if (!hadDoc) delete global.document;
+  }
+});

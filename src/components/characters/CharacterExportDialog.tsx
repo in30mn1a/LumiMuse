@@ -98,7 +98,8 @@ export function CharacterExportDialog({
 
   const isBackup = format === 'backup';
   const nothingSelected = isBackup && !includeCharacter && !includeMemories && !includeConversations && !includeProfiles;
-  const showPngFallbackNotice = format === 'st_png' && !isPngAvatarUrl(avatarUrl);
+  const showPngFallbackNotice = format === 'st_png' && Boolean(avatarUrl) && !isPngAvatarUrl(avatarUrl);
+  const showDefaultCoverNotice = format === 'st_png' && !avatarUrl;
 
   return (
     <Modal open onClose={onClose} title={t('export.characterTitle')} maxWidth="max-w-sm">
@@ -164,6 +165,11 @@ export function CharacterExportDialog({
           {showPngFallbackNotice && (
             <p className="rounded-2xl border border-amber-200/70 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200">
               {t('export.stPngFallbackNotice')}
+            </p>
+          )}
+          {showDefaultCoverNotice && (
+            <p data-testid="st-png-default-cover-notice" className="rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-xs leading-relaxed text-text-muted">
+              {t('export.stPngDefaultAvatarNotice')}
             </p>
           )}
         </div>

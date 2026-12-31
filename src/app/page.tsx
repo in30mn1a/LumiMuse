@@ -9,11 +9,7 @@ import GlobalSearch from '@/components/search/GlobalSearch';
 import Modal from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { useTranslation } from '@/lib/i18n-context';
-import {
-  fetchCharacterDetailShared,
-  getCachedCharacterDetail,
-  isFullCharacter,
-} from '@/lib/character-detail-cache';
+import { fetchCharacterDetailShared, hasInflightCharacterDetail, isFullCharacter } from '@/lib/character-detail-cache';
 import { getErrorMessage } from '@/lib/http';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 
@@ -173,14 +169,19 @@ export default function Home() {
     },
   };
 
-  const ensureCharacterDetail = useCallback((target: CharacterDisplay): Character | Promise<Character | null> => {
-    // 已持有完整详情时同步返回（不引入额外微任务延迟）；摘要时与后台预取共享在途请求
-    if (isFullCharacter(target)) return target;
+  const ensureCharacterDetail = useCallback((target: CharacterDisplay): Character | null | Promise<Character | null> => {
+    // 只有摘要时先取详情再建对话；即使已有完整详情，只要该角色仍有刚发起、尚未返回的详情请求在途，
+    // 就等这次在途请求拿最新设定（避免刚重选角色、新详情还在路上就用了旧开场白）。
+    // 已持有完整详情且无在途请求时同步返回，保持原有建会话时序。
+    if (isFullCharacter(target) && !hasInflightCharacterDetail(target.id)) {
+      return target;
+    }
     return fetchCharacterDetailShared(target.id)
       .then((full) => {
         if (typeof full?.greeting !== 'string') {
           throw new Error('Invalid character detail response');
         }
+        if (targetCharacterIdRef.current !== target.id) return null;
         applyLoadedDetail(full);
         return full;
       })
@@ -193,11 +194,13 @@ export default function Home() {
       });
   }, [applyLoadedDetail, showToast, t]);
 
-  const loadCharacterDetail = useCallback((id: string, options?: { force?: boolean }) => {
+  const loadCharacterDetail = useCallback((id: string) => {
     if (targetCharacterIdRef.current === id) {
-      setDetailStatus({ characterId: id, state: 'loading' });
+      setDetailStatus(current => (current?.characterId === id && current.state === 'error'
+        ? { characterId: id, state: 'loading' }
+        : current));
     }
-    fetchCharacterDetailShared(id, options)
+    fetchCharacterDetailShared(id)
       .then((full: Character) => {
         if (typeof full?.greeting !== 'string') {
           throw new Error('Invalid character detail response');
@@ -215,9 +218,14 @@ export default function Home() {
     ++selectionGenerationRef.current;
     targetCharacterIdRef.current = id;
     setSidebarOpen(false);
-    const cachedDetail = getCachedCharacterDetail(id);
-    const immediate: CharacterDisplay | null = cachedDetail
-      ?? (characterSnapshot ?? (selection.characterId === id ? selection.character : null));
+    // 重新请求期间若当前已显示同一角色的完整详情则继续显示它（不闪空、不退回摘要）；
+    // 否则先用侧栏快照（或跨角色跳转时保留旧完整 selection 直到请求返回）垫底。
+    const currentFull = selection.characterId === id && isFullCharacter(selection.character)
+      ? selection.character
+      : null;
+    const immediate: CharacterDisplay | null = currentFull
+      ?? characterSnapshot
+      ?? null;
 
     if (immediate) {
       setSelection({
@@ -231,11 +239,8 @@ export default function Home() {
       });
     }
 
-    if (!isFullCharacter(immediate)) {
-      loadCharacterDetail(id);
-    } else {
-      setDetailStatus(null);
-    }
+    // 每次选中角色都重新拉取详情，后台校验期间有旧详情可显示时不切整页 loading 状态
+    loadCharacterDetail(id);
   };
 
   const openSearch = (scopeCharacterId: string | null) => {
@@ -415,7 +420,7 @@ export default function Home() {
           characterDetailError={detailStatus?.state === 'error' && detailStatus.characterId === selectedCharacterId
             ? t('common.loadFailed')
             : null}
-          onRetryCharacterDetail={selectedCharacterId ? () => loadCharacterDetail(selectedCharacterId, { force: true }) : undefined}
+          onRetryCharacterDetail={selectedCharacterId ? () => loadCharacterDetail(selectedCharacterId) : undefined}
           ensureCharacterDetail={ensureCharacterDetail}
           conversationId={selectedConversationId}
           targetMessageId={targetMessageId}

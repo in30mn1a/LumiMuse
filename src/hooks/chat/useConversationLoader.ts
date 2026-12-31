@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { Character, Conversation, MemoryListItem } from '@/types';
+import type { CharacterDisplay, Conversation, MemoryListItem } from '@/types';
 import { expectOkResponse, parseJsonArrayResponse } from '@/lib/http';
 import {
   getCharacterContextSnapshot,
@@ -61,7 +61,7 @@ function resolveActiveConversationId(
 }
 
 type UseConversationLoaderOptions = {
-  character: Character | null;
+  character: CharacterDisplay | null;
   conversationId: string | null;
   /** 每次跳转递增的请求 id；没有待处理的跳转时为空 */
   targetRequestId?: number | null;

@@ -29,6 +29,7 @@ const CORE_MARKERS: PresetMarkerKey[] = [
   'dialogueExamples',
   'chatHistory',
   'memoryPackage',
+  'charOtherInfo',
 ];
 
 function serializePreviewContent(content: ChatMessage['content']): string {
@@ -279,6 +280,7 @@ export async function POST(
     dialogueExamples: Boolean(character.example_dialogue?.trim()),
     chatHistory: contextMessages.length > 0,
     memoryPackage: Boolean(memorySlotText),
+    charOtherInfo: Boolean(character.other_info?.trim()),
   };
 
   const markers = CORE_MARKERS.map(key => {

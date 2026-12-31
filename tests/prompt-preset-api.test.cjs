@@ -755,6 +755,7 @@ test('preview POST runs assemblePresetPrompt read-only for character, conversati
   assert.equal(normalBody.markers.find(m => m.key === 'charDescription')?.expanded, true);
   assert.equal(normalBody.markers.find(m => m.key === 'chatHistory')?.expanded, true);
   assert.equal(normalBody.markers.find(m => m.key === 'scenario')?.present, false);
+  assert.deepEqual(normalBody.markers.map(m => m.key), [...require('../src/types/index.ts').PRESET_MARKER_KEYS]);
 
   // Regenerate generationType includes regenerate-only entry
   const regenRes = await callPreview(preset.id, {

@@ -1,6 +1,7 @@
 'use client';
 
 import ContentState from '@/components/ui/ContentState';
+import FormField from '@/components/ui/FormField';
 import NumberInput from '@/components/ui/NumberInput';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -614,18 +615,16 @@ export default function PresetDetailPage({ params }: Props) {
               <h3 className="text-lg font-semibold text-text-primary">
                 {formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
               </h3>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryName')}</label>
+              <FormField label={t('preset.entryName')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                 <input
                   className="input-rich"
                   value={draft.name ?? ''}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                   disabled={pendingAction !== null}
                 />
-              </div>
+              </FormField>
               <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryRole')}</label>
+                <FormField label={t('preset.entryRole')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <select
                     className="input-rich"
                     value={draft.role ?? 'user'}
@@ -636,9 +635,8 @@ export default function PresetDetailPage({ params }: Props) {
                     <option value="user">user</option>
                     <option value="assistant">assistant</option>
                   </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryPos')}</label>
+                </FormField>
+                <FormField label={t('preset.entryPos')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <select
                     className="input-rich"
                     value={draft.injection_position ?? 0}
@@ -648,41 +646,37 @@ export default function PresetDetailPage({ params }: Props) {
                     <option value={0}>{t('preset.posRelative')}</option>
                     <option value={1}>{t('preset.posInChat')}</option>
                   </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entrySortOrder')}</label>
+                </FormField>
+                <FormField label={t('preset.entrySortOrder')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <NumberInput
                     className="input-rich"
                     value={draft.sort_order ?? 0}
                     onValueChange={v => setDraft({ ...draft, sort_order: v })}
                     disabled={pendingAction !== null}
                   />
-                </div>
+                </FormField>
               </div>
               {(draft.injection_position ?? 0) === 1 && (
                 <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryDepth')}</label>
+                  <FormField label={t('preset.entryDepth')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                     <NumberInput
                       className="input-rich"
                       value={draft.injection_depth ?? 4}
                       onValueChange={v => setDraft({ ...draft, injection_depth: v })}
                       disabled={pendingAction !== null}
                     />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryOrder')}</label>
+                  </FormField>
+                  <FormField label={t('preset.entryOrder')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                     <NumberInput
                       className="input-rich"
                       value={draft.injection_order ?? 100}
                       onValueChange={v => setDraft({ ...draft, injection_order: v })}
                       disabled={pendingAction !== null}
                     />
-                  </div>
+                  </FormField>
                 </div>
               )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('preset.entryContent')}</label>
+              <FormField label={t('preset.entryContent')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                 <textarea
                   rows={12}
                   className="textarea-rich font-mono text-sm"
@@ -690,7 +684,7 @@ export default function PresetDetailPage({ params }: Props) {
                   onChange={(e) => setDraft({ ...draft, content: e.target.value })}
                   disabled={pendingAction !== null}
                 />
-              </div>
+              </FormField>
               <div className="flex justify-end gap-2">
                 <button
                   onClick={() => withScrollPreserved(() => setEditingEntry(null))}

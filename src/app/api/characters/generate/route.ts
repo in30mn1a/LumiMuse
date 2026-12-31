@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { chatCompletion } from '@/lib/api-client';
-import { getDb } from '@/lib/db';
 import { Character } from '@/types';
 import { loadSettings } from '@/lib/settings';
 import { readJsonObject } from '@/lib/request-json';

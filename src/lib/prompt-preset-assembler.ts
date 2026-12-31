@@ -15,6 +15,7 @@ import {
   buildHistoryMessages,
   buildPromptInstructions,
   finishPrompt,
+  type HistoryMessageMetadata,
   normalizeMemoryContextText,
 } from '@/lib/prompt-messages';
 import { buildCurrentTimeInstruction, ChatTimeContext } from '@/lib/chat-time';
@@ -51,19 +52,36 @@ function appendSegment(target: ChatMessage[], next: ChatMessage[]): void {
   target.push(...next);
 }
 
-function stripMacroUser(history: ChatMessage[], macroText: string, target: ChatMessage): ChatMessage[] {
+function stripMacroUser(
+  history: ChatMessage[],
+  target: ChatMessage,
+  historyMetadata: ReadonlyMap<ChatMessage, HistoryMessageMetadata>,
+): ChatMessage[] {
+  const metadata = historyMetadata.get(target);
+  if (!metadata) return history;
+
+  const preservedText = [
+    metadata.webSearchBlock,
+    ...metadata.unreadableImageNotes,
+  ]
+    .map(block => block.trim())
+    .filter(Boolean)
+    .join('\n\n');
+
   for (let i = history.length - 1; i >= 0; i -= 1) {
     if (history[i] !== target) continue;
     const content = history[i].content;
     if (typeof content !== 'string') {
-      const remaining = content.map(part => part.type === 'text'
-        ? { ...part, text: part.text.replace(macroText, '').trim() }
-        : part).filter(part => part.type !== 'text' || part.text.length > 0);
-      return history.map((message, index) => index === i ? { ...message, content: remaining } : message);
+      const imageParts = content.filter(part => part.type !== 'text');
+      const rebuiltParts = preservedText
+        ? [{ type: 'text' as const, text: preservedText }, ...imageParts]
+        : imageParts;
+      return rebuiltParts.length > 0
+        ? history.map((message, index) => index === i ? { role: message.role, content: rebuiltParts } : message)
+        : history.filter((_, index) => index !== i);
     }
-    const remaining = content.replace(macroText, '').trim();
-    return remaining
-      ? history.map((message, index) => index === i ? { ...message, content: remaining } : message)
+    return preservedText
+      ? history.map((message, index) => index === i ? { role: message.role, content: preservedText } : message)
       : history.filter((_, index) => index !== i);
   }
   return history;
@@ -459,7 +477,7 @@ export async function assemblePresetPrompt(
   // memoryPackage 标记处的槽位已在上面的 segments 里计入；这里只补无标记时的独立 system。
   if (memoryMessages.length > 0) baseTokens += estimateTokens(memorySlotText);
 
-  const { history } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
+  const { history, metadata: historyMetadata } = await buildHistoryMessages(messages, settings, timeContext, baseTokens);
 
   const hasChatHistoryMarker = relativeEntries.some(e => e.marker_key === 'chatHistory');
   const hasStoryHistoryOpen = relativeEntries.some(
@@ -477,11 +495,11 @@ export async function assemblePresetPrompt(
     && history.every(message => typeof message.content === 'string')
     && history.at(-1)?.role === 'user';
 
-  // 按完整真实历史定位 depth，再仅去除被宏替代的原消息正文，避免位置偏移或误删 user 注入。
+  // 按完整真实历史定位 depth，再基于结构化元数据去除被宏替代的原消息正文与时间戳，避免位置偏移或误删 user 注入。
   const macroUser = history.findLast(message => message.role === 'user');
   const injectedHistory = populateInjectionPrompts(history, injectionGroups);
   const historyForPrompt = usesLastUserMessageMacro && lastUserRaw && macroUser
-    ? stripMacroUser(injectedHistory, lastUserRaw, macroUser)
+    ? stripMacroUser(injectedHistory, macroUser, historyMetadata)
     : injectedHistory;
 
   const result: ChatMessage[] = [];

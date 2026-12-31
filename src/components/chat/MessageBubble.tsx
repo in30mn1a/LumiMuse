@@ -202,16 +202,20 @@ function SummaryCard({
           {!editing && !selectionMode && (
             <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => setEditing(true)}
                 className="rounded-lg p-1 text-text-muted/50 transition-colors hover:bg-accent/10 hover:text-accent-dark"
                 title={t('memory.edit')}
+                aria-label={t('memory.edit')}
               >
                 <PencilIcon className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 onClick={() => onDelete?.(message.id)}
                 className="rounded-lg p-1 text-text-muted/50 transition-colors hover:bg-red-50 hover:text-red-400"
                 title={t('memory.delete')}
+                aria-label={t('memory.delete')}
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
@@ -227,6 +231,7 @@ function SummaryCard({
         {editing ? (
           <div className="flex flex-col gap-2">
             <textarea
+              aria-label={t('message.editSummaryLabel')}
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
               onKeyDown={e => {
@@ -654,6 +659,7 @@ function MessageBubbleInner({
             )}
             <textarea
               ref={editTextareaRef}
+              aria-label={t('message.edit')}
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
               onKeyDown={handleEditKeyDown}

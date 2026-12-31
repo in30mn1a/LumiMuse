@@ -254,3 +254,55 @@ test('GlobalSearch scrolls the keyboard-active result into view', async () => {
     }
   }
 });
+
+test('ResetExtractionModal exposes checkbox semantics, aria-checked state, and sr-only extraction status text', async () => {
+  const user = userEvent.setup({ document });
+  const ResetExtractionModal = loadComponent('../src/components/chat/ResetExtractionModal.tsx');
+  const loadExtractionStatus = async () => [
+    { id: 'm1', preview: 'First user message', created_at: '2026-07-10T00:00:00.000Z', extracted: false },
+    { id: 'm2', preview: 'Second user message', created_at: '2026-07-10T00:01:00.000Z', extracted: true },
+  ];
+
+  render(React.createElement(ResetExtractionModal, {
+    open: true,
+    conversationId: 'conv-a',
+    conversation: { id: 'conv-a', title: 'Test', ignore_memory: false },
+    serverUnextractedCount: 1,
+    memoryExtractStatus: 'idle',
+    onClose() {},
+    onSubmit: async () => {},
+    onToggleIgnore: async () => {},
+    onManualExtract: async () => {},
+    loadExtractionStatus,
+  }));
+
+  const dialog = within(document.body).getByRole('dialog');
+  const checkboxes = await waitFor(() => {
+    const items = within(dialog).getAllByRole('checkbox');
+    assert.equal(items.length, 2);
+    return items;
+  });
+
+  // Items are reversed so m2 (extracted) is first and m1 (pending) is second.
+  const [extractedRow, pendingRow] = checkboxes;
+  assert.equal(extractedRow.getAttribute('type'), 'button');
+  assert.equal(extractedRow.getAttribute('aria-checked'), 'false');
+  assert.equal(pendingRow.getAttribute('aria-checked'), 'false');
+
+  // Visual checkbox box and status glyph are hidden from assistive technology; sr-only status text is present.
+  const extractedHiddenSpans = extractedRow.querySelectorAll('span[aria-hidden="true"]');
+  assert.ok(extractedHiddenSpans.length >= 2, 'visual checkbox and status glyph must be aria-hidden');
+  assert.equal(extractedRow.querySelector('.sr-only')?.textContent, 'chat.resetStatusExtracted');
+  assert.equal(pendingRow.querySelector('.sr-only')?.textContent, 'chat.resetStatusPending');
+
+  // Accessible names include the localized extraction status text.
+  assert.ok(within(dialog).getByRole('checkbox', { name: /Second user message.*chat\.resetStatusExtracted/ }));
+  assert.ok(within(dialog).getByRole('checkbox', { name: /First user message.*chat\.resetStatusPending/ }));
+
+  await user.click(extractedRow);
+  assert.equal(extractedRow.getAttribute('aria-checked'), 'true');
+  assert.equal(pendingRow.getAttribute('aria-checked'), 'false');
+
+  await user.click(extractedRow);
+  assert.equal(extractedRow.getAttribute('aria-checked'), 'false');
+});

@@ -5,9 +5,14 @@ import path from 'path';
 import { getDb } from '@/lib/db';
 import { requireAuth } from '@/lib/route-auth';
 import { importBackup } from '@/lib/character-portability/import';
-import { normalizeCharacterCard } from '@/lib/character-portability/format';
+import {
+  findDroppedSillyTavernCardFields,
+  normalizeCharacterCard,
+} from '@/lib/character-portability/format';
 import { prepareImport } from '@/lib/character-portability/prepare-import';
 import { extractPngCharacterCard, isPngBuffer, PngCardError } from '@/lib/character-portability/png-card';
+import { readTextWithLimit } from '@/lib/request-json';
+import { t as translate, type Lang } from '@/lib/i18n';
 
 // 导入文件体积上限：200MB。
 // 合法的大库备份（多角色 + 长期对话 + 记忆）可能接近或超过 100MB；
@@ -51,6 +56,7 @@ type ReadBufferWithLimitResult =
   | { ok: true; buffer: Buffer }
   | { ok: false; reason: 'too_large' | 'read_error' };
 
+/** 流式读取 PNG 原始字节（与 request-json 的 readTextWithLimit 同等字节上限与超限中止语义）。 */
 async function readBufferWithLimit(
   request: NextRequest,
   maxBytes: number,
@@ -104,19 +110,14 @@ async function readBufferWithLimit(
     }
   }
 
-  if (typeof request.text === 'function') {
-    try {
-      const buffer = Buffer.from(await request.text(), 'utf8');
-      if (buffer.length > maxBytes) {
-        return { ok: false, reason: 'too_large' };
-      }
-      return { ok: true, buffer };
-    } catch {
-      return { ok: false, reason: 'read_error' };
-    }
-  }
-
   return { ok: false, reason: 'read_error' };
+}
+
+function parseJsonText(buffer: Buffer): unknown {
+  // TextDecoder('utf-8') 默认去除开头的 UTF-8 BOM，再兜底去一次 \uFEFF（如 UTF-16 BOM 转换后残留）
+  const decoded = new TextDecoder('utf-8').decode(buffer);
+  const raw = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
+  return JSON.parse(raw);
 }
 
 async function persistPngAvatar(buffer: Buffer): Promise<{ url: string; filepath: string }> {
@@ -144,6 +145,19 @@ function attachDefaultAvatarToPayload(payload: Record<string, unknown>, avatarUr
   return { ...payload, avatar_url: avatarUrl };
 }
 
+function buildDroppedFieldsWarning(droppedFields: string[], lang: Lang) {
+  const labels = droppedFields.map(field => {
+    const key = `import.droppedField.${field}`;
+    const label = translate(key, lang);
+    return label === key ? field : label;
+  });
+  return {
+    type: 'card_fields_dropped' as const,
+    droppedFields,
+    message: translate('import.droppedCardFieldsWarning', lang).replace('{fields}', labels.join(lang === 'zh' ? '、' : ', ')),
+  };
+}
+
 export async function POST(request: NextRequest) {
   const requestId = resolveRequestId(request);
   const respond = (response: NextResponse) => attachRequestId(response, requestId);
@@ -156,51 +170,6 @@ export async function POST(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return respond(unauthorized);
 
-  const declaredPng = getRequestMimeType(request) === 'image/png';
-
-  // 先检查 Content-Length 快速拒绝，再通过流式字节计数读取请求体，
-  // 即使客户端使用 Transfer-Encoding: chunked 省略 Content-Length 也会在超限时立即中止。
-  const rawResult = await readBufferWithLimit(
-    request,
-    declaredPng ? MAX_PNG_IMPORT_BYTES : MAX_IMPORT_BYTES,
-  );
-  if (!rawResult.ok) {
-    if (rawResult.reason === 'too_large') {
-      const errorMessage = declaredPng ? '导入 PNG 文件过大（最大 10MB）' : '导入文件过大';
-      return respond(NextResponse.json({ error: errorMessage }, { status: 413 }));
-    }
-    return respond(NextResponse.json({ error: '读取请求体失败' }, { status: 400 }));
-  }
-
-  const { buffer } = rawResult;
-  const detectedPng = isPngBuffer(buffer);
-  const isPng = declaredPng || detectedPng;
-
-  let payload: unknown;
-  if (isPng) {
-    if (!detectedPng) {
-      return respond(NextResponse.json({ error: '无效的 PNG 文件头' }, { status: 400 }));
-    }
-    if (buffer.length > MAX_PNG_IMPORT_BYTES) {
-      return respond(NextResponse.json({ error: '导入 PNG 文件过大（最大 10MB）' }, { status: 413 }));
-    }
-    try {
-      payload = extractPngCharacterCard(buffer);
-    } catch (error) {
-      const message = error instanceof PngCardError ? error.message : '解析 PNG 角色卡失败';
-      return respond(NextResponse.json({ error: message }, { status: 400 }));
-    }
-  } else {
-    // TextDecoder('utf-8') 默认去除开头的 UTF-8 BOM。
-    const decoded = new TextDecoder('utf-8').decode(buffer);
-    const raw = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      return respond(NextResponse.json({ error: '无效的 JSON 格式' }, { status: 400 }));
-    }
-  }
-
   const { searchParams } = request.nextUrl;
   const parts = {
     includeCharacter: searchParams.get('include_character') !== '0',
@@ -210,9 +179,64 @@ export async function POST(request: NextRequest) {
     includeEmbeddings: searchParams.get('include_embeddings') === '1',
   };
   const targetId = searchParams.get('target_character_id')?.trim() || '';
+  const uiLang = searchParams.get('lang') === 'en' ? 'en' : 'zh';
+  const declaredPng = getRequestMimeType(request) === 'image/png';
 
-  if (isPng && parts.includeCharacter && !targetId) {
-    // 非草稿模式导入 PNG 时，先校验负载，再持久化头像，避免非法卡留下孤儿头像文件。
+  let payload: unknown;
+  let pngBuffer: Buffer | null = null;
+
+  if (declaredPng) {
+    const rawResult = await readBufferWithLimit(request, MAX_PNG_IMPORT_BYTES);
+    if (!rawResult.ok) {
+      const errorMessage = rawResult.reason === 'too_large' ? '导入 PNG 文件过大（最大 10MB）' : '读取请求体失败';
+      return respond(NextResponse.json({ error: errorMessage }, { status: rawResult.reason === 'too_large' ? 413 : 400 }));
+    }
+    if (isPngBuffer(rawResult.buffer)) {
+      pngBuffer = rawResult.buffer;
+      try {
+        payload = extractPngCharacterCard(pngBuffer);
+      } catch (error) {
+        const message = error instanceof PngCardError ? error.message : '解析 PNG 角色卡失败';
+        return respond(NextResponse.json({ error: message }, { status: 400 }));
+      }
+    } else {
+      // 扩展名/Content-Type 标成 PNG 但实际是 JSON 时也按 JSON 处理（在 10MB 内安全读取）
+      try {
+        payload = parseJsonText(rawResult.buffer);
+      } catch {
+        return respond(NextResponse.json({ error: '无效的 PNG 文件头' }, { status: 400 }));
+      }
+    }
+  } else {
+    // JSON 文本导入：复用 #122 修好的 readTextWithLimit（流式字节上限、跨 chunk TextDecoder、去 UTF-8 BOM）
+    const textResult = await readTextWithLimit(request, MAX_IMPORT_BYTES);
+    if (!textResult.ok) {
+      return respond(NextResponse.json(
+        { error: textResult.reason === 'too_large' ? '导入文件过大' : '读取请求体失败' },
+        { status: textResult.reason === 'too_large' ? 413 : 400 },
+      ));
+    }
+    try {
+      payload = JSON.parse(textResult.text);
+    } catch {
+      return respond(NextResponse.json({ error: '无效的 JSON 格式' }, { status: 400 }));
+    }
+  }
+
+  const droppedFields = parts.includeCharacter ? findDroppedSillyTavernCardFields(payload) : [];
+  const attachWarnings = (result: Record<string, unknown>): Record<string, unknown> => {
+    if (droppedFields.length === 0) return result;
+    const existing = Array.isArray(result.warnings) ? result.warnings : [];
+    return {
+      ...result,
+      droppedCardFields: droppedFields,
+      warnings: [...existing, buildDroppedFieldsWarning(droppedFields, uiLang)],
+    };
+  };
+
+  if (pngBuffer && parts.includeCharacter && !targetId) {
+    // 新建角色模式导入 PNG：先校验负载再落盘头像；只有角色确实不带头像地址时保存 PNG 作为头像，
+    // 若落盘后导入失败必须清理孤儿文件。
     const prepared = prepareImport(payload, parts, targetId);
     if (!prepared.ok) {
       return respond(NextResponse.json(prepared.details, { status: 400 }));
@@ -221,11 +245,11 @@ export async function POST(request: NextRequest) {
     let savedAvatar: { url: string; filepath: string } | null = null;
     let effectivePayload = payload;
     if (normalized && !normalized.avatar_url && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      savedAvatar = await persistPngAvatar(buffer);
+      savedAvatar = await persistPngAvatar(pngBuffer);
       effectivePayload = attachDefaultAvatarToPayload(payload as Record<string, unknown>, savedAvatar.url);
     }
     const result = importBackup(getDb, effectivePayload, parts, targetId);
-    if (result.ok) return respond(NextResponse.json(result));
+    if (result.ok) return respond(NextResponse.json(attachWarnings(result as unknown as Record<string, unknown>)));
     if (savedAvatar) {
       await unlink(savedAvatar.filepath).catch(() => {});
     }
@@ -234,11 +258,14 @@ export async function POST(request: NextRequest) {
 
   const result = importBackup(getDb, payload, parts, targetId);
   if (result.ok) {
-    if (isPng && parts.includeCharacter && result.characterDraft && !result.characterDraft.avatar_url) {
-      const savedAvatar = await persistPngAvatar(buffer);
-      result.characterDraft.avatar_url = savedAvatar.url;
+    if (pngBuffer && parts.includeCharacter && result.characterDraft) {
+      // 导入到已有角色：卡内未指定有效头像 URL（如 'none' / './avatar.png' 占位符）时，把 PNG 图本身作为草稿头像。
+      if (!result.characterDraft.avatar_url) {
+        const savedAvatar = await persistPngAvatar(pngBuffer);
+        result.characterDraft.avatar_url = savedAvatar.url;
+      }
     }
-    return respond(NextResponse.json(result));
+    return respond(NextResponse.json(attachWarnings(result as unknown as Record<string, unknown>)));
   }
   return respond(NextResponse.json(result.details, { status: result.missingTarget ? 404 : 400 }));
 }

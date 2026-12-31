@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Modal from '@/components/ui/Modal';
 import { useTranslation } from '@/lib/i18n-context';
+import { blobToBase64, convertAvatarToPngBlob } from '@/lib/avatar-to-png';
 
 export type CharacterExportFormat = 'backup' | 'st_json' | 'st_png';
 
@@ -29,7 +30,31 @@ export function CharacterExportDialog({
   const [includeProfiles, setIncludeProfiles] = useState(true);
   const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
 
-  const handleExport = () => {
+  const [busy, setBusy] = useState(false);
+  const [exportError, setExportError] = useState('');
+
+  const triggerDownload = (url: string, filename = '') => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const downloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    try {
+      triggerDownload(url, filename);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    }
+  };
+
+  const handleExport = async () => {
+    if (busy) return;
+    setExportError('');
+
     const params = new URLSearchParams({ type: 'character', id: characterId });
     if (format === 'backup') {
       if (!includeCharacter) params.set('include_characters', '0');
@@ -40,10 +65,34 @@ export function CharacterExportDialog({
     } else {
       params.set('format', format);
     }
-    const a = document.createElement('a');
-    a.href = '/api/export?' + params.toString();
-    a.download = '';
-    a.click();
+
+    // PNG 角色卡且头像不是 PNG：先在浏览器端转成 PNG 再随导出请求提交，转换失败明确报错。
+    if (format === 'st_png' && !isPngAvatarUrl(avatarUrl) && avatarUrl) {
+      setBusy(true);
+      try {
+        const pngBlob = await convertAvatarToPngBlob(avatarUrl);
+        const base64 = await blobToBase64(pngBlob);
+        const response = await fetch(`/api/export?${params.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ avatar_png_base64: base64 }),
+        });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => null) as { error?: string } | null;
+          throw new Error(detail?.error || `HTTP ${response.status}`);
+        }
+        const exportedBlob = await response.blob();
+        downloadBlob(exportedBlob, `lumimuse-character-${characterId}.png`);
+        onClose();
+      } catch (error) {
+        setExportError(`${t('export.pngConvertFailed')}: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    triggerDownload('/api/export?' + params.toString());
     onClose();
   };
 
@@ -120,14 +169,20 @@ export function CharacterExportDialog({
         </div>
       )}
 
+      {exportError && (
+        <p role="alert" className="mt-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 dark:border-red-400/20 dark:bg-red-500/10 dark:text-red-200">
+          {exportError}
+        </p>
+      )}
+
       <div className="mt-5 flex justify-end gap-2">
         <button onClick={onClose} className="soft-button soft-button-secondary px-4 py-2 text-sm">{t('common.cancel')}</button>
         <button
-          onClick={handleExport}
-          disabled={nothingSelected}
+          onClick={() => void handleExport()}
+          disabled={nothingSelected || busy}
           className="soft-button soft-button-primary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {isBackup ? t('export.download') : t('export.downloadCard')}
+          {busy ? t('common.loading') : (isBackup ? t('export.download') : t('export.downloadCard'))}
         </button>
       </div>
     </Modal>

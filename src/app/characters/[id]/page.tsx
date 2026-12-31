@@ -50,7 +50,8 @@ interface ImportResponse {
   profileVersionsImported?: number;
   embeddingsImported?: number;
   characterDraft?: Partial<Character>;
-  warnings?: Array<{ message?: string }>;
+  droppedCardFields?: string[];
+  warnings?: Array<{ message?: string; droppedFields?: string[] }>;
 }
 
 function ImportDialog({
@@ -146,6 +147,7 @@ export default function CharacterEditor({ params }: Props) {
   const [duplicating, setDuplicating] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importMsg, setImportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [importDroppedWarning, setImportDroppedWarning] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<{ fileName: string; file: File } | null>(null);
   const [importing, setImporting] = useState(false);
   // 同步守卫：state 要等下一次渲染才生效，连点时第二次 click 仍会进来
@@ -167,7 +169,7 @@ export default function CharacterEditor({ params }: Props) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [tagResetRevision, setTagResetRevision] = useState(0);
   const [tagDrafts, setTagDrafts] = useState({ image_tags: '', user_image_tags: '' });
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { showToast } = useToast();
   // dirty 标记：表单是否存在未保存的修改。
   // - update() 会置为 true
@@ -466,6 +468,7 @@ export default function CharacterEditor({ params }: Props) {
     if (!file || !character) return;
 
     setImportMsg(null);
+    setImportDroppedWarning(null);
     setPendingImport({ fileName: file.name, file });
     if (characterImportRef.current) characterImportRef.current.value = '';
   };
@@ -520,8 +523,28 @@ export default function CharacterEditor({ params }: Props) {
       if (data.profileVersionsImported) parts.push(`${data.profileVersionsImported} ${t('import.profileVersionsUnit')}`);
       if (data.embeddingsImported) parts.push(`${data.embeddingsImported} ${t('import.embeddingsUnit')}`);
       const summary = parts.length > 0 ? parts.join('，') : t('import.nothingImported');
-      const warnings = data.warnings?.flatMap(warning => warning.message ? [warning.message] : []) ?? [];
-      setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${warnings.length ? ` ${warnings.join(' ')}` : ''}` });
+      // 被丢弃的世界书 / 昵称 / 群开场白等单独做成常驻琥珀色提示条，按当前界面语言展示，避免 5 秒后消失被漏看
+      const droppedKeys = new Set<string>();
+      for (const warning of data.warnings ?? []) {
+        for (const field of warning.droppedFields ?? []) droppedKeys.add(field);
+      }
+      for (const field of data.droppedCardFields ?? []) droppedKeys.add(field);
+      if (droppedKeys.size > 0) {
+        const labels = Array.from(droppedKeys).map(field => {
+          const key = `import.droppedField.${field}`;
+          const label = t(key);
+          return label === key ? field : label;
+        });
+        const sep = lang === 'zh' ? '、' : ', ';
+        setImportDroppedWarning(formatTemplate(t('import.droppedCardFieldsWarning'), { fields: labels.join(sep) }));
+      } else {
+        setImportDroppedWarning(null);
+      }
+      // 普通成功摘要里不再重复拼接服务端按请求语言生成的丢弃警告（上面已用当前界面语言常驻展示）
+      const nonDroppedWarnings = (data.warnings ?? [])
+        .filter(warning => !warning.droppedFields)
+        .flatMap(warning => warning.message ? [warning.message] : []);
+      setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${nonDroppedWarnings.length ? ` ${nonDroppedWarnings.join(' ')}` : ''}` });
     } catch (err) {
       setImportMsg({ type: 'err', text: err instanceof Error ? err.message : t('editor.importError') });
     } finally {
@@ -709,6 +732,18 @@ export default function CharacterEditor({ params }: Props) {
         {importMsg && (
           <div className={`mb-4 rounded-2xl px-4 py-3 text-sm ${importMsg.type === 'ok' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
             {importMsg.text}
+          </div>
+        )}
+        {importDroppedWarning && (
+          <div role="status" data-testid="import-dropped-fields-warning" className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/90 px-4 py-3 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200">
+            <span>{importDroppedWarning}</span>
+            <button
+              type="button"
+              onClick={() => setImportDroppedWarning(null)}
+              className="shrink-0 text-xs underline underline-offset-2"
+            >
+              {t('common.close')}
+            </button>
           </div>
         )}
         {/* 非当前页签只隐藏不卸载：标签输入框的草稿、预设下拉的加载状态都留在原处 */}

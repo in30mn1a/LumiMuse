@@ -341,17 +341,16 @@ test('GET /api/export supports st_json and st_png with lossless round-trip and f
   assert.equal(row.other_info, 'Other notes');
   assert.equal(row.greeting, 'Hello!');
   assert.deepEqual(JSON.parse(row.alternate_greetings), ['Alt 1', 'Alt 2']);
-  assert.equal(row.user_image_tags, 'user_tag');
+  // user_image_tags 属于主人自己的外貌标签，按隐私要求绝不随导出角色卡带出
+  assert.equal(row.user_image_tags, '');
   assert.equal(row.image_prompt_other_requirements, 'keep warm lighting');
   assert.equal(row.memory_chat_injection_mode, 'hybrid');
   assert.equal(row.reply_suggestions_enabled, 1);
 
-  // st_png export with JPEG avatar falls back to default PNG frame
-  const fallbackRes = await exportGet({ nextUrl: new URL('http://localhost/api/export?type=character&id=c2&format=st_png') });
-  assert.equal(fallbackRes.status, 200);
-  assert.equal(fallbackRes.headers.get('X-LumiMuse-Avatar-Fallback'), '1');
-  const fallbackPng = Buffer.from(await fallbackRes.arrayBuffer());
-  assert.equal(extractPngCharacterCard(fallbackPng).data.name, 'JpegChar');
+  // 非 PNG 头像不能悄悄退回灰色占位图：裸 GET 返回明确错误码，交由前端在浏览器端转 PNG 后用 POST 导出
+  const nonPngRes = await exportGet({ nextUrl: new URL('http://localhost/api/export?type=character&id=c2&format=st_png') });
+  assert.equal(nonPngRes.status, 409);
+  assert.equal((await nonPngRes.json()).code, 'non_png_avatar');
 
   // Invalid format returns 400
   const invalidRes = await exportGet({ nextUrl: new URL('http://localhost/api/export?type=character&id=c1&format=xml') });
@@ -445,7 +444,7 @@ test('useNewChat seeds metadata.versions and activeVersion when character has al
   chatRuntimeStore.reset();
 });
 
-test('CharacterExportDialog exposes format selector and shows non-PNG avatar fallback notice', async t => {
+test('CharacterExportDialog exposes format selector and explains browser PNG conversion for non-PNG avatars', async t => {
   const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
   const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
   const restore = installDomTestEnvironment();

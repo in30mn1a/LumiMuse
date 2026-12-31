@@ -5,6 +5,29 @@ export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x
 
 const CARD_KEYWORDS = new Set(['ccv3', 'chara']);
 
+/**
+ * 单个压缩文本块解压后的字节上限：32 MiB。
+ * 角色卡 JSON（含长设定与备选开场白）通常几十 KB 到几 MB；32 MiB 足够宽松，
+ * 同时阻止几百 KB 压缩包膨胀成数百 MB 内存的「解压炸弹」。
+ * zlib inflateSync 的 maxOutputLength 在解压过程中超过上限即抛错中止，不会先分配完整输出。
+ */
+export const MAX_TEXT_CHUNK_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+
+/** PNG 标准允许的压缩文本块类型 */
+const TEXT_CHUNK_TYPES = new Set(['tEXt', 'iTXt', 'zTXt']);
+
+/** 解压 zlib 流并强制输出字节上限（iTXt 与 zTXt 共用）。 */
+function inflateBounded(compressed: Buffer): Buffer {
+  try {
+    return zlib.inflateSync(compressed, { maxOutputLength: MAX_TEXT_CHUNK_DECOMPRESSED_BYTES });
+  } catch (error) {
+    if (error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new PngCardError(`PNG 文本块解压后超过大小上限（${MAX_TEXT_CHUNK_DECOMPRESSED_BYTES} 字节）`);
+    }
+    throw new PngCardError('解压 PNG 压缩文本块失败');
+  }
+}
+
 export class PngCardError extends Error {
   constructor(message: string) {
     super(message);
@@ -138,6 +161,19 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
     return { keyword, text };
   }
 
+  if (chunk.type === 'zTXt') {
+    // zTXt 布局：Keyword(1-79 Latin-1) + NUL + CompressionMethod(0) + CompressedText
+    const sep = chunk.data.indexOf(0x00);
+    if (sep <= 0 || sep + 2 > chunk.data.length) return null;
+    const keyword = chunk.data.subarray(0, sep).toString('latin1');
+    const compressionMethod = chunk.data[sep + 1];
+    if (compressionMethod !== 0) {
+      throw new PngCardError('不支持的 zTXt 压缩算法');
+    }
+    const inflated = inflateBounded(chunk.data.subarray(sep + 2));
+    return { keyword, text: inflated.toString('utf8') };
+  }
+
   if (chunk.type === 'iTXt') {
     const sep1 = chunk.data.indexOf(0x00);
     if (sep1 <= 0 || sep1 + 3 > chunk.data.length) return null;
@@ -154,15 +190,14 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
       if (compressionMethod !== 0) {
         throw new PngCardError('不支持的 iTXt 压缩算法');
       }
-      try {
-        const inflated = zlib.inflateSync(rawText);
-        return { keyword, text: inflated.toString('utf8') };
-      } catch {
-        throw new PngCardError('解压 PNG iTXt 块失败');
-      }
+      const inflated = inflateBounded(rawText);
+      return { keyword, text: inflated.toString('utf8') };
     }
     if (compressionFlag !== 0) {
       throw new PngCardError('无效的 iTXt 压缩标志');
+    }
+    if (rawText.length > MAX_TEXT_CHUNK_DECOMPRESSED_BYTES) {
+      throw new PngCardError(`PNG 文本块超过大小上限（${MAX_TEXT_CHUNK_DECOMPRESSED_BYTES} 字节）`);
     }
     return { keyword, text: rawText.toString('utf8') };
   }
@@ -171,7 +206,7 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
 }
 
 function readChunkKeyword(chunk: PngChunk): string | null {
-  if (chunk.type !== 'tEXt' && chunk.type !== 'iTXt') return null;
+  if (!TEXT_CHUNK_TYPES.has(chunk.type)) return null;
   const sep = chunk.data.indexOf(0x00);
   if (sep <= 0) return null;
   return chunk.data.subarray(0, sep).toString('latin1').toLowerCase();
@@ -186,7 +221,7 @@ function decodeBase64CardJson(rawText: string, keyword: string): Record<string, 
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned) || cleaned.length % 4 === 1) {
     throw new PngCardError(`PNG ${keyword} 块不是合法的 Base64 编码`);
   }
-  const decoded = Buffer.from(cleaned, 'base64').toString('utf8');
+  const decoded = Buffer.from(cleaned, 'base64').toString('utf8').replace(/^\uFEFF/, '');
   let parsed: unknown;
   try {
     parsed = JSON.parse(decoded);
@@ -199,35 +234,120 @@ function decodeBase64CardJson(rawText: string, keyword: string): Record<string, 
   return parsed as Record<string, unknown>;
 }
 
+function isUsableCardObject(value: Record<string, unknown>): boolean {
+  const data = value.data;
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const dataName = (data as { name?: unknown }).name;
+    if (typeof dataName === 'string' && dataName.trim()) return true;
+  }
+  return typeof value.name === 'string' && Boolean(value.name.trim());
+}
+
+function tryDecodeCardChunk(text: string | null, keyword: string): Record<string, unknown> | null {
+  if (text === null) return null;
+  try {
+    const parsed = decodeBase64CardJson(text, keyword);
+    return isUsableCardObject(parsed) ? parsed : null;
+  } catch {
+    // 单个候选块内容损坏不判死刑：继续尝试下一个块（ccv3 → chara 回退）
+    return null;
+  }
+}
+
+/**
+ * 专为角色卡提取设计的块解析：非文本块（如 IHDR / IDAT / IEND）严格校验 CRC-32 与边界；
+ * 文本块（tEXt / iTXt / zTXt）若 CRC 损坏则跳过该块继续解析后续块，
+ * 使得「ccv3 块 CRC 损坏、chara 块完好」的 PNG 仍能回退读取 chara，而不是整图拒导。
+ */
+function parsePngChunksSkippingCorruptText(buffer: Buffer): PngChunk[] {
+  if (!isPngBuffer(buffer)) {
+    throw new PngCardError('无效的 PNG 文件头');
+  }
+  const chunks: PngChunk[] = [];
+  let offset = PNG_SIGNATURE.length;
+  let sawIend = false;
+  while (offset < buffer.length) {
+    if (offset + 12 > buffer.length) {
+      throw new PngCardError('PNG 块结构不完整');
+    }
+    const length = buffer.readUInt32BE(offset);
+    if (length > 0x7fffffff || offset + 12 + length > buffer.length) {
+      throw new PngCardError('PNG 块长度损坏或越界');
+    }
+    const typeBytes = buffer.subarray(offset + 4, offset + 8);
+    if (!isValidChunkType(typeBytes)) {
+      throw new PngCardError('PNG 块类型无效');
+    }
+    const type = typeBytes.toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    const expectedCrc = buffer.readUInt32BE(dataEnd);
+    const actualCrc = crc32(buffer.subarray(offset + 4, dataEnd));
+    offset = dataEnd + 4;
+    if (expectedCrc !== actualCrc) {
+      if (TEXT_CHUNK_TYPES.has(type)) continue;
+      throw new PngCardError(`PNG 块 ${type} 的 CRC-32 校验失败`);
+    }
+    chunks.push({ type, data: buffer.subarray(dataStart, dataEnd) });
+    if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+  }
+  if (chunks.length === 0 || chunks[0].type !== 'IHDR') {
+    throw new PngCardError('PNG 缺少合法的 IHDR 块');
+  }
+  if (!sawIend) {
+    throw new PngCardError('PNG 缺少 IEND 结束块');
+  }
+  return chunks;
+}
+
 /**
  * 从 SillyTavern PNG 角色卡中提取角色 JSON。
- * 同时支持 `tEXt` 与 `iTXt`（含 zlib 压缩），优先读取 `ccv3`，回退到 `chara`。
+ * 支持 `tEXt` / `iTXt`（含 zlib 压缩，带解压上限）与 `zTXt`；
+ * 优先读取 `ccv3`，若 ccv3 块缺失、无法解码或不是有效角色卡对象，则回退到完好的 `chara` 块。
  */
 export function extractPngCharacterCard(buffer: Buffer): Record<string, unknown> {
-  const chunks = parsePngChunks(buffer);
-  let ccv3Text: string | null = null;
-  let charaText: string | null = null;
+  let chunks: PngChunk[];
+  try {
+    chunks = parsePngChunks(buffer);
+  } catch (error) {
+    // 严格解析失败时，若错误来自文本块 CRC 损坏，则跳过损坏文本块再试一次；
+    // 非文本块损坏或结构越界依旧 fail-fast。
+    if (error instanceof PngCardError && error.message.includes('CRC-32')) {
+      chunks = parsePngChunksSkippingCorruptText(buffer);
+    } else {
+      throw error;
+    }
+  }
+  const ccv3Candidates: string[] = [];
+  const charaCandidates: string[] = [];
 
   for (const chunk of chunks) {
-    if (chunk.type !== 'tEXt' && chunk.type !== 'iTXt') continue;
     const keywordLower = readChunkKeyword(chunk);
     if (!keywordLower || !CARD_KEYWORDS.has(keywordLower)) continue;
     const parsed = parseTextChunk(chunk);
     if (!parsed) continue;
     if (keywordLower === 'ccv3') {
-      ccv3Text = parsed.text;
+      ccv3Candidates.push(parsed.text);
     } else if (keywordLower === 'chara') {
-      charaText = parsed.text;
+      charaCandidates.push(parsed.text);
     }
   }
 
-  if (ccv3Text !== null) {
-    return decodeBase64CardJson(ccv3Text, 'ccv3');
+  for (const text of ccv3Candidates) {
+    const card = tryDecodeCardChunk(text, 'ccv3');
+    if (card) return card;
   }
-  if (charaText !== null) {
-    return decodeBase64CardJson(charaText, 'chara');
+  for (const text of charaCandidates) {
+    const card = tryDecodeCardChunk(text, 'chara');
+    if (card) return card;
   }
 
+  if (ccv3Candidates.length > 0 || charaCandidates.length > 0) {
+    throw new PngCardError('PNG 角色卡数据损坏或格式无效（ccv3 与 chara 均不可用）');
+  }
   throw new PngCardError('PNG 文件中未找到角色卡数据（chara 或 ccv3）');
 }
 
@@ -242,17 +362,15 @@ function encodeTextChunk(keyword: string, text: string): Buffer {
 
 /**
  * 将 SillyTavern V2 (`chara`) 与 V3 (`ccv3`) 角色卡 JSON 写入 PNG 的 `tEXt` 块。
- * 写入前会剥离原 PNG 中已有的 `chara` / `ccv3` 块，避免残留旧数据。
+ * 隐私保护：写入前剥离原 PNG 中**所有**文本块（tEXt / iTXt / zTXt），
+ * 避免原图附带的第三方角色卡、ComfyUI/A1111 生图参数等隐私信息随导出外泄。
  */
 export function embedPngCharacterCard(
   pngBuffer: Buffer,
   cards: { chara: Record<string, unknown>; ccv3: Record<string, unknown> },
 ): Buffer {
   const chunks = parsePngChunks(pngBuffer);
-  const filtered = chunks.filter(chunk => {
-    const keyword = readChunkKeyword(chunk);
-    return !keyword || !CARD_KEYWORDS.has(keyword);
-  });
+  const filtered = chunks.filter(chunk => !TEXT_CHUNK_TYPES.has(chunk.type));
 
   const iendIndex = filtered.findIndex(chunk => chunk.type === 'IEND');
   if (iendIndex < 0) {

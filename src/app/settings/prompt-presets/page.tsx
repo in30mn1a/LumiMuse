@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, SparkIcon, TrashIcon } from '@/components/ui/icons';
@@ -22,6 +23,7 @@ interface PresetSummary {
 export default function PromptPresetsPage() {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  useDocumentTitle('title.promptPresets');
 
   const [presets, setPresets] = useState<PresetSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -185,6 +187,7 @@ export default function PromptPresetsPage() {
           </div>
         </header>
 
+        <main id="main-content" tabIndex={-1} className="flex flex-col gap-4">
         <section className="surface-panel p-5">
           <h2 className="mb-3 text-base font-semibold text-text-primary">{t('preset.actions')}</h2>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -270,6 +273,7 @@ export default function PromptPresetsPage() {
             </ul>
           )}
         </section>
+        </main>
       </div>
     </div>
   );

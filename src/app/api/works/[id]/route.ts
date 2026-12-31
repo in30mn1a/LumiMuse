@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { formatZodFieldErrors, workUpdateSchema } from '@/lib/schemas';
-import { readJsonObject } from '@/lib/request-json';
+import { workUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import type Database from 'better-sqlite3';
 import type { WorkEntry, WorkType } from '@/types';
 import {
@@ -67,15 +67,8 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
  */
 export async function PUT(request: NextRequest, { params }: RouteContext) {
   const { id } = await params;
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = workUpdateSchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, workUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const patch = parsed.data;
   if (Object.values(patch).every(value => value === undefined)) {
     return NextResponse.json({ error: 'No fields to update' }, { status: 400 });

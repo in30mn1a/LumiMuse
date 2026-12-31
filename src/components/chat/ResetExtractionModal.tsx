@@ -133,6 +133,9 @@ function ResetExtractionModalInner({
             return (
               <button
                 key={m.id}
+                type="button"
+                role="checkbox"
+                aria-checked={selected}
                 onClick={() => {
                   setSelectedIds(prev => {
                     const next = new Set(prev);
@@ -145,9 +148,12 @@ function ResetExtractionModalInner({
                   selected ? 'bg-accent/8' : 'hover:bg-accent/5'
                 }`}
               >
-                <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
-                  selected ? 'border-accent bg-accent-solid text-white' : 'border-border-light bg-surface'
-                }`}>
+                <span
+                  aria-hidden="true"
+                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                    selected ? 'border-accent bg-accent-solid text-white' : 'border-border-light bg-surface'
+                  }`}
+                >
                   {selected && (
                     <svg viewBox="0 0 10 8" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
                       <path d="M1 4l3 3 5-6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -158,8 +164,14 @@ function ResetExtractionModalInner({
                   <span className="block truncate text-text-primary">{m.preview}</span>
                   <span className="text-xs text-text-muted">{formatDateTime(m.created_at)}</span>
                 </span>
-                <span className={`mt-0.5 shrink-0 text-xs ${extracted ? 'text-green-500' : 'text-amber-500'}`}>
+                <span
+                  aria-hidden="true"
+                  className={`mt-0.5 shrink-0 text-xs ${extracted ? 'text-green-500' : 'text-amber-500'}`}
+                >
                   {extracted ? '✓' : '○'}
+                </span>
+                <span className="sr-only">
+                  {extracted ? t('chat.resetStatusExtracted') : t('chat.resetStatusPending')}
                 </span>
               </button>
             );

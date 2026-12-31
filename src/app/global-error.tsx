@@ -9,8 +9,11 @@ export default function GlobalError({
 }) {
   return (
     <html lang="zh-CN">
+      <head>
+        <title>应用遇到错误 - LumiMuse</title>
+      </head>
       <body>
-        <main className="flex min-h-screen items-center justify-center bg-[var(--background)] px-6 text-[var(--foreground)]">
+        <main id="main-content" tabIndex={-1} className="flex min-h-screen items-center justify-center bg-[var(--background)] px-6 text-[var(--foreground)]">
           <section className="w-full max-w-md rounded-lg border border-border-light bg-surface/80 px-6 py-5 shadow-sm">
             <h1 className="text-lg font-semibold text-text-primary">应用遇到错误</h1>
             <p className="mt-2 text-sm leading-relaxed text-text-secondary">

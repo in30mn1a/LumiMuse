@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type SubmitEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 import Image from 'next/image';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import ContentState from '@/components/ui/ContentState';
 
 // 限制登录后跳转地址只能是站内相对路径，避免开放重定向
@@ -38,7 +39,7 @@ function LoginForm() {
     inputRef.current?.focus();
   }, []);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!password.trim()) return;
 
@@ -70,7 +71,7 @@ function LoginForm() {
   };
 
   return (
-    <div className="app-shell flex min-h-dvh items-center justify-center px-4 py-6">
+    <main id="main-content" tabIndex={-1} className="app-shell flex min-h-dvh items-center justify-center px-4 py-6">
       <div className="relative z-10 w-full max-w-sm">
         {/* 卡片 */}
         <div className="surface-panel px-6 py-6">
@@ -145,15 +146,22 @@ function LoginForm() {
           {t('login.tagline')}
         </p>
       </div>
-    </div>
+    </main>
   );
 }
 
 // useSearchParams 需要包在 Suspense 里
 export default function LoginPage() {
   const { t } = useTranslation();
+  useDocumentTitle('title.login');
   return (
-    <Suspense fallback={<ContentState mode="loading" title={t('common.loading')} />}>
+    <Suspense
+      fallback={(
+        <main id="main-content" tabIndex={-1} className="app-shell flex min-h-dvh items-center justify-center px-4 py-6">
+          <ContentState mode="loading" title={t('common.loading')} />
+        </main>
+      )}
+    >
       <LoginForm />
     </Suspense>
   );

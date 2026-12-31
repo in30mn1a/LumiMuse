@@ -6,6 +6,7 @@ import { CalendarIcon, SearchIcon, ClockIcon } from '@/components/ui/icons';
 import { useMessageSearch } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import Modal from '@/components/ui/Modal';
+import InlineNotice from '@/components/ui/InlineNotice';
 import DateJump from './DateJump';
 
 interface SearchResult {
@@ -90,15 +91,17 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
       onClose={dateOpen ? closeCalendar : onClose}
       ariaLabel={t('search.placeholder') || t('search.dialogLabel')}
       padded={false}
+      scrollable={false}
       dialogClassName="surface-panel w-full max-w-xl overflow-hidden outline-none"
       overlayClassName="fixed inset-0 z-[70] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-sm"
     >
-      <div>
+      <div className="rounded-[inherit]">
         {/* 搜索输入框 */}
-        <div className="flex items-center gap-3 border-b border-border-light px-4 py-3">
+        <div className="focus-ring-within flex items-center gap-3 border-b border-border-light px-4 py-3">
           <SearchIcon className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             ref={inputRef}
+            aria-label={t('search.inputLabel')}
             value={query}
             onFocus={() => setDateOpen(false)}
             onKeyDown={handleKeyDown}
@@ -131,17 +134,12 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
         )}
         {/* 结果列表 */}
         <div hidden={dateOpen} className="max-h-[50vh] overflow-y-auto">
-          {loading && (
-            <div className="px-4 py-6 text-center text-sm text-text-muted">{t('common.loading')}</div>
-          )}
-          {!loading && error && (
-            <div className="px-4 py-6 text-center text-sm text-red-600" role="alert">
-              {`${t('common.loadFailed')}: ${error}`}
-            </div>
-          )}
-          {!loading && !error && query && results.length === 0 && (
-            <div className="px-4 py-6 text-center text-sm text-text-muted">{t('search.noResults')}</div>
-          )}
+          <InlineNotice tone="status" as="div" className="px-4 py-6 text-center text-sm text-text-muted">
+            {loading ? t('common.loading') : !loading && !error && query && results.length === 0 ? t('search.noResults') : null}
+          </InlineNotice>
+          <InlineNotice tone="error" as="div" className="px-4 py-6 text-center text-sm text-red-600">
+            {!loading && error ? `${t('common.loadFailed')}: ${error}` : null}
+          </InlineNotice>
           {!loading && !error && !query && (
             <div className="px-4 py-6 text-center text-sm text-text-muted">{t('search.hint')}</div>
           )}

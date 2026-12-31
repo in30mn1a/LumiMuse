@@ -6,6 +6,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const { act, cleanup, renderHook, render, fireEvent, waitFor } = require('@testing-library/react');
@@ -31,7 +32,7 @@ const json = value => new Response(JSON.stringify(value), { headers: { 'Content-
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const { chatRuntimeStore, seedChat, cachedMessages, updateCachedMessages, resetChat } = require('./helpers/chat-session-fixture.cjs');
 test.afterEach(() => { cleanup(); resetChat(); delete global.fetch; });
-test.after(() => { restoreDom(); delete global.IS_REACT_ACT_ENVIRONMENT; });
+test.after(() => cleanupReactDomTestEnvironment(restoreDom));
 const conversation = { id: 'created-a', character_id: 'a', title: 'new', ignore_memory: 0, created_at: '', updated_at: '' };
 
 test('new chat rejects a late A response after A → B → A and leaves a newer request loading', async () => {
@@ -40,7 +41,7 @@ test('new chat rejects a late A response after A → B → A and leaves a newer 
   const { useNewChat } = require('../src/hooks/chat/useNewChat.ts');
   const selected = [], refreshed = [];
   const { result, rerender } = renderHook(({ id }) => useNewChat({
-    character: { id }, selectActiveConvId: id => selected.push(id),
+    character: { id, greeting: '' }, selectActiveConvId: id => selected.push(id),
     refreshConversationState: async id => refreshed.push(id), showToast() {}, t,
   }), { initialProps: { id: 'a' } });
   let old, next;

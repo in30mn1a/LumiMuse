@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,15 +32,18 @@ require.extensions['.ts'] = function loadTs(module, filename) {
 
 const t = key => key;
 const okJson = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+const originalFetch = global.fetch;
+const originalConfirm = window.confirm;
+const originalPrompt = window.prompt;
 
 test.afterEach(() => {
   cleanup();
-  delete global.fetch;
+  if (originalFetch === undefined) delete global.fetch;
+  else global.fetch = originalFetch;
+  window.confirm = originalConfirm;
+  window.prompt = originalPrompt;
 });
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
-});
+test.after(() => cleanupReactDomTestEnvironment(restoreDom));
 
 test('useSettingsAuth loads auth state and logs out with the required JSON content type', async () => {
   const calls = [];
@@ -300,4 +304,196 @@ test('translation changes do not reload providers or overwrite the active select
   await act(async () => {});
   assert.equal(loads, 1);
   assert.equal(result.current.activeProviderId, 'a');
+});
+
+test('handleActivateProvider reports errors for the latest activation and suppresses superseded activation errors', async () => {
+  let failNext = true;
+  let releaseSuperseded;
+  global.fetch = async (url, init) => {
+    if (url === '/api/providers' && !init) {
+      return okJson({ providers: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], active_provider_id: 'a' });
+    }
+    if (url === '/api/providers/activate') {
+      const { id } = JSON.parse(init.body);
+      if (id === 'bad' && failNext) {
+        return new Response(JSON.stringify({ error: 'activation denied' }), { status: 500, headers: { 'content-type': 'application/json' } });
+      }
+      if (id === 'stale') {
+        await new Promise(resolve => { releaseSuperseded = resolve; });
+        return new Response(JSON.stringify({ error: 'stale failure' }), { status: 500, headers: { 'content-type': 'application/json' } });
+      }
+      return okJson({ ok: true });
+    }
+    if (url === '/api/settings') return okJson({ active_provider_id: 'b', model: 'b-model' });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const { useSettingsProviders } = require('../src/hooks/settings/useSettingsProviders.ts');
+  const toasts = [];
+  const options = { ...createProviderOptions(), showToast: (...args) => toasts.push(args) };
+  const { result } = renderHook(() => useSettingsProviders(options));
+  await waitFor(() => assert.equal(result.current.activeProviderId, 'a'));
+
+  await act(() => result.current.handleActivateProvider('bad'));
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0][1], 'error');
+  assert.match(toasts[0][0], /common\.operationFailed.*activation denied/);
+  assert.equal(result.current.providerBusy, false);
+
+  toasts.length = 0;
+  failNext = false;
+  let first;
+  let second;
+  act(() => {
+    first = result.current.handleActivateProvider('stale');
+    second = result.current.handleActivateProvider('b');
+  });
+  await waitFor(() => assert.equal(typeof releaseSuperseded, 'function'));
+  await act(async () => {
+    releaseSuperseded();
+    await Promise.all([first, second]);
+  });
+
+  assert.equal(toasts.length, 0);
+  assert.equal(result.current.activeProviderId, 'b');
+  assert.equal(options.readSettings().model, 'b-model');
+});
+
+test('handleDeleteProvider respects confirmation, clears active_provider_id only for active provider, and reports errors', async () => {
+  const requests = [];
+  let failDelete = false;
+  let serverProviders = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+  let serverActive = 'a';
+  global.fetch = async (url, init) => {
+    requests.push({ url, init });
+    if (init?.method === 'DELETE') {
+      if (failDelete) return new Response(JSON.stringify({ error: 'delete blocked' }), { status: 500, headers: { 'content-type': 'application/json' } });
+      const deletedId = new URL(url, 'http://localhost').searchParams.get('id');
+      serverProviders = serverProviders.filter(item => item.id !== deletedId);
+      if (serverActive === deletedId) serverActive = '';
+      return okJson({ ok: true });
+    }
+    return okJson({ providers: serverProviders, active_provider_id: serverActive });
+  };
+
+  const { useSettingsProviders } = require('../src/hooks/settings/useSettingsProviders.ts');
+  const toasts = [];
+  const confirmMessages = [];
+  const options = { ...createProviderOptions(), showToast: (...args) => toasts.push(args) };
+  const { result } = renderHook(() => useSettingsProviders(options));
+  await waitFor(() => assert.equal(result.current.activeProviderId, 'a'));
+
+  window.confirm = message => { confirmMessages.push(message); return false; };
+  await act(() => result.current.handleDeleteProvider('b'));
+  assert.deepEqual(confirmMessages, ['settings.providerDeleteConfirm']);
+  assert.equal(requests.filter(call => call.init?.method === 'DELETE').length, 0);
+  assert.equal(options.readSettings().active_provider_id, 'a');
+
+  window.confirm = () => true;
+  await act(() => result.current.handleDeleteProvider('b'));
+  const deleteInactive = requests.find(call => call.url === '/api/providers?id=b' && call.init?.method === 'DELETE');
+  assert.ok(deleteInactive);
+  assert.equal(deleteInactive.init.headers['Content-Type'], 'application/json');
+  assert.equal(options.readSettings().active_provider_id, 'a');
+  assert.deepEqual(result.current.providers.map(item => item.id), ['a']);
+
+  await act(() => result.current.handleDeleteProvider('a'));
+  assert.ok(requests.some(call => call.url === '/api/providers?id=a' && call.init?.method === 'DELETE'));
+  assert.equal(options.readSettings().active_provider_id, '');
+  assert.equal(result.current.activeProviderId, '');
+  assert.equal(result.current.providers.length, 0);
+
+  failDelete = true;
+  await act(() => result.current.handleDeleteProvider('missing'));
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0][1], 'error');
+  assert.match(toasts[0][0], /common\.operationFailed.*delete blocked/);
+});
+
+test('handleSaveCurrentAsProvider validates prompt input, posts full settings snapshot, reloads state, and reports errors', async () => {
+  const requests = [];
+  let failPost = false;
+  let savedName = '';
+  global.fetch = async (url, init) => {
+    requests.push({ url, init });
+    if (url === '/api/providers' && init?.method === 'POST') {
+      if (failPost) return new Response(JSON.stringify({ error: 'save rejected' }), { status: 500, headers: { 'content-type': 'application/json' } });
+      savedName = JSON.parse(init.body).name;
+      return okJson({ id: 'created-1' });
+    }
+    if (url === '/api/settings') {
+      return okJson({ active_provider_id: 'created-1', model: 'reloaded-model' });
+    }
+    if (url === '/api/providers') {
+      return okJson({
+        providers: savedName ? [{ id: 'created-1', name: savedName }] : [],
+        active_provider_id: savedName ? 'created-1' : '',
+      });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+
+  const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
+  const { API_KEY_MASK } = require('../src/lib/constants.ts');
+  const { useSettingsProviders } = require('../src/hooks/settings/useSettingsProviders.ts');
+  let currentSettings = {
+    ...DEFAULT_SETTINGS,
+    api_base: 'https://snapshot.example/v1',
+    api_key: API_KEY_MASK,
+    model: 'snapshot-model',
+    temperature: 0.65,
+    max_tokens: 6144,
+    context_window: 65536,
+    json_mode: true,
+  };
+  const toasts = [];
+  const promptMessages = [];
+  const options = {
+    settings: currentSettings,
+    setSettings: value => { currentSettings = typeof value === 'function' ? value(currentSettings) : value; },
+    mergeSettings: next => ({ ...DEFAULT_SETTINGS, ...next }),
+    t,
+    showToast: (...args) => toasts.push(args),
+    resetModels() {},
+  };
+
+  const { result } = renderHook(() => useSettingsProviders(options));
+  await waitFor(() => assert.equal(result.current.providersLoading, false));
+
+  for (const emptyReply of [null, '']) {
+    window.prompt = message => { promptMessages.push(message); return emptyReply; };
+    await act(() => result.current.handleSaveCurrentAsProvider());
+  }
+  assert.deepEqual(promptMessages, ['settings.providerNamePrompt', 'settings.providerNamePrompt']);
+  assert.equal(requests.filter(call => call.init?.method === 'POST').length, 0);
+  assert.equal(toasts.length, 0);
+
+  window.prompt = () => 'Snapshot Provider';
+  await act(() => result.current.handleSaveCurrentAsProvider());
+  const postCall = requests.find(call => call.url === '/api/providers' && call.init?.method === 'POST');
+  assert.ok(postCall);
+  assert.equal(postCall.init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(postCall.init.body), {
+    name: 'Snapshot Provider',
+    api_base: 'https://snapshot.example/v1',
+    api_key: API_KEY_MASK,
+    model: 'snapshot-model',
+    temperature: 0.65,
+    max_tokens: 6144,
+    context_window: 65536,
+    json_mode: true,
+    save_as_current: true,
+  });
+  assert.equal(currentSettings.active_provider_id, 'created-1');
+  assert.equal(currentSettings.model, 'reloaded-model');
+  assert.equal(result.current.activeProviderId, 'created-1');
+  assert.deepEqual(result.current.providers, [{ id: 'created-1', name: 'Snapshot Provider' }]);
+  assert.deepEqual(toasts, [['settings.saveSuccess', 'success']]);
+
+  toasts.length = 0;
+  failPost = true;
+  window.prompt = () => 'Failing Provider';
+  await act(() => result.current.handleSaveCurrentAsProvider());
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0][1], 'error');
+  assert.match(toasts[0][0], /settings\.saveFailed.*save rejected/);
 });

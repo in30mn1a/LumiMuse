@@ -346,6 +346,8 @@ export default function Home() {
         ariaLabel="角色列表"
         padded={false}
         initialFocus="dialog"
+        viewportBound={false}
+        scrollable={false}
         overlayClassName="fixed inset-0 z-30 bg-black/35 animate-fadeIn lg:hidden"
         dialogClassName="fixed left-0 top-0 z-40 h-full min-h-0 outline-none lg:hidden"
       >

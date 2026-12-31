@@ -31,7 +31,7 @@ export function resolveCurrentTimeContext(
   };
 }
 
-interface TimeParts {
+export interface TimeParts {
   year: string;
   month: string;
   day: string;
@@ -41,6 +41,33 @@ interface TimeParts {
   weekdayShort: string;
   /** 全称星期（Sunday/Monday/…），用于系统提示中的当前时间说明 */
   weekdayLong: string;
+}
+
+/**
+ * 解析指定时刻在目标时区（或 UTC 偏移 / 服务器本地时区）下的日历与时间分量。
+ * 非法或空白时区安全回退到偏移或服务器本地时区，不抛错。
+ */
+export function getLocalTimeParts(
+  now?: Date | string,
+  timeZone?: string,
+  utcOffsetMinutes?: number,
+): TimeParts {
+  const parsed = now instanceof Date ? now : now ? new Date(now) : new Date();
+  const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const trimmedZone = typeof timeZone === 'string' ? timeZone.trim() : '';
+  if (trimmedZone && isValidClientTimezone(trimmedZone)) {
+    try {
+      const parts = formatPartsInTimeZone(safeDate, trimmedZone);
+      const normalizedHour = String(Number(parts.hour) % 24).padStart(2, '0');
+      return normalizedHour === parts.hour ? parts : { ...parts, hour: normalizedHour };
+    } catch {
+      // 回退到偏移或服务器本地时区
+    }
+  }
+  if (typeof utcOffsetMinutes === 'number' && Number.isFinite(utcOffsetMinutes)) {
+    return formatPartsWithOffset(safeDate, utcOffsetMinutes);
+  }
+  return formatLocalParts(safeDate);
 }
 
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];

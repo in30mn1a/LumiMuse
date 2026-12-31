@@ -1,5 +1,6 @@
 'use client';
 
+import { useId } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import Modal from '@/components/ui/Modal';
 
@@ -16,15 +17,17 @@ interface Props {
  */
 export default function DeleteConvModal({ open, onClose, onConfirm }: Props) {
   const { t } = useTranslation();
+  const titleId = useId();
   return (
     <Modal
       open={open}
       onClose={onClose}
+      ariaLabelledBy={titleId}
       padded={false}
       closeOnBackdrop={false}
       dialogClassName="surface-panel w-full max-w-md p-5"
     >
-      <h3 className="section-title text-xl">{t('chat.deleteTitle')}</h3>
+      <h3 id={titleId} className="section-title text-xl">{t('chat.deleteTitle')}</h3>
       <p className="mt-3 section-copy">{t('chat.deleteConfirm')}</p>
       <div className="mt-5 flex justify-end gap-2">
         <button onClick={onClose} className="soft-button soft-button-secondary">

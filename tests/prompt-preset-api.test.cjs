@@ -557,3 +557,432 @@ test('GET /api/prompt-presets/[id]/export supports sillytavern/st formats and re
   assert.equal(missingPresetResponse.status, 404);
   assert.equal((await missingPresetResponse.json()).error, 'Not found');
 });
+
+test('entries GET returns exact js-tiktoken token_count per entry and total_enabled_tokens', async () => {
+  const { estimateTokens } = require(path.join(root, 'src', 'lib', 'token-counter.ts'));
+  const entriesRoute = require(path.join(root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'entries', 'route.ts'));
+  const preset = presetLib.createPreset({ name: 'Token count preset' });
+  const e1 = presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Enabled entry',
+    role: 'system',
+    content: 'You are a helpful storytelling assistant.',
+    enabled: true,
+    sort_order: 10,
+  });
+  const e2 = presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Disabled entry',
+    role: 'user',
+    content: 'This disabled entry should not count toward enabled total.',
+    enabled: false,
+    sort_order: 20,
+  });
+
+  const res = await entriesRoute.GET({}, { params: Promise.resolve({ id: preset.id }) });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.entries.length, 2);
+  assert.equal(body.entries[0].id, e1.id);
+  assert.equal(body.entries[0].token_count, estimateTokens(e1.content));
+  assert.equal(body.entries[1].id, e2.id);
+  assert.equal(body.entries[1].token_count, estimateTokens(e2.content));
+  assert.equal(body.total_enabled_tokens, estimateTokens(e1.content));
+});
+
+test('entries reorder PUT atomically updates sort_order and rejects foreign or duplicate IDs', async () => {
+  const reorderRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'entries', 'reorder', 'route.ts',
+  ));
+  const preset = presetLib.createPreset({ name: 'Reorder preset' });
+  const otherPreset = presetLib.createPreset({ name: 'Other preset' });
+  const e1 = presetLib.upsertEntry({ preset_id: preset.id, name: 'First', role: 'system', content: 'one', sort_order: 10 });
+  const e2 = presetLib.upsertEntry({ preset_id: preset.id, name: 'Second', role: 'user', content: 'two', sort_order: 20 });
+  const e3 = presetLib.upsertEntry({ preset_id: preset.id, name: 'Third', role: 'assistant', content: 'three', sort_order: 30 });
+  const foreign = presetLib.upsertEntry({ preset_id: otherPreset.id, name: 'Foreign', role: 'user', content: 'x', sort_order: 10 });
+
+  const makeReq = (presetId, payload) => reorderRoute.PUT(
+    new NextRequest(`http://localhost/api/prompt-presets/${presetId}/entries/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+    { params: Promise.resolve({ id: presetId }) },
+  );
+
+  // Valid reorder
+  const okRes = await makeReq(preset.id, { ids: [e3.id, e1.id, e2.id] });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.ok, true);
+  assert.deepEqual(okBody.entries.map(e => e.id), [e3.id, e1.id, e2.id]);
+  assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.id), [e3.id, e1.id, e2.id]);
+  assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.sort_order), [10, 20, 30]);
+
+  // Duplicate IDs rejected without changing DB
+  assert.equal((await makeReq(preset.id, { ids: [e1.id, e1.id] })).status, 400);
+  // Foreign entry rejected without changing DB
+  assert.equal((await makeReq(preset.id, { ids: [e1.id, foreign.id] })).status, 400);
+  // Empty array rejected
+  assert.equal((await makeReq(preset.id, { ids: [] })).status, 400);
+  // Missing preset returns 404
+  assert.equal((await makeReq('non-existent', { ids: [e1.id] })).status, 404);
+  assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.id), [e3.id, e1.id, e2.id]);
+});
+
+test('reorder moves entries that share a sort_order instead of snapping back', async () => {
+  const reorderRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'entries', 'reorder', 'route.ts',
+  ));
+  const preset = presetLib.createPreset({ name: 'Duplicate order preset' });
+  const add = (name, position, sortOrder) => presetLib.upsertEntry({
+    preset_id: preset.id, name, role: 'system', content: name, injection_position: position, sort_order: sortOrder,
+  });
+  add('A', 0, 0);
+  add('B', 0, 10);
+  add('C', 0, 10);
+  add('chat', 1, 10);
+  add('D', 0, 20);
+  const names = () => presetLib.listEntries(preset.id).map(e => e.name);
+  const reorder = async ids => {
+    const res = await reorderRoute.PUT(
+      new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries/reorder`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      }),
+      { params: Promise.resolve({ id: preset.id }) },
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()).entries.map(e => e.name);
+  };
+
+  // 序号相同的条目按 id 排，三条的初始次序随机；拖动后本分区倒序，另一分区条目留在原位置。
+  for (let round = 0; round < 2; round += 1) {
+    const before = presetLib.listEntries(preset.id);
+    const chatIndex = before.findIndex(e => e.name === 'chat');
+    const reversed = before.filter(e => e.injection_position === 0).reverse();
+    const expected = reversed.map(e => e.name);
+    expected.splice(chatIndex, 0, 'chat');
+    assert.deepEqual(await reorder(reversed.map(e => e.id)), expected);
+    assert.deepEqual(names(), expected);
+  }
+  assert.equal(new Set(presetLib.listEntries(preset.id).map(e => e.sort_order)).size, 5);
+});
+
+test('preview POST runs assemblePresetPrompt read-only for character, conversation, and generationType', async () => {
+  const previewRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'preview', 'route.ts',
+  ));
+  const preset = presetLib.createPreset({ name: 'Preview preset' });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'System header',
+    role: 'system',
+    content: 'Character is {{char}} talking to {{user}}.',
+    enabled: true,
+    sort_order: 10,
+  });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Char description marker',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'charDescription',
+    enabled: true,
+    sort_order: 20,
+  });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Chat history marker',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'chatHistory',
+    enabled: true,
+    sort_order: 30,
+  });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Regenerate-only reminder',
+    role: 'system',
+    content: 'REGEN_ONLY_MARKER_TEXT',
+    injection_trigger: ['regenerate'],
+    enabled: true,
+    sort_order: 40,
+  });
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO characters (id, name, basic_info, system_prompt, personality, scenario, greeting, example_dialogue, other_info, image_tags, user_image_tags, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('char-1', 'Luna', 'A moonlit archivist.', 'Stay in character.', '', '', '', '', '', '', '', now, now);
+
+  db.prepare(`
+    INSERT INTO conversations (id, character_id, title, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run('conv-1', 'char-1', 'First chat', now, now);
+
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('msg-1', 'conv-1', 'user', 'Hello Luna!', 0, now, 1, '{}');
+
+  const callPreview = (presetId, payload) => previewRoute.POST(
+    new NextRequest(`http://localhost/api/prompt-presets/${presetId}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+    { params: Promise.resolve({ id: presetId }) },
+  );
+
+  // Normal generationType excludes regenerate-only entry
+  const normalRes = await callPreview(preset.id, {
+    characterId: 'char-1',
+    conversationId: 'conv-1',
+    generationType: 'normal',
+  });
+  assert.equal(normalRes.status, 200);
+  const normalBody = await normalRes.json();
+  assert.equal(normalBody.generationType, 'normal');
+  assert.ok(normalBody.messages.some(m => m.content.includes('Character is Luna talking to 用户.')));
+  assert.ok(normalBody.messages.some(m => m.content.includes('A moonlit archivist.')));
+  assert.ok(normalBody.messages.some(m => m.content.includes('Hello Luna!')));
+  assert.ok(!normalBody.messages.some(m => m.content.includes('REGEN_ONLY_MARKER_TEXT')));
+  assert.ok(normalBody.totals.totalTokens > 0);
+  assert.equal(normalBody.markers.find(m => m.key === 'charDescription')?.expanded, true);
+  assert.equal(normalBody.markers.find(m => m.key === 'chatHistory')?.expanded, true);
+  assert.equal(normalBody.markers.find(m => m.key === 'scenario')?.present, false);
+
+  // Regenerate generationType includes regenerate-only entry
+  const regenRes = await callPreview(preset.id, {
+    characterId: 'char-1',
+    conversationId: 'conv-1',
+    generationType: 'regenerate',
+  });
+  assert.equal(regenRes.status, 200);
+  const regenBody = await regenRes.json();
+  assert.ok(regenBody.messages.some(m => m.content.includes('REGEN_ONLY_MARKER_TEXT')));
+
+  // Strictly read-only: msg-1 token_count was 0 before preview and must remain 0 in DB
+  const msgRow = db.prepare('SELECT token_count, metadata FROM messages WHERE id = ?').get('msg-1');
+  assert.equal(msgRow.token_count, 0);
+  assert.equal(msgRow.metadata, '{}');
+
+  // Error cases
+  assert.equal((await callPreview(preset.id, { characterId: 'missing-char' })).status, 404);
+  assert.equal((await callPreview(preset.id, { characterId: 'char-1', conversationId: 'missing-conv' })).status, 404);
+  assert.equal((await callPreview('missing-preset', { characterId: 'char-1' })).status, 404);
+});
+
+function insertPreviewCharacterAndConversation(characterId = 'char-prev', conversationId = 'conv-prev') {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO characters (id, name, basic_info, system_prompt, personality, scenario, greeting, example_dialogue, other_info, image_tags, user_image_tags, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(characterId, 'Luna', 'Archivist.', 'Stay in character.', '', '', '', '', '', '', '', now, now);
+  db.prepare(`
+    INSERT INTO conversations (id, character_id, title, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(conversationId, characterId, 'Preview chat', now, now);
+  return now;
+}
+
+function insertPreviewMessage(id, conversationId, role, content, seq, metadata = '{}') {
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES (?, ?, ?, ?, 5, ?, ?, ?)
+  `).run(id, conversationId, role, content, new Date(Date.UTC(2026, 0, 1, 0, 0, seq)).toISOString(), seq, metadata);
+}
+
+function callPresetPreview(presetId, payload) {
+  const previewRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'preview', 'route.ts',
+  ));
+  return previewRoute.POST(
+    new NextRequest(`http://localhost/api/prompt-presets/${presetId}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+    { params: Promise.resolve({ id: presetId }) },
+  );
+}
+
+test('preview does not change memory usage_count or last_used_at when memories are retrieved', async () => {
+  const preset = presetLib.createPreset({ name: 'Read-only memory preview' });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Memory marker',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'memoryPackage',
+    enabled: true,
+    sort_order: 10,
+  });
+  insertPreviewCharacterAndConversation();
+  insertPreviewMessage('m-user', 'conv-prev', 'user', 'Do you remember blue scarves?', 1);
+
+  // full 注入与 local 检索两条路径都会选中这条高优先级记忆
+  db.prepare(`
+    INSERT INTO memories (id, character_id, category, content, importance, pinned, status, usage_count, last_used_at, created_at, updated_at)
+    VALUES ('mem-1', 'char-prev', 'preference', 'USER_LOVES_BLUE_SCARVES_MEMORY', 0.9, 1, 'active', 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+  `).run();
+
+  const snapshotBefore = db.prepare('SELECT * FROM memories ORDER BY id').all();
+
+  for (const mode of ['full', 'local']) {
+    // 通过角色 memory_chat_injection_mode 覆盖走 full / 非 full 两条检索路径
+    db.prepare('UPDATE characters SET memory_chat_injection_mode = ? WHERE id = ?').run(mode, 'char-prev');
+    const res = await callPresetPreview(preset.id, { characterId: 'char-prev', conversationId: 'conv-prev' });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const allText = body.messages.map(m => m.content).join('\n');
+    // 判别性样本：记忆必须真的出现在预览结果里，否则「计数没变」什么也证明不了
+    assert.ok(allText.includes('USER_LOVES_BLUE_SCARVES_MEMORY'), `memory should be present in ${mode} preview`);
+
+    // markMemoriesUsed 内部是微任务异步执行，排空微任务后再比对数据库
+    await new Promise(resolve => setImmediate(resolve));
+    const snapshotAfter = db.prepare('SELECT * FROM memories ORDER BY id').all();
+    assert.deepEqual(snapshotAfter, snapshotBefore, `preview must not modify memories table in ${mode} mode`);
+  }
+});
+
+test('preview regenerate truncates target reply and later messages (and later summaries) like chat-engine', async () => {
+  const preset = presetLib.createPreset({ name: 'Regenerate truncation preview' });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Chat history',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'chatHistory',
+    enabled: true,
+    sort_order: 10,
+  });
+  insertPreviewCharacterAndConversation('char-rg', 'conv-rg');
+  insertPreviewMessage('u1', 'conv-rg', 'user', 'USER_ONE_MARKER', 1);
+  insertPreviewMessage('a1', 'conv-rg', 'assistant', 'ASSISTANT_ONE_MARKER', 2);
+  insertPreviewMessage('u2', 'conv-rg', 'user', 'USER_TWO_MARKER', 3);
+  insertPreviewMessage('a2', 'conv-rg', 'assistant', 'ASSISTANT_TWO_MARKER', 4);
+  insertPreviewMessage('sum-late', 'conv-rg', 'system', 'SUMMARY_AFTER_TARGET_MARKER', 5, JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: [] }));
+
+  // normal：全部历史（含 u2、a2 与 summary）都在
+  const normalRes = await callPresetPreview(preset.id, {
+    characterId: 'char-rg',
+    conversationId: 'conv-rg',
+    generationType: 'normal',
+  });
+  assert.equal(normalRes.status, 200);
+  const normalText = (await normalRes.json()).messages.map(m => m.content).join('\n');
+  assert.ok(normalText.includes('USER_ONE_MARKER'));
+  assert.ok(normalText.includes('ASSISTANT_ONE_MARKER'));
+  assert.ok(normalText.includes('USER_TWO_MARKER'));
+  assert.ok(normalText.includes('ASSISTANT_TWO_MARKER'));
+  assert.ok(normalText.includes('SUMMARY_AFTER_TARGET_MARKER'));
+
+  // regenerate 指定目标 a1：截掉 a1 及之后所有消息（u2、a2 与目标之后的 summary 都不进上下文），且触发条件为 regenerate
+  const regenRes = await callPresetPreview(preset.id, {
+    characterId: 'char-rg',
+    conversationId: 'conv-rg',
+    generationType: 'regenerate',
+    regenerateAssistantId: 'a1',
+  });
+  assert.equal(regenRes.status, 200);
+  const regenBody = await regenRes.json();
+  const regenText = regenBody.messages.map(m => m.content).join('\n');
+  assert.ok(regenText.includes('USER_ONE_MARKER'), 'message before target reply should remain');
+  assert.ok(!regenText.includes('ASSISTANT_ONE_MARKER'), 'target assistant reply itself must be removed');
+  assert.ok(!regenText.includes('USER_TWO_MARKER'), 'messages after target reply must be removed');
+  assert.ok(!regenText.includes('ASSISTANT_TWO_MARKER'), 'later assistant reply must be removed');
+  assert.ok(!regenText.includes('SUMMARY_AFTER_TARGET_MARKER'), 'summary created after target must not leak into past context');
+
+  // 不传 regenerateAssistantId 时，默认重新生成最后一条 assistant 回复 a2
+  const regenLastRes = await callPresetPreview(preset.id, {
+    characterId: 'char-rg',
+    conversationId: 'conv-rg',
+    generationType: 'regenerate',
+  });
+  assert.equal(regenLastRes.status, 200);
+  const regenLastText = (await regenLastRes.json()).messages.map(m => m.content).join('\n');
+  assert.ok(regenLastText.includes('USER_ONE_MARKER'));
+  assert.ok(regenLastText.includes('ASSISTANT_ONE_MARKER'));
+  assert.ok(regenLastText.includes('USER_TWO_MARKER'));
+  assert.ok(!regenLastText.includes('ASSISTANT_TWO_MARKER'), 'last assistant reply should be the default regenerate target');
+});
+
+test('reorder keeps other sections relative order and slots so variable macro evaluation follows expected order', async () => {
+  const { assemblePresetPrompt } = require(path.join(root, 'src', 'lib', 'prompt-preset-assembler.ts'));
+  const { loadSettings } = require(path.join(root, 'src', 'lib', 'settings.ts'));
+  const reorderRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'entries', 'reorder', 'route.ts',
+  ));
+
+  const preset = presetLib.createPreset({ name: 'Interleaved macro preset' });
+  const character = {
+    id: 'char-macro',
+    name: 'Luna',
+    system_prompt: '',
+    basic_info: '',
+    personality: '',
+    scenario: '',
+    example_dialogue: '',
+  };
+  // R = 普通分区（injection_position=0），C = 聊天内注入分区（injection_position=1）
+  // 变量宏在组装期按全局 sort_order 依次执行；reader 放在不参与拖拽的末尾槽位统一读取累加结果
+  const r1 = presetLib.upsertEntry({ preset_id: preset.id, name: 'R1', role: 'system', content: '{{addvar::trace::R1,}}R1_BODY', injection_position: 0, sort_order: 0 });
+  const c1 = presetLib.upsertEntry({ preset_id: preset.id, name: 'C1', role: 'system', content: '{{addvar::trace::C1,}}C1_BODY', injection_position: 1, injection_depth: 1, sort_order: 10 });
+  const r2 = presetLib.upsertEntry({ preset_id: preset.id, name: 'R2', role: 'system', content: '{{addvar::trace::R2,}}R2_BODY', injection_position: 0, sort_order: 20 });
+  const c2 = presetLib.upsertEntry({ preset_id: preset.id, name: 'C2', role: 'system', content: '{{addvar::trace::C2,}}C2_BODY', injection_position: 1, injection_depth: 1, sort_order: 30 });
+  const r3 = presetLib.upsertEntry({ preset_id: preset.id, name: 'R3', role: 'system', content: '{{addvar::trace::R3,}}R3_BODY', injection_position: 0, sort_order: 40 });
+  const reader = presetLib.upsertEntry({ preset_id: preset.id, name: 'Reader', role: 'system', content: 'TRACE={{getvar::trace}}', injection_position: 0, sort_order: 100 });
+
+  const settings = { ...loadSettings(), memory_inject: false };
+
+  // 重排普通分区为 [R3, R1, R2]（前端 PUT 只传当前分区全部 id）
+  const res = await reorderRoute.PUT(
+    new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [r3.id, r1.id, r2.id] }),
+    }),
+    { params: Promise.resolve({ id: preset.id }) },
+  );
+  assert.equal(res.status, 200);
+
+  const allAfter = presetLib.listEntries(preset.id);
+  const byId = new Map(allAfter.map(e => [e.id, e]));
+
+  // 其他分区（in-chat）条目的 sort_order 完全不变，相对次序不变
+  assert.equal(byId.get(c1.id).sort_order, 10);
+  assert.equal(byId.get(c2.id).sort_order, 30);
+  assert.deepEqual(allAfter.filter(e => e.injection_position === 1).map(e => e.id), [c1.id, c2.id]);
+
+  // 全局 sort_order 槽位保持原交错结构，R 槽位内按拖拽结果排列
+  assert.deepEqual(allAfter.filter(e => e.id !== reader.id).map(e => e.id), [r3.id, c1.id, r1.id, c2.id, r2.id]);
+
+  // 变量宏按全部条目 sort_order 求值：C1、C2 的槽位不变，只有 R 在各自槽位上互换
+  const assembled = await assemblePresetPrompt(character, [], settings, '', undefined, preset, allAfter, {});
+  const text = assembled.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
+  assert.ok(text.includes('TRACE=R3,C1,R1,C2,R2,'), `unexpected macro trace in assembled prompt:\n${text}`);
+
+  // 重排 in-chat 分区自身：普通分区 sort_order 完全不动，in-chat 条目在 C 槽位内互换
+  const res2 = await reorderRoute.PUT(
+    new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [c2.id, c1.id] }),
+    }),
+    { params: Promise.resolve({ id: preset.id }) },
+  );
+  assert.equal(res2.status, 200);
+  const allAfterC = presetLib.listEntries(preset.id);
+  assert.deepEqual(allAfterC.filter(e => e.id !== reader.id).map(e => e.id), [r3.id, c2.id, r1.id, c1.id, r2.id]);
+  assert.equal(byId.get(reader.id) && presetLib.getEntry(reader.id).sort_order, 100);
+  const assembledC = await assemblePresetPrompt(character, [], settings, '', undefined, preset, allAfterC, {});
+  const textC = assembledC.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
+  assert.ok(textC.includes('TRACE=R3,C2,R1,C1,R2,'), `unexpected macro trace after in-chat reorder:\n${textC}`);
+});

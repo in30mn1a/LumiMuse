@@ -42,7 +42,7 @@ export default function ConfirmModal({
       <p className="whitespace-pre-wrap text-sm leading-relaxed text-text-secondary">
         {message}
       </p>
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           onClick={onCancel}

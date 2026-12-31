@@ -5,6 +5,7 @@ import { Character } from '@/types';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
 import FormField from '@/components/ui/FormField';
@@ -168,6 +169,7 @@ export default function CharacterEditor({ params }: Props) {
   const [tagDrafts, setTagDrafts] = useState({ image_tags: '', user_image_tags: '' });
   const { t } = useTranslation();
   const { showToast } = useToast();
+  useDocumentTitle('title.characterEdit', character?.name);
   // dirty 标记：表单是否存在未保存的修改。
   // - update() 会置为 true
   // - handleSave() 成功后置为 false
@@ -541,7 +543,7 @@ export default function CharacterEditor({ params }: Props) {
   if (!character) {
     if (loadError) {
       return (
-        <div className="px-6 py-10 text-text-muted" role="alert">
+        <main id="main-content" tabIndex={-1} className="px-6 py-10 text-text-muted" role="alert">
           <p>{t('common.loadFailed')}: {loadError}</p>
           <button
             type="button"
@@ -553,10 +555,10 @@ export default function CharacterEditor({ params }: Props) {
           >
             {t('common.retry')}
           </button>
-        </div>
+        </main>
       );
     }
-    return <div className="px-6 py-10 text-text-muted">{t('editor.loading')}</div>;
+    return <main id="main-content" tabIndex={-1} className="px-6 py-10 text-text-muted">{t('editor.loading')}</main>;
   }
 
   const memoryChatInjectionMode = character.memory_chat_injection_mode ?? 'full';
@@ -695,7 +697,7 @@ export default function CharacterEditor({ params }: Props) {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-4 sm:px-4 sm:py-5">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-3xl flex-1 px-3 py-4 sm:px-4 sm:py-5">
         {importMsg && (
           <div className={`mb-4 rounded-2xl px-4 py-3 text-sm ${importMsg.type === 'ok' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
             {importMsg.text}
@@ -936,7 +938,7 @@ export default function CharacterEditor({ params }: Props) {
         </section>
       </main>
 
-      <div className="sticky bottom-0 z-20 border-t border-border-light bg-surface">
+      <footer className="sticky bottom-0 z-20 border-t border-border-light bg-surface">
         <div className="mx-auto flex max-w-3xl items-center gap-3 px-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5">
           <p className="flex min-w-0 flex-1 items-center gap-2 text-sm text-text-secondary" aria-live="polite">
             {hasUnsavedChanges && <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
@@ -956,7 +958,7 @@ export default function CharacterEditor({ params }: Props) {
             {saving ? t('editor.saving') : t('editor.save')}
           </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

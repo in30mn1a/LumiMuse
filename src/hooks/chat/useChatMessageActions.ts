@@ -421,14 +421,18 @@ export function useChatMessageActions({
     });
   }, [sendChatStream]);
 
-  const handleRegenerateFromHere = useCallback(async (userMessageId: string) => {
-    const convId = chatRuntimeStore.getActiveContext().convId;
+  const handleRegenerateFromHere = useCallback(async (
+    userMessageId: string,
+    contentOverride?: string,
+    conversationIdOverride?: string,
+  ) => {
+    const convId = conversationIdOverride ?? chatRuntimeStore.getActiveContext().convId;
     if (!convId || chatRuntimeStore.isStreaming(convId)) return;
 
     const currentMessages = getCachedMessagesSnapshot(convId)?.messages ?? [];
     const userMessageIndex = currentMessages.findIndex(message => message.id === userMessageId);
     if (userMessageIndex === -1) return;
-    const userContent = currentMessages[userMessageIndex].content;
+    const userContent = contentOverride ?? currentMessages[userMessageIndex].content;
     // 只认「紧挨着的下一条」是否为 assistant；中间角色被删后下一条往往是 user，不能误抓更后面的 assistant
     const immediateNext = currentMessages[userMessageIndex + 1];
     const nextAssistant = immediateNext?.role === 'assistant' ? immediateNext : undefined;
@@ -449,6 +453,23 @@ export function useChatMessageActions({
       });
     }
   }, [sendChatStream]);
+
+  const handleEditAndRegenerate = useCallback(async (
+    id: string,
+    content: string,
+    attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>,
+    conversationIdOverride?: string,
+  ): Promise<boolean> => {
+    const active = chatRuntimeStore.getActiveContext();
+    const viewConversationId = conversationIdOverride ?? active.convId;
+    if (!viewConversationId || chatRuntimeStore.isStreaming(viewConversationId)) return false;
+    if (active.characterId && chatRuntimeStore.getCharFlags(active.characterId).duplicating) return false;
+    const saved = await handleEditMessage(id, content, attachments, viewConversationId);
+    if (!saved) return false;
+    // 保存成功后立刻启动重生成，不阻塞编辑框关闭
+    void handleRegenerateFromHere(id, content, viewConversationId);
+    return true;
+  }, [handleEditMessage, handleRegenerateFromHere]);
 
   const handleSwitchVersion = useCallback(async (
     messageId: string,
@@ -523,6 +544,7 @@ export function useChatMessageActions({
   return {
     sendChatStream,
     handleEditMessage,
+    handleEditAndRegenerate,
     handleDeleteMessage,
     handleDeleteMessages,
     handleContinue,

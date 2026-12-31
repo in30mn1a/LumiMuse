@@ -24,7 +24,6 @@ import {
   createStMacroState,
   renderStMacros,
   StMacroContext,
-  StMacroState,
 } from '@/lib/st-macros';
 import { stripSpresetControl } from '@/lib/spreset-protocol';
 import { parseSpresetConfig } from '@/lib/spreset/config';

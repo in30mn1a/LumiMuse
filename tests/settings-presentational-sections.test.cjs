@@ -254,8 +254,11 @@ function createPageHarness(options = {}) {
   }
 }
 
-test.afterEach(() => {
+test.afterEach(async () => {
   cleanup();
+  await act(async () => {
+    await new Promise(resolve => setImmediate(resolve));
+  });
   window.history.replaceState({}, '', '/');
   delete global.fetch;
 });

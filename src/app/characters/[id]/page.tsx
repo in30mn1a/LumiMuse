@@ -5,17 +5,21 @@ import { Character } from '@/types';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
 import FormField from '@/components/ui/FormField';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
+import DropdownMenu from '@/components/ui/DropdownMenu';
+import InlineNotice from '@/components/ui/InlineNotice';
 import TagChipInput from '@/components/ui/TagChipInput';
 import PresetSelectField from '@/components/ui/PresetSelectField';
 import LorebookBindingsField from '@/components/ui/LorebookBindingsField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
@@ -52,7 +56,8 @@ interface ImportResponse {
   lorebooksImported?: number;
   lorebookEntriesImported?: number;
   characterDraft?: Partial<Character>;
-  warnings?: Array<{ message?: string }>;
+  droppedCardFields?: string[];
+  warnings?: Array<{ message?: string; droppedFields?: string[] }>;
 }
 
 function ImportDialog({
@@ -148,6 +153,7 @@ export default function CharacterEditor({ params }: Props) {
   const [duplicating, setDuplicating] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importMsg, setImportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [importDroppedWarning, setImportDroppedWarning] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<{ fileName: string; file: File } | null>(null);
   const [importing, setImporting] = useState(false);
   // 同步守卫：state 要等下一次渲染才生效，连点时第二次 click 仍会进来
@@ -169,8 +175,9 @@ export default function CharacterEditor({ params }: Props) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [tagResetRevision, setTagResetRevision] = useState(0);
   const [tagDrafts, setTagDrafts] = useState({ image_tags: '', user_image_tags: '' });
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { showToast } = useToast();
+  useDocumentTitle('title.characterEdit', character?.name);
   // dirty 标记：表单是否存在未保存的修改。
   // - update() 会置为 true
   // - handleSave() 成功后置为 false
@@ -178,9 +185,6 @@ export default function CharacterEditor({ params }: Props) {
   const [dirty, setDirty] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'discard' | 'reset' | 'delete' | 'duplicate' | null>(null);
   const [tab, setTab] = useState<EditorTab>('identity');
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const hasUnsavedChanges = dirty || Boolean(tagDrafts.image_tags || tagDrafts.user_image_tags);
 
   useEffect(() => {
@@ -222,25 +226,6 @@ export default function CharacterEditor({ params }: Props) {
       cancelled = true;
     };
   }, [id, loadAttempt, showToast, t]);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) setMoreOpen(false);
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-        moreTriggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [moreOpen]);
 
   // beforeunload：dirty 时拦截浏览器关闭/刷新/前进后退，避免误丢修改。
   // 注意：现代浏览器会忽略我们设置的提示文案，统一显示其原生提示，但仍需调用以触发拦截。
@@ -468,6 +453,7 @@ export default function CharacterEditor({ params }: Props) {
     if (!file || !character) return;
 
     setImportMsg(null);
+    setImportDroppedWarning(null);
     setPendingImport({ fileName: file.name, file });
     if (characterImportRef.current) characterImportRef.current.value = '';
   };
@@ -494,9 +480,11 @@ export default function CharacterEditor({ params }: Props) {
         // embedding 默认关闭，仅在勾选时传 1，不传 0（与导出端语义对称：默认关）
         ...(options.includeEmbeddings ? { include_embeddings: '1' } : {}),
       });
+      const isPngFile = pendingImport.file.type === 'image/png'
+        || pendingImport.file.name.toLowerCase().endsWith('.png');
       const response = await fetch('/api/import?' + params.toString(), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': isPngFile ? 'image/png' : 'application/json' },
         body: pendingImport.file,
       });
       const data = await response.json() as ImportResponse;
@@ -522,8 +510,28 @@ export default function CharacterEditor({ params }: Props) {
       if (data.lorebooksImported) parts.push(`${data.lorebooksImported} ${t('import.lorebooksUnit')}`);
       if (data.lorebookEntriesImported) parts.push(`${data.lorebookEntriesImported} ${t('import.lorebookEntriesUnit')}`);
       const summary = parts.length > 0 ? parts.join('，') : t('import.nothingImported');
-      const warnings = data.warnings?.flatMap(warning => warning.message ? [warning.message] : []) ?? [];
-      setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${warnings.length ? ` ${warnings.join(' ')}` : ''}` });
+      // 被丢弃的世界书 / 昵称 / 群开场白等单独做成常驻琥珀色提示条，按当前界面语言展示，避免 5 秒后消失被漏看
+      const droppedKeys = new Set<string>();
+      for (const warning of data.warnings ?? []) {
+        for (const field of warning.droppedFields ?? []) droppedKeys.add(field);
+      }
+      for (const field of data.droppedCardFields ?? []) droppedKeys.add(field);
+      if (droppedKeys.size > 0) {
+        const labels = Array.from(droppedKeys).map(field => {
+          const key = `import.droppedField.${field}`;
+          const label = t(key);
+          return label === key ? field : label;
+        });
+        const sep = lang === 'zh' ? '、' : ', ';
+        setImportDroppedWarning(formatTemplate(t('import.droppedCardFieldsWarning'), { fields: labels.join(sep) }));
+      } else {
+        setImportDroppedWarning(null);
+      }
+      // 普通成功摘要里不再重复拼接服务端按请求语言生成的丢弃警告（上面已用当前界面语言常驻展示）
+      const nonDroppedWarnings = (data.warnings ?? [])
+        .filter(warning => !warning.droppedFields)
+        .flatMap(warning => warning.message ? [warning.message] : []);
+      setImportMsg({ type: 'ok', text: `${t('import.successPrefix')}${summary}。${applyCharacterDraft ? t('import.characterFormHint') : ''}${nonDroppedWarnings.length ? ` ${nonDroppedWarnings.join(' ')}` : ''}` });
     } catch (err) {
       setImportMsg({ type: 'err', text: err instanceof Error ? err.message : t('editor.importError') });
     } finally {
@@ -546,7 +554,7 @@ export default function CharacterEditor({ params }: Props) {
   if (!character) {
     if (loadError) {
       return (
-        <div className="px-6 py-10 text-text-muted" role="alert">
+        <main id="main-content" tabIndex={-1} className="px-6 py-10 text-text-muted" role="alert">
           <p>{t('common.loadFailed')}: {loadError}</p>
           <button
             type="button"
@@ -558,12 +566,13 @@ export default function CharacterEditor({ params }: Props) {
           >
             {t('common.retry')}
           </button>
-        </div>
+        </main>
       );
     }
-    return <div className="px-6 py-10 text-text-muted">{t('editor.loading')}</div>;
+    return <main id="main-content" tabIndex={-1} className="px-6 py-10 text-text-muted">{t('editor.loading')}</main>;
   }
 
+  const alternateGreetings = normalizeAlternateGreetings(character.alternate_greetings);
   const memoryChatInjectionMode = character.memory_chat_injection_mode ?? 'full';
   const memoryChatInjectionModeHint = {
     full: t('editor.memoryChatInjectionModeFullHint'),
@@ -574,7 +583,13 @@ export default function CharacterEditor({ params }: Props) {
 
   return (
     <div className="app-shell flex min-h-dvh flex-col">
-      {exportOpen && <CharacterExportDialog characterId={id} onClose={() => setExportOpen(false)} />}
+      {exportOpen && (
+        <CharacterExportDialog
+          characterId={id}
+          avatarUrl={character.avatar_url}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
       {pendingImport && (
         <ImportDialog
           fileName={pendingImport.fileName}
@@ -639,44 +654,28 @@ export default function CharacterEditor({ params }: Props) {
             <h1 className="truncate text-base font-semibold leading-tight text-text-primary">{t('editor.title')}</h1>
             <p className="truncate text-xs text-text-muted">{character.name}</p>
           </div>
-          <input ref={characterImportRef} type="file" accept=".json,application/json" onChange={handleImportCharacterCard} className="hidden" />
-          <div ref={moreMenuRef} data-role="headerActions" className="relative">
-            <button
-              ref={moreTriggerRef}
-              type="button"
-              onClick={() => setMoreOpen(prev => !prev)}
-              className={ICON_BUTTON}
-              title={t('common.more')}
-              aria-label={t('common.more')}
-              aria-haspopup="menu"
-              aria-expanded={moreOpen}
-            >
-              <span aria-hidden="true" className="text-xl leading-none">⋯</span>
+          <input ref={characterImportRef} type="file" accept=".png,image/png,.json,application/json" onChange={handleImportCharacterCard} className="hidden" />
+          <DropdownMenu
+            wrapperDataRole="headerActions"
+            triggerClassName={ICON_BUTTON}
+            triggerTitle={t('common.more')}
+            triggerLabel={t('common.more')}
+            triggerContent={<span aria-hidden="true" className="text-xl leading-none">⋯</span>}
+          >
+            <button type="button" role="menuitem" onClick={handleDuplicate} disabled={duplicating} className={MENU_ITEM}>
+              {duplicating ? t('editor.duplicating') : t('editor.duplicate')}
             </button>
-            {moreOpen && (
-              <div
-                role="menu"
-                // 菜单项点完即卸载：先把焦点交还触发按钮，随后打开的弹窗才有可恢复的焦点目标。
-                onClickCapture={() => moreTriggerRef.current?.focus()}
-                onClick={() => setMoreOpen(false)}
-                className="absolute right-0 top-full z-50 mt-1 min-w-[12rem] overflow-hidden rounded-2xl border border-border-light bg-surface py-1 shadow-lg"
-              >
-                <button type="button" role="menuitem" onClick={handleDuplicate} disabled={duplicating} className={MENU_ITEM}>
-                  {duplicating ? t('editor.duplicating') : t('editor.duplicate')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => characterImportRef.current?.click()} className={MENU_ITEM}>
-                  {t('editor.importTitle')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => setExportOpen(true)} className={MENU_ITEM}>
-                  {t('editor.export')}
-                </button>
-                <div role="separator" className="my-1 border-t border-border-light" />
-                <button type="button" role="menuitem" onClick={handleDelete} disabled={deleting} className={`${MENU_ITEM} !text-danger`}>
-                  {deleting ? t('editor.deleting') : t('editor.delete')}
-                </button>
-              </div>
-            )}
-          </div>
+            <button type="button" role="menuitem" onClick={() => characterImportRef.current?.click()} className={MENU_ITEM}>
+              {t('editor.importTitle')}
+            </button>
+            <button type="button" role="menuitem" onClick={() => setExportOpen(true)} className={MENU_ITEM}>
+              {t('editor.export')}
+            </button>
+            <div role="separator" className="my-1 border-t border-border-light" />
+            <button type="button" role="menuitem" onClick={handleDelete} disabled={deleting} className={`${MENU_ITEM} !text-danger`}>
+              {deleting ? t('editor.deleting') : t('editor.delete')}
+            </button>
+          </DropdownMenu>
         </div>
         <div role="tablist" className="mx-auto flex max-w-3xl gap-1 overflow-x-auto px-2 sm:px-4">
           {EDITOR_TABS.map(item => (
@@ -700,10 +699,24 @@ export default function CharacterEditor({ params }: Props) {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-4 sm:px-4 sm:py-5">
-        {importMsg && (
-          <div className={`mb-4 rounded-2xl px-4 py-3 text-sm ${importMsg.type === 'ok' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
-            {importMsg.text}
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-3xl flex-1 px-3 py-4 sm:px-4 sm:py-5">
+        <InlineNotice
+          tone={importMsg?.type === 'ok' ? 'success' : 'error'}
+          as="div"
+          className={`mb-4 rounded-2xl px-4 py-3 text-sm ${importMsg?.type === 'ok' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}
+        >
+          {importMsg?.text || null}
+        </InlineNotice>
+        {importDroppedWarning && (
+          <div role="status" data-testid="import-dropped-fields-warning" className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/90 px-4 py-3 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200">
+            <span>{importDroppedWarning}</span>
+            <button
+              type="button"
+              onClick={() => setImportDroppedWarning(null)}
+              className="shrink-0 text-xs underline underline-offset-2"
+            >
+              {t('common.close')}
+            </button>
           </div>
         )}
         {/* 非当前页签只隐藏不卸载：标签输入框的草稿、预设下拉的加载状态都留在原处 */}
@@ -783,6 +796,88 @@ export default function CharacterEditor({ params }: Props) {
               className="textarea-rich"
             />
           </FormField>
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div>
+                <div className="block text-sm font-medium text-text-secondary">{t('editor.alternateGreetings')}</div>
+                <p className="mt-0.5 text-xs text-text-muted">{t('editor.alternateGreetingsHint')}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => update('alternate_greetings', [...alternateGreetings, ''])}
+                className="soft-button soft-button-secondary shrink-0 px-3 py-1.5 text-xs"
+              >
+                + {t('editor.addAlternateGreeting')}
+              </button>
+            </div>
+            {alternateGreetings.length > 0 && (
+              <div className="space-y-3">
+                {alternateGreetings.map((altGreeting, index, list) => (
+                  <div key={index} className="rounded-2xl border border-border-light bg-surface/60 p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <label htmlFor={`alternate-greeting-${index}`} className="text-xs font-medium text-text-muted">
+                        {t('editor.alternateGreetingLabel').replace('{index}', String(index + 1))}
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => {
+                            const next = [...list];
+                            [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs disabled:opacity-40"
+                          aria-label={t('editor.moveUp')}
+                          title={t('editor.moveUp')}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === list.length - 1}
+                          onClick={() => {
+                            const next = [...list];
+                            [next[index], next[index + 1]] = [next[index + 1], next[index]];
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs disabled:opacity-40"
+                          aria-label={t('editor.moveDown')}
+                          title={t('editor.moveDown')}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = list.filter((_, i) => i !== index);
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs text-danger"
+                          aria-label={t('editor.removeAlternateGreeting')}
+                          title={t('editor.removeAlternateGreeting')}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      id={`alternate-greeting-${index}`}
+                      value={altGreeting}
+                      onChange={e => {
+                        const next = [...list];
+                        next[index] = e.target.value;
+                        update('alternate_greetings', next);
+                      }}
+                      rows={3}
+                      placeholder={t('editor.alternateGreetingPlaceholder')}
+                      className="textarea-rich"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <FormField label={t('editor.other')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.other_info || ''}
@@ -948,7 +1043,7 @@ export default function CharacterEditor({ params }: Props) {
         </section>
       </main>
 
-      <div className="sticky bottom-0 z-20 border-t border-border-light bg-surface">
+      <footer className="sticky bottom-0 z-20 border-t border-border-light bg-surface">
         <div className="mx-auto flex max-w-3xl items-center gap-3 px-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5">
           <p className="flex min-w-0 flex-1 items-center gap-2 text-sm text-text-secondary" aria-live="polite">
             {hasUnsavedChanges && <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
@@ -968,7 +1063,7 @@ export default function CharacterEditor({ params }: Props) {
             {saving ? t('editor.saving') : t('editor.save')}
           </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

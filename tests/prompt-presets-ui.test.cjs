@@ -214,6 +214,31 @@ test('预设详情慢加载不提前显示不存在或空条目', async () => {
   assert.equal(view.getAllByText('preset.noEntries').length, 2);
 });
 
+test('预设详情加载失败时错误提示保持 master 的外边距并保留 main 地标', async () => {
+  global.fetch = async url => {
+    if (String(url) === `/api/prompt-presets/${PRESET.id}`) return jsonResponse({ error: 'boom' }, 503);
+    if (String(url) === `/api/prompt-presets/${PRESET.id}/entries`) return jsonResponse({ error: 'boom' }, 503);
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', { unwrapParams: true });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+
+  const alert = await view.findByRole('alert');
+  assert.equal(alert.tagName, 'DIV');
+  assert.equal(
+    alert.className,
+    'm-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300',
+  );
+  const outerMain = alert.parentElement;
+  assert.ok(outerMain !== null);
+  assert.equal(outerMain.tagName, 'MAIN');
+  assert.equal(outerMain.className, '');
+
+  const main = view.container.querySelector('main#main-content');
+  assert.ok(main !== null, '加载失败页也应有 #main-content 供 SkipLink 聚焦');
+  assert.equal(main.getAttribute('tabindex'), '-1');
+});
+
 test('预设列表创建使用同步 pending guard，快速双击只发送一次 POST', async () => {
   const createRequest = deferred();
   let createCalls = 0;

@@ -8,6 +8,8 @@ export interface Character {
   personality: string;
   scenario: string;
   greeting: string;
+  /** 备用开场白列表（新建对话时可在主开场白与备用开场白之间切换）。 */
+  alternate_greetings?: string[];
   example_dialogue: string;
   system_prompt: string;
   other_info: string;
@@ -60,6 +62,18 @@ export interface Character {
   created_at: string;
   updated_at: string;
 }
+
+/** 角色列表与侧栏缓存使用的轻量摘要字段（GET /api/characters 投影列）。 */
+export type CharacterSummary = Pick<
+  Character,
+  'id' | 'name' | 'avatar_url' | 'sort_order' | 'group_id' | 'created_at' | 'updated_at'
+>;
+
+/**
+ * 首页传给聊天区的角色数据：完整详情，或仅含摘要列（详情尚未加载/加载失败）。
+ * 摘要状态没有任何设定字段，调用方不能用空字符串假装它已加载。
+ */
+export type CharacterDisplay = Character | CharacterSummary;
 
 /** 侧边栏角色分组。只影响列表展示，不影响角色本身的任何设定。 */
 export interface CharacterGroup {

@@ -24,6 +24,7 @@ export interface ChatModalsProps {
   onConfirmDelete: (strategy?: DeleteConvStrategy) => void | Promise<void>;
   onJumpToDeleteChild?: (childId: string) => void;
   duplicateOpen: boolean;
+  duplicateUpToMessageId?: string;
   onCloseDuplicate: () => void;
   onConfirmDuplicate: (mode: DuplicateMode) => void | Promise<void>;
   resetExtractionOpen: boolean;
@@ -52,6 +53,7 @@ export function ChatModals({
   onConfirmDelete,
   onJumpToDeleteChild,
   duplicateOpen,
+  duplicateUpToMessageId,
   onCloseDuplicate,
   onConfirmDuplicate,
   resetExtractionOpen,
@@ -92,6 +94,7 @@ export function ChatModals({
       {duplicateOpen && (
         <DuplicateConvModal
           open={duplicateOpen}
+          isBranch={Boolean(duplicateUpToMessageId)}
           onClose={onCloseDuplicate}
           onConfirm={onConfirmDuplicate}
         />

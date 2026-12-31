@@ -4,8 +4,9 @@
  * 守卫语义对齐归档：仅 active、拒绝二次占用。
  */
 import type Database from 'better-sqlite3';
-import { MEMORY_CATEGORIES, MEMORY_KINDS, MEMORY_STATUSES, type MemoryCategory, type MemoryKind, type MemoryStatus } from '@/types';
+import { MEMORY_CATEGORIES, MEMORY_KINDS } from '@/types';
 import { MAX_MEMORY_CONTENT } from '@/lib/schemas';
+import { isMemoryStatus, parseJsonObject, parseJsonStringArray } from '@/lib/memory-row-parsers';
 
 export type MemoryMergeKind = 'merge' | 'conflict';
 
@@ -68,32 +69,8 @@ type MemoryRow = {
   updated_at: string;
 };
 
-function isMemoryStatus(value: unknown): value is MemoryStatus {
-  return typeof value === 'string' && (MEMORY_STATUSES as readonly string[]).includes(value);
-}
-
 function uniqueStrings(values: string[]): string[] {
   return [...new Set(values.filter(value => typeof value === 'string' && value.trim().length > 0))];
-}
-
-function parseJsonArray(value: string): string[] {
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseJsonObject(value: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    return {};
-  }
 }
 
 function resolveCategory(value: string | undefined, fallback: string): string {
@@ -226,8 +203,8 @@ export function executeMemoryMerge(
     });
     assertMergeSources(orderedRows, sourceIds);
 
-    const tags = uniqueStrings(params.tags ?? orderedRows.flatMap(row => parseJsonArray(row.tags))).slice(0, 20);
-    const sourceMsgIds = uniqueStrings(orderedRows.flatMap(row => parseJsonArray(row.source_msg_ids)));
+    const tags = uniqueStrings(params.tags ?? orderedRows.flatMap(row => parseJsonStringArray(row.tags))).slice(0, 20);
+    const sourceMsgIds = uniqueStrings(orderedRows.flatMap(row => parseJsonStringArray(row.source_msg_ids)));
     const importance = typeof params.importance === 'number' && Number.isFinite(params.importance)
       ? Math.min(1, Math.max(0, params.importance))
       : Math.max(...orderedRows.map(row => row.importance), 0);

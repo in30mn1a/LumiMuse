@@ -56,7 +56,7 @@ const prefetchImageManagerModal = () => import('./ImageManagerModal');
 type ScopedModal =
   | { kind: 'rename-conv'; characterId: string; convId: string; title: string }
   | { kind: 'delete-conv'; characterId: string; convId: string; blockedChildren?: LinkedChildSummary[] }
-  | { kind: 'duplicate-conv'; characterId: string; convId: string }
+  | { kind: 'duplicate-conv'; characterId: string; convId: string; upToMessageId?: string }
   | { kind: 'reset-extraction'; characterId: string; convId: string }
   | { kind: 'delete-message'; characterId: string; convId: string; messageId: string }
   | { kind: 'delete-web-search'; characterId: string; convId: string; messageId: string; searchId: string | null }
@@ -167,6 +167,13 @@ export default function ChatView({
     if (!currentCharId || !currentConvId) return;
     setScopedModal({ kind: 'delete-message', characterId: currentCharId, convId: currentConvId, messageId: id });
   }, [getActiveContext]);
+
+  const requestBranchFromMessage = useCallback((messageId: string) => {
+    if (isStreamingHere || status.duplicating) return;
+    const { characterId: currentCharId, convId: currentConvId } = getActiveContext();
+    if (!currentCharId || !currentConvId) return;
+    setScopedModal({ kind: 'duplicate-conv', characterId: currentCharId, convId: currentConvId, upToMessageId: messageId });
+  }, [getActiveContext, isStreamingHere, status.duplicating]);
 
   const pendingDeleteMessageModal = activeScopedModal?.kind === 'delete-message' ? activeScopedModal : null;
   const pendingDeleteVersionInfo = pendingDeleteMessageModal
@@ -578,6 +585,9 @@ export default function ChatView({
               streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
+              onBranchFromHere={requestBranchFromMessage}
+              branchDisabled={isStreamingHere || status.duplicating}
+              regenerateDisabled={isStreamingHere || status.duplicating}
               onDeleteWebSearch={requestDeleteWebSearch}
               selectMode={selectingMessages}
               selectedIds={selectedMessageIdSet}
@@ -746,13 +756,15 @@ export default function ChatView({
           }
         }}
         duplicateOpen={activeScopedModal?.kind === 'duplicate-conv'}
+        duplicateUpToMessageId={activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.upToMessageId : undefined}
         onCloseDuplicate={() => setScopedModal(null)}
         onConfirmDuplicate={async (mode: DuplicateMode) => {
           const targetCharId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.characterId : characterId;
           const targetConvId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.convId : activeConvId;
+          const upToMessageId = activeScopedModal?.kind === 'duplicate-conv' ? activeScopedModal.upToMessageId : undefined;
           if (!targetCharId || !targetConvId) return;
           setScopedModal(null);
-          await actions.handleDuplicateConv(targetCharId, targetConvId, mode);
+          await actions.handleDuplicateConv(targetCharId, targetConvId, mode, upToMessageId);
         }}
         resetExtractionOpen={activeScopedModal?.kind === 'reset-extraction'}
         activeConvId={activeConvId}

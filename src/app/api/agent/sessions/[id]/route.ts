@@ -5,7 +5,7 @@ import { agentSessionUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
 import { readJsonObject } from '@/lib/request-json';
 import { getAgentContextStatus } from '@/lib/agent/context';
 import { toAgentMessageView } from '@/lib/agent/messages';
-import { isAgentRunActive } from '@/lib/agent/runs';
+import { getAgentRunContext, isAgentRunActive } from '@/lib/agent/runs';
 import { deleteAgentSession, getAgentSession, listAgentMessages, renameAgentSession } from '@/lib/agent/store';
 import { agentToolsFor } from '@/lib/agent/tools';
 import { loadSettings } from '@/lib/settings';
@@ -23,19 +23,29 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
   const db = getDb();
   const session = getAgentSession(db, id);
   if (!session) return NextResponse.json({ error: 'Session not found' }, { status: 404 });
-  let context = null;
-  try {
-    const settings = loadSettings();
-    context = getAgentContextStatus(db, id, { tools: agentToolsFor(settings), skills: AGENT_SKILLS, settings });
-  } catch {
-    // 占用只是附加信息
-  }
   const rows = listAgentMessages(db, id);
+  const running = isAgentRunActive(id);
+  let context = null;
+  if (running) {
+    const snapshot = getAgentRunContext(id);
+    const lastMessageId = rows.at(-1)?.id ?? 0;
+    if (snapshot && snapshot.lastMessageId === lastMessageId && snapshot.rowCount === rows.length) {
+      context = snapshot.status;
+    }
+  }
+  if (!context) {
+    try {
+      const settings = loadSettings();
+      context = getAgentContextStatus(db, id, { tools: agentToolsFor(settings), skills: AGENT_SKILLS, settings, rows });
+    } catch {
+      // 占用只是附加信息
+    }
+  }
   return NextResponse.json({
     session,
     messages: rows.map(toAgentMessageView),
     task_plan: readLatestAgentTaskPlan(rows)?.plan ?? null,
-    running: isAgentRunActive(id),
+    running,
     context,
   });
 }

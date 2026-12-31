@@ -301,12 +301,10 @@ export function useChatConversationActions({
     const navigationAtStart = getNavigationGeneration?.();
     chatRuntimeStore.setCharFlag(targetCharacterId, 'duplicating', true);
     try {
-      const payload: { mode: DuplicateMode; up_to_message_id?: string } = { mode };
-      if (upToMessageId) payload.up_to_message_id = upToMessageId;
       const res = await fetch(`/api/conversations/${targetConvId}/duplicate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(upToMessageId ? { mode, upToMessageId } : { mode }),
       });
       if (!res.ok) {
         const err = await res.json() as { error?: string };
@@ -320,7 +318,7 @@ export function useChatConversationActions({
           && getNavigationGeneration?.() === navigationAtStart
         ));
       }
-      showToast(t(upToMessageId ? 'chat.forkSuccess' : 'chat.duplicateSuccess'), 'info');
+      showToast(t(upToMessageId ? 'chat.branchSuccess' : 'chat.duplicateSuccess'), 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t(upToMessageId ? 'chat.forkError' : 'chat.duplicateError'));
     } finally {

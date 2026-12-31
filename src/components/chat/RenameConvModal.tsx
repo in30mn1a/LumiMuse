@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import Modal from '@/components/ui/Modal';
 
@@ -29,6 +29,7 @@ interface InnerProps {
 
 function RenameConvModalInner({ initialValue, onClose, onConfirm }: InnerProps) {
   const { t } = useTranslation();
+  const headingId = useId();
   const [value, setValue] = useState(initialValue);
 
   const handleConfirm = () => {
@@ -44,8 +45,9 @@ function RenameConvModalInner({ initialValue, onClose, onConfirm }: InnerProps) 
       closeOnBackdrop={false}
       dialogClassName="surface-panel w-full max-w-md p-5"
     >
-      <h3 className="section-title text-xl">{t('chat.renameTitle')}</h3>
+      <h3 id={headingId} className="section-title text-xl">{t('chat.renameTitle')}</h3>
       <input
+        aria-labelledby={headingId}
         value={value}
         onChange={e => setValue(e.target.value)}
         placeholder={t('chat.renamePlaceholder')}

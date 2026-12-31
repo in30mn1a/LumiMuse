@@ -66,6 +66,12 @@ export type CharacterSummary = Pick<
   'id' | 'name' | 'avatar_url' | 'sort_order' | 'group_id' | 'created_at' | 'updated_at'
 >;
 
+/**
+ * 首页传给聊天区的角色数据：完整详情，或仅含摘要列（详情尚未加载/加载失败）。
+ * 摘要状态没有任何设定字段，调用方不能用空字符串假装它已加载。
+ */
+export type CharacterDisplay = Character | CharacterSummary;
+
 /** 侧边栏角色分组。只影响列表展示，不影响角色本身的任何设定。 */
 export interface CharacterGroup {
   id: string;

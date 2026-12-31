@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { Character, Conversation, Message, Settings } from '@/types';
+import type { Character, CharacterDisplay, Conversation, Message, Settings } from '@/types';
 import { writeCachedMessages } from '@/lib/chat-message-cache';
 import {
   hasCharacterContext,
@@ -12,11 +12,13 @@ import { renderCharacterGreeting } from '@/lib/st-macros';
 import type { UseConversationLoaderResult } from './useConversationLoader';
 
 type UseNewChatOptions = {
-  character: Character | null;
+  character: CharacterDisplay | null;
   userName?: string;
   clientTimezone?: string;
   getNavigationGeneration?: () => number;
   onManualConversationNavigation?: () => void;
+  /** 首页注入：角色仍是摘要时先拉取完整详情；返回 null 表示失败或已切走，不建对话。未注入时直接用传入角色。 */
+  ensureCharacterDetail?: (character: CharacterDisplay) => Character | null | Promise<Character | null>;
   selectActiveConvId: (conversationId: string | null) => void;
   finishConversationListUpdate?: (characterId: string) => void;
   refreshConversationState: UseConversationLoaderResult['refreshConversationState'];
@@ -72,6 +74,7 @@ export function useNewChat({
   clientTimezone,
   getNavigationGeneration,
   onManualConversationNavigation,
+  ensureCharacterDetail,
   selectActiveConvId,
   finishConversationListUpdate,
   refreshConversationState,
@@ -94,6 +97,7 @@ export function useNewChat({
     if (!character) return;
     const originCharacterId = character.id;
     if (chatRuntimeStore.getCharFlags(originCharacterId).creating) return;
+
     onManualConversationNavigation?.();
 
     const scope = scopeRef.current;
@@ -103,6 +107,15 @@ export function useNewChat({
     chatRuntimeStore.setCharFlag(originCharacterId, 'creating', true);
     let seedingConvId: string | null = null;
     try {
+      // 首页注入了 ensureCharacterDetail：若当前只有摘要则先取详情，失败或中途切角色时返回 null 不建会话。
+      let activeCharacter = character as Character;
+      if (ensureCharacterDetail) {
+        const ensured = ensureCharacterDetail(character);
+        const resolved = ensured instanceof Promise ? await ensured : ensured;
+        if (!resolved || !isCurrent()) return;
+        activeCharacter = resolved;
+      }
+
       const response = await fetch('/api/conversations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -117,7 +130,7 @@ export function useNewChat({
       if (isCurrent()) finishConversationListUpdate?.(originCharacterId);
       // 若角色有开场白，在选中对话前先打开 seedingGreeting 围栏，
       // 阻止 useMessagePaging 立刻发出冗余空 GET 把刚写入的开场白覆写掉。
-      if (character.greeting) {
+      if (activeCharacter.greeting) {
         seedingConvId = conversation.id;
         chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', true);
       }
@@ -129,7 +142,7 @@ export function useNewChat({
         isNewSelectionCurrent = () => readNavigation() === selectedNavigation;
       }
 
-      if (character.greeting) {
+      if (activeCharacter.greeting) {
         try {
           let effectiveUserName = userName;
           let effectiveTimeZone = clientTimezone;
@@ -138,11 +151,11 @@ export function useNewChat({
           // 不含 {{user}}（含经 {{description}} 等间接引用）的开场白不受显示名影响，不额外发请求。
           if (effectiveUserName === undefined) {
             const probeTimeZone = clientTimezone || (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined);
-            const dependsOnUserName = renderCharacterGreeting(character.greeting, character, {
+            const dependsOnUserName = renderCharacterGreeting(activeCharacter.greeting, activeCharacter, {
               userName: '',
               timeZone: probeTimeZone,
               seedBase: conversation.id,
-            }) !== renderCharacterGreeting(character.greeting, character, {
+            }) !== renderCharacterGreeting(activeCharacter.greeting, activeCharacter, {
               userName: '\u0000name-probe',
               timeZone: probeTimeZone,
               seedBase: conversation.id,
@@ -156,7 +169,7 @@ export function useNewChat({
           const browserTimeZone = typeof Intl !== 'undefined'
             ? Intl.DateTimeFormat().resolvedOptions().timeZone
             : undefined;
-          const greetingContent = renderCharacterGreeting(character.greeting, character, {
+          const greetingContent = renderCharacterGreeting(activeCharacter.greeting, activeCharacter, {
             userName: effectiveUserName,
             timeZone: effectiveTimeZone || browserTimeZone,
             seedBase: conversation.id,
@@ -211,6 +224,7 @@ export function useNewChat({
     clientTimezone,
     finishConversationListUpdate,
     getNavigationGeneration,
+    ensureCharacterDetail,
     onManualConversationNavigation,
     refreshConversationState,
     selectActiveConvId,

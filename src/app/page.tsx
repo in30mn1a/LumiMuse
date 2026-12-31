@@ -1,18 +1,26 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Character, CharacterSummary } from '@/types';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Character, CharacterDisplay, CharacterSummary } from '@/types';
 import Sidebar from '@/components/sidebar/Sidebar';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import ChatView from '@/components/chat/ChatView';
 import GlobalSearch from '@/components/search/GlobalSearch';
 import Modal from '@/components/ui/Modal';
-import { parseJsonResponse } from '@/lib/http';
+import { useToast } from '@/components/ui/Toast';
+import { useTranslation } from '@/lib/i18n-context';
+import {
+  fetchCharacterDetailShared,
+  getCachedCharacterDetail,
+  isFullCharacter,
+} from '@/lib/character-detail-cache';
+import { getErrorMessage } from '@/lib/http';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 
 interface HomeSelection {
   characterId: string | null;
-  character: Character | null;
+  /** 完整详情或列表摘要；摘要状态明确不带 greeting 等设定字段 */
+  character: CharacterDisplay | null;
   conversationId: string | null;
   targetMessageId: string | null;
   /** 从图片管理跳转时，目标消息里要居中的那张图；搜索跳转没有 */
@@ -45,24 +53,9 @@ function readLastChat(): { characterId: string; conversationId: string | null } 
   }
 }
 
-function toTransientCharacter(snapshot: CharacterSummary | Character): Character {
-  return {
-    basic_info: '',
-    personality: '',
-    scenario: '',
-    greeting: '',
-    example_dialogue: '',
-    system_prompt: '',
-    other_info: '',
-    image_tags: '',
-    user_image_tags: '',
-    active_preset_id: null,
-    memory_chat_injection_mode: 'full',
-    ...snapshot,
-  };
-}
-
 export default function Home() {
+  const { t } = useTranslation();
+  const { showToast } = useToast();
   const [selection, setSelection] = useState<HomeSelection>({
     characterId: null,
     character: null,
@@ -76,7 +69,13 @@ export default function Home() {
   // null = 全局搜索（侧栏 / Ctrl+K）；非空 = 只搜该角色（聊天页顶部搜索）
   const [searchCharacterId, setSearchCharacterId] = useState<string | null>(null);
   const selectionGenerationRef = useRef(0);
+  // 用户当前意图所在的 characterId：手动「新对话」/ 切会话只改对话导航代次，不改这个 id，
+  // 所以迟到详情只要这个 id 仍是同一角色就能补上；切到别的角色才丢弃。
+  const targetCharacterIdRef = useRef<string | null>(null);
+  // 记录正在加载/加载失败详情的角色，不用空字符串冒充已加载详情
+  const [detailStatus, setDetailStatus] = useState<{ characterId: string; state: 'loading' | 'error' } | null>(null);
   const [sidebarChat, setSidebarChat] = useState<SidebarChat | null>(null);
+  const selectedCharacterIdRef = useRef<string | null>(null);
   const {
     characterId: selectedCharacterId,
     character: selectedCharacter,
@@ -86,6 +85,9 @@ export default function Home() {
     targetRequestId,
     searchHighlightRanges,
   } = selection;
+  useLayoutEffect(() => {
+    selectedCharacterIdRef.current = selectedCharacterId;
+  }, [selectedCharacterId]);
 
   useEffect(() => {
     if (sessionStorage.getItem('lumimuse_open_sidebar') !== '1') return;
@@ -94,26 +96,41 @@ export default function Home() {
     requestAnimationFrame(() => setSidebarOpen(true));
   }, []);
 
+  const applyLoadedDetail = useCallback((full: Character) => {
+    if (targetCharacterIdRef.current !== full.id) return;
+    setDetailStatus(current => (current?.characterId === full.id ? null : current));
+    setSelection(current => {
+      // 只补同一角色且当前还不是完整详情的 selection，保留用户刚选的会话/跳转目标
+      if (current.characterId !== full.id) return current;
+      if (isFullCharacter(current.character) && current.character === full) return current;
+      return { ...current, character: full };
+    });
+  }, []);
+
   useEffect(() => {
     // 抽屉布局（手机/平板竖屏）启动停在首页，由用户从角色列表自己挑；
     // 桌面侧栏常驻，回到上次对话不会挡住选择别的角色。
     if (!isDesktopLayout()) return;
     const last = readLastChat();
     if (!last) return;
-    const generation = ++selectionGenerationRef.current;
-    fetch(`/api/characters/${last.characterId}`)
-      .then(response => parseJsonResponse<Character>(response))
+    targetCharacterIdRef.current = last.characterId;
+    fetchCharacterDetailShared(last.characterId)
       .then((full: Character) => {
-        // 恢复期间用户已经自己选了别的：以用户的选择为准
-        if (selectionGenerationRef.current !== generation) return;
-        setSelection({
-          characterId: full.id,
-          character: full,
-          conversationId: last.conversationId,
-          targetMessageId: null,
-          targetRequestId: null,
-          searchHighlightRanges: [],
-        });
+        // 恢复期间用户已经自己选了别的角色：以用户的选择为准
+        if (targetCharacterIdRef.current !== last.characterId) return;
+        setDetailStatus(null);
+        setSelection(current => (
+          current.characterId === full.id
+            ? { ...current, character: full }
+            : {
+              characterId: full.id,
+              character: full,
+              conversationId: last.conversationId,
+              targetMessageId: null,
+              targetRequestId: null,
+              searchHighlightRanges: [],
+            }
+        ));
       })
       .catch(() => {/* 角色已删除或离线：留在首页 */});
   }, []);
@@ -133,6 +150,9 @@ export default function Home() {
 
   const handleManualConversationNavigation = useCallback(() => {
     ++selectionGenerationRef.current;
+    // 在当前角色里手动「新对话」或切会话：导航代次加一作废旧搜索，
+    // 同时把目标角色对齐为当前仍显示的角色——本角色的迟到详情不会被误丢，指向其他角色的迟到详情仍会丢弃。
+    targetCharacterIdRef.current = selectedCharacterIdRef.current;
   }, []);
   const getNavigationGeneration = useCallback(() => selectionGenerationRef.current, []);
 
@@ -153,33 +173,69 @@ export default function Home() {
     },
   };
 
+  const ensureCharacterDetail = useCallback((target: CharacterDisplay): Character | Promise<Character | null> => {
+    // 已持有完整详情时同步返回（不引入额外微任务延迟）；摘要时与后台预取共享在途请求
+    if (isFullCharacter(target)) return target;
+    return fetchCharacterDetailShared(target.id)
+      .then((full) => {
+        if (typeof full?.greeting !== 'string') {
+          throw new Error('Invalid character detail response');
+        }
+        applyLoadedDetail(full);
+        return full;
+      })
+      .catch((error: unknown) => {
+        if (targetCharacterIdRef.current === target.id) {
+          setDetailStatus({ characterId: target.id, state: 'error' });
+        }
+        showToast(`${t('common.loadFailed')}: ${getErrorMessage(error)}`, 'error');
+        return null;
+      });
+  }, [applyLoadedDetail, showToast, t]);
+
+  const loadCharacterDetail = useCallback((id: string, options?: { force?: boolean }) => {
+    if (targetCharacterIdRef.current === id) {
+      setDetailStatus({ characterId: id, state: 'loading' });
+    }
+    fetchCharacterDetailShared(id, options)
+      .then((full: Character) => {
+        if (typeof full?.greeting !== 'string') {
+          throw new Error('Invalid character detail response');
+        }
+        applyLoadedDetail(full);
+      })
+      .catch((error: unknown) => {
+        if (targetCharacterIdRef.current !== id) return;
+        setDetailStatus({ characterId: id, state: 'error' });
+        showToast(`${t('common.loadFailed')}: ${getErrorMessage(error)}`, 'error');
+      });
+  }, [applyLoadedDetail, showToast, t]);
+
   const handleCharacterSelect = (id: string, characterSnapshot?: CharacterSummary | Character) => {
-    const generation = ++selectionGenerationRef.current;
+    ++selectionGenerationRef.current;
+    targetCharacterIdRef.current = id;
     setSidebarOpen(false);
-    if (characterSnapshot) {
+    const cachedDetail = getCachedCharacterDetail(id);
+    const immediate: CharacterDisplay | null = cachedDetail
+      ?? (characterSnapshot ?? (selection.characterId === id ? selection.character : null));
+
+    if (immediate) {
       setSelection({
         characterId: id,
-        character: toTransientCharacter(characterSnapshot),
+        character: immediate,
         conversationId: null,
         targetMessageId: null,
+        targetImageId: undefined,
         targetRequestId: null,
         searchHighlightRanges: [],
       });
     }
-    fetch(`/api/characters/${id}`)
-      .then(response => parseJsonResponse<Character>(response))
-      .then((full: Character) => {
-        if (selectionGenerationRef.current !== generation) return;
-        setSelection({
-          characterId: id,
-          character: full,
-          conversationId: null,
-          targetMessageId: null,
-          targetRequestId: null,
-          searchHighlightRanges: [],
-        });
-      })
-      .catch(() => {/* 请求失败时保留上一组完整 selection 或当前快照 */});
+
+    if (!isFullCharacter(immediate)) {
+      loadCharacterDetail(id);
+    } else {
+      setDetailStatus(null);
+    }
   };
 
   const openSearch = (scopeCharacterId: string | null) => {
@@ -195,6 +251,7 @@ export default function Home() {
     imageId?: string,
   ) => {
     const generation = ++selectionGenerationRef.current;
+    targetCharacterIdRef.current = characterId;
     const nextTargetMessageId = messageId ?? null;
     const nextTargetRequestId = nextTargetMessageId ? generation : null;
     const nextSearchHighlightRanges = nextTargetMessageId ? [...(highlightRanges ?? [])] : [];
@@ -210,12 +267,21 @@ export default function Home() {
         targetRequestId: nextTargetRequestId,
         searchHighlightRanges: nextSearchHighlightRanges,
       });
+      if (!isFullCharacter(selectedCharacter)) {
+        loadCharacterDetail(characterId);
+      }
       return;
     }
 
     try {
-      const full = await parseJsonResponse<Character>(await fetch(`/api/characters/${characterId}`));
-      if (selectionGenerationRef.current !== generation) return;
+      const full = await fetchCharacterDetailShared(characterId);
+      if (targetCharacterIdRef.current !== characterId) return;
+      setDetailStatus(null);
+      if (selectionGenerationRef.current !== generation) {
+        // 期间只改了同角色的会话选择：详情照补，但不抢用户后来选的会话
+        applyLoadedDetail(full);
+        return;
+      }
       setSelection({
         characterId,
         character: full,
@@ -346,6 +412,11 @@ export default function Home() {
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <ChatView
           character={selectedCharacter}
+          characterDetailError={detailStatus?.state === 'error' && detailStatus.characterId === selectedCharacterId
+            ? t('common.loadFailed')
+            : null}
+          onRetryCharacterDetail={selectedCharacterId ? () => loadCharacterDetail(selectedCharacterId, { force: true }) : undefined}
+          ensureCharacterDetail={ensureCharacterDetail}
           conversationId={selectedConversationId}
           targetMessageId={targetMessageId}
           targetImageId={targetImageId}

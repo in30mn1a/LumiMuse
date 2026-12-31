@@ -16,10 +16,10 @@ import {
   SummaryIcon,
   TrashIcon,
 } from '@/components/ui/icons';
-import type { Character, Conversation } from '@/types';
+import type { CharacterSummary, Conversation } from '@/types';
 
 interface Props {
-  character: Character;
+  character: CharacterSummary;
   activeConversation: Conversation | null;
   memoryCount: number;
   isStreamingHere: boolean;

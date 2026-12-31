@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import type { Character } from '@/types';
+import type { CharacterSummary } from '@/types';
 import type { UniqueGeneratedImageItem } from '@/lib/generated-image-assets';
 import {
   getCharacterImageListCache,
@@ -119,7 +119,7 @@ type CharacterImage = UniqueGeneratedImageItem;
 
 interface Props {
   open: boolean;
-  character: Character | null;
+  character: CharacterSummary | null;
   onClose: () => void;
   /** 跳到图片所在的对话消息；不传则大图里不显示跳转按钮 */
   onJumpToImage?: (image: CharacterImage) => void;

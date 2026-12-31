@@ -48,6 +48,7 @@ function loadTypeScript(module, filename) {
 
 require.extensions['.ts'] = loadTypeScript;
 require.extensions['.tsx'] = loadTypeScript;
+const { clearCharacterDetailCache } = require('../src/lib/character-detail-cache.ts');
 
 function createDeferred() {
   let resolve;
@@ -248,6 +249,7 @@ for (const responseOrder of ['older-first', 'newer-first']) {
     const originalFetch = global.fetch;
     global.fetch = fetchHarness.fetch;
 
+    clearCharacterDetailCache();
     try {
       const { getSidebarProps, view } = await renderInitializedHome(fetchHarness);
 
@@ -311,6 +313,7 @@ for (const responseOrder of ['older-first', 'newer-first']) {
     const originalFetch = global.fetch;
     global.fetch = fetchHarness.fetch;
 
+    clearCharacterDetailCache();
     try {
       const { getSidebarProps, view } = await renderInitializedHome(fetchHarness);
 
@@ -365,6 +368,8 @@ for (const responseOrder of ['older-first', 'newer-first']) {
 }
 
 test('home selection failures preserve the previous complete selection', async () => {
+  clearCharacterDetailCache();
+  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   global.fetch = fetchHarness.fetch;
@@ -400,6 +405,8 @@ test('home selection failures preserve the previous complete selection', async (
 });
 
 test('reselecting the same search result creates a distinct jump request that can be consumed safely', async () => {
+  clearCharacterDetailCache();
+  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   global.fetch = fetchHarness.fetch;
@@ -434,6 +441,8 @@ test('reselecting the same search result creates a distinct jump request that ca
 });
 
 test('jumping to an image targets its card, and a later search jump drops the image target', async () => {
+  clearCharacterDetailCache();
+  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   global.fetch = fetchHarness.fetch;
@@ -459,6 +468,7 @@ test('jumping to an image targets its card, and a later search jump drops the im
 });
 
 async function withLastChatStorage(run, { desktop = true } = {}) {
+  clearCharacterDetailCache();
   const fetchHarness = createFetchHarness();
   const originalFetch = global.fetch;
   const previousLocalStorage = Object.getOwnPropertyDescriptor(global, 'localStorage');

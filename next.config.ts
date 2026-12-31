@@ -77,6 +77,8 @@ const nextConfig: NextConfig = {
   // 本地使用时隐藏 Next.js 开发工具悬浮按钮
   devIndicators: false,
   experimental: {
+    // 不让 next dev 往 AGENTS.md 写入升级提醒
+    agentUpgrade: false,
     // Next.js 16 的 proxy（中间件）会自动缓冲请求 body 以支持多次读取，
     // 默认上限 10MB。这里设为 11MB，以容纳 /api/upload 的 10MB 文件加上 multipart 表单开销；
     // /api/import（最高 200MB）已从 src/proxy.ts 的 matcher 排除，不经 proxy 缓冲，

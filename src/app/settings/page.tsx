@@ -682,6 +682,7 @@ export default function SettingsPage() {
                 <SamplingParamRow
                   id="settings-top-p"
                   label={t('settings.topP')}
+                  enableLabel={formatTemplate(t('settings.enableSamplingParam'), { label: t('settings.topP') })}
                   value={settings.top_p}
                   defaultValue={0.9}
                   min={0} max={1} step={0.01}
@@ -690,6 +691,7 @@ export default function SettingsPage() {
                 <SamplingParamRow
                   id="settings-top-k"
                   label={t('settings.topK')}
+                  enableLabel={formatTemplate(t('settings.enableSamplingParam'), { label: t('settings.topK') })}
                   value={settings.top_k}
                   defaultValue={40}
                   min={1} max={1000} step={1}
@@ -698,6 +700,7 @@ export default function SettingsPage() {
                 <SamplingParamRow
                   id="settings-frequency-penalty"
                   label={t('settings.frequencyPenalty')}
+                  enableLabel={formatTemplate(t('settings.enableSamplingParam'), { label: t('settings.frequencyPenalty') })}
                   value={settings.frequency_penalty}
                   defaultValue={0}
                   min={-2} max={2} step={0.05}
@@ -706,6 +709,7 @@ export default function SettingsPage() {
                 <SamplingParamRow
                   id="settings-presence-penalty"
                   label={t('settings.presencePenalty')}
+                  enableLabel={formatTemplate(t('settings.enableSamplingParam'), { label: t('settings.presencePenalty') })}
                   value={settings.presence_penalty}
                   defaultValue={0}
                   min={-2} max={2} step={0.05}
@@ -714,6 +718,7 @@ export default function SettingsPage() {
                 <SamplingParamRow
                   id="settings-repetition-penalty"
                   label={t('settings.repetitionPenalty')}
+                  enableLabel={formatTemplate(t('settings.enableSamplingParam'), { label: t('settings.repetitionPenalty') })}
                   value={settings.repetition_penalty}
                   defaultValue={1.1}
                   min={0} max={10} step={0.01}
@@ -722,6 +727,7 @@ export default function SettingsPage() {
                 <SamplingParamRow
                   id="settings-seed"
                   label={t('settings.seed')}
+                  enableLabel={formatTemplate(t('settings.enableSamplingParam'), { label: t('settings.seed') })}
                   value={settings.seed}
                   defaultValue={0}
                   min={0} max={2147483647} step={1}
@@ -736,6 +742,19 @@ export default function SettingsPage() {
               </div>
 
               <div className="space-y-3">
+                <label className="block rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
+                  <span className="mb-1.5 block">{t('settings.userName')}</span>
+                  <input
+                    type="text"
+                    value={settings.user_name}
+                    onChange={e => update('user_name', e.target.value)}
+                    placeholder={t('settings.userNamePlaceholder')}
+                    maxLength={128}
+                    className="input-rich w-full"
+                  />
+                  <span className="mt-1.5 block text-xs text-text-muted">{t('settings.userNameHint')}</span>
+                </label>
+
                 <label className="flex items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
                   <input
                     type="checkbox"
@@ -908,13 +927,14 @@ interface SamplingParamRowProps {
   value: number | null;
   /** 勾选启用时若当前值为 null，自动填入的初值 */
   defaultValue: number;
+  enableLabel: string;
   min: number;
   max: number;
   step: number;
   onChange: (v: number | null) => void;
 }
 
-function SamplingParamRow({ id, label, value, defaultValue, min, max, step, onChange }: SamplingParamRowProps) {
+function SamplingParamRow({ id, label, enableLabel, value, defaultValue, min, max, step, onChange }: SamplingParamRowProps) {
   const enabled = value !== null;
   return (
     <div className={`flex items-center gap-3 rounded-2xl border px-4 py-3 transition-colors ${
@@ -924,6 +944,7 @@ function SamplingParamRow({ id, label, value, defaultValue, min, max, step, onCh
     }`}>
       <input
         type="checkbox"
+        aria-label={enableLabel}
         checked={enabled}
         onChange={e => {
           if (e.target.checked) {

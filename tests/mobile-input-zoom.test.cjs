@@ -83,6 +83,8 @@ function evalCssLengthPx(expr, rootPx, declarations = {}) {
   }
   const pxMatch = trimmed.match(/^([0-9.]+)px$/);
   if (pxMatch) return Number(pxMatch[1]);
+  const pctMatch = trimmed.match(/^([0-9.]+)%$/);
+  if (pctMatch) return (Number(pctMatch[1]) / 100) * rootPx;
   const remMatch = trimmed.match(/^([0-9.]+)rem$/);
   if (remMatch) return Number(remMatch[1]) * rootPx;
   throw new Error(`Unsupported CSS length expression in test: ${expr}`);

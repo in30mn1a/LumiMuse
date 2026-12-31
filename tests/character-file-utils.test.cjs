@@ -7,7 +7,10 @@ const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader();
 
-const { filterUnreferencedLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
+const {
+  deleteUnreferencedLocalAssets,
+  filterUnreferencedLocalAssetUrls,
+} = require('../src/lib/local-asset-store.ts');
 
 const {
   collectLocalAssetUrlsFromContent,
@@ -327,5 +330,317 @@ test('copying a generated asset can target the duplicated character directory', 
     assert.equal(fs.readFileSync(copied.filePath, 'utf8'), 'image');
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('unreferenced asset filtering handles escaped JSON slashes, underscores, percent signs, cross-directory names, and external URLs', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE characters (avatar_url TEXT);
+      CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+    `);
+
+    // JSON-escaped slashes (\/) inside metadata versions
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+      JSON.stringify({
+        versions: [
+          {
+            content: 'history /api/files/generated/char-1/escaped-slash.png',
+            attachments: [{ url: '/api/files/attachments/percent_100%25_file.png' }],
+          },
+        ],
+      }).replaceAll('/', '\\/'),
+      'https://cdn.example/generated/char-1/external-only.png',
+    );
+    // Literal underscore/percent in agent_messages and non-matching wildcard lookalike
+    db.prepare('INSERT INTO agent_messages VALUES (?, ?)').run(
+      'sess-1',
+      JSON.stringify([{ type: 'image', url: '/api/files/attachments/agent_50%25_keep.png' }]),
+    );
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+      JSON.stringify({ generatedImages: [{ url: '/api/files/generated/char-1/shared-leaf.png' }] }),
+      '/api/files/attachments/agentX5025Xkeep.png',
+    );
+
+    const orphans = filterUnreferencedLocalAssetUrls(db, [
+      '/api/files/generated/char-1/escaped-slash.png',
+      '/api/files/attachments/percent_100%25_file.png',
+      '/api/files/attachments/agent_50%25_keep.png',
+      '/api/files/generated/char-1/shared-leaf.png',
+      // Same leaf filename in a different directory must NOT be protected
+      '/api/files/avatars/shared-leaf.png',
+      // Only referenced inside an external URL must NOT be protected
+      '/api/files/generated/char-1/external-only.png',
+      // Unreferenced underscore/percent filename must NOT be protected by wildcard-like lookalikes
+      '/api/files/attachments/agent_50%_orphan.png',
+    ]);
+
+    assert.deepEqual(orphans, [
+      '/api/files/avatars/shared-leaf.png',
+      '/api/files/generated/char-1/external-only.png',
+      '/api/files/attachments/agent_50%_orphan.png',
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('unreferenced asset filtering executes a filtered WHERE query with instr on messages', () => {
+  const executedSql = [];
+  const db = new Database(':memory:', {
+    verbose(sql) {
+      executedSql.push(sql.replace(/\s+/g, ' ').trim());
+    },
+  });
+
+  try {
+    db.exec(`
+      CREATE TABLE characters (avatar_url TEXT);
+      CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+      INSERT INTO messages VALUES ('{}', 'ordinary text');
+    `);
+    executedSql.length = 0;
+
+    const orphans = filterUnreferencedLocalAssetUrls(db, ['/api/files/generated/char-1/orphan.png']);
+    assert.deepEqual(orphans, ['/api/files/generated/char-1/orphan.png']);
+
+    const messageQueries = executedSql.filter(sql => /^SELECT .* FROM messages\b/i.test(sql));
+    assert.equal(messageQueries.length, 1, executedSql.join('\n'));
+    assert.match(messageQueries[0], /\bWHERE\b/i, messageQueries[0]);
+    assert.match(messageQueries[0], /\binstr\s*\(/i, messageQueries[0]);
+  } finally {
+    db.close();
+  }
+});
+
+test('unreferenced asset filtering falls back to a single filtered query per table above SQL bind limits', () => {
+  const executedSql = [];
+  const db = new Database(':memory:', {
+    verbose(sql) {
+      executedSql.push(sql.replace(/\s+/g, ' ').trim());
+    },
+  });
+
+  try {
+    db.exec(`
+      CREATE TABLE characters (avatar_url TEXT);
+      CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+      CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+    `);
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+      JSON.stringify({ generatedImages: [{ url: '/api/files/generated/char-a/item-510.png' }] }),
+      'ordinary message',
+    );
+    executedSql.length = 0;
+
+    const candidates = Array.from(
+      { length: 520 },
+      (_, index) => `/api/files/generated/char-a/item-${index}.png`,
+    );
+    const orphans = filterUnreferencedLocalAssetUrls(db, candidates);
+
+    assert.equal(orphans.length, 519);
+    assert.equal(orphans.includes('/api/files/generated/char-a/item-510.png'), false);
+    const messageQueries = executedSql.filter(sql => /^SELECT .* FROM messages\b/i.test(sql));
+    assert.equal(messageQueries.length, 1, executedSql.join('\n'));
+    assert.match(messageQueries[0], /\bWHERE\b/i, messageQueries[0]);
+    assert.equal(executedSql.length, 3, executedSql.join('\n'));
+  } finally {
+    db.close();
+  }
+});
+
+test('deleteUnreferencedLocalAssets re-checks only candidate rows with filtered SQL on concurrent writes', async t => {
+  const tempRoot = path.resolve(__dirname, '../.tmp-tests');
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const workspace = fs.mkdtempSync(path.join(tempRoot, 'watch-new-refs-'));
+  const publicRoot = path.join(workspace, 'public');
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+
+  const keepPath = path.join(publicRoot, 'generated', 'char-1', 'keep.png');
+  const removePath = path.join(publicRoot, 'generated', 'char-1', 'remove.png');
+  fs.mkdirSync(path.dirname(keepPath), { recursive: true });
+  fs.writeFileSync(keepPath, 'keep');
+  fs.writeFileSync(removePath, 'remove');
+
+  const executedSql = [];
+  const db = new Database(':memory:', {
+    verbose(sql) {
+      executedSql.push(sql.replace(/\s+/g, ' ').trim());
+    },
+  });
+  t.after(() => db.close());
+
+  db.exec(`
+    CREATE TABLE characters (avatar_url TEXT);
+    CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+    INSERT INTO messages VALUES ('{}', 'unrelated message');
+  `);
+  executedSql.length = 0;
+
+  const pending = deleteUnreferencedLocalAssets(
+    db,
+    ['/api/files/generated/char-1/keep.png', '/api/files/generated/char-1/remove.png'],
+    publicRoot,
+  );
+
+  // Concurrent write occurs while async file checks are pending
+  db.prepare('INSERT INTO messages VALUES (?, ?)').run(
+    JSON.stringify({ generatedImages: [{ url: '/api/files/generated/char-1/keep.png' }] }),
+    'newly referenced',
+  );
+
+  const deleted = await pending;
+  assert.equal(fs.existsSync(keepPath), true);
+  assert.equal(fs.existsSync(removePath), false);
+  assert.deepEqual(deleted.sort(), [
+    '/api/files/generated/char-1/remove.png',
+    '/generated/char-1/remove.png',
+  ]);
+
+  const messageSelects = executedSql.filter(sql => /^SELECT .* FROM messages\b/i.test(sql));
+  // Initial filterUnreferencedLocalAssetUrls + 1 concurrent re-check
+  assert.equal(messageSelects.length, 2, executedSql.join('\n'));
+  for (const sql of messageSelects) {
+    assert.match(sql, /\bWHERE\b/i, sql);
+    assert.match(sql, /\binstr\s*\(/i, sql);
+  }
+});
+
+const { parseStoredAttachments } = require(path.resolve(__dirname, '../src/lib/attachment-payload.ts'));
+const { collectMessageLocalAssetUrls } = require('../src/lib/local-asset-store.ts');
+
+// 与 master 的全表扫描口径完全一致的参照实现，用来判定 SQL 预筛是否会漏判引用。
+function fullScanUnreferenced(db, candidates) {
+  const remaining = new Map();
+  for (const url of candidates) {
+    const asset = resolveLocalAssetUrl(url);
+    const identity = asset && `${asset.dir}/${asset.filename}`;
+    if (identity && !remaining.has(identity)) remaining.set(identity, url);
+  }
+  if (remaining.size === 0) return [];
+
+  const mark = url => {
+    const asset = resolveLocalAssetUrl(url);
+    if (asset) remaining.delete(`${asset.dir}/${asset.filename}`);
+  };
+  for (const { avatar_url } of db.prepare('SELECT avatar_url FROM characters').iterate()) {
+    if (avatar_url) mark(avatar_url);
+  }
+  for (const message of db.prepare('SELECT metadata, content FROM messages').iterate()) {
+    for (const url of collectMessageLocalAssetUrls(message)) mark(url);
+    const raw = typeof message.metadata === 'string' ? message.metadata : JSON.stringify(message.metadata);
+    if (raw) {
+      for (const url of collectLocalAssetUrlsFromContent(raw)) mark(url);
+    }
+  }
+  for (const row of db.prepare('SELECT attachments_json FROM agent_messages WHERE attachments_json IS NOT NULL').iterate()) {
+    for (const attachment of parseStoredAttachments(row.attachments_json)) {
+      if (attachment.type === 'image' && attachment.url) mark(attachment.url);
+    }
+  }
+  return [...remaining.values()];
+}
+
+function createAssetTables(db) {
+  db.exec(`
+    CREATE TABLE characters (avatar_url TEXT);
+    CREATE TABLE messages (metadata TEXT NOT NULL, content TEXT);
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+  `);
+}
+
+test('SQL prefilter still protects non-ASCII and quote-containing filenames inside JSON strings', () => {
+  const db = new Database(':memory:');
+  try {
+    createAssetTables(db);
+    const unicodeName = '图片-记忆-01.png';
+    const unicodeUrl = `/api/files/generated/char-1/${unicodeName}`;
+    // 显式转义为非 ASCII 的 \uXXXX 序列，模拟 JSON 文本里中文被转义的历史/外部写入
+    const unicodeEscapedJson = JSON.stringify({ generatedImages: [{ url: unicodeUrl }] })
+      .replace(/[^\x00-\x7F]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+    assert.ok(unicodeEscapedJson.includes('\\u56fe'), unicodeEscapedJson);
+
+    const quoteName = 'say"hi".png';
+    const quoteUrl = `/api/files/attachments/${quoteName}`;
+    const quoteEscapedJson = JSON.stringify({ attachments: [{ url: quoteUrl }] });
+    assert.ok(quoteEscapedJson.includes('\\"'), quoteEscapedJson);
+
+    db.prepare('INSERT INTO characters VALUES (?)').run(`/api/files/avatars/${quoteName}`);
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(unicodeEscapedJson, '普通对话');
+    db.prepare('INSERT INTO messages VALUES (?, ?)').run(quoteEscapedJson, '正文无路径');
+    db.prepare('INSERT INTO agent_messages VALUES (?, ?)').run(
+      'sess-quote',
+      JSON.stringify([{ type: 'image', url: `/api/files/attachments/agent"say.png` }]),
+    );
+
+    const candidates = [
+      unicodeUrl,
+      `/generated/char-1/${unicodeName}`,
+      quoteUrl,
+      `/api/files/avatars/${quoteName}`,
+      '/api/files/attachments/agent"say.png',
+      '/api/files/generated/char-1/truly-orphan.png',
+      '/api/files/attachments/truly-orphan-图.png',
+    ];
+    const actual = filterUnreferencedLocalAssetUrls(db, candidates);
+    assert.deepEqual(actual, fullScanUnreferenced(db, candidates));
+    assert.deepEqual(actual, [
+      '/api/files/generated/char-1/truly-orphan.png',
+      '/api/files/attachments/truly-orphan-图.png',
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('SQL prefilter matches full-table scan across 1, 4, 5, 100, and 500 candidates (safe and special filenames)', () => {
+  const db = new Database(':memory:');
+  try {
+    createAssetTables(db);
+    const dirs = ['avatars', 'attachments', 'generated'];
+    const makePool = () => Array.from({ length: 600 }, (_, i) => {
+      const dir = dirs[i % dirs.length];
+      const name = i % 7 === 0
+        ? `图片${i}"特殊.png`
+        : `asset-${i % 50}_${(i * 13) % 17}.png`;
+      const sub = dir === 'generated' ? `char-${i % 5}/` : '';
+      return `/api/files/${dir}/${sub}${name}`;
+    });
+    const pool = makePool();
+
+    // 用一部分非候选 URL 填库（含转义与非转义形式、正文 URL、头像与 Agent 附件），制造噪声行
+    for (let i = 0; i < 80; i++) {
+      const poolUrl = pool[(i * 11 + 3) % pool.length];
+      const parsed = resolveLocalAssetUrl(poolUrl);
+      const rawUrl = `/${parsed.dir}/${parsed.filename}`;
+      const meta = i % 3 === 0
+        ? JSON.stringify({ versions: [{ attachments: [{ url: rawUrl }] }] })
+        : JSON.stringify({ note: '无关', custom: rawUrl }).replace(/[^\x00-\x7F]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+      const content = i % 4 === 0 ? `看图 ${rawUrl}?v=2` : `第 ${i} 条普通消息`;
+      db.prepare('INSERT INTO messages VALUES (?, ?)').run(meta, content);
+      if (i % 10 === 0) {
+        db.prepare('INSERT INTO characters VALUES (?)').run(rawUrl);
+      }
+      if (i % 15 === 0) {
+        db.prepare('INSERT INTO agent_messages VALUES (?, ?)').run('s1', JSON.stringify([{ type: 'image', url: rawUrl }]));
+      }
+    }
+
+    for (const n of [1, 4, 5, 100, 500]) {
+      const candidates = pool.slice(0, n);
+      const expected = fullScanUnreferenced(db, candidates);
+      assert.deepEqual(filterUnreferencedLocalAssetUrls(db, candidates), expected, `candidate count ${n}`);
+
+      // 打乱候选顺序并混入重复项、别名路径，仍应与全表扫描一致
+      const shuffled = [...candidates].reverse().flatMap(u => [u.replace('/api/files/', '/'), u]);
+      assert.deepEqual(filterUnreferencedLocalAssetUrls(db, shuffled), fullScanUnreferenced(db, shuffled), `shuffled ${n}`);
+    }
+  } finally {
+    db.close();
   }
 });

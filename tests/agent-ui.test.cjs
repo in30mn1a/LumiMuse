@@ -46,9 +46,11 @@ function useSearchParams() {
 // Toast 自带不随卸载清理的定时器，测试里改成同步记录
 const toasts = [];
 let onMarkdownRender = null;
+const forgottenBlobs = [];
 const mocks = {
   '@/components/ui/Toast': { useToast: () => ({ showToast: (message, type) => { toasts.push({ message, type }); } }) },
   '@/lib/i18n-context': { useTranslation: () => ({ t: key => key }) },
+  '@/lib/image-blob-cache': { forgetImageBlobs: async urls => { forgottenBlobs.push(urls); } },
   'next/navigation': { useRouter: () => router, useSearchParams },
   'next/link': {
     __esModule: true,
@@ -187,6 +189,7 @@ test.afterEach(async () => {
   global.fetch = originalFetch;
   replacedUrls.length = 0;
   toasts.length = 0;
+  forgottenBlobs.length = 0;
 });
 test.after(() => {
   Module._resolveFilename = originalResolve;
@@ -1335,15 +1338,38 @@ test('the composer shows context usage and its details, without real usage when 
   const view = renderPage(`session=${SESSION.id}`);
   const meter = await view.findByRole('button', { name: '上下文占用 20%' });
   assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 仅获得焦点不应自动弹出详情面板
   await act(async () => { meter.focus(); });
-  assert.ok(view.getByRole('dialog', { name: 'agent.context.title' }), 'keyboard focus opens the details');
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 点击触发按钮可展开，再点一次可收起
   fireEvent.click(meter);
   const panel = view.getByRole('dialog', { name: 'agent.context.title' });
+  assert.equal(meter.getAttribute('aria-expanded'), 'true');
   assert.ok(within(panel).getByText('54.4k / 272k（20%）'));
   assert.ok(within(panel).getByText('超过 204k（75%）时'));
   assert.ok(within(panel).getByText('输入 51.2k · 输出 812'));
   assert.ok(within(panel).getByText('缓存命中 48k'));
+  fireEvent.click(meter);
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 焦点在组件内部移动时保持打开，移出组件后自动关闭
+  fireEvent.click(meter);
+  const openPanel = view.getByRole('dialog', { name: 'agent.context.title' });
+  const compactButton = within(openPanel).getByRole('button', { name: 'agent.context.compact' });
+  await act(async () => { compactButton.focus(); });
+  assert.ok(view.getByRole('dialog', { name: 'agent.context.title' }), 'moving focus to the compact button keeps the dialog open');
   await act(async () => { view.getByRole('textbox', { name: 'agent.inputLabel' }).focus(); });
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null, 'moving focus outside the meter closes the dialog');
+
+  // Escape 关闭并把焦点交还给触发按钮
+  fireEvent.click(meter);
+  const reopenedPanel = view.getByRole('dialog', { name: 'agent.context.title' });
+  await act(async () => { within(reopenedPanel).getByRole('button', { name: 'agent.context.compact' }).focus(); });
   fireEvent.keyDown(document, { key: 'Escape' });
   assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
   assert.equal(document.activeElement, meter, 'focus returns to the meter');
@@ -2223,4 +2249,172 @@ test('useAgentChat coalesces burst SSE events per animation frame and flushes on
     streamController.close();
     await sendPromise;
   });
+});
+
+test('deleting a session from the sidebar can be canceled without sending DELETE', async () => {
+  const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION, other], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(SESSION.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${SESSION.title}` }));
+  const dialog = await view.findByRole('dialog');
+  assert.ok(within(dialog).getByText('agent.deleteSessionConfirm'));
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  assert.equal(calls.some(call => call.method === 'DELETE'), false);
+  assert.ok(sidebar.getByText(SESSION.title));
+  assert.deepEqual(replacedUrls, []);
+});
+
+test('confirming deletion of the active session deletes it, cleans image blobs, and redirects to /agent', async () => {
+  const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };
+  const deletedUrls = ['/api/files/deleted-1.png'];
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION, other], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'DELETE') {
+      return json({ ok: true, deletedUrls });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(SESSION.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${SESSION.title}` }));
+  const dialog = await view.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.delete' }));
+
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  await waitFor(() => assert.ok(sidebar.queryByText(SESSION.title) === null));
+  assert.ok(sidebar.getByText(other.title));
+
+  const deleteCall = calls.find(call => call.method === 'DELETE');
+  assert.ok(deleteCall);
+  assert.equal(deleteCall.url, `/api/agent/sessions/${SESSION.id}`);
+  assert.equal(deleteCall.headers.get('content-type'), 'application/json');
+  assert.deepEqual(forgottenBlobs, [deletedUrls]);
+  assert.deepEqual(replacedUrls, ['/agent']);
+  assert.deepEqual(toasts, []);
+});
+
+test('confirming deletion of an inactive session removes it without redirecting', async () => {
+  const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION, other], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === `/api/agent/sessions/${other.id}` && call.method === 'DELETE') {
+      return json({ ok: true, deletedUrls: [] });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(other.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${other.title}` }));
+  const dialog = await view.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.delete' }));
+
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  await waitFor(() => assert.ok(sidebar.queryByText(other.title) === null));
+  assert.ok(sidebar.getByText(SESSION.title));
+  assert.ok(calls.some(call => call.method === 'DELETE' && call.url === `/api/agent/sessions/${other.id}`));
+  assert.deepEqual(forgottenBlobs, [[]]);
+  assert.deepEqual(replacedUrls, []);
+  assert.deepEqual(toasts, []);
+});
+
+test('a failed session deletion shows an error toast without redirecting or removing the row', async () => {
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'DELETE') {
+      return json({ error: 'cannot delete session' }, 500);
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(SESSION.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${SESSION.title}` }));
+  const dialog = await view.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.delete' }));
+
+  await waitFor(() => assert.deepEqual(toasts, [{ message: 'common.operationFailed: cannot delete session', type: 'error' }]));
+  assert.ok(sidebar.getByText(SESSION.title));
+  assert.deepEqual(replacedUrls, []);
+  assert.deepEqual(forgottenBlobs, []);
+});
+
+test('session list shows an error alert on load failure and recovers when retry is clicked', async () => {
+  let listAttempts = 0;
+  const calls = installFetch(call => {
+    if (call.url === '/api/agent/sessions?limit=50') {
+      listAttempts += 1;
+      if (listAttempts === 1) return json({ error: 'sessions offline' }, 500);
+      return json({ sessions: [SESSION], has_more: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage('');
+  const sidebar = within(view.container.querySelector('aside'));
+
+  const alert = await sidebar.findByRole('alert');
+  assert.match(alert.textContent, /common\.loadFailed: sessions offline/);
+
+  fireEvent.click(within(alert).getByRole('button', { name: 'common.retry' }));
+  await sidebar.findByText(SESSION.title);
+  assert.ok(sidebar.queryByRole('alert') === null);
+  assert.equal(calls.filter(call => call.url === '/api/agent/sessions?limit=50').length, 2);
+});
+
+test('session list load-more paginates older sessions, deduplicates overlapping IDs, and hides when exhausted', async () => {
+  const second = { ...SESSION, id: 'agent-session-2', title: '第二个会话' };
+  const third = { ...SESSION, id: 'agent-session-3', title: '第三个会话' };
+  const calls = installFetch(call => {
+    if (call.url === '/api/agent/sessions?limit=50') {
+      return json({ sessions: [SESSION, second], has_more: true });
+    }
+    if (call.url === '/api/agent/sessions?limit=50&offset=2') {
+      return json({ sessions: [{ ...second, title: '第二个会话（重复）' }, third], has_more: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage('');
+  const sidebar = within(view.container.querySelector('aside'));
+
+  await sidebar.findByText(SESSION.title);
+  assert.ok(sidebar.getByText(second.title));
+  const loadMoreButton = sidebar.getByRole('button', { name: 'agent.loadMore' });
+
+  fireEvent.click(loadMoreButton);
+  await sidebar.findByText(third.title);
+  await waitFor(() => assert.ok(sidebar.queryByRole('button', { name: 'agent.loadMore' }) === null));
+
+  assert.equal(sidebar.getAllByText(second.title).length, 1);
+  assert.ok(sidebar.queryByText('第二个会话（重复）') === null);
+  assert.ok(calls.some(call => call.url === '/api/agent/sessions?limit=50&offset=2'));
 });

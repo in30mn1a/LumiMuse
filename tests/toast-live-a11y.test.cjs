@@ -199,7 +199,7 @@ test('explicit mobile chat icon controls expose 44px touch targets', () => {
     assert.match(button.className, /min-w-11/, `${name} needs a 44px minimum width`);
   }
   // 标题按钮是整行文字控件（min-w-0 以便截断），只约束高度
-  assert.match(within(header).getByRole('button', { name: 'chat.switchConversation' }).className, /min-h-11/);
+  assert.match(within(header).getByRole('button', { name: /chat\.switchConversation/ }).className, /min-h-11/);
 });
 
 test('the duplicate menu item blocks linked snapshots while the conversation is streaming', () => {

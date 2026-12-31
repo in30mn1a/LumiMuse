@@ -9,25 +9,35 @@ const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const React = require('react');
 const { cleanup, render, fireEvent } = require('@testing-library/react');
-const filename = require('node:path').resolve(__dirname, '../src/components/ui/TagChipInput.tsx');
+const path = require('node:path');
+const filename = path.resolve(__dirname, '../src/components/ui/TagChipInput.tsx');
+const iconButtonFilename = path.resolve(__dirname, '../src/components/ui/IconButton.tsx');
 const originalLoad = Module._load;
-const componentModule = new Module(filename, module);
-componentModule.filename = filename;
-componentModule.paths = module.paths;
+
+function compileTsx(filePath) {
+  const mod = new Module(filePath, module);
+  mod.filename = filePath;
+  mod.paths = module.paths;
+  mod._compile(ts.transpileModule(fs.readFileSync(filePath, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    fileName: filePath,
+  }).outputText, filePath);
+  return mod.exports;
+}
+
+const iconButtonModule = compileTsx(iconButtonFilename);
 Module._load = function(request, parent, isMain) {
   if (request === '@/lib/i18n-context') return { useTranslation: () => ({ t: key => key }) };
   if (request === '@/components/ui/icons') return { XIcon: () => null };
+  if (request === '@/components/ui/IconButton') return iconButtonModule;
   return originalLoad.call(this, request, parent, isMain);
 };
+let TagChipInput;
 try {
-  componentModule._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-    fileName: filename,
-  }).outputText, filename);
+  TagChipInput = compileTsx(filename).default;
 } finally {
   Module._load = originalLoad;
 }
-const TagChipInput = componentModule.exports.default;
 
 function setup(initialValue = '') {
   const changes = [];

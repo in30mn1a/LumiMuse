@@ -10,8 +10,7 @@ import {
   sanitizeReasoningEffortByModel,
 } from '@/lib/reasoning-effort';
 import { sanitizePinnedModels, togglePinnedModel } from '@/lib/pinned-models';
-import MessageBubble from './MessageBubble';
-import ChatInput from './ChatInput';
+import ChatInput, { type ChatInputHandle } from './ChatInput';
 import ChatHeader from './ChatHeader';
 import ChatToolbar from './ChatToolbar';
 import ChatMessageList from './ChatMessageList';
@@ -33,7 +32,6 @@ import {
   toggleMessageSelection,
   type MessageSelection,
 } from '@/lib/message-selection';
-import { stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
@@ -82,6 +80,9 @@ export default function ChatView({
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
+  // undefined 表示 /api/settings 尚未返回；空串才是已加载但未设置显示名。
+  const [userName, setUserName] = useState<string | undefined>(undefined);
+  const [clientTimezone, setClientTimezone] = useState('');
   const [currentModel, setCurrentModel] = useState('');
   // 思考强度：'default' 时请求体不发送 reasoning_effort 字段
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('default');
@@ -121,15 +122,23 @@ export default function ChatView({
     void prefetchImageManagerModal();
   }, [characterId]);
 
-  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession(sessionOptions);
+  const { activeConversation, navigation, status, messageList, pill, actions } = useChatSession({
+    ...sessionOptions,
+    userName,
+    clientTimezone,
+  });
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
-  const { visibleMessages, streamingText, isStreamingHere } = messageList;
+  const { visibleMessages, isStreamingHere } = messageList;
   const {
     conversationLoadError, initialMessagesError, memories, memoryExtractStatus,
     serverUnextractedCount, serverTotalTokens, streamingUsage,
   } = status;
-  const { getActiveContext, isMessageListNearBottom, scrollToBottom } = actions;
+  const { getActiveContext, handleSummarize, isMessageListNearBottom, scrollToBottom } = actions;
   const openConvDrawer = useCallback(() => setConvDrawerOpen(true), []);
+  const chatInputRef = useRef<ChatInputHandle>(null);
+  const handleInsertQuickReply = useCallback((text: string) => {
+    chatInputRef.current?.insertDraft(text);
+  }, []);
 
   useEffect(() => {
     onSidebarChatChange?.(characterId ? {
@@ -419,6 +428,8 @@ export default function ChatView({
         setShowTimestamps(s.show_timestamps ?? true);
         setRenderMarkdown(s.render_markdown ?? false);
         writeRenderMarkdownCache(s.render_markdown ?? false);
+        setUserName(s.user_name ?? '');
+        setClientTimezone(s.client_timezone ?? '');
         const model = s.model || '';
         const storedEffort = s.reasoning_effort ?? 'default';
         const byModel = sanitizeReasoningEffortByModel(s.reasoning_effort_by_model);
@@ -455,12 +466,12 @@ export default function ChatView({
     return () => controller.abort();
   }, [showToast, t]);
 
-  const openScopedConvModal = (kind: 'delete-conv' | 'duplicate-conv' | 'reset-extraction') => {
+  const openScopedConvModal = useCallback((kind: 'delete-conv' | 'duplicate-conv' | 'reset-extraction') => {
     if (!characterId || !activeConvId) return;
     setScopedModal({ kind, characterId, convId: activeConvId });
-  };
+  }, [characterId, activeConvId]);
 
-  const openRename = () => {
+  const openRename = useCallback(() => {
     if (!characterId || !activeConversation) return;
     setScopedModal({
       kind: 'rename-conv',
@@ -468,7 +479,40 @@ export default function ChatView({
       convId: activeConversation.id,
       title: activeConversation.title,
     });
-  };
+  }, [characterId, activeConversation]);
+
+  const openResetExtraction = useCallback(() => openScopedConvModal('reset-extraction'), [openScopedConvModal]);
+  const openDuplicateConv = useCallback(() => openScopedConvModal('duplicate-conv'), [openScopedConvModal]);
+  const openDeleteConv = useCallback(() => openScopedConvModal('delete-conv'), [openScopedConvModal]);
+  const openMemories = useCallback(() => setMemoriesOpen(true), []);
+  const openTokenBreakdown = useCallback(() => setTokenBreakdownOpen(true), []);
+  const openImageManager = useCallback(() => setImageManagerOpen(true), []);
+  const handleHeaderSummarize = useCallback(() => {
+    if (activeConvId) void handleSummarize(activeConvId);
+  }, [activeConvId, handleSummarize]);
+
+  const isRealTokenCount = Boolean(lastRealUsage);
+  const headerStatus = useMemo(() => (
+    <ChatToolbar
+      activeConversation={activeConversation}
+      unextractedCount={unextractedCount}
+      memoryExtractStatus={memoryExtractStatus}
+      tokenCount={tokenCount}
+      isRealTokenCount={isRealTokenCount}
+      onOpenResetExtraction={openResetExtraction}
+      onOpenMemories={openMemories}
+      onOpenTokenBreakdown={openTokenBreakdown}
+    />
+  ), [
+    activeConversation,
+    unextractedCount,
+    memoryExtractStatus,
+    tokenCount,
+    isRealTokenCount,
+    openResetExtraction,
+    openMemories,
+    openTokenBreakdown,
+  ]);
 
   if (!character) {
     return (
@@ -500,30 +544,6 @@ export default function ChatView({
     );
   }
 
-  const streamingMessage: Message = {
-    id: 'streaming',
-    conversation_id: '',
-    role: 'assistant',
-    content: isStreamingHere ? stripInlinePrompt(streamingText) : '',
-    token_count: 0,
-    created_at: new Date().toISOString(),
-    metadata: {},
-  };
-  const streamingBubble = (
-    <div className="mb-4">
-      <MessageBubble
-        message={streamingMessage}
-        characterName={character.name}
-        avatarUrl={character.avatar_url}
-        showTimestamps={false}
-        renderMarkdown={renderMarkdown}
-        isStreaming
-        isLoading={isStreamingHere ? !streamingText : true}
-        loadingLabel={status.webSearching ? t('chat.webSearching') : undefined}
-      />
-    </div>
-  );
-
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <ChatHeader
@@ -535,30 +555,17 @@ export default function ChatView({
         summarizing={status.summarizing}
         duplicating={status.duplicating}
         canSelectMessages={Boolean(activeConversation) && !isStreamingHere && selectableIds.length > 0}
-        status={(
-          <ChatToolbar
-            activeConversation={activeConversation}
-            unextractedCount={unextractedCount}
-            memoryExtractStatus={memoryExtractStatus}
-            tokenCount={tokenCount}
-            isRealTokenCount={!!lastRealUsage}
-            onOpenResetExtraction={() => openScopedConvModal('reset-extraction')}
-            onOpenMemories={() => setMemoriesOpen(true)}
-            onOpenTokenBreakdown={() => setTokenBreakdownOpen(true)}
-          />
-        )}
+        status={headerStatus}
         onOpenSidebar={onOpenSidebar}
         onOpenSearch={onOpenSearch}
         onOpenConvDrawer={openConvDrawer}
         onNewChat={requestNewChat}
-        onRename={() => openRename()}
-        onSummarize={() => {
-          if (activeConvId) void actions.handleSummarize(activeConvId);
-        }}
-        onDuplicate={() => openScopedConvModal('duplicate-conv')}
+        onRename={openRename}
+        onSummarize={handleHeaderSummarize}
+        onDuplicate={openDuplicateConv}
         onSelectMessages={startMessageSelection}
-        onOpenImageManager={() => setImageManagerOpen(true)}
-        onRequestDelete={() => openScopedConvModal('delete-conv')}
+        onOpenImageManager={openImageManager}
+        onRequestDelete={openDeleteConv}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -577,10 +584,10 @@ export default function ChatView({
           <ErrorBoundary>
             <ChatMessageList
               {...messageList}
+              onInsertQuickReply={handleInsertQuickReply}
               showTimestamps={showTimestamps}
               renderMarkdown={renderMarkdown}
               character={character}
-              streamingBubble={streamingBubble}
               versionInfoByMessageId={versionInfoByMessageId}
               onDelete={requestDeleteMessage}
               onBranchFromHere={requestBranchFromMessage}
@@ -607,6 +614,7 @@ export default function ChatView({
           {/* 多选时只隐藏不卸载：输入框里没发出去的草稿和附件要留着 */}
           <div className={selectingMessages ? 'hidden' : 'contents'}>
             <ChatInput
+              ref={chatInputRef}
               onSend={actions.handleSend}
               onStop={actions.handleStop}
               disabled={isStreamingHere}

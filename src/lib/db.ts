@@ -537,6 +537,13 @@ function migrate(db: Database.Database): void {
     }
   })();
 
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memories_character_status_priority
+      ON memories(character_id, status, COALESCE(pinned, 0) DESC, COALESCE(importance, 0) DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_character_status_created
+      ON memories(character_id, status, created_at);
+  `);
+
   const backfillMarker = db.prepare('SELECT value FROM settings WHERE key = ?')
     .get(MEMORY_DEFAULTS_BACKFILL_KEY) as { value: string } | undefined;
   const backfillPending = backfillMarker?.value === '0';

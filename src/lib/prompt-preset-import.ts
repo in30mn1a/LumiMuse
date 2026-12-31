@@ -45,7 +45,7 @@ import {
 } from '@/lib/spreset-protocol';
 import { PresetImportReport, PresetImportWarning, PresetMarkerKey } from '@/types';
 
-/** 酒馆内建 marker → LumiMuse 核心 marker 映射（含世界书 worldInfoBefore / worldInfoAfter）。 */
+/** 酒馆内建 marker → LumiMuse 核心 marker 的映射（Q3 + 扩展，含世界书 worldInfoBefore / worldInfoAfter）。 */
 const CORE_MARKER_MAP: Record<string, PresetMarkerKey> = {
   charDescription: 'charDescription',
   charPersonality: 'charPersonality',
@@ -54,6 +54,7 @@ const CORE_MARKER_MAP: Record<string, PresetMarkerKey> = {
   chatHistory: 'chatHistory',
   // LumiMuse 特有；纳入映射以保证 SillyTavern 兼容格式导出后仍能回导。
   memoryPackage: 'memoryPackage',
+  charOtherInfo: 'charOtherInfo',
   worldInfoBefore: 'worldInfoBefore',
   worldInfoAfter: 'worldInfoAfter',
 };

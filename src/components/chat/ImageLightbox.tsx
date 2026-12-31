@@ -198,6 +198,8 @@ export function ImageLightbox({
       onClose={onClose}
       ariaLabel={t('message.imagePreviewTitle')}
       padded={false}
+      viewportBound={false}
+      scrollable={false}
       overlayClassName="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm"
       dialogClassName="relative flex h-full w-full flex-col items-center justify-center bg-transparent outline-none"
     >

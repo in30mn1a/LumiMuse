@@ -697,3 +697,45 @@ test('两协议都不命中：strip_tags=[] 且 story_plot_strip=false', () => {
   assert.equal(preset.story_plot_strip, false);
   assert.deepEqual(preset.strip_tags, []);
 });
+
+test('charOtherInfo marker 在 LumiMuse 原生与 SillyTavern 兼容导出回导中保持 is_marker 与 marker_key', () => {
+  const source = presetLib.createPreset({ name: 'char-other-info-roundtrip' });
+  presetLib.upsertEntry({
+    preset_id: source.id,
+    name: 'Character Description',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'charDescription',
+    enabled: true,
+    sort_order: 10,
+  });
+  presetLib.upsertEntry({
+    preset_id: source.id,
+    name: 'Character Other Info',
+    role: 'user',
+    content: '',
+    is_marker: true,
+    marker_key: 'charOtherInfo',
+    enabled: false,
+    sort_order: 20,
+  });
+
+  const nativeExport = exportLib.buildLumiMusePresetExport(source.id);
+  const nativeReport = importLib.importSillyTavernPreset(JSON.stringify(nativeExport));
+  const nativeMarker = presetLib.listEntries(nativeReport.preset_id).find(e => e.marker_key === 'charOtherInfo');
+  assert.ok(nativeMarker, '原生往返应保留 charOtherInfo');
+  assert.equal(nativeMarker.is_marker, true);
+  assert.equal(nativeMarker.marker_key, 'charOtherInfo');
+  assert.equal(nativeMarker.role, 'user');
+  assert.equal(nativeMarker.enabled, false);
+
+  const stExport = exportLib.buildSillyTavernPresetExport(source.id);
+  const stReport = importLib.importSillyTavernPreset(JSON.stringify(stExport));
+  const stMarker = presetLib.listEntries(stReport.preset_id).find(e => e.marker_key === 'charOtherInfo');
+  assert.ok(stMarker, 'SillyTavern 兼容往返应保留 charOtherInfo');
+  assert.equal(stMarker.is_marker, true);
+  assert.equal(stMarker.marker_key, 'charOtherInfo');
+  assert.equal(stMarker.role, 'user');
+  assert.equal(stMarker.enabled, false);
+});

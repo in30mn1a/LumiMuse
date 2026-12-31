@@ -13,35 +13,89 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const testsDir = path.join(root, 'tests');
 
-function listMatchingTests() {
-  const entries = fs.readdirSync(testsDir);
-  return entries
-    .filter(name => name.endsWith('.test.cjs') || name.endsWith('-smoke.cjs') || name.endsWith('.e2e.cjs'))
-    .sort()
-    .map(name => path.join('tests', name));
+const DEFAULT_TEST_TIMEOUT_MS = 180_000;
+
+function resolveTestTimeoutMs(env = process.env) {
+  const raw = env.LUMIMUSE_TEST_TIMEOUT_MS ?? env.TEST_TIMEOUT_MS;
+  if (raw === undefined || raw === '') return DEFAULT_TEST_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid test timeout value: ${raw}`);
+  }
+  return Math.floor(parsed);
 }
 
-const files = listMatchingTests();
-if (files.length === 0) {
-  console.error('No test files matched tests/*.test.cjs, tests/*-smoke.cjs or tests/*.e2e.cjs');
-  process.exit(1);
+function listMatchingTests(dir = testsDir) {
+  const entries = fs.readdirSync(dir).sort();
+  const unitFiles = [];
+  const heavyFiles = [];
+  for (const name of entries) {
+    if (name.endsWith('.test.cjs')) {
+      unitFiles.push(path.join('tests', name));
+    } else if (name.endsWith('-smoke.cjs') || name.endsWith('.e2e.cjs')) {
+      heavyFiles.push(path.join('tests', name));
+    }
+  }
+  return { unitFiles, heavyFiles };
 }
 
-const result = spawnSync(
-  process.execPath,
-  ['--require', './tests/helpers/preload-ts-cache.cjs', '--test', ...files],
-  {
-    cwd: root,
-    stdio: 'inherit',
-    env: process.env,
-    // Windows needs shell:false with absolute node + relative file args.
-    shell: false,
-  },
-);
+function runTestPhase(files, { concurrency = null, timeoutMs = resolveTestTimeoutMs() } = {}) {
+  if (files.length === 0) return 0;
 
-if (result.error) {
-  console.error(result.error);
-  process.exit(1);
+  const extraArgs = [`--test-timeout=${timeoutMs}`];
+  if (concurrency !== null) {
+    extraArgs.push(`--test-concurrency=${concurrency}`);
+  }
+
+  const result = spawnSync(
+    process.execPath,
+    [...extraArgs, '--require', './tests/helpers/preload-ts-cache.cjs', '--test', ...files],
+    {
+      cwd: root,
+      stdio: 'inherit',
+      env: process.env,
+      // Windows needs shell:false with absolute node + relative file args.
+      shell: false,
+    },
+  );
+
+  if (result.error) {
+    console.error(result.error);
+    return 1;
+  }
+
+  if (result.signal) {
+    console.error(`Test phase terminated by signal ${result.signal}`);
+    return 1;
+  }
+
+  return result.status ?? 1;
 }
 
-process.exit(result.status ?? 1);
+function main() {
+  const { unitFiles, heavyFiles } = listMatchingTests();
+  if (unitFiles.length === 0 && heavyFiles.length === 0) {
+    console.error('No test files matched tests/*.test.cjs, tests/*-smoke.cjs or tests/*.e2e.cjs');
+    process.exit(1);
+  }
+
+  const timeoutMs = resolveTestTimeoutMs();
+  const unitStatus = runTestPhase(unitFiles, { timeoutMs });
+  if (unitStatus !== 0) {
+    process.exit(unitStatus);
+  }
+
+  const heavyStatus = runTestPhase(heavyFiles, { concurrency: 1, timeoutMs });
+  process.exit(heavyStatus);
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  DEFAULT_TEST_TIMEOUT_MS,
+  listMatchingTests,
+  resolveTestTimeoutMs,
+  runTestPhase,
+};

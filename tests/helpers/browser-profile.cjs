@@ -4,24 +4,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
+function resolveBrowserProfile(tmpRoot, env = process.env) {
+  const configured = (env.LUMIMUSE_TEST_BROWSER_PROFILE || '').trim();
+  const shared = Boolean(configured);
+  // 浏览器配置持续写盘，默认放到临时构建目录避免触发源码监听；仅在显式配置时复用共享目录。
+  const profile = shared ? path.resolve(configured) : path.join(tmpRoot, '.next', 'test-chromium');
+  return { shared, profile };
+}
+
 async function withBrowser(tmpRoot, baseUrl, run) {
-  const shared = process.platform === 'win32' && process.env.GITHUB_ACTIONS !== 'true';
-  // CI 的浏览器配置持续写盘，放到构建目录避免触发源码监听。
-  const profile = shared ? 'E:\\AI-Browser\\Shared' : path.join(tmpRoot, '.next', 'test-chromium');
-  if (!shared) fs.mkdirSync(profile);
+  const { shared, profile } = resolveBrowserProfile(tmpRoot);
+  if (!shared) fs.mkdirSync(profile, { recursive: true });
   for (let dir = profile; ; dir = path.dirname(dir)) {
     const stat = fs.lstatSync(dir);
     assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), 'Invalid browser profile directory: ' + dir);
     assert.equal(fs.realpathSync.native(dir), dir, 'Redirected browser profile: ' + dir);
     if (path.dirname(dir) === dir) break;
   }
-  if (shared) {
+  if (shared && process.platform === 'win32') {
+    const escapedProfile = profile.replace(/'/g, "''");
     // 只返回独立配置是否被占用，不读取其他窗口内容或连接调试端口。
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
       "$ErrorActionPreference = 'Stop'",
       `$filter = "Name = 'chrome.exe' OR Name = 'chromium.exe' OR Name = 'msedge.exe'"`,
       `$busy = Get-CimInstance Win32_Process -Filter $filter | Where-Object {`,
-      `  ($_.CommandLine -replace '/', '\\') -like '*${profile}*'`,
+      `  ($_.CommandLine -replace '/', '\\') -like '*${escapedProfile}*'`,
       '}',
       'if ($busy) { throw "The shared Chromium profile is in use" }',
     ].join('\n')], { windowsHide: true });
@@ -48,4 +55,4 @@ async function withBrowser(tmpRoot, baseUrl, run) {
   }
 }
 
-module.exports = { withBrowser };
+module.exports = { resolveBrowserProfile, withBrowser };

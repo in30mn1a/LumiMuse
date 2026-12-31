@@ -96,7 +96,7 @@ async function checkChat(page) {
   await button(original, '重新生成').click();
   const updated = row(page, '模拟回复 2');
   await expect(updated).toBeVisible();
-  await expect(button(page, '继续说说 2')).toBeInViewport({ timeout: 5000 });
+  await expect(button(page, '继续说说 2')).toBeInViewport();
   await expect(original).toHaveCount(0);
   await button(updated, '编辑消息').click();
   const editing = page.locator('[data-virtual-index]').filter({ has: page.locator('textarea') });

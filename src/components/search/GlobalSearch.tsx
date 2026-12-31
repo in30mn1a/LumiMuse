@@ -91,6 +91,7 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
       onClose={dateOpen ? closeCalendar : onClose}
       ariaLabel={t('search.placeholder') || t('search.dialogLabel')}
       padded={false}
+      scrollable={false}
       dialogClassName="surface-panel w-full max-w-xl overflow-hidden outline-none"
       overlayClassName="fixed inset-0 z-[70] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-sm"
     >

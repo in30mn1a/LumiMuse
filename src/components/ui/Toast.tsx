@@ -20,9 +20,15 @@ import {
   useContext,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from '@/lib/i18n-context';
+
+const emptySubscribe = () => () => {};
+const getClientSnapshot = () => typeof document !== 'undefined';
+const getServerSnapshot = () => false;
 
 export type ToastType = 'success' | 'error' | 'info';
 
@@ -73,6 +79,9 @@ function ToastViewport({
   onDismiss: (id: number) => void;
 }) {
   const { t } = useTranslation();
+  const isClient = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
+  if (!isClient) return null;
+
   const politeItems = items.filter(item => item.type !== 'error');
   const errorItems = items.filter(item => item.type === 'error');
 
@@ -99,8 +108,13 @@ function ToastViewport({
     </div>
   );
 
-  return (
-    <div className="pointer-events-none fixed bottom-6 left-1/2 z-[100] flex -translate-x-1/2 flex-col items-center gap-2">
+  // Portal 到 body 顶层并标记 data-modal-exempt：Modal 背景隔离只处理 body 直接子节点，
+  // inert / aria-hidden 一旦加在祖先上就不可被子节点豁免，因此 Toast 必须独立于页面根容器挂载。
+  return createPortal(
+    <div
+      data-modal-exempt="true"
+      className="pointer-events-none fixed bottom-6 left-1/2 z-[100] flex -translate-x-1/2 flex-col items-center gap-2"
+    >
       <div
         role="status"
         aria-live="polite"
@@ -117,7 +131,8 @@ function ToastViewport({
       >
         {errorItems.map(renderToast)}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

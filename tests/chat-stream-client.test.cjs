@@ -270,3 +270,64 @@ test('buildClientTimePayload returns chat request time fields', () => {
   assert.equal(typeof payload.client_timezone, 'string');
   assert.equal(typeof payload.client_utc_offset_minutes, 'number');
 });
+
+test('handleChatSseEvent accepts 1 to 3 valid suggestions, rejects empty/4-item/blank arrays, and reports suggestion_status', () => {
+  const received = [];
+  const statuses = [];
+  const handlers = {
+    onChunk() {},
+    onMemoryExtracting() {},
+    getErrorMessage: () => 'fallback',
+    onSuggestions: value => received.push(value),
+    onSuggestionStatus: value => statuses.push(value),
+  };
+
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestions: { messageId: 'm1', version: 0, items: ['一条'] },
+    suggestion_status: 'parsed',
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestions: { messageId: 'm2', version: 1, items: ['一条', '两条'] },
+    suggestion_status: 'parsed',
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestions: { messageId: 'm3', version: 0, items: ['一', '二', '三'] },
+    suggestion_status: 'parsed',
+  }), handlers);
+  // Empty, 4-item, and blank-item arrays must not trigger onSuggestions
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestions: { messageId: 'm4', version: 0, items: [] },
+    suggestion_status: 'invalid_format',
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestions: { messageId: 'm5', version: 0, items: ['一', '二', '三', '四'] },
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestions: { messageId: 'm6', version: 0, items: ['一', '   '] },
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestion_status: 'missing_marker',
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestion_status: 'filtered',
+  }), handlers);
+  handleChatSseEvent('done', JSON.stringify({
+    token_count: 10,
+    suggestion_status: 'unknown_status',
+  }), handlers);
+
+  assert.deepEqual(received, [
+    { messageId: 'm1', version: 0, items: ['一条'] },
+    { messageId: 'm2', version: 1, items: ['一条', '两条'] },
+    { messageId: 'm3', version: 0, items: ['一', '二', '三'] },
+  ]);
+  assert.deepEqual(statuses, ['parsed', 'parsed', 'parsed', 'invalid_format', 'missing_marker', 'filtered']);
+});

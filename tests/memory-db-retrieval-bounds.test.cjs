@@ -1206,3 +1206,371 @@ test('vector retrieval 可召回默认第 5000 条之后低 importance 但精确
   assert.ok(result.selectedMemories.some(memory => memory.id === 'semantic-exact'));
   assert.match(result.text, /青柠气泡水/);
 });
+
+test('memories migration adds composite status/sort indexes used without temp B-tree sorts and upgrades legacy tables', () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  db.exec(`
+    CREATE TABLE characters (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+      updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+    );
+
+    CREATE TABLE memories (
+      id TEXT PRIMARY KEY,
+      character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      content TEXT NOT NULL,
+      confidence REAL NOT NULL DEFAULT 0.8,
+      tags TEXT NOT NULL DEFAULT '[]',
+      source_msg_ids TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝');
+    INSERT INTO memories (id, character_id, category, content, created_at, updated_at)
+    VALUES ('legacy-mem-1', 'char-a', '话题历史', '旧表遗留记忆', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+  `);
+
+  const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
+  __migrateForTests(db);
+  __migrateForTests(db);
+
+  const indexNames = db.prepare('PRAGMA index_list(memories)').all().map(row => row.name);
+  assert.ok(indexNames.includes('idx_memories_character'));
+  assert.ok(indexNames.includes('idx_memories_character_status_priority'));
+  assert.ok(indexNames.includes('idx_memories_character_status_created'));
+
+  const priorityPlan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT * FROM memories
+    WHERE character_id = ?
+      AND status = 'active'
+      AND (
+        COALESCE(pinned, 0) > 0
+        OR COALESCE(importance, 0) >= 0.85
+        OR memory_kind = 'character_promise'
+      )
+    ORDER BY
+      COALESCE(pinned, 0) DESC,
+      COALESCE(importance, 0) DESC,
+      updated_at DESC
+  `).all('char-a');
+  assert.ok(
+    priorityPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')),
+    `expected priority query to use idx_memories_character_status_priority, got ${JSON.stringify(priorityPlan)}`,
+  );
+  assert.equal(
+    priorityPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')),
+    false,
+    `expected priority query to avoid temp B-tree sort, got ${JSON.stringify(priorityPlan)}`,
+  );
+
+  const activeRetrievalPlan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT * FROM memories
+    WHERE character_id = ? AND status = 'active'
+    ORDER BY
+      COALESCE(pinned, 0) DESC,
+      COALESCE(importance, 0) DESC,
+      updated_at DESC
+  `).all('char-a');
+  assert.ok(
+    activeRetrievalPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')),
+    `expected active retrieval query to use idx_memories_character_status_priority, got ${JSON.stringify(activeRetrievalPlan)}`,
+  );
+  assert.equal(
+    activeRetrievalPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')),
+    false,
+    `expected active retrieval query to avoid temp B-tree sort, got ${JSON.stringify(activeRetrievalPlan)}`,
+  );
+
+  for (const orderClause of ['ORDER BY created_at DESC, rowid DESC', 'ORDER BY created_at ASC, rowid ASC']) {
+    const listPlan = db.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT * FROM memories
+      WHERE 1=1 AND character_id = ? AND status = ?
+      ${orderClause}
+      LIMIT ? OFFSET ?
+    `).all('char-a', 'active', 20, 0);
+    assert.ok(
+      listPlan.some(row => String(row.detail).includes('idx_memories_character_status_created')),
+      `expected list query (${orderClause}) to use idx_memories_character_status_created, got ${JSON.stringify(listPlan)}`,
+    );
+    assert.equal(
+      listPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')),
+      false,
+      `expected list query (${orderClause}) to avoid temp B-tree sort, got ${JSON.stringify(listPlan)}`,
+    );
+  }
+});
+
+test('composite memories indexes eliminate temp B-tree sorts and preserve exact ordering on 5,000 rows with 4,000 archived records', () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
+  __migrateForTests(db);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-bench', '基准角色')").run();
+
+  const insert = db.prepare(`
+    INSERT INTO memories (
+      id, character_id, category, content, confidence, tags, source_msg_ids,
+      memory_kind, importance, emotional_weight, status, pinned, last_used_at,
+      usage_count, metadata, created_at, updated_at
+    )
+    VALUES (?, 'char-bench', '话题历史', ?, 0.9, '[]', '[]', 'general', ?, 0, ?, ?, NULL, 0, '{}', ?, ?)
+  `);
+  db.transaction(() => {
+    for (let i = 0; i < 5000; i += 1) {
+      const isArchived = i < 4000;
+      const day = String((i % 28) + 1).padStart(2, '0');
+      const hour = String(i % 24).padStart(2, '0');
+      const minute = String(i % 60).padStart(2, '0');
+      const tsValue = `2026-03-${day}T${hour}:${minute}:00.000Z`;
+      insert.run(
+        `bench-mem-${i}`,
+        `基准测试记忆内容 ${i}，用于验证复合索引与排序性能。`,
+        (i % 100) / 100,
+        isArchived ? 'archived' : 'active',
+        i % 50 === 0 ? 1 : 0,
+        tsValue,
+        tsValue,
+      );
+    }
+  })();
+
+  const priorityQuerySql = `
+    SELECT * FROM memories
+    WHERE character_id = ? AND status = 'active'
+    ORDER BY
+      COALESCE(pinned, 0) DESC,
+      COALESCE(importance, 0) DESC,
+      updated_at DESC
+  `;
+  const listQuerySql = `
+    SELECT * FROM memories
+    WHERE character_id = ? AND status = 'active'
+    ORDER BY created_at DESC, rowid DESC
+    LIMIT 20 OFFSET 0
+  `;
+
+  // Measure before-index plan and results (only idx_memories_character)
+  db.exec(`
+    DROP INDEX idx_memories_character_status_priority;
+    DROP INDEX idx_memories_character_status_created;
+  `);
+  const beforePriorityPlan = db.prepare(`EXPLAIN QUERY PLAN ${priorityQuerySql}`).all('char-bench');
+  assert.ok(beforePriorityPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')));
+  const beforePriorityRows = db.prepare(priorityQuerySql).all('char-bench');
+  assert.equal(beforePriorityRows.length, 1000);
+
+  const beforeListPlan = db.prepare(`EXPLAIN QUERY PLAN ${listQuerySql}`).all('char-bench');
+  assert.ok(beforeListPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')));
+  const beforeListIds = db.prepare(listQuerySql).all('char-bench').map(row => row.id);
+  assert.equal(beforeListIds.length, 20);
+
+  // Re-run migration to restore composite indexes and verify plans + exact result equivalence
+  __migrateForTests(db);
+  const afterPriorityPlan = db.prepare(`EXPLAIN QUERY PLAN ${priorityQuerySql}`).all('char-bench');
+  assert.ok(afterPriorityPlan.some(row => String(row.detail).includes('idx_memories_character_status_priority')));
+  assert.equal(afterPriorityPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')), false);
+  const afterPriorityRows = db.prepare(priorityQuerySql).all('char-bench');
+  assert.equal(afterPriorityRows.length, 1000);
+  // Compare sort keys (pinned, importance, updated_at) and exact set of IDs (ties on identical timestamps have unspecified row order)
+  assert.deepEqual(
+    afterPriorityRows.map(row => [row.pinned ?? 0, row.importance ?? 0, row.updated_at]),
+    beforePriorityRows.map(row => [row.pinned ?? 0, row.importance ?? 0, row.updated_at]),
+  );
+  assert.deepEqual(
+    afterPriorityRows.map(row => row.id).sort(),
+    beforePriorityRows.map(row => row.id).sort(),
+  );
+
+  const afterListPlan = db.prepare(`EXPLAIN QUERY PLAN ${listQuerySql}`).all('char-bench');
+  assert.ok(afterListPlan.some(row => String(row.detail).includes('idx_memories_character_status_created')));
+  assert.equal(afterListPlan.some(row => String(row.detail).includes('USE TEMP B-TREE FOR ORDER BY')), false);
+  const afterListIds = db.prepare(listQuerySql).all('char-bench').map(row => row.id);
+  assert.deepEqual(afterListIds, beforeListIds);
+});
+
+// ── PR #60：复合索引引入后，排序键同值时的返回次序必须与 master（无新索引）一致 ──
+
+function createTieOrderingDb({ withCompositeIndexes }) {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  const { __migrateForTests } = requireFreshWithMocks('../src/lib/db.ts');
+  __migrateForTests(db);
+  if (!withCompositeIndexes) {
+    // master 只有 idx_memories_character 与主键索引：去掉本 PR 新增的两个复合索引即复现 master 查询计划
+    db.exec('DROP INDEX idx_memories_character_status_priority; DROP INDEX idx_memories_character_status_created;');
+  }
+
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝')").run();
+  const insert = db.prepare(`
+    INSERT INTO memories (
+      id, character_id, category, content, confidence, tags, source_msg_ids,
+      memory_kind, importance, emotional_weight, status, pinned, last_used_at,
+      usage_count, metadata, created_at, updated_at
+    )
+    VALUES (?, 'char-a', ?, ?, 0.9, '[]', '[]', 'general', ?, 0.5, ?, ?, NULL, 0, '{}', ?, ?)
+  `);
+
+  // 大量排序键同值但 created_at 不同的行：updated_at 只有 4 个取值，且 created_at 与 rowid 逆序交错
+  for (let i = 0; i < 120; i += 1) {
+    const group = i % 4;
+    const updatedAt = `2026-06-0${group + 1}T12:00:00.000Z`;
+    const createdDay = (120 - i) % 28 + 1;
+    const createdAt = `2026-03-${String(createdDay).padStart(2, '0')}T08:00:00.000Z`;
+    const importance = group % 2 === 0 ? 0.6 : 0.4;
+    const status = i % 10 === 0 ? 'archived' : 'active';
+    const pinned = i % 7 === 0 ? 1 : 0;
+    insert.run(
+      `tie-mem-${String(i).padStart(3, '0')}`,
+      '话题历史',
+      `同值次序测试记忆 ${i}`,
+      importance,
+      status,
+      pinned,
+      createdAt,
+      updatedAt,
+    );
+  }
+  return db;
+}
+
+function loadBackgroundLlmMock(capturePrompt, responseText) {
+  const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
+  const chatCompletion = async (_settings, messages) => {
+    capturePrompt(messages.map(m => m.content).join('\n'));
+    return responseText;
+  };
+  return {
+    prepareBackgroundTask: input => prepareBackgroundTask(input, { chatCompletion }),
+  };
+}
+
+test('memories ordering ties: retrieveRelevantMemories (engine hot path) keeps exact master order after composite indexes', () => {
+  const masterDb = createTieOrderingDb({ withCompositeIndexes: false });
+  const indexedDb = createTieOrderingDb({ withCompositeIndexes: true });
+  let masterExpected;
+  try {
+    for (const [label, db] of [['master', masterDb], ['indexed', indexedDb]]) {
+      const { retrieveRelevantMemories } = requireFreshWithMocks('../src/lib/memory-engine.ts', {
+        '@/lib/db': { getDb: () => db },
+      });
+      const ids = retrieveRelevantMemories('', 'char-a', Number.POSITIVE_INFINITY).map(m => m.id);
+      if (label === 'master') {
+        masterExpected = ids;
+      } else {
+        assert.deepEqual(ids, masterExpected, 'retrieveRelevantMemories DB order changed');
+      }
+    }
+  } finally {
+    masterDb.close();
+    indexedDb.close();
+  }
+});
+
+test('memories ordering ties: extractMemories existing-memory prompt section keeps exact master order after composite indexes', async () => {
+  const masterDb = createTieOrderingDb({ withCompositeIndexes: false });
+  const indexedDb = createTieOrderingDb({ withCompositeIndexes: true });
+  let masterExpected;
+  try {
+    for (const [label, db] of [['master', masterDb], ['indexed', indexedDb]]) {
+      let captured = '';
+      const engine = requireFreshWithMocks('../src/lib/memory-engine.ts', {
+        '@/lib/db': { getDb: () => db },
+        '@/lib/background-llm': loadBackgroundLlmMock(text => { captured = text; }, JSON.stringify({ memories: [] })),
+        '@/lib/memory-index': { scheduleMemoryIndex: () => ({ queued: 0, processing_started: false }) },
+      });
+      await engine.extractMemories('char-a', '主人最近迷上了做手冲咖啡，每天下午都要磨豆子。', { api_base: 'https://llm.example/v1', api_key: 'k', model: 'm', limit_inject: false }, {});
+      if (label === 'master') {
+        masterExpected = captured;
+      } else {
+        assert.equal(captured, masterExpected, 'extractMemories priority section order changed');
+      }
+    }
+  } finally {
+    masterDb.close();
+    indexedDb.close();
+  }
+});
+
+test('memories ordering ties: memory-profile init_from_memories prompt keeps exact master order after composite indexes', async () => {
+  const masterDb = createTieOrderingDb({ withCompositeIndexes: false });
+  const indexedDb = createTieOrderingDb({ withCompositeIndexes: true });
+  let masterExpected;
+  try {
+    for (const [label, db] of [['master', masterDb], ['indexed', indexedDb]]) {
+      let captured = '';
+      requireFreshWithMocks('../src/lib/memory-profile.ts', {
+        '@/lib/db': { getDb: () => db, ensureMemoryProfileTables: () => {} },
+        '@/lib/background-llm': loadBackgroundLlmMock(text => { captured = text; }, '{"patch":{"recent_story_state":"喝咖啡"}}'),
+        '@/lib/settings': { loadSettings: () => ({ api_base: 'https://llm.example/v1', api_key: 'k', model: 'm', max_tokens: 1024, client_timezone: 'UTC' }) },
+      });
+      const route = requireFreshWithMocks('../src/app/api/memory-profile/route.ts', {
+        'next/server': {
+          NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, async json() { return body; } }) },
+        },
+        '@/lib/db': { getDb: () => db, ensureMemoryProfileTables: () => {} },
+        '@/lib/background-llm': loadBackgroundLlmMock(text => { captured = text; }, '{"patch":{"recent_story_state":"喝咖啡"}}'),
+        '@/lib/settings': { loadSettings: () => ({ api_base: 'https://llm.example/v1', api_key: 'k', model: 'm', max_tokens: 1024, client_timezone: 'UTC' }) },
+      });
+      const res = await route.POST({
+        nextUrl: new URL('http://test.local/api/memory-profile'),
+        async json() { return { action: 'init_from_memories', character_id: 'char-a' }; },
+      });
+      const payload = await res.json();
+      assert.equal(payload.ok, true, JSON.stringify(payload));
+      const sectionStart = captured.indexOf('【活跃记忆');
+      assert.ok(sectionStart > 0, 'active memories section missing from prompt');
+      const section = captured.slice(sectionStart).split('\n\n当前画像')[0];
+      if (label === 'master') {
+        masterExpected = section;
+      } else {
+        assert.equal(section, masterExpected, 'profile rebuild memories order changed');
+      }
+    }
+  } finally {
+    masterDb.close();
+    indexedDb.close();
+  }
+});
+
+test('memories ordering ties: memory-archive ai_archive candidate prompt keeps exact master order after composite indexes', async () => {
+  const masterDb = createTieOrderingDb({ withCompositeIndexes: false });
+  const indexedDb = createTieOrderingDb({ withCompositeIndexes: true });
+  let masterExpected;
+  try {
+    for (const [label, db] of [['master', masterDb], ['indexed', indexedDb]]) {
+      let captured = '';
+      const route = requireFreshWithMocks('../src/app/api/memory-archive/route.ts', {
+        'next/server': {
+          NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, async json() { return body; } }) },
+        },
+        '@/lib/db': { getDb: () => db },
+        '@/lib/background-llm': loadBackgroundLlmMock(text => { captured = text; }, '{"groups":[]}'),
+        '@/lib/settings': { loadSettings: () => ({ api_base: 'https://llm.example/v1', api_key: 'k', model: 'm', max_tokens: 1024 }) },
+        '@/lib/memory-index': { scheduleMemoryIndex: () => ({ queued: 0, processing_started: false }) },
+      });
+      const res = await route.POST({
+        nextUrl: new URL('http://test.local/api/memory-archive'),
+        async json() { return { action: 'ai_archive', character_id: 'char-a' }; },
+      });
+      const payload = await res.json();
+      const idLines = [...captured.matchAll(/ID:(tie-mem-\d+)/g)].map(m => m[1]);
+      assert.ok(payload.candidate_count > 50 && idLines.length === payload.candidate_count, JSON.stringify({ count: payload.candidate_count, lines: idLines.length }));
+      if (label === 'master') {
+        masterExpected = idLines;
+      } else {
+        assert.deepEqual(idLines, masterExpected, 'ai_archive candidate order changed');
+      }
+    }
+  } finally {
+    masterDb.close();
+    indexedDb.close();
+  }
+});

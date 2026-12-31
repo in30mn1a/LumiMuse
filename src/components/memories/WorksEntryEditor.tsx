@@ -156,7 +156,7 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
       open
       onClose={close}
       title={entry ? t('works.editorEdit') : t('works.editorAdd')}
-      dialogClassName="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-surface shadow-xl outline-none dark:bg-zinc-900"
+      maxWidth="max-w-lg"
     >
       <form onSubmit={event => void handleSubmit(event)} noValidate className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">

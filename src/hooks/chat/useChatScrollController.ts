@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { chatRuntimeStore } from '../../lib/chat-runtime-store';
 import type { ScrollIntent, WaitForScrollIdle } from './useMessagePaging';
 
 type IdentifiedMessage = {
@@ -24,7 +25,6 @@ type UseChatScrollControllerOptions = {
   visibleMessages: readonly IdentifiedMessage[];
   messages: readonly IdentifiedMessage[];
   activeConvId: string | null;
-  streamingText: string;
   streamingTargetId: string | null;
   streamingInsertAfterUserId?: string | null;
   streamingConvId: string | null;
@@ -358,7 +358,6 @@ export function useChatScrollController({
   visibleMessages,
   messages,
   activeConvId,
-  streamingText,
   streamingTargetId,
   streamingInsertAfterUserId = null,
   streamingConvId,
@@ -672,20 +671,61 @@ export function useChatScrollController({
   }, [clearHighlightTimer]);
 
   // 流式跟随：直接写 scrollTop 而非 scrollIntoView('smooth')。
+  // 订阅流式气泡的提交信号并在 layout effect 中同步滚底，保证正文提交和滚动落在同一帧（不等下一次 RAF）。
   // 重新生成（streamingTargetId）或中段插入（streamingInsertAfterUserId）时气泡在对话中间，不得强制拽回底部。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
-      !streamingText
-      || streamingTargetId
+      streamingTargetId
       || streamingInsertAfterUserId
+      || !streamingConvId
       || streamingConvId !== activeConvId
-      || pendingScrollRef.current
-      || !isMessageListNearBottom()
     ) {
       return;
     }
+
+    const convId = streamingConvId;
+    // 记录上一次贴底时的滚位与内容高度：若 scrollTop 未变而 scrollHeight 增大，说明是正文长高把底部顶远了，
+    // 而不是用户往上翻（否则单帧长高超过 near-bottom 阈值就会误判脱底、后续整段都不再跟随）。
+    let lastPinned: { scrollTop: number; scrollHeight: number } | null = null;
+
+    const followStreamingText = () => {
+      const scroller = scrollContainerRef.current;
+      if (
+        !scroller
+        || activeConvIdRef.current !== convId
+        || !chatRuntimeStore.getStreamingText(convId)
+        || pendingScrollRef.current
+      ) {
+        return;
+      }
+      if (!isMessageListNearBottom()) {
+        const grewFromPinnedBottom = lastPinned !== null
+          && scroller.scrollTop === lastPinned.scrollTop
+          && scroller.scrollHeight > lastPinned.scrollHeight
+          && isScrollMetricsNearBottom({ ...lastPinned, clientHeight: scroller.clientHeight });
+        if (!grewFromPinnedBottom) return;
+      }
+      scroller.scrollTop = scroller.scrollHeight;
+      lastPinned = { scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight };
+    };
+
+    const recordScrollPosition = () => {
+      const scroller = scrollContainerRef.current;
+      if (scroller && isMessageListNearBottom()) {
+        lastPinned = { scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight };
+      } else {
+        lastPinned = null;
+      }
+    };
+
+    followStreamingText();
     const scroller = scrollContainerRef.current;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    scroller?.addEventListener('scroll', recordScrollPosition, { passive: true });
+    const unsubscribe = chatRuntimeStore.subscribeStreamingCommit(followStreamingText);
+    return () => {
+      scroller?.removeEventListener('scroll', recordScrollPosition);
+      unsubscribe();
+    };
   }, [
     activeConvId,
     isMessageListNearBottom,
@@ -693,7 +733,6 @@ export function useChatScrollController({
     streamingConvId,
     streamingInsertAfterUserId,
     streamingTargetId,
-    streamingText,
   ]);
 
   useEffect(() => {

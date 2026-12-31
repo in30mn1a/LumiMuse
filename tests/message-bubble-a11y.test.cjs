@@ -467,3 +467,104 @@ test('summary card edit and delete icon buttons expose accessible names and butt
     assert.equal(button.getAttribute('aria-label'), label);
   }
 });
+
+test('branch button renders for user and assistant messages, respects branchDisabled, and is omitted on summary cards', async () => {
+  const user = userEvent.setup({ document });
+  const branchedIds = [];
+
+  const assistantView = renderBubble({
+    onBranchFromHere: id => branchedIds.push(id),
+  });
+  const assistantBranchBtn = assistantView.getByRole('button', { name: 'message.branchFromHere' });
+  assert.equal(assistantBranchBtn.disabled, false);
+  await user.click(assistantBranchBtn);
+  assert.deepEqual(branchedIds, ['assistant-1']);
+  assistantView.unmount();
+
+  const disabledView = renderBubble({
+    message: { ...assistantMessage(), id: 'user-1', role: 'user', metadata: {} },
+    onBranchFromHere: id => branchedIds.push(id),
+    branchDisabled: true,
+  });
+  const userBranchBtn = disabledView.getByRole('button', { name: 'message.branchFromHere' });
+  assert.equal(userBranchBtn.disabled, true);
+  await user.click(userBranchBtn);
+  assert.deepEqual(branchedIds, ['assistant-1']);
+  disabledView.unmount();
+
+  const summaryView = renderBubble({
+    message: { ...assistantMessage(), id: 'sum-1', role: 'system', metadata: { isSummary: true } },
+    onBranchFromHere: id => branchedIds.push(id),
+  });
+  assert.equal(summaryView.queryByRole('button', { name: 'message.branchFromHere' }), null);
+});
+
+test('inline edit shows Save & Regenerate only on user messages, supports Ctrl+Shift+Enter, and keeps draft on failure', async () => {
+  const user = userEvent.setup({ document });
+  const editCalls = [];
+  const regenCalls = [];
+  let regenResult = false;
+
+  const userMsg = {
+    id: 'user-edit-1',
+    conversation_id: 'conv-a',
+    role: 'user',
+    content: 'original prompt',
+    token_count: 2,
+    created_at: '2026-07-10T00:00:00.000Z',
+    seq: 1,
+    metadata: {},
+  };
+
+  const view = renderBubble({
+    message: userMsg,
+    onEdit: (id, content) => {
+      editCalls.push({ id, content });
+      return true;
+    },
+    onEditAndRegenerate: (id, content) => {
+      regenCalls.push({ id, content });
+      return regenResult;
+    },
+  });
+
+  await user.click(view.getByRole('button', { name: 'message.edit' }));
+  const textarea = view.getByRole('textbox');
+  const saveRegenBtn = view.getByRole('button', { name: 'message.saveAndRegenerate' });
+  assert.ok(saveRegenBtn);
+
+  // Edit draft and click Save & Regenerate when save fails -> keeps editor open with draft
+  fireEvent.change(textarea, { target: { value: 'revised draft' } });
+  await act(async () => {
+    fireEvent.click(saveRegenBtn);
+  });
+  assert.deepEqual(regenCalls, [{ id: 'user-edit-1', content: 'revised draft' }]);
+  assert.equal(view.getByRole('textbox').value, 'revised draft');
+
+  // Now allow save to succeed and trigger via Ctrl+Shift+Enter -> closes editor
+  regenResult = true;
+  await act(async () => {
+    fireEvent.keyDown(view.getByRole('textbox'), { key: 'Enter', ctrlKey: true, shiftKey: true });
+  });
+  assert.equal(view.queryByRole('textbox'), null);
+  assert.equal(regenCalls.length, 2);
+  assert.equal(editCalls.length, 0);
+
+  // Re-open editor and trigger Ctrl+Enter (without Shift) -> calls onEdit only
+  await user.click(view.getByRole('button', { name: 'message.edit' }));
+  await act(async () => {
+    fireEvent.keyDown(view.getByRole('textbox'), { key: 'Enter', ctrlKey: true });
+  });
+  assert.equal(view.queryByRole('textbox'), null);
+  assert.equal(editCalls.length, 1);
+  assert.equal(regenCalls.length, 2);
+  view.unmount();
+
+  // Assistant message must NOT render Save & Regenerate button
+  const assistantView = renderBubble({
+    onEdit: () => true,
+    onEditAndRegenerate: () => true,
+  });
+  await user.click(assistantView.getByRole('button', { name: 'message.edit' }));
+  assert.equal(assistantView.queryByRole('button', { name: 'message.saveAndRegenerate' }), null);
+});

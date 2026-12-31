@@ -229,6 +229,7 @@ export default function BehaviorPillModal({ armed, lastUsed, onArm, onClose }: P
         // 填到一半时误触背景不该丢内容
         closeOnBackdrop={form === null}
         padded={false}
+        scrollable={false}
         dialogClassName="surface-panel flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden outline-none"
       >
         <div className="flex shrink-0 items-start justify-between gap-3 px-5 pt-4">

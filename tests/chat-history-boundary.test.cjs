@@ -268,11 +268,21 @@ test('末条重生成会在本轮用户消息里提醒建议格式，历史重�
   assert.doesNotMatch(JSON.stringify(database.prepare('SELECT * FROM messages').all()), /REPLIES|晚点吧/);
 });
 
-test('回复建议缺失、重复或被截断时只保留正文，关闭开关则不解释标记', () => {
+test('回复建议为空或被截断时只保留正文，部分/未闭合/重复行按弹性规则保留，关闭开关则不解释标记', () => {
   const options = { storyPlotStrip: false, stripTags: [], characterImageTags: '', replySuggestionsEnabled: true };
-  for (const tail of ['', '\n[REPLI', '\n[REPLIES]一\n二', '\n[REPLIES]一\n二[/REPLIES]', '\n[REPLIES]一\n二\n一[/REPLIES]']) {
+  for (const tail of ['', '\n[REPLI', '\n[REPLIES]\n   \n[/REPLIES]']) {
     assert.deepEqual(finalizeAssistantResponse('正文' + tail, options), { fullText: '正文', inlinePrompt: '' });
   }
+  assert.deepEqual(finalizeAssistantResponse('正文\n[REPLIES]一\n二', options), {
+    fullText: '正文',
+    inlinePrompt: '',
+    suggestions: ['一', '二'],
+  });
+  assert.deepEqual(finalizeAssistantResponse('正文\n[REPLIES]一\n二\n一[/REPLIES]', options), {
+    fullText: '正文',
+    inlinePrompt: '',
+    suggestions: ['一', '二'],
+  });
   const literal = '示例 [REPLIES]abc[/REPLIES]';
   assert.equal(finalizeAssistantResponse(literal, { ...options, replySuggestionsEnabled: false }).fullText, literal);
 });
@@ -434,13 +444,14 @@ test('建议诊断区分漏写、格式错误、预设过滤、解析成功，�
   database.prepare("INSERT INTO prompt_presets(id, name, extensions) VALUES('p', 'SPreset', ?)").run(JSON.stringify(extensions));
   const valid = '[REPLIES]\n私密建议一\n私密建议二\n私密建议三\n[/REPLIES]';
   for (const [status, tail] of [
-    ['missing_marker', ''], ['invalid_format', '[REPLIES]\n私密建议一\n[/REPLIES]'], ['invalid_format', '[REPLI'],
+    ['missing_marker', ''], ['invalid_format', '[REPLIES]\n   \n[/REPLIES]'], ['invalid_format', '[REPLI'],
     ['parsed', valid], ['filtered', valid],
   ]) {
     database.prepare('UPDATE characters SET reply_suggestions_enabled = 1, active_preset_id = ?').run(status === 'filtered' ? 'p' : null);
     const text = '私密正文\n' + tail;
+    let emittedStatus;
     await runChat('conv-a', '私密提问', settings(), {
-      onChunk() {}, onDone() {}, onError(error) { throw error; },
+      onChunk() {}, onDone(_text, _tokens, _suggestions, suggestionStatus) { emittedStatus = suggestionStatus; }, onError(error) { throw error; },
     }, {}, {
       async chatCompletion() { return text; },
       async completeRequest(_settings, _request, { onText }) {
@@ -448,6 +459,7 @@ test('建议诊断区分漏写、格式错误、预设过滤、解析成功，�
         return { text, toolCalls: [] };
       },
     });
+    assert.equal(emittedStatus, status);
     const lines = log.mock.calls.map(call => call.arguments[0]);
     assert.doesNotMatch(JSON.stringify(lines), /私密|REPLIES/);
     const records = lines.map(line => JSON.parse(line)).filter(item => item.event === 'chat.reply_suggestions');

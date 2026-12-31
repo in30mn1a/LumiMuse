@@ -138,6 +138,9 @@ export function ConversationDrawer({ open, conversations, activeConvId, onSelect
       onClose={onClose}
       ariaLabel={t('chat.quickResume')}
       padded={false}
+      // 浮层内部列表已自管滚动（max-h + overflow-y-auto）；外层不加 overflow-y-auto，避免裁掉 surface-panel 阴影
+      viewportBound={false}
+      scrollable={false}
       overlayClassName="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] animate-fadeIn"
       dialogClassName="fixed inset-x-0 bottom-0 z-50 animate-slideUp outline-none lg:bottom-auto lg:left-1/2 lg:right-auto lg:top-[16dvh] lg:w-[26rem] lg:max-w-[calc(100vw-3rem)] lg:-translate-x-1/2 lg:animate-fadeIn"
     >

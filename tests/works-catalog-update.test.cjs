@@ -697,8 +697,9 @@ function seedConversation(db, { ignoreMemory = 0 } = {}) {
 }
 
 /** 加载真实 memory-queue 与 works-catalog-update，只替换提取结果、画像入队和上游 LLM。 */
-function loadQueue({ extraction, chatCompletion }) {
-  const calls = { profile: 0, llm: [] };
+function loadQueue({ extraction, chatCompletion, backgroundWorksDrain = true }) {
+  const calls = { profile: 0, profileInputs: [], llm: [] };
+  const realProfile = require('../src/lib/memory-profile.ts');
   const queue = requireFreshWithMocks('../src/lib/memory-queue.ts', {
     '@/lib/memory-engine': {
       extractMemories: async () => extraction,
@@ -710,9 +711,19 @@ function loadQueue({ extraction, chatCompletion }) {
       buildLifecycleReference: async () => ({ text: '', memories: [], mode: 'none', diagnostics: {} }),
     },
     '@/lib/memory-profile': {
-      enqueueMemoryProfilePatchExtraction: () => { calls.profile += 1; },
+      enqueueMemoryProfilePatchExtraction: (characterId, sourceText, reason, taskDb, options) => {
+        calls.profile += 1;
+        calls.profileInputs.push({ characterId, sourceText, reason });
+        return realProfile.enqueueMemoryProfilePatchExtraction(characterId, sourceText, reason, taskDb, options);
+      },
       triggerMemoryProfileQueue: () => {},
     },
+    ...(backgroundWorksDrain ? {} : {
+      '@/lib/works-catalog-update': {
+        ...require('../src/lib/works-catalog-update.ts'),
+        triggerWorksCatalogQueue: () => {},
+      },
+    }),
     '@/lib/background-llm': backgroundLlm(async (settings, messages) => {
       calls.llm.push({ settings, messages });
       return chatCompletion(settings, messages);
@@ -774,9 +785,99 @@ test('end to end: successful extraction enqueues the catalog update and the real
   );
 });
 
-test('zero extraction results do not enqueue a catalog update', async (t) => {
+test('zero extraction results still enqueue profile and works refreshes for every batch, ignoring leftover cadence settings', async (t) => {
   const db = setup(t);
   seedConversation(db);
+  // 模拟历史库里残留旧的节奏设置：即使残留大间隔也不得跳过任何一批对话
+  for (const [key, value] of [['profile_refresh_turn_cadence', '100'], ['works_refresh_turn_cadence', '100']]) {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(key, value);
+  }
+  const { queue, calls } = loadQueue({
+    extraction: { insertCount: 0, mergeCount: 0 },
+    chatCompletion: async () => '{"works":[]}',
+    backgroundWorksDrain: false,
+  });
+
+  const batchTexts = [
+    '第一轮：昨晚刚看完《铃芽之旅》，画面很美。',
+    '第二轮：今天只是随便聊了聊天气。',
+    '第三轮：中午吃了咖喱饭。',
+    '第四轮：刚才又把《铃芽之旅》原声带听了一遍。',
+  ];
+  for (let i = 0; i < batchTexts.length; i += 1) {
+    // 第一批已由 seedConversation 插入；后续批次追加新消息并入队新任务
+    if (i === 0) {
+      db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(batchTexts[0], 'msg-u1');
+    } else {
+      const seq = 10 + i * 2;
+      const ts = `2026-11-20T13:0${i}:00.000Z`;
+      db.prepare("INSERT INTO messages (id, conversation_id, role, content, created_at, metadata, seq) VALUES (?, 'conv-a', 'user', ?, ?, '{}', ?)")
+        .run(`batch-u${i}`, batchTexts[i], ts, seq);
+      db.prepare("INSERT INTO messages (id, conversation_id, role, content, created_at, metadata, seq) VALUES (?, 'conv-a', 'assistant', ?, ?, '{}', ?)")
+        .run(`batch-a${i}`, '原来如此', ts, seq + 1);
+      const now = new Date().toISOString();
+      db.prepare('INSERT INTO memory_tasks (character_id, conversation_id, message_ids, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run('char-a', 'conv-a', JSON.stringify([`batch-u${i}`, `batch-a${i}`]), now, now);
+    }
+
+    await queue.__processQueueForTest();
+
+    assert.equal(extractionTask(db).status, 'done');
+    assert.equal(calls.profile, i + 1, `profile enqueued after zero-write batch ${i + 1}`);
+    assert.equal(taskRows(db).length, i + 1, `works task enqueued after zero-write batch ${i + 1}`);
+  }
+
+  // 校验每一批对话内容都原样进入了画像与片单任务，没有任何一批被节奏计数跳过
+  const profileTasks = db.prepare('SELECT patch_json FROM character_memory_profile_update_tasks ORDER BY id ASC').all();
+  const worksTasks = taskRows(db).map(row => row.source_text);
+  assert.equal(profileTasks.length, batchTexts.length);
+  for (let i = 0; i < batchTexts.length; i += 1) {
+    assert.ok(calls.profileInputs[i].sourceText.includes(batchTexts[i]), `profile batch ${i} text present`);
+    assert.ok(worksTasks[i].includes(batchTexts[i]), `works batch ${i} text present`);
+    assert.ok(JSON.parse(profileTasks[i].patch_json).source_text.includes(batchTexts[i]));
+  }
+});
+
+test('zero-write profile enqueue failure does not block extraction or works refresh', async (t) => {
+  const db = setup(t);
+  seedConversation(db);
+  const originalError = console.error;
+  console.error = () => {};
+  t.after(() => { console.error = originalError; });
+
+  const calls = { works: 0 };
+  const queue = requireFreshWithMocks('../src/lib/memory-queue.ts', {
+    '@/lib/memory-engine': {
+      extractMemories: async () => ({ insertCount: 0, mergeCount: 0 }),
+      getCommittedExtractionResult: () => null,
+      retrieveRelevantMemories: () => [],
+    },
+    '@/lib/memory-extraction-reference': {
+      buildExtractionOverview: () => ({ profileText: '', priorityText: '' }),
+      buildLifecycleReference: async () => ({ text: '', memories: [], mode: 'none', diagnostics: {} }),
+    },
+    '@/lib/memory-profile': {
+      enqueueMemoryProfilePatchExtraction: () => { throw new Error('profile table locked'); },
+      triggerMemoryProfileQueue: () => {},
+    },
+    '@/lib/works-catalog-update': {
+      enqueueWorksCatalogUpdate: (characterId, input, taskDb) => {
+        calls.works += 1;
+        return enqueueWorksCatalogUpdate(characterId, input, taskDb);
+      },
+      triggerWorksCatalogQueue: () => {},
+    },
+  });
+
+  await queue.__processQueueForTest();
+  assert.deepEqual(extractionTask(db), { status: 'done', error_message: null });
+  assert.equal(calls.works, 1, 'profile enqueue failure must not block works refresh');
+  assert.equal(taskRows(db).length, 1);
+});
+
+test('ignore_memory conversations with zero extraction writes enqueue neither profile nor works refresh', async (t) => {
+  const db = setup(t);
+  seedConversation(db, { ignoreMemory: 1 });
   const { queue, calls } = loadQueue({
     extraction: { insertCount: 0, mergeCount: 0 },
     chatCompletion: async () => { throw new Error('should not run'); },
@@ -784,6 +885,7 @@ test('zero extraction results do not enqueue a catalog update', async (t) => {
   await queue.__processQueueForTest();
   assert.equal(extractionTask(db).status, 'done');
   assert.equal(taskRows(db).length, 0);
+  assert.equal(calls.profile, 0, 'zero-write refresh must not be enqueued for ignore_memory conversation');
   assert.equal(calls.llm.length, 0);
 });
 

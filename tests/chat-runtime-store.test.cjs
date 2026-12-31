@@ -116,6 +116,82 @@ test('快捷回复按对话隔离，下一轮开始即清空，迟到的上一�
   assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
 });
 
+test('suggestion refresh tracks loading/ready/error status and cancels on conversation switch or new stream', () => {
+  const store = createChatRuntimeStore(createManualScheduler());
+  store.setActiveContext('char-1', 'conv-a');
+
+  // Inline parse failure records error status and reason
+  const s1 = store.beginStream('conv-a');
+  store.finishStream('conv-a', {
+    token: s1.token,
+    replySuggestionStatus: 'error',
+    replySuggestionFailureReason: 'missing_marker',
+    replySuggestionTargetId: 'm1',
+  });
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'error');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionFailureReason, 'missing_marker');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionTargetId, 'm1');
+
+  // Refresh transitions to loading and resolves to ready
+  const r1 = store.beginSuggestionRefresh('conv-a', 'm1');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'loading');
+  assert.equal(r1.controller.signal.aborted, false);
+  const refreshed = { messageId: 'm1', version: 0, sourceContent: '晚安', items: ['好梦', '明天见'] };
+  store.finishSuggestionRefresh('conv-a', {
+    token: r1.token,
+    status: 'ready',
+    replySuggestions: refreshed,
+    targetMessageId: 'm1',
+  });
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'ready');
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed);
+
+  // Conversation switch aborts in-flight refresh so stale results never overwrite; previous suggestions stay intact
+  const r2 = store.beginSuggestionRefresh('conv-a', 'm1');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'loading');
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed, '刷新 loading 期间必须保留原三条建议');
+  store.setActiveContext('char-1', 'conv-b');
+  assert.equal(r2.controller.signal.aborted, true);
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'ready');
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed);
+  store.finishSuggestionRefresh('conv-a', {
+    token: r2.token,
+    status: 'ready',
+    replySuggestions: { ...refreshed, items: ['迟到替换'] },
+    targetMessageId: 'm1',
+  });
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed, '被取消的刷新迟到结果不得覆盖');
+
+  // Starting a new chat stream aborts in-flight refresh and ignores stale completion
+  store.setActiveContext('char-1', 'conv-a');
+  const r3 = store.beginSuggestionRefresh('conv-a', 'm1');
+  const s2 = store.beginStream('conv-a');
+  assert.equal(r3.controller.signal.aborted, true);
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'idle', '新一轮聊天开始后旧建议按原逻辑清空');
+  store.finishSuggestionRefresh('conv-a', {
+    token: r3.token,
+    status: 'ready',
+    replySuggestions: refreshed,
+    targetMessageId: 'm1',
+  });
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestions, null);
+  store.finishStream('conv-a', { token: s2.token });
+
+  // Refresh failure keeps the original three suggestions and surfaces error reason
+  const s3 = store.beginStream('conv-a');
+  store.finishStream('conv-a', { token: s3.token, replySuggestions: refreshed });
+  const r5 = store.beginSuggestionRefresh('conv-a', 'm1');
+  store.finishSuggestionRefresh('conv-a', {
+    token: r5.token,
+    status: 'error',
+    failureReason: 'request_failed',
+    targetMessageId: 'm1',
+  });
+  assert.deepEqual(store.getConvSnapshot('conv-a').replySuggestions, refreshed, '刷新失败后必须保留原三条建议');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionStatus, 'error');
+  assert.equal(store.getConvSnapshot('conv-a').replySuggestionFailureReason, 'request_failed');
+});
+
 test('stale token from a previous stream cannot mutate or finish a newer stream on the same conversation', () => {
   const scheduler = createManualScheduler();
   const store = createChatRuntimeStore(scheduler);
@@ -214,4 +290,68 @@ test('snapshots maintain referential stability for useSyncExternalStore and scop
   assert.equal(store.getActiveContext(), IDLE_ACTIVE_CONTEXT);
   assert.equal(store.getConvSnapshot('conv-1'), IDLE_CONV_RUNTIME);
   assert.equal(store.getCharFlags('char-1'), IDLE_CHAR_FLAGS);
+});
+
+test('streamingText flushes notify dedicated text subscribers without waking coarse conv subscribers', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  assert.equal(store.getStreamingText(null), '');
+  assert.equal(store.getStreamingText('conv-a'), '');
+  assert.equal(store.getServerStreamingText(), '');
+
+  let coarseCalls = 0;
+  let textCalls = 0;
+  let otherTextCalls = 0;
+  const unsubConv = store.subscribeConv('conv-a', () => { coarseCalls += 1; });
+  const unsubText = store.subscribeStreamingText('conv-a', () => { textCalls += 1; });
+  const unsubOther = store.subscribeStreamingText('conv-b', () => { otherTextCalls += 1; });
+
+  const { token } = store.beginStream('conv-a');
+  assert.equal(coarseCalls, 1);
+  assert.equal(textCalls, 0);
+
+  for (let i = 1; i <= 30; i += 1) {
+    store.scheduleStreamingText('conv-a', `chunk-${i}`, token);
+    scheduler.flushAll();
+  }
+
+  assert.equal(coarseCalls, 1, 'streamingText frame flushes must not notify coarse conv subscribers');
+  assert.equal(textCalls, 30, 'every changed streamingText frame must notify text subscribers');
+  assert.equal(otherTextCalls, 0, 'text notifications must remain isolated per conversation');
+  assert.equal(store.getStreamingText('conv-a'), 'chunk-30');
+  assert.equal(store.getConvSnapshot('conv-a').streamingText, 'chunk-30');
+
+  // Lifecycle transitions still notify coarse subscribers and do not spuriously notify text subscribers
+  store.setWebSearching('conv-a', true, token);
+  store.setStreamingUsage('conv-a', { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, token);
+  assert.equal(coarseCalls, 3);
+  assert.equal(textCalls, 30);
+
+  // Finishing stream notifies coarse subscribers AND notifies text subscribers as text resets to ''
+  store.finishStream('conv-a', { token });
+  assert.equal(coarseCalls, 4);
+  assert.equal(textCalls, 31);
+  assert.equal(store.getStreamingText('conv-a'), '');
+
+  // clearConversationRuntime and reset also notify text subscribers when clearing non-empty text
+  const s2 = store.beginStream('conv-a');
+  store.scheduleStreamingText('conv-a', 'partial', s2.token);
+  scheduler.flushAll();
+  const textCallsBeforeClear = textCalls;
+  store.clearConversationRuntime('conv-a');
+  assert.equal(textCalls, textCallsBeforeClear + 1);
+  assert.equal(store.getStreamingText('conv-a'), '');
+
+  const s3 = store.beginStream('conv-a');
+  store.scheduleStreamingText('conv-a', 'partial-2', s3.token);
+  scheduler.flushAll();
+  const textCallsBeforeReset = textCalls;
+  store.reset();
+  assert.equal(textCalls, textCallsBeforeReset + 1);
+  assert.equal(store.getStreamingText('conv-a'), '');
+
+  unsubConv();
+  unsubText();
+  unsubOther();
 });

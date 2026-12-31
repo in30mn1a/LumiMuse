@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -77,14 +78,13 @@ test.afterEach(() => {
   else global.fetch = originalFetch;
 });
 
-test.after(() => {
+test.after(async () => {
   Module._resolveFilename = originalResolveFilename;
   if (originalTsExtension === undefined) delete require.extensions['.ts'];
   else require.extensions['.ts'] = originalTsExtension;
   if (originalTsxExtension === undefined) delete require.extensions['.tsx'];
   else require.extensions['.tsx'] = originalTsxExtension;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('NaiAccountBalance disables query button for empty or whitespace API keys', () => {
@@ -273,8 +273,8 @@ test('NaiAccountBalance clears previously loaded account and shows error on fail
     fireEvent.click(view.getByRole('button', { name: 'settings.naiAccountRefresh' }));
   });
   await waitFor(() => assert.ok(view.getByText('Upstream account unavailable')));
-  assert.equal(view.container.querySelector('dl'), null);
-  assert.equal(view.queryByText('settings.naiAccountHint'), null);
+  assert.ok(view.container.querySelector('dl') === null);
+  assert.ok(view.queryByText('settings.naiAccountHint') === null);
   assert.ok(view.getByRole('button', { name: 'settings.naiAccountQuery' }));
 });
 
@@ -287,10 +287,10 @@ test('WebSearchSettingsSection hides detail inputs when disabled and enables via
     t,
   }));
 
-  assert.equal(view.container.querySelector('#settings-web-search-provider'), null);
-  assert.equal(view.container.querySelector('#settings-web-search-key'), null);
-  assert.equal(view.container.querySelector('#settings-web-search-summary'), null);
-  assert.equal(view.container.querySelector('#settings-web-search-rounds'), null);
+  assert.ok(view.container.querySelector('#settings-web-search-provider') === null);
+  assert.ok(view.container.querySelector('#settings-web-search-key') === null);
+  assert.ok(view.container.querySelector('#settings-web-search-summary') === null);
+  assert.ok(view.container.querySelector('#settings-web-search-rounds') === null);
 
   const toggle = view.getByRole('checkbox', { name: 'settings.webSearchEnabled' });
   assert.equal(toggle.checked, false);

@@ -34,7 +34,6 @@ require.extensions['.ts'] = function loadTs(module, filename) {
 const {
   partitionSensitiveImageTags,
   rejoinSensitiveTagsFromOriginalOrder,
-  rejoinSensitiveTagsAfterSubject,
   isSensitiveImageTag,
   imageTagCoreForSensitivity,
   prepareImageTagsForLlm,
@@ -150,17 +149,6 @@ test('rejoinSensitiveTagsFromOriginalOrder skips tags already present by core', 
     '1.3::loli::, blue eyes',
   );
   assert.equal(joined, '1girl, loli, blue eyes');
-});
-
-test('legacy rejoinSensitiveTagsAfterSubject still inserts after 1girl', () => {
-  const joined = rejoinSensitiveTagsAfterSubject(
-    'masterpiece, 1girl, long hair, smile',
-    '1.3::loli::, kindergarten uniform',
-  );
-  assert.equal(
-    joined,
-    'masterpiece, 1girl, 1.3::loli::, kindergarten uniform, long hair, smile',
-  );
 });
 
 test('prepareImageTagsForLlm strips sensitive tags for every model', () => {

@@ -91,6 +91,7 @@ export default function MemoriesPage() {
             <div className="flex flex-wrap items-center gap-3">
               <span className="chip">{characters.length} {t('sidebar.characters')}</span>
               <select
+                aria-label={t('memories.selectCharacter')}
                 value={selectedCharId || ''}
                 onChange={e => setSelectedCharId(e.target.value || null)}
                 className="select-rich min-w-56"

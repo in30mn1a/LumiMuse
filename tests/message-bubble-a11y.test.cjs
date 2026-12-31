@@ -359,7 +359,7 @@ test('generated image preview switches versions on single swipes and leaves mult
 
   const user = userEvent.setup({ document });
   const view = renderBubble();
-  await user.click(view.getByRole('button', { name: 'message.imageOpenTitle' }));
+  await user.click(view.getByRole('button', { name: 'message.imageOpenTitle: portrait' }));
   const dialog = within(document.body).getByRole('dialog', { name: 'message.imagePreviewTitle' });
   const preview = () => within(dialog).getByRole('img', { name: 'message.imagePreviewAlt' });
   preview().parentElement.getBoundingClientRect = () => ({ left: 100, width: 200 });
@@ -402,4 +402,68 @@ test('generated image preview switches versions on single swipes and leaves mult
   pointer('pointerup', 110);
   fireEvent.click(preview(), { clientX: 110 });
   assert.match(source(), /image-1\.png$/);
+});
+
+test('generated image card exposes prompt-derived alt text, truncates long prompts, falls back when blank, and labels hover icon buttons', () => {
+  const longPrompt = `  ${'sunset over snowy mountains '.repeat(8)}  `;
+  const expectedTruncated = `${longPrompt.trim().replace(/\s+/g, ' ').slice(0, 119)}…`;
+  assert.equal(expectedTruncated.length, 120);
+
+  const longPromptMessage = {
+    ...assistantMessage(),
+    metadata: {
+      generatedImages: [{
+        id: 'image-long',
+        url: '/api/files/generated/long.png',
+        prompt: longPrompt,
+        status: 'ready',
+        versions: [{ id: 'v1', url: '/api/files/generated/long.png', prompt: longPrompt }],
+        activeVersion: 0,
+      }],
+    },
+  };
+  const longView = renderBubble({ message: longPromptMessage });
+  const longImg = longView.getByRole('img', { name: expectedTruncated });
+  assert.equal(longImg.getAttribute('alt'), expectedTruncated);
+  assert.ok(longView.getByRole('button', { name: `message.imageOpenTitle: ${expectedTruncated}` }));
+
+  for (const label of ['message.editPromptTitle', 'message.regenerateTitle', 'message.imageDeleteTitle']) {
+    const button = longView.getByRole('button', { name: label });
+    assert.equal(button.getAttribute('type'), 'button');
+    assert.equal(button.getAttribute('aria-label'), label);
+  }
+  longView.unmount();
+
+  const blankPromptMessage = {
+    ...assistantMessage(),
+    metadata: {
+      generatedImages: [{
+        id: 'image-blank',
+        url: '/api/files/generated/blank.png',
+        prompt: '   \n\t  ',
+        status: 'ready',
+        versions: [{ id: 'v1', url: '/api/files/generated/blank.png', prompt: '   \n\t  ' }],
+        activeVersion: 0,
+      }],
+    },
+  };
+  const blankView = renderBubble({ message: blankPromptMessage });
+  const blankImg = blankView.getByRole('img', { name: 'message.imageOpenTitle' });
+  assert.equal(blankImg.getAttribute('alt'), 'message.imageOpenTitle');
+  assert.ok(blankView.getByRole('button', { name: 'message.imageOpenTitle' }));
+});
+
+test('summary card edit and delete icon buttons expose accessible names and button type', () => {
+  const summary = {
+    ...assistantMessage(),
+    id: 'summary-a11y',
+    content: 'summary text',
+    metadata: { isSummary: true },
+  };
+  const view = renderBubble({ message: summary, onEdit() {}, onDelete() {} });
+  for (const label of ['memory.edit', 'memory.delete']) {
+    const button = view.getByRole('button', { name: label });
+    assert.equal(button.getAttribute('type'), 'button');
+    assert.equal(button.getAttribute('aria-label'), label);
+  }
 });

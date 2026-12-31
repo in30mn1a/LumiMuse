@@ -114,7 +114,7 @@ test('Modal preserves viewport height cap and scroll when custom dialogClassName
   assert.match(dialog.className, /\boverflow-y-auto\b/);
 });
 
-test('Modal respects explicit h-full and overflow-hidden overrides on custom dialogClassName', () => {
+test('Modal uses explicit viewportBound and scrollable props instead of parsing dialogClassName', () => {
   const Modal = loadComponent('../src/components/ui/Modal.tsx').default;
 
   const { unmount } = render(
@@ -124,6 +124,8 @@ test('Modal respects explicit h-full and overflow-hidden overrides on custom dia
         open: true,
         onClose: () => {},
         ariaLabel: 'Drawer',
+        viewportBound: false,
+        scrollable: false,
         dialogClassName: 'fixed right-0 top-0 flex h-full w-80 flex-col bg-surface',
       },
       React.createElement('div', null, 'Drawer'),
@@ -134,13 +136,14 @@ test('Modal respects explicit h-full and overflow-hidden overrides on custom dia
   assert.doesNotMatch(drawer.className, /\boverflow-y-auto\b/);
   unmount();
 
-  render(
+  const { unmount: unmountGallery } = render(
     React.createElement(
       Modal,
       {
         open: true,
         onClose: () => {},
         ariaLabel: 'Gallery',
+        scrollable: false,
         dialogClassName: 'surface-panel flex w-full max-w-3xl flex-col overflow-hidden outline-none',
       },
       React.createElement('div', null, 'Gallery'),
@@ -150,6 +153,61 @@ test('Modal respects explicit h-full and overflow-hidden overrides on custom dia
   assert.match(gallery.className, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(gallery.className, /\boverflow-hidden\b/);
   assert.doesNotMatch(gallery.className, /\boverflow-y-auto\b/);
+  unmountGallery();
+
+  // 类名里写了 h-full 但没有显式传 viewportBound={false} 时，仍保留默认视口高度上限
+  render(
+    React.createElement(
+      Modal,
+      {
+        open: true,
+        onClose: () => {},
+        ariaLabel: 'Unflagged full height',
+        dialogClassName: 'h-full w-full',
+      },
+      React.createElement('div', null, 'Body'),
+    ),
+  );
+  const unflagged = within(document.body).getByRole('dialog');
+  assert.match(unflagged.className, /max-h-\[calc\(100dvh-2rem\)\]/);
+  assert.match(unflagged.className, /\boverflow-y-auto\b/);
+});
+
+test('Modal default dialog keeps the purple-tinted dark surface instead of neutral zinc', () => {
+  const Modal = loadComponent('../src/components/ui/Modal.tsx').default;
+  render(
+    React.createElement(
+      Modal,
+      { open: true, onClose: () => {}, title: 'Surface check' },
+      React.createElement('p', null, 'Body'),
+    ),
+  );
+
+  const dialog = within(document.body).getByRole('dialog');
+  assert.match(dialog.className, /\bbg-surface\b/);
+  assert.doesNotMatch(dialog.className, /\bzinc-900\b/);
+});
+
+test('ConversationDrawer disables container scroll and viewport cap so surface shadow is not clipped', () => {
+  const { ConversationDrawer } = loadComponent('../src/components/chat/ConversationListPanels.tsx', {
+    '@/lib/chat-view-utils': {
+      formatDateTime: () => '',
+      formatShortDate: () => '',
+    },
+  });
+  render(
+    React.createElement(ConversationDrawer, {
+      open: true,
+      conversations: [],
+      activeConvId: null,
+      onSelect: () => {},
+      onClose: () => {},
+    }),
+  );
+
+  const dialog = within(document.body).getByRole('dialog');
+  assert.doesNotMatch(dialog.className, /\boverflow-y-auto\b/);
+  assert.doesNotMatch(dialog.className, /max-h-\[calc\(100dvh-2rem\)\]/);
 });
 
 test('FONT_SIZES uses relative percentage scales and applyFontSize assigns them to html', () => {

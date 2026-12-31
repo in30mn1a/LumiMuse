@@ -630,6 +630,58 @@ test('预设详情条目编辑器通过共享 Modal 渲染，支持 ESC 关闭�
   await waitFor(() => assert.equal(view.queryByRole('dialog'), null));
 });
 
+test('预设条目编辑器打开时聚焦容器，点遮罩不关，Esc/取消遇脏草稿先确认且可保留草稿', async () => {
+  let patchCalls = 0;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    if ((init.method || 'GET') === 'PATCH') {
+      patchCalls += 1;
+      return jsonResponse({ ok: true });
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}`) return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries`) {
+      return jsonResponse({ entries: [ENTRY] });
+    }
+    throw new Error(`unexpected fetch: ${requestUrl}`);
+  };
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', { unwrapParams: true });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  const editButton = await view.findByRole('button', { name: `preset.edit: ${ENTRY.name}` });
+
+  fireEvent.click(editButton);
+  const dialog = view.getByRole('dialog');
+  // 打开时聚焦 dialog 容器本身而不是名称输入框（手机上不弹键盘）
+  await waitFor(() => assert.ok(document.activeElement === dialog));
+
+  const nameInput = view.getByRole('textbox', { name: 'preset.entryName' });
+  fireEvent.change(nameInput, { target: { value: '未保存的名称' } });
+
+  // 点遮罩不关闭编辑器，也不弹确认
+  fireEvent.click(dialog.parentElement);
+  assert.ok(view.getByRole('dialog'));
+  assert.ok(view.queryByRole('button', { name: 'common.discardChanges' }) === null);
+  assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, '未保存的名称');
+
+  // 有脏草稿时 Esc 打开放弃确认；先取消确认应回到编辑器且草稿仍在
+  fireEvent.keyDown(document, { key: 'Escape' });
+  const discardConfirm = await view.findByRole('button', { name: 'common.discardChanges' });
+  assert.ok(view.getByText('common.unsavedChanges'));
+  fireEvent.click(view.getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('button', { name: 'common.discardChanges' }) === null));
+  assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, '未保存的名称');
+
+  // 点「取消」按钮遇到脏草稿同样先确认；确认放弃后编辑器关闭、不写库
+  fireEvent.click(view.getByRole('button', { name: 'preset.cancel' }));
+  const confirmDiscard = await view.findByRole('button', { name: 'common.discardChanges' });
+  fireEvent.click(confirmDiscard);
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  assert.equal(patchCalls, 0);
+
+  // 重新打开后草稿已重置为原始值
+  fireEvent.click(editButton);
+  assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, ENTRY.name);
+});
+
 test('预设详情条目使用移动端友好的可访问图标操作', async () => {
   global.fetch = async (url, init = {}) => {
     const requestUrl = String(url);

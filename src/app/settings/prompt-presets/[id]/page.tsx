@@ -1,5 +1,6 @@
 'use client';
 
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import ContentState from '@/components/ui/ContentState';
 import FormField from '@/components/ui/FormField';
 import Modal from '@/components/ui/Modal';
@@ -35,6 +36,34 @@ interface PresetEntry {
 
 interface Props {
   params: Promise<{ id: string }>;
+}
+
+/** 条目编辑器草稿字段；dirty 比较只看这几项，不受未编辑字段影响 */
+const ENTRY_DRAFT_FIELDS = [
+  'name',
+  'content',
+  'role',
+  'injection_position',
+  'injection_depth',
+  'injection_order',
+  'sort_order',
+] as const;
+
+function buildEntryDraft(entry: PresetEntry): Partial<PresetEntry> {
+  return {
+    name: entry.name,
+    content: entry.content,
+    role: entry.role,
+    injection_position: entry.injection_position,
+    injection_depth: entry.injection_depth,
+    injection_order: entry.injection_order,
+    sort_order: entry.sort_order,
+  };
+}
+
+function isEntryDraftDirty(draft: Partial<PresetEntry>, initialDraft: Partial<PresetEntry> | null): boolean {
+  if (!initialDraft) return false;
+  return ENTRY_DRAFT_FIELDS.some(field => draft[field] !== initialDraft[field]);
 }
 
 /**
@@ -157,6 +186,8 @@ export default function PresetDetailPage({ params }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<PresetEntry | null>(null);
   const [draft, setDraft] = useState<Partial<PresetEntry>>({});
+  const [initialDraft, setInitialDraft] = useState<Partial<PresetEntry> | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const loadRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
   const loadSequenceRef = useRef(0);
@@ -341,18 +372,36 @@ export default function PresetDetailPage({ params }: Props) {
 
   const handleEditClick = (entry: PresetEntry) => {
     withScrollPreserved(() => {
+      const nextDraft = buildEntryDraft(entry);
       setEditingEntry(entry);
-      setDraft({
-        name: entry.name,
-        content: entry.content,
-        role: entry.role,
-        injection_position: entry.injection_position,
-        injection_depth: entry.injection_depth,
-        injection_order: entry.injection_order,
-        sort_order: entry.sort_order,
-      });
+      setDraft(nextDraft);
+      setInitialDraft(nextDraft);
+      setConfirmDiscardOpen(false);
     });
   };
+
+  // 任何关闭编辑器的方式都先经过这里：未保存内容需先确认放弃，保存中一律不关
+  const requestCloseEditor = () => {
+    if (pendingActionRef.current) return;
+    if (isEntryDraftDirty(draft, initialDraft)) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    withScrollPreserved(() => setEditingEntry(null));
+  };
+
+  const editorDirty = editingEntry !== null && isEntryDraftDirty(draft, initialDraft);
+
+  // 有未保存修改时拦截浏览器刷新/关闭/前进后退，避免绕过确认丢稿
+  useEffect(() => {
+    if (!editorDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [editorDirty]);
 
   const handleSaveDraft = async () => {
     if (!editingEntry || !beginAction(`save:${editingEntry.id}`)) return;
@@ -611,13 +660,12 @@ export default function PresetDetailPage({ params }: Props) {
 
         <Modal
           open={editingEntry !== null}
-          onClose={() => {
-            if (pendingAction === null) {
-              withScrollPreserved(() => setEditingEntry(null));
-            }
-          }}
+          onClose={requestCloseEditor}
+          suspended={confirmDiscardOpen}
           title={editingEntry ? formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name }) : undefined}
           maxWidth="max-w-2xl"
+          closeOnBackdrop={false}
+          initialFocus="dialog"
         >
           {editingEntry && (
             <div className="flex flex-col gap-4">
@@ -693,7 +741,7 @@ export default function PresetDetailPage({ params }: Props) {
               </FormField>
               <div className="flex flex-wrap justify-end gap-2">
                 <button
-                  onClick={() => withScrollPreserved(() => setEditingEntry(null))}
+                  onClick={requestCloseEditor}
                   className="soft-button soft-button-secondary"
                   disabled={pendingAction !== null}
                 >
@@ -710,6 +758,18 @@ export default function PresetDetailPage({ params }: Props) {
             </div>
           )}
         </Modal>
+        <ConfirmModal
+          open={confirmDiscardOpen}
+          title={t('common.unsavedChanges')}
+          message={t('common.discardChangesConfirm')}
+          danger
+          confirmLabel={t('common.discardChanges')}
+          onConfirm={() => {
+            setConfirmDiscardOpen(false);
+            withScrollPreserved(() => setEditingEntry(null));
+          }}
+          onCancel={() => setConfirmDiscardOpen(false)}
+        />
       </div>
     </div>
   );

@@ -342,6 +342,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
         ariaLabel={t('chat.imageManagerTitle')}
         suspended={previewImage !== null}
         padded={false}
+        scrollable={false}
         dialogClassName="surface-panel flex w-full max-w-3xl flex-col overflow-hidden outline-none"
       >
         <div style={{ maxHeight: '90dvh' }} className="flex flex-col">
@@ -510,6 +511,8 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
           ariaLabel={t('chat.imagePreviewTitle')}
           initialFocus="dialog"
           padded={false}
+          viewportBound={false}
+          scrollable={false}
           overlayClassName="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 backdrop-blur-sm"
           dialogClassName="relative flex h-full w-full items-center justify-center bg-transparent outline-none"
         >

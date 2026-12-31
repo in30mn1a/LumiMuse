@@ -37,6 +37,16 @@ interface ModalProps {
    * 'dialog' 聚焦 dialog 容器本身，适合首个可聚焦元素是输入框的导航抽屉。
    */
   initialFocus?: 'first' | 'dialog';
+  /**
+   * 是否给 dialog 容器加视口高度上限（max-h-[calc(100dvh-2rem)]），默认 true。
+   * 全屏抽屉、灯箱或自管高度与定位的浮层（如底部上滑面板）设为 false。
+   */
+  viewportBound?: boolean;
+  /**
+   * 是否让 dialog 容器自身纵向滚动（overflow-y-auto），默认 true。
+   * 内部已有滚动区（或希望阴影不被 overflow 裁掉）时设为 false。
+   */
+  scrollable?: boolean;
 }
 
 /**
@@ -63,6 +73,8 @@ export default function Modal({
   overlayClassName,
   suspended = false,
   initialFocus = 'first',
+  viewportBound = true,
+  scrollable = true,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   // 保存打开 modal 之前的焦点元素，用于关闭后恢复
@@ -147,10 +159,16 @@ export default function Modal({
   }
 
   const titleId = title ? titleAutoId : undefined;
-  const resolvedDialogClassName = buildDialogClassName(dialogClassName, maxWidth);
+  const resolvedDialogClassName = buildDialogClassName({
+    dialogClassName,
+    maxWidth,
+    viewportBound,
+    scrollable,
+  });
 
   const modalNode = (
     <div
+      data-modal-portal="true"
       className={overlayClassName ?? 'fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-sm'}
       onClick={() => {
         if (!suspended && closeOnBackdrop) onClose();
@@ -185,36 +203,33 @@ export default function Modal({
 }
 
 /**
- * 为对话框容器组装默认高度上限与纵向滚动约束。
- * 即使调用方通过 dialogClassName 传入自定义样式（如 ConfirmModal / PromptModal），
- * 只要未显式声明高度约束或 overflow 规则，仍自动保留视口高度上限与滚动能力，
- * 同时不破坏全屏抽屉 / 灯箱（h-full）或内部自管滚动区的弹窗（overflow-hidden / max-h-*）。
+ * 为对话框容器组装高度上限与纵向滚动约束。
+ * 不解析 dialogClassName 猜测意图，完全由调用方通过 viewportBound / scrollable 显式声明：
+ * - viewportBound：加视口高度上限与 100vh 兜底（.modal-viewport-bound）
+ * - scrollable：加 overflow-y-auto，让超高内容在 dialog 内滚动
+ * 暗色底沿用 bg-surface（紫调 #1d172d），不覆盖成中性灰。
  */
-function buildDialogClassName(customClassName: string | undefined, maxWidth: string): string {
-  if (!customClassName) {
-    return `w-full ${maxWidth} modal-viewport-bound max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-surface shadow-xl outline-none dark:bg-zinc-900`;
+function buildDialogClassName({
+  dialogClassName,
+  maxWidth,
+  viewportBound,
+  scrollable,
+}: {
+  dialogClassName: string | undefined;
+  maxWidth: string;
+  viewportBound: boolean;
+  scrollable: boolean;
+}): string {
+  const classes = dialogClassName
+    ? [dialogClassName]
+    : [`w-full ${maxWidth} rounded-2xl bg-surface shadow-xl outline-none`];
+  if (viewportBound) {
+    classes.push('modal-viewport-bound', 'max-h-[calc(100dvh-2rem)]');
   }
-
-  const tokens = customClassName.trim().split(/\s+/);
-  const hasHeightBound = tokens.some(
-    token => token.startsWith('max-h-') || token === 'h-full' || token === 'h-dvh' || token === 'h-screen',
-  );
-  const isFullHeight = tokens.some(
-    token => token === 'h-full' || token === 'h-dvh' || token === 'h-screen',
-  );
-  const hasOverflowRule = tokens.some(
-    token => token.startsWith('overflow-') && !token.startsWith('overflow-x-'),
-  );
-
-  const bounds: string[] = [];
-  if (!hasHeightBound) {
-    bounds.push('modal-viewport-bound', 'max-h-[calc(100dvh-2rem)]');
+  if (scrollable) {
+    classes.push('overflow-y-auto');
   }
-  if (!hasOverflowRule && !isFullHeight) {
-    bounds.push('overflow-y-auto');
-  }
-
-  return bounds.length > 0 ? `${customClassName} ${bounds.join(' ')}` : customClassName;
+  return classes.join(' ');
 }
 
 /**

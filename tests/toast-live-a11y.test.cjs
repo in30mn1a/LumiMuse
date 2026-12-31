@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -75,9 +76,8 @@ function loadModule(modulePath) {
 }
 
 test.afterEach(() => cleanup());
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('error toast uses alert semantics and a focusable 44px dismiss button', () => {
@@ -107,11 +107,11 @@ test('error toast uses alert semantics and a focusable 44px dismiss button', () 
   const statusRegion = within(document.body).getByRole('status');
   const alertRegion = within(document.body).getByRole('alert');
   assert.equal(statusRegion.getAttribute('aria-live'), 'polite');
-  assert.equal(statusRegion.getAttribute('aria-atomic'), 'true');
+  assert.equal(statusRegion.getAttribute('aria-atomic'), 'false');
   assert.equal(statusRegion.textContent, '');
   assert.match(statusRegion.className, /\bsr-only\b/);
   assert.equal(alertRegion.getAttribute('aria-live'), 'assertive');
-  assert.equal(alertRegion.getAttribute('aria-atomic'), 'true');
+  assert.equal(alertRegion.getAttribute('aria-atomic'), 'false');
   assert.equal(alertRegion.textContent, '');
   assert.match(alertRegion.className, /\bsr-only\b/);
 
@@ -131,9 +131,17 @@ test('error toast uses alert semantics and a focusable 44px dismiss button', () 
     fireEvent.click(successButton);
     assert.equal(statusRegion.textContent.includes('copied link'), true);
 
+    // 容器 aria-atomic="false" 避免新提示重读旧提示；单条消息自身保持 atomic 以完整播报
+    const messageSpans = statusRegion.querySelectorAll('span[aria-atomic="true"]');
+    const messageTexts = Array.from(messageSpans).map(node => node.textContent);
+    assert.ok(messageTexts.includes('saved settings'), `单条提示应完整播报，实际消息节点：${JSON.stringify(messageTexts)}`);
+    assert.ok(messageTexts.includes('copied link'), `单条提示应完整播报，实际消息节点：${JSON.stringify(messageTexts)}`);
+
     errorButton.focus();
     fireEvent.click(errorButton);
     assert.ok(document.activeElement === errorButton, 'error toast must not move focus');
+    const errorSpans = alertRegion.querySelectorAll('span[aria-atomic="true"]');
+    assert.ok(Array.from(errorSpans).some(node => node.textContent === 'network failed'), '单条错误提示应保持完整播报');
   } finally {
     global.setTimeout = originalSetTimeout;
   }

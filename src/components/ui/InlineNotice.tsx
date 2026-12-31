@@ -8,6 +8,8 @@ export interface InlineNoticeProps {
   id?: string;
   as?: InlineNoticeElement;
   className?: string;
+  /** 默认 true；设为 false 时只保留视觉样式与可读文本，不作为实时播报区域（用于历史失败等非即时状态） */
+  live?: boolean;
   children?: ReactNode;
 }
 
@@ -35,6 +37,7 @@ export default function InlineNotice({
   id,
   as = 'p',
   className = '',
+  live = true,
   children,
 }: InlineNoticeProps) {
   const Component = as;
@@ -44,9 +47,9 @@ export default function InlineNotice({
   return (
     <Component
       id={id}
-      role={hasContent ? (isError ? 'alert' : 'status') : undefined}
-      aria-live={isError ? 'assertive' : 'polite'}
-      aria-atomic="true"
+      role={live && hasContent ? (isError ? 'alert' : 'status') : undefined}
+      aria-live={live ? (isError ? 'assertive' : 'polite') : undefined}
+      aria-atomic={live ? 'true' : undefined}
       className={hasContent ? className : 'sr-only'}
     >
       {hasContent ? children : null}

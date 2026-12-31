@@ -252,3 +252,191 @@ test('all 14 inline status and error locations adopt InlineNotice', () => {
     assert.match(source, /<InlineNotice\b/, `${rel} should render InlineNotice`);
   }
 });
+
+function loadImageGenCard() {
+  return loadComponent('../src/components/chat/ImageGenCard.tsx', {
+    '@/components/chat/ReservedChatImage': {
+      __esModule: true,
+      default: () => React.createElement('div', { 'data-testid': 'image' }),
+    },
+    '@/components/chat/ImageLightbox': {
+      __esModule: true,
+      default: () => null,
+    },
+  }).ImageGenCard;
+}
+
+test('ImageGenCard only announces a failure with role=alert when it happens after mount, not on historical failures', () => {
+  const ImageGenCard = loadImageGenCard();
+  const baseProps = {
+    allImages: [],
+    initialIndex: 0,
+    messageId: 'msg-1',
+  };
+
+  // 1) 历史失败（打开对话/滚动时直接以 failed 挂载）：照常显示文字，但不带 role="alert"
+  const historical = render(React.createElement(ImageGenCard, {
+    ...baseProps,
+    img: { id: 'img-hist', prompt: 'sunset', status: 'failed', error: 'historical upstream error' },
+  }));
+  const textMatches = historical.getAllByText('historical upstream error');
+  assert.ok(textMatches.length >= 1, '历史失败原因仍应在界面上可见');
+  for (const node of textMatches) {
+    assert.ok(node.closest('[role="alert"]') === null, '历史失败文案不能位于 role="alert" 内');
+    assert.ok(node.closest('[aria-live="assertive"]') === null, '历史失败文案不能位于 aria-live="assertive" 内');
+  }
+  assert.equal(historical.queryByRole('alert'), null);
+  historical.unmount();
+
+  // 2) 当前会话内生成：pending_image -> failed，转为失败时播报一次
+  const live = render(React.createElement(ImageGenCard, {
+    ...baseProps,
+    img: { id: 'img-live', prompt: 'sunset', status: 'pending_image' },
+  }));
+  assert.equal(live.queryByRole('alert'), null);
+
+  live.rerender(React.createElement(ImageGenCard, {
+    ...baseProps,
+    img: { id: 'img-live', prompt: 'sunset', status: 'failed', error: 'upstream timeout' },
+  }));
+  const alert = live.getByRole('alert');
+  assert.ok(alert.textContent.includes('upstream timeout'), `role="alert" 应包含失败原因，实际：${alert.textContent}`);
+
+  // 再次因无关状态重渲染，不能产生第二个 alert 或清空后重播
+  live.rerender(React.createElement(ImageGenCard, {
+    ...baseProps,
+    isGenerating: true,
+    img: { id: 'img-live', prompt: 'sunset', status: 'failed', error: 'upstream timeout' },
+  }));
+  assert.equal(live.getAllByRole('alert').length, 1);
+  live.unmount();
+
+  // 3) 已有图片重生成失败（带兜底 URL 的失败条）：首次挂载为 failed 不播报，重生成 pending -> failed 播报
+  const fallbackHistory = render(React.createElement(ImageGenCard, {
+    ...baseProps,
+    img: { id: 'img-regen-hist', url: '/generated/old.png', prompt: 'sunset', status: 'failed', error: 'old regen error' },
+  }));
+  assert.equal(fallbackHistory.queryByRole('alert'), null);
+  assert.ok(fallbackHistory.getByText('old regen error'));
+  fallbackHistory.unmount();
+
+  const fallbackLive = render(React.createElement(ImageGenCard, {
+    ...baseProps,
+    img: { id: 'img-regen-live', url: '/generated/old.png', prompt: 'sunset', status: 'pending_image' },
+  }));
+  fallbackLive.rerender(React.createElement(ImageGenCard, {
+    ...baseProps,
+    img: { id: 'img-regen-live', url: '/generated/old.png', prompt: 'sunset', status: 'failed', error: 'regen boom' },
+  }));
+  const fallbackAlert = fallbackLive.getByRole('alert');
+  assert.ok(fallbackAlert.textContent.includes('regen boom'), '重生成刚失败时应播报一次');
+});
+
+test('persistent Toast viewport stays clickable and exposed to screen readers when opened before or during a Modal', () => {
+  const { ToastProvider, useToast } = loadComponent('../src/components/ui/Toast.tsx');
+  const Modal = loadComponent('../src/components/ui/Modal.tsx').default;
+
+  function ToastControls() {
+    const { showToast } = useToast();
+    return React.createElement('div', null,
+      React.createElement('button', { type: 'button', onClick: () => showToast('pre-modal info', 'success') }, 'pre toast'),
+    );
+  }
+
+  function InModalActions() {
+    const { showToast } = useToast();
+    return React.createElement('div', null,
+      React.createElement('button', { type: 'button', onClick: () => showToast('in-modal saved', 'success') }, 'in-modal toast'),
+      React.createElement('button', { type: 'button', onClick: () => showToast('in-modal error', 'error') }, 'in-modal error'),
+    );
+  }
+
+  function Harness() {
+    const [modalOpen, setModalOpen] = React.useState(false);
+    return React.createElement(ToastProvider, null,
+      React.createElement('div', { id: 'app-root' },
+        React.createElement('button', { type: 'button', onClick: () => setModalOpen(true) }, 'open modal'),
+        React.createElement(ToastControls),
+      ),
+      modalOpen ? React.createElement(Modal, { open: true, onClose: () => setModalOpen(false), title: 'Dialog' },
+        React.createElement(InModalActions),
+      ) : null,
+    );
+  }
+
+  const originalSetTimeout = global.setTimeout;
+  global.setTimeout = () => 0;
+  try {
+    render(React.createElement(Harness));
+
+    // Toast 容器常驻且作为 body 直接子节点带 data-modal-exempt
+    const bodyToastRoot = Array.from(document.body.children).find(el => el.getAttribute('data-modal-exempt') === 'true');
+    assert.ok(bodyToastRoot, '常驻 Toast 根节点必须直接挂在 body 下并带 data-modal-exempt="true"');
+
+    // 弹窗打开前先触发一条提示，再打开弹窗
+    fireEvent.click(within(document.body).getByRole('button', { name: 'pre toast' }));
+    fireEvent.click(within(document.body).getByRole('button', { name: 'open modal' }));
+
+    const dialog = within(document.body).getByRole('dialog');
+    assert.ok(dialog !== null, '弹窗已打开');
+
+    const assertToastExposed = () => {
+      assert.equal(bodyToastRoot.hasAttribute('inert'), false, 'Toast 容器不能被 inert');
+      assert.equal(bodyToastRoot.getAttribute('aria-hidden'), null, 'Toast 容器不能带 aria-hidden');
+      assert.ok(bodyToastRoot.closest('[aria-hidden="true"]') === null, 'Toast 容器祖先不能被 aria-hidden');
+      for (const region of [within(document.body).getByRole('status'), within(document.body).getByRole('alert')]) {
+        assert.equal(region.closest('[aria-hidden="true"]'), null, 'Toast live region 不能被 aria-hidden 祖先遮蔽');
+        assert.equal(region.hasAttribute('inert'), false);
+      }
+    };
+    assertToastExposed();
+
+    // 弹窗打开前出现的提示：弹窗期间仍可被读屏读到，关闭按钮仍可点击
+    const statusRegion = within(document.body).getByRole('status');
+    assert.ok(statusRegion.textContent.includes('pre-modal info'));
+    fireEvent.click(within(statusRegion).getByRole('button', { name: t('common.close') }));
+    assert.ok(statusRegion.textContent.trim() === '', '弹窗打开期间应能关闭弹窗前出现的提示');
+
+    // 弹窗内触发的成功与错误提示：播报容器不被遮蔽，且都能点击关闭
+    fireEvent.click(within(dialog).getByRole('button', { name: 'in-modal toast' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'in-modal error' }));
+    assertToastExposed();
+    assert.ok(statusRegion.textContent.includes('in-modal saved'));
+    const alertRegion = within(document.body).getByRole('alert');
+    assert.ok(alertRegion.textContent.includes('in-modal error'));
+
+    for (const region of [statusRegion, alertRegion]) {
+      fireEvent.click(within(region).getByRole('button', { name: t('common.close') }));
+      assert.equal(region.textContent.trim(), '', '弹窗打开期间弹出的提示应能点击关闭');
+    }
+  } finally {
+    global.setTimeout = originalSetTimeout;
+  }
+});
+
+test('WorksEntryEditor avoids nested scrollbar containers on short screens', () => {
+  const WorksEntryEditor = loadComponent('../src/components/memories/WorksEntryEditor.tsx').default;
+  render(React.createElement(WorksEntryEditor, {
+    entry: null,
+    onClose() {},
+    onSave: async () => null,
+  }));
+
+  const dialog = within(document.body).getByRole('dialog');
+  const overlay = dialog.parentElement;
+  assert.ok(overlay !== null, 'dialog has an overlay parent');
+
+  // 外层 dialog / overlay 不应同时挂 overflow-y-auto，只保留表单内部一层纵向滚动
+  assert.doesNotMatch(dialog.className, /\boverflow-y-auto\b/, `dialog 不应再带 overflow-y-auto：${dialog.className}`);
+
+  const scrollContainers = Array.from(dialog.querySelectorAll('form, form *')).filter(el =>
+    el.className.split(/\s+/).some(cls => cls === 'overflow-y-auto' || cls === 'overflow-auto'),
+  );
+  assert.equal(scrollContainers.length, 1, `片单编辑器内部应恰好有一个纵向滚动容器，实际 ${scrollContainers.length} 个`);
+  const scroller = scrollContainers[0];
+  assert.ok(/\bmin-h-0\b/.test(scroller.className), '滚动容器需要 min-h-0 才能在 flex 高度约束下收缩');
+
+  // 底部保存/取消按钮位于滚动容器之外的固定底栏，不被滚走
+  const saveButton = within(dialog).getByRole('button', { name: t('common.save') });
+  assert.ok(!scroller.contains(saveButton), '保存按钮应在内部滚动区之外，避免跟随滚动或被双滚动条裁切');
+});

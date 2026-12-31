@@ -157,8 +157,12 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
       onClose={close}
       title={entry ? t('works.editorEdit') : t('works.editorAdd')}
       maxWidth="max-w-lg"
+      padded={false}
+      scrollable={false}
+      dialogClassName="surface-panel flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl shadow-xl outline-none"
     >
-      <form onSubmit={event => void handleSubmit(event)} noValidate className="space-y-3">
+      <form onSubmit={event => void handleSubmit(event)} noValidate className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs text-text-muted">
             <span className="mb-1 block">{t('works.field.type')}</span>
@@ -247,8 +251,9 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
         >
           {error || null}
         </InlineNotice>
+        </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border-light px-5 py-3">
           {entry && onRemove && (
             <button
               type="button"

@@ -96,7 +96,7 @@ function ToastViewport({
             : 'border-accent/20 bg-surface/90 text-text-primary'
       }`}
     >
-      <span className="break-words">{item.message}</span>
+      <span className="break-words" aria-atomic="true">{item.message}</span>
       <button
         type="button"
         onClick={() => onDismiss(item.id)}
@@ -118,7 +118,7 @@ function ToastViewport({
       <div
         role="status"
         aria-live="polite"
-        aria-atomic="true"
+        aria-atomic="false"
         className={politeItems.length > 0 ? 'flex flex-col items-center gap-2' : 'sr-only'}
       >
         {politeItems.map(renderToast)}
@@ -126,7 +126,7 @@ function ToastViewport({
       <div
         role="alert"
         aria-live="assertive"
-        aria-atomic="true"
+        aria-atomic="false"
         className={errorItems.length > 0 ? 'flex flex-col items-center gap-2' : 'sr-only'}
       >
         {errorItems.map(renderToast)}

@@ -46,6 +46,14 @@ export function ImageGenCard({
   const [promptValue, setPromptValue] = useState(img.prompt);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [showImgActions, setShowImgActions] = useState(false);
+  // 只在本次挂载后从生成中（非 failed）转为失败时播报；直接以 failed 挂载的历史图片不播报。
+  // 在渲染期同步推导状态，确保失败首次提交的 DOM 就带有 role="alert" 与完整文案。
+  const [prevStatus, setPrevStatus] = useState<GeneratedImage['status']>(img.status);
+  const [liveFailure, setLiveFailure] = useState(false);
+  if (img.status !== prevStatus) {
+    setLiveFailure(img.status === 'failed' && prevStatus !== undefined && prevStatus !== 'failed');
+    setPrevStatus(img.status);
+  }
   const handleSavePrompt = () => {
     onEditPrompt?.(messageId, img.id, promptValue);
     setEditingPrompt(false);
@@ -85,7 +93,7 @@ export function ImageGenCard({
       <div className="generated-image-card group/img relative w-full max-w-[20rem] rounded-xl border border-border-light bg-surface/82 p-3 shadow-sm backdrop-blur-sm dark:bg-white/8">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <InlineNotice tone={isFailed ? 'error' : 'status'} as="div" className="text-xs font-medium text-text-secondary">
+            <InlineNotice tone="status" as="div" live={!isFailed} className="text-xs font-medium text-text-secondary">
               {isFailed ? t('message.imageGenFailed') : img.status === 'pending_prompt' ? t('message.imageGenPromptPending') : t('message.imageGenPending')}
             </InlineNotice>
             {isPending && (
@@ -96,7 +104,7 @@ export function ImageGenCard({
               </div>
             )}
             {img.prompt && <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-text-muted">{img.prompt}</p>}
-            <InlineNotice tone="error" as="p" className="mt-2 text-xs leading-relaxed text-red-500">
+            <InlineNotice tone="error" as="p" live={liveFailure} className="mt-2 text-xs leading-relaxed text-red-500">
               {isFailed ? (img.error || t('message.imageUpstreamFail')) : null}
             </InlineNotice>
           </div>
@@ -148,6 +156,7 @@ export function ImageGenCard({
         <InlineNotice
           tone="error"
           as="div"
+          live={liveFailure}
           className="flex w-0 min-w-full items-center gap-2 rounded-t-xl border-b border-red-200/60 bg-red-50/90 px-3 py-1.5 text-xs text-red-600 backdrop-blur-sm"
         >
           {hasFallbackUrl ? (

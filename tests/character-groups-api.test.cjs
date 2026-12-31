@@ -282,3 +282,95 @@ test('deleting the last member leaves no visible empty group', async () => {
     db.close();
   }
 });
+
+test('GET /api/characters projects summary columns and keeps 50-character payload >90% smaller than baseline', async () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  try {
+    require('../src/lib/db.ts').__migrateForTests(db);
+    const { reorder, characters } = routes(db);
+
+    const loreField = 'L'.repeat(1600);
+    const systemPrompt = 'S'.repeat(600);
+    const insert = db.prepare(`
+      INSERT INTO characters (
+        id, name, avatar_url, basic_info, personality, scenario, greeting, example_dialogue,
+        system_prompt, other_info, image_tags, user_image_tags, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const ids = [];
+    for (let i = 0; i < 50; i += 1) {
+      const id = `char-${String(i).padStart(2, '0')}`;
+      ids.push(id);
+      insert.run(
+        id,
+        `Character ${i}`,
+        `/avatars/${id}.png`,
+        loreField,
+        loreField,
+        loreField,
+        loreField,
+        loreField,
+        systemPrompt,
+        'extra info',
+        'tag1, tag2',
+        'user_tag',
+        i,
+      );
+    }
+
+    await reorder.PUT(jsonRequest('/api/characters/reorder', 'PUT', {
+      items: [
+        { type: 'character', id: ids[1] },
+        { type: 'group', id: 'g1', name: 'Group One', members: [ids[3], ids[0]] },
+        ...ids.filter(id => id !== ids[1] && id !== ids[3] && id !== ids[0]).map(id => ({ type: 'character', id })),
+      ],
+    }));
+
+    const expectedOrder = [ids[1], ids[3], ids[0], ...ids.filter(id => id !== ids[1] && id !== ids[3] && id !== ids[0])];
+    const expectedKeys = ['avatar_url', 'created_at', 'group_id', 'id', 'name', 'sort_order', 'updated_at'];
+    const omittedKeys = [
+      'basic_info',
+      'personality',
+      'scenario',
+      'greeting',
+      'example_dialogue',
+      'system_prompt',
+      'other_info',
+      'image_tags',
+      'user_image_tags',
+      'background_reasoning_by_model',
+      'image_prompt_reasoning_by_model',
+    ];
+
+    const flatRes = await characters.GET(new NextRequest('http://localhost/api/characters'));
+    const flatText = await flatRes.text();
+    const flat = JSON.parse(flatText);
+    assert.deepEqual(flat.map(character => character.id), expectedOrder);
+    for (const item of flat) {
+      assert.deepEqual(Object.keys(item).sort(), expectedKeys);
+      for (const omitted of omittedKeys) {
+        assert.equal(Object.hasOwn(item, omitted), false, `omitted field ${omitted} must not be serialized`);
+      }
+    }
+
+    const withGroupsRes = await characters.GET(new NextRequest('http://localhost/api/characters?include=groups'));
+    const withGroupsText = await withGroupsRes.text();
+    const withGroups = JSON.parse(withGroupsText);
+    assert.deepEqual(withGroups.characters.map(character => character.id), expectedOrder);
+    assert.deepEqual(withGroups.groups.map(group => group.id), ['g1']);
+    for (const item of withGroups.characters) {
+      assert.deepEqual(Object.keys(item).sort(), expectedKeys);
+    }
+
+    const payloadBytes = Buffer.byteLength(withGroupsText, 'utf8');
+    const baselineBytes = 472911;
+    assert.ok(
+      payloadBytes < baselineBytes * 0.1,
+      `expected 50-character payload (${payloadBytes} bytes) to be >90% smaller than ${baselineBytes}-byte baseline`,
+    );
+  } finally {
+    db.close();
+  }
+});

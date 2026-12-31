@@ -125,7 +125,20 @@ function createFetchHarness() {
     });
   }
 
-  return { fetch, pending, reject, requests, resolve, resolveHttpError };
+  async function settleAllPending() {
+    const pendingRequests = requests.filter(request => !request.settled);
+    for (const request of pendingRequests) request.settled = true;
+    if (pendingRequests.length > 0) {
+      await act(async () => {
+        for (const request of pendingRequests) {
+          request.deferred.resolve(jsonResponse({ error: 'aborted by test cleanup' }, { status: 499 }));
+        }
+        await new Promise(resolveImmediate => setImmediate(resolveImmediate));
+      });
+    }
+  }
+
+  return { fetch, pending, reject, requests, resolve, resolveHttpError, settleAllPending };
 }
 
 function loadHome() {
@@ -302,6 +315,7 @@ for (const responseOrder of ['older-first', 'newer-first']) {
       });
     } finally {
       cleanup();
+      await fetchHarness.settleAllPending();
       global.fetch = originalFetch;
     }
   });
@@ -359,6 +373,7 @@ for (const responseOrder of ['older-first', 'newer-first']) {
       });
     } finally {
       cleanup();
+      await fetchHarness.settleAllPending();
       global.fetch = originalFetch;
     }
   });
@@ -395,6 +410,7 @@ test('home selection failures preserve the previous complete selection', async (
     assertSelection(view, previousSelection);
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     global.fetch = originalFetch;
   }
 });
@@ -429,6 +445,7 @@ test('reselecting the same search result creates a distinct jump request that ca
     assert.equal(readSelection(view).targetMessageId, null);
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     global.fetch = originalFetch;
   }
 });
@@ -454,6 +471,7 @@ test('jumping to an image targets its card, and a later search jump drops the im
     assert.equal(getChatViewProps().targetImageId, undefined, 'a search jump must center the message, not the old image');
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     global.fetch = originalFetch;
   }
 });
@@ -481,6 +499,7 @@ async function withLastChatStorage(run, { desktop = true } = {}) {
     await run(fetchHarness);
   } finally {
     cleanup();
+    await fetchHarness.settleAllPending();
     window.localStorage.clear();
     global.fetch = originalFetch;
     if (previousLocalStorage) Object.defineProperty(global, 'localStorage', previousLocalStorage);
@@ -522,6 +541,40 @@ test('home reopens the last chat on the desktop layout and keeps it updated from
   });
 });
 
+test('returning from the gallery opens the source image, shares the detail request and beats the last chat', async () => {
+  await withLastChatStorage(async fetchHarness => {
+    window.localStorage.setItem('lumimuse_last_chat', JSON.stringify({ characterId: 'B', conversationId: 'conv-B' }));
+    sessionStorage.setItem('lumimuse_gallery_jump', JSON.stringify({
+      characterId: 'A', conversationId: 'conv-A', messageId: 'message-image', imageId: 'image-1',
+    }));
+    const { Home, getChatViewProps } = loadHome();
+    const view = render(React.createElement(Home));
+    assert.deepEqual(fetchHarness.requests.map(request => request.url), ['/api/characters/A']);
+    assert.equal(sessionStorage.getItem('lumimuse_gallery_jump'), null, 'a jump is consumed once');
+
+    await fetchHarness.resolve('A');
+    assertSelection(view, {
+      selectedCharacterId: 'A',
+      characterId: 'A',
+      conversationId: 'conv-A',
+      targetMessageId: 'message-image',
+    });
+    assert.equal(getChatViewProps().targetImageId, 'image-1');
+    cleanup();
+
+    // 跳转还没加载完就点了同一个角色：共用在途请求，并以用户后来的选择为准
+    sessionStorage.setItem('lumimuse_gallery_jump', JSON.stringify({ characterId: 'A', conversationId: 'conv-A' }));
+    const second = loadHome();
+    const secondView = render(React.createElement(second.Home));
+    const requestCount = fetchHarness.requests.length;
+    act(() => { second.getSidebarProps().onCharacterSelect('A', character('A', ' snapshot')); });
+    assert.equal(fetchHarness.requests.length, requestCount, 'no duplicate detail request');
+    await fetchHarness.resolve('A', { ...character('A', ' full'), greeting: '你好' });
+    assert.equal(readSelection(secondView).conversationId, null);
+    assert.equal(second.getChatViewProps().character.greeting, '你好');
+  });
+});
+
 test('a selection made while the last chat is still loading wins over the restore', async () => {
   await withLastChatStorage(async fetchHarness => {
     window.localStorage.setItem('lumimuse_last_chat', JSON.stringify({ characterId: 'A', conversationId: 'conv-A' }));
@@ -560,6 +613,23 @@ test('the drawer layout stays on the home screen instead of reopening the last c
     assert.equal(readSelection(view).characterId, null);
   }, { desktop: false });
 });
+
+for (const desktop of [true, false]) {
+  test(`returning from the character editor ${desktop ? 'never locks the desktop page behind a hidden drawer' : 'reopens the character drawer on narrow screens'}`, async () => {
+    await withLastChatStorage(async () => {
+      sessionStorage.setItem('lumimuse_open_sidebar', '1');
+      const { Home } = loadHome();
+      const view = render(React.createElement(Home));
+      await act(async () => {
+        await new Promise(resolveFrame => requestAnimationFrame(() => setTimeout(resolveFrame, 0)));
+      });
+      const locked = view.container.hasAttribute('inert') || view.container.querySelector('[inert]') !== null;
+      assert.equal(document.querySelectorAll('[role="dialog"]').length, desktop ? 0 : 1);
+      assert.equal(locked, !desktop);
+      assert.equal(sessionStorage.getItem('lumimuse_open_sidebar'), null);
+    }, { desktop });
+  });
+}
 
 test('a missing or malformed last chat leaves the home screen empty without fetching', async () => {
   await withLastChatStorage(async fetchHarness => {

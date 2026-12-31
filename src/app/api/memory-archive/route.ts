@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { PROXY_MAX_BODY_BYTES, readJsonValue } from '@/lib/request-json';
 import { getDb } from '@/lib/db';
 import {
   executeMemorySummaryArchive,
@@ -77,12 +78,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
+  const parsedBody = await readJsonValue(request, PROXY_MAX_BODY_BYTES);
+  if (!parsedBody.ok) return parsedBody.response;
+  const rawBody = parsedBody.value;
   if (!isObject(rawBody)) {
     return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
   }
@@ -188,7 +186,7 @@ export async function POST(request: NextRequest) {
       FROM memories
       WHERE character_id = ? AND status = 'active' AND pinned = 0
         AND json_extract(metadata, '$.archiveRole') IS NULL
-      ORDER BY importance ASC, updated_at ASC
+      ORDER BY importance ASC, updated_at ASC, rowid ASC
     `).all(characterId) as Array<{
       id: string; category: string; content: string;
       importance: number; emotional_weight: number; memory_kind: string; created_at: string;

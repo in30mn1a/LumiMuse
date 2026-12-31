@@ -1,11 +1,12 @@
 'use client';
 
 import { useState, useEffect, useSyncExternalStore } from 'react';
-import { Character } from '@/types';
+import { CharacterSummary } from '@/types';
 import MemoryList from '@/components/memories/MemoryList';
 import WorksCatalogPanel from '@/components/memories/WorksCatalogPanel';
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { getErrorMessage, parseJsonArrayResponse } from '@/lib/http';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, MemoryIcon } from '@/components/ui/icons';
@@ -42,19 +43,20 @@ function writeView(view: MemoriesView): void {
 }
 
 export default function MemoriesPage() {
-  const [characters, setCharacters] = useState<Character[]>([]);
+  const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const [charactersLoading, setCharactersLoading] = useState(true);
   const [charactersLoadError, setCharactersLoadError] = useState('');
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const view = useSyncExternalStore(subscribeView, readView, readServerView);
   const { t } = useTranslation();
   const { showToast } = useToast();
+  useDocumentTitle(view === 'works' ? 'title.works' : 'title.memories');
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const chars = await parseJsonArrayResponse<Character>(await fetch('/api/characters'));
+        const chars = await parseJsonArrayResponse<CharacterSummary>(await fetch('/api/characters'));
         if (cancelled) return;
         setCharacters(chars);
         setCharactersLoadError('');
@@ -123,7 +125,7 @@ export default function MemoriesPage() {
 
         </header>
 
-        <main className="min-h-0" aria-busy={charactersLoading}>
+        <main id="main-content" tabIndex={-1} className="min-h-0" aria-busy={charactersLoading}>
           {charactersLoading ? (
             <div className="surface-panel"><ContentState mode="loading" title={t('common.loading')} /></div>
           ) : charactersLoadError ? (

@@ -301,7 +301,7 @@ export function ImageGenSettingsSection({
                     <option value="native">Native</option>
                   </select>
                 </div>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label htmlFor="settings-image-nai-steps" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.imageGenNAISteps')}</label>
                     <NumberInput

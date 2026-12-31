@@ -1,5 +1,6 @@
 import { formatTemplate } from '@/lib/i18n';
 import { RefreshIcon } from '@/components/ui/icons';
+import InlineNotice from '@/components/ui/InlineNotice';
 import type { MemoryIndexStatus } from '@/hooks/settings/useMemoryIndexPanel';
 
 interface MemoryIndexPanelProps {
@@ -171,27 +172,25 @@ export function MemoryIndexPanel({
           <span className="text-sm font-medium text-text-primary">{loading ? '...' : otherTargetReady}</span>
         </div>
       </div>
-      {otherTargetReady > 0 && (
-        <p className="mt-3 text-xs text-status-warning">
-          {formatTemplate(t('settings.memoryIndexOtherTargetHint'), {
-            count: String(otherTargetReady),
-            rows: String(embeddingRows),
-          })}
-        </p>
-      )}
-      {error && (
-        <p className="mt-3 text-xs text-status-danger">{t('common.loadFailed')}: {error}</p>
-      )}
-      {blockedReason && (
-        <p className="mt-3 break-words text-xs text-status-warning">
-          {formatTemplate(t('settings.memoryIndexProcessingBlocked'), { reason: blockedReason })}
-        </p>
-      )}
-      {status?.latest_error && (
-        <p className="mt-3 break-words text-xs text-status-danger">
-          {t('settings.memoryIndexLatestError')}: {status.latest_error}
-        </p>
-      )}
+      <InlineNotice tone="warning" as="p" className="mt-3 text-xs text-status-warning">
+        {otherTargetReady > 0
+          ? formatTemplate(t('settings.memoryIndexOtherTargetHint'), {
+              count: String(otherTargetReady),
+              rows: String(embeddingRows),
+            })
+          : null}
+      </InlineNotice>
+      <InlineNotice tone="error" as="p" className="mt-3 text-xs text-status-danger">
+        {error ? `${t('common.loadFailed')}: ${error}` : null}
+      </InlineNotice>
+      <InlineNotice tone="warning" as="p" className="mt-3 break-words text-xs text-status-warning">
+        {blockedReason
+          ? formatTemplate(t('settings.memoryIndexProcessingBlocked'), { reason: blockedReason })
+          : null}
+      </InlineNotice>
+      <InlineNotice tone="error" as="p" className="mt-3 break-words text-xs text-status-danger">
+        {status?.latest_error ? `${t('settings.memoryIndexLatestError')}: ${status.latest_error}` : null}
+      </InlineNotice>
     </div>
   );
 }

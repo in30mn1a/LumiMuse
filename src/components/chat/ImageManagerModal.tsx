@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import type { Character } from '@/types';
+import type { CharacterSummary } from '@/types';
 import type { UniqueGeneratedImageItem } from '@/lib/generated-image-assets';
 import {
   getCharacterImageListCache,
@@ -119,7 +119,7 @@ type CharacterImage = UniqueGeneratedImageItem;
 
 interface Props {
   open: boolean;
-  character: Character | null;
+  character: CharacterSummary | null;
   onClose: () => void;
   /** 跳到图片所在的对话消息；不传则大图里不显示跳转按钮 */
   onJumpToImage?: (image: CharacterImage) => void;
@@ -342,6 +342,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
         ariaLabel={t('chat.imageManagerTitle')}
         suspended={previewImage !== null}
         padded={false}
+        scrollable={false}
         dialogClassName="surface-panel flex w-full max-w-3xl flex-col overflow-hidden outline-none"
       >
         <div style={{ maxHeight: '90dvh' }} className="flex flex-col">
@@ -409,7 +410,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                 <span>{t('chat.imageEmpty')}</span>
               </div>
             ) : (
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {pageImages.map((img, indexInPage) => {
                   const globalIndex = currentPage * PAGE_SIZE + indexInPage;
                   const key = img.url;
@@ -427,7 +428,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                     <div key={key} className="group relative aspect-square overflow-hidden rounded-xl">
                       <button
                         type="button"
-                        className="block h-full w-full"
+                        className="focus-ring-photo-inset relative block h-full w-full rounded-xl"
                         onClick={() => {
                           setPreviewControlsShown(false);
                           setPreviewIndex(globalIndex);
@@ -443,10 +444,10 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                         />
                       </button>
                       <IconButton
-                        className={`absolute left-1.5 top-1.5 z-10 rounded-full transition-opacity ${
+                        className={`focus-ring-photo absolute left-1.5 top-1.5 z-10 rounded-full transition-opacity ${
                           isSelected
                             ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                            : 'hover-reveal focus-visible:opacity-100'
                         }`}
                         onClick={e => {
                           e.stopPropagation();
@@ -457,14 +458,15 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                             return next;
                           });
                         }}
-                        aria-label={isSelected ? t('chat.imageUnselect') : t('chat.imageSelect')}
+                        aria-pressed={isSelected}
+                        aria-label={t('chat.imageSelect')}
                       >
                         <span
                           aria-hidden="true"
                           className={`flex h-5 w-5 items-center justify-center rounded-full border-2 transition-colors ${
                             isSelected
                               ? 'border-accent bg-accent'
-                              : 'border-white/80 bg-black/25'
+                              : 'border-white bg-black/55 shadow-[0_0_0_1px_rgba(0,0,0,0.65)]'
                           }`}
                         >
                           {isSelected && (
@@ -477,7 +479,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                       {isSelected && (
                         <div className="pointer-events-none absolute inset-0 rounded-xl ring-2 ring-accent ring-offset-1" />
                       )}
-                      <div className="pointer-events-none absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent px-2 pb-1.5 pt-4 opacity-0 transition-opacity group-hover:opacity-100">
+                      <div className="hover-reveal pointer-events-none absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent px-2 pb-1.5 pt-4 transition-opacity">
                         <p className="truncate text-xs text-white/90">
                           {img.conversationTitle}{img.referenceCount > 1 ? ` ×${img.referenceCount}` : ''}
                         </p>
@@ -510,6 +512,8 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
           ariaLabel={t('chat.imagePreviewTitle')}
           initialFocus="dialog"
           padded={false}
+          viewportBound={false}
+          scrollable={false}
           overlayClassName="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 backdrop-blur-sm"
           dialogClassName="relative flex h-full w-full items-center justify-center bg-transparent outline-none"
         >

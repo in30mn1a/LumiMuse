@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { MemoryEngineSettings, Settings } from '@/types';
 import NumberInput from '@/components/ui/NumberInput';
+import InlineNotice from '@/components/ui/InlineNotice';
 
 type SettingsWithMemoryEngine = Settings & {
   memory_engine: MemoryEngineSettings;
@@ -158,7 +159,9 @@ export function MemoryEngineSection({
                   {embeddingModelLoading ? t('common.loading') : t('settings.fetchModels')}
                 </button>
               </div>
-              {embeddingModelError && <p className="mt-1 text-xs text-status-danger">{embeddingModelError}</p>}
+              <InlineNotice tone="error" as="p" className="mt-1 text-xs text-status-danger">
+                {embeddingModelError || null}
+              </InlineNotice>
             </div>
             <div>
               <label htmlFor="settings-memory-embedding-dimension" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('settings.memoryEmbeddingDimension')}</label>
@@ -241,7 +244,9 @@ export function MemoryEngineSection({
                     {rerankerModelLoading ? t('common.loading') : t('settings.fetchModels')}
                   </button>
                 </div>
-                {rerankerModelError && <p className="mt-1 text-xs text-status-danger">{rerankerModelError}</p>}
+                <InlineNotice tone="error" as="p" className="mt-1 text-xs text-status-danger">
+                  {rerankerModelError || null}
+                </InlineNotice>
               </div>
             </div>
           )}

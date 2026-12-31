@@ -537,6 +537,13 @@ function migrate(db: Database.Database): void {
     }
   })();
 
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memories_character_status_priority
+      ON memories(character_id, status, COALESCE(pinned, 0) DESC, COALESCE(importance, 0) DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_character_status_created
+      ON memories(character_id, status, created_at);
+  `);
+
   const backfillMarker = db.prepare('SELECT value FROM settings WHERE key = ?')
     .get(MEMORY_DEFAULTS_BACKFILL_KEY) as { value: string } | undefined;
   const backfillPending = backfillMarker?.value === '0';
@@ -845,6 +852,11 @@ function migrate(db: Database.Database): void {
   // 增量迁移：characters 表补 basic_info 列（角色基本信息）
   if (!charCols.some(c => c.name === 'basic_info')) {
     db.exec(`ALTER TABLE characters ADD COLUMN basic_info TEXT NOT NULL DEFAULT ''`);
+  }
+
+  // 增量迁移：characters 表补 alternate_greetings 列（备用开场白 JSON 数组）
+  if (!charCols.some(c => c.name === 'alternate_greetings')) {
+    db.exec(`ALTER TABLE characters ADD COLUMN alternate_greetings TEXT NOT NULL DEFAULT '[]'`);
   }
 
   // 增量迁移：characters 表补 other_info 列（角色其他补充信息）

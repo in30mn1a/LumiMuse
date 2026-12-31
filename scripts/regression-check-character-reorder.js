@@ -38,7 +38,7 @@ const checks = [
   ['CharacterList 使用 useSortable', characterList.includes('useSortable')],
   ['CharacterList 调用 reorder API', /\/api\/characters\/reorder/.test(characterList)],
   ['长按延时启用（移动端避开滚动冲突）', /TouchSensor[\s\S]{0,300}delay/.test(characterList) || /activationConstraint[\s\S]{0,200}delay/.test(characterList)],
-  ['拖拽手柄不吞编辑按钮（attributes/listeners 仅作用在卡片本体）', /listeners/.test(characterList) && /stopPropagation/.test(characterList)],
+  ['拖拽手柄不吞编辑按钮（attributes/listeners 仅作用在卡片本体）', /listeners/.test(characterList) && (/setActivatorNodeRef/.test(characterList) || /stopPropagation/.test(characterList))],
 ];
 
 const failed = checks.filter(([, ok]) => !ok);

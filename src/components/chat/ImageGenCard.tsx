@@ -7,6 +7,7 @@ import { PencilIcon, RefreshIcon, TrashIcon } from '@/components/ui/icons';
 import FormField from '@/components/ui/FormField';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageLightbox from '@/components/chat/ImageLightbox';
+import InlineNotice from '@/components/ui/InlineNotice';
 
 export interface ImageGenCardProps {
   img: GeneratedImage;
@@ -45,6 +46,14 @@ export function ImageGenCard({
   const [promptValue, setPromptValue] = useState(img.prompt);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [showImgActions, setShowImgActions] = useState(false);
+  // 只在本次挂载后从生成中（非 failed）转为失败时播报；直接以 failed 挂载的历史图片不播报。
+  // 在渲染期同步推导状态，确保失败首次提交的 DOM 就带有 role="alert" 与完整文案。
+  const [prevStatus, setPrevStatus] = useState<GeneratedImage['status']>(img.status);
+  const [liveFailure, setLiveFailure] = useState(false);
+  if (img.status !== prevStatus) {
+    setLiveFailure(img.status === 'failed' && prevStatus !== undefined && prevStatus !== 'failed');
+    setPrevStatus(img.status);
+  }
   const handleSavePrompt = () => {
     onEditPrompt?.(messageId, img.id, promptValue);
     setEditingPrompt(false);
@@ -84,9 +93,9 @@ export function ImageGenCard({
       <div className="generated-image-card group/img relative w-full max-w-[20rem] rounded-xl border border-border-light bg-surface/82 p-3 shadow-sm backdrop-blur-sm dark:bg-white/8">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium text-text-secondary">
+            <InlineNotice tone="status" as="div" live={!isFailed} className="text-xs font-medium text-text-secondary">
               {isFailed ? t('message.imageGenFailed') : img.status === 'pending_prompt' ? t('message.imageGenPromptPending') : t('message.imageGenPending')}
-            </div>
+            </InlineNotice>
             {isPending && (
               <div className="mt-2 flex items-center gap-1.5 py-1">
                 <span className="typing-dot" style={{ animationDelay: '0ms' }} />
@@ -95,7 +104,9 @@ export function ImageGenCard({
               </div>
             )}
             {img.prompt && <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-text-muted">{img.prompt}</p>}
-            {isFailed && <p className="mt-2 text-xs leading-relaxed text-red-500">{img.error || t('message.imageUpstreamFail')}</p>}
+            <InlineNotice tone="error" as="p" live={liveFailure} className="mt-2 text-xs leading-relaxed text-red-500">
+              {isFailed ? (img.error || t('message.imageUpstreamFail')) : null}
+            </InlineNotice>
           </div>
           <div className="flex shrink-0 gap-1">
             <button
@@ -142,19 +153,26 @@ export function ImageGenCard({
   return (
     <>
       <div id={`msg-${messageId}-img-${img.id}`} className="generated-image-card group/img relative block w-fit max-w-full overflow-hidden rounded-xl border border-border-light shadow-sm">
-        {hasFallbackUrl && (
-          <div className="flex w-0 min-w-full items-center gap-2 rounded-t-xl border-b border-red-200/60 bg-red-50/90 px-3 py-1.5 text-xs text-red-600 backdrop-blur-sm">
-            <span className="min-w-0 flex-1 truncate">{img.error || t('message.imageRegenFailed')}</span>
-            <button
-              onClick={handleRetry}
-              disabled={isGenerating}
-              aria-busy={isGenerating}
-              className="shrink-0 font-medium text-red-500 transition-colors hover:text-red-700 disabled:cursor-wait disabled:opacity-50"
-            >
-              {t('message.imageRetry')}
-            </button>
-          </div>
-        )}
+        <InlineNotice
+          tone="error"
+          as="div"
+          live={liveFailure}
+          className="flex w-0 min-w-full items-center gap-2 rounded-t-xl border-b border-red-200/60 bg-red-50/90 px-3 py-1.5 text-xs text-red-600 backdrop-blur-sm"
+        >
+          {hasFallbackUrl ? (
+            <>
+              <span className="min-w-0 flex-1 truncate">{img.error || t('message.imageRegenFailed')}</span>
+              <button
+                onClick={handleRetry}
+                disabled={isGenerating}
+                aria-busy={isGenerating}
+                className="shrink-0 font-medium text-red-500 transition-colors hover:text-red-700 disabled:cursor-wait disabled:opacity-50"
+              >
+                {t('message.imageRetry')}
+              </button>
+            </>
+          ) : null}
+        </InlineNotice>
         <div className="relative">
           <button
             type="button"

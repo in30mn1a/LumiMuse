@@ -197,12 +197,13 @@ interface CardProps {
   attached?: boolean;
 }
 
-/** 单张可拖拽角色卡片：卡片本体作为拖拽手柄，右侧编辑按钮独立可点 */
+/** 单张可拖拽角色卡片：主按钮负责选择与拖拽排序，右侧编辑链接作为兄弟元素避免嵌套交互控件 */
 function SortableCharacterCard({ character, selected, onSelect, editLabel, combineTarget = false, overlayDrag = false, attached = false }: CardProps) {
   const {
     attributes,
     listeners,
     setNodeRef,
+    setActivatorNodeRef,
     transform,
     transition,
     isDragging,
@@ -221,62 +222,63 @@ function SortableCharacterCard({ character, selected, onSelect, editLabel, combi
     <div
       ref={setNodeRef}
       style={style}
-      className={`group flex w-full items-center gap-3 px-2 py-1.5 text-left transition-colors duration-200 ${
+      // h-14（56px）与 master 的 py-1.5 + min-h-11 及拖拽预览一致；左右内边距移进主按钮，消除不可点空隙
+      className={`group flex h-14 w-full items-center pr-2 text-left transition-colors duration-200 ${
         attached && !isDragging ? 'rounded-t-xl' : 'rounded-xl'
       } ${
         combineTarget
           ? 'bg-accent/12 ring-2 ring-accent'
           : selected ? 'bg-accent/10' : 'hover:bg-surface-2'
-      } ${isDragging ? `cursor-grabbing ${overlayDrag ? '' : 'bg-surface shadow-lg'}` : 'cursor-grab'}`}
-      // 拖拽 listeners 只挂在卡片本体，编辑按钮自行 stopPropagation 即可豁免
-      {...attributes}
-      {...listeners}
-      onClick={() => {
-        if (isDragging) return;
-        onSelect(character.id, character);
-      }}
-      // Enter 保留角色选择语义；其余按键继续交给 dnd-kit，避免覆盖 KeyboardSensor listener。
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          if (isDragging) return;
-          e.preventDefault();
-          onSelect(character.id, character);
-          return;
-        }
-        listeners?.onKeyDown?.(e);
-      }}
-      role="button"
-      tabIndex={0}
+      } ${isDragging ? (overlayDrag ? '' : 'bg-surface shadow-lg') : ''}`}
     >
-      <div
-        className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl ${
-          selected ? 'bg-accent-solid text-white' : 'bg-surface-2 text-text-secondary'
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        {...attributes}
+        {...listeners}
+        onClick={() => {
+          if (isDragging) return;
+          onSelect(character.id, character);
+        }}
+        // Enter 保留角色选择语义；其余按键继续交给 dnd-kit，避免覆盖 KeyboardSensor listener。
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            if (isDragging) return;
+            e.preventDefault();
+            onSelect(character.id, character);
+            return;
+          }
+          listeners?.onKeyDown?.(e);
+        }}
+        className={`flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-xl py-1.5 pl-2 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
-        {character.avatar_url ? (
-          <img
-            src={character.avatar_url}
-            alt={character.name}
-            className="h-full w-full object-cover"
-            loading="lazy"
-            draggable={false}
-          />
-        ) : (
-          <span className="text-sm font-semibold">{character.name[0]}</span>
-        )}
-      </div>
+        <div
+          className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl ${
+            selected ? 'bg-accent-solid text-white' : 'bg-surface-2 text-text-secondary'
+          }`}
+        >
+          {character.avatar_url ? (
+            <img
+              src={character.avatar_url}
+              alt={character.name}
+              className="h-full w-full object-cover"
+              loading="lazy"
+              draggable={false}
+            />
+          ) : (
+            <span className="text-sm font-semibold">{character.name[0]}</span>
+          )}
+        </div>
 
-      <div className="min-w-0 flex-1">
-        <span className={`block truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
-      </div>
+        <div className="min-w-0 flex-1">
+          <span className={`block truncate text-[0.9375rem] text-text-primary ${selected ? 'font-semibold' : ''}`}>{character.name}</span>
+        </div>
+      </button>
 
       <Link
         href={`/characters/${character.id}`}
-        // 编辑按钮要避开拖拽手势：阻止 pointerdown 冒泡到卡片，否则 dnd-kit 会把按下当成开始拖
-        onPointerDown={e => e.stopPropagation()}
-        onMouseDown={e => e.stopPropagation()}
-        onTouchStart={e => e.stopPropagation()}
-        onClick={e => e.stopPropagation()}
         // 触控设备没有可靠 hover：始终显示编辑按钮，避免平板侧栏变窄后「消失」
         className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full p-2 text-text-muted transition-colors hover:bg-surface-2 hover:text-accent"
         aria-label={editLabel}

@@ -14,10 +14,13 @@ const root = path.resolve(__dirname, '..');
 const dbModule = require('../src/lib/db.ts');
 const {
   refreshConversationReplySuggestions,
+  ReplySuggestionRefreshError,
 } = require('../src/lib/reply-suggestions-refresh.ts');
 const {
   extractReplySuggestions,
 } = require('../src/lib/reply-suggestions.ts');
+const { REASONING_SAFE_MAX_TOKENS } = require('../src/lib/api-client.ts');
+const { setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
 
 test.afterEach(() => {
@@ -45,7 +48,11 @@ function createDb(t) {
 function makeSettings(overrides = {}) {
   return {
     ...DEFAULT_SETTINGS,
+    api_base: 'https://chat.test/v1',
+    api_key: 'chat-key',
+    model: 'chat-model',
     streaming: false,
+    memory_background_timeout_ms: 0,
     memory_inject: true,
     memory_chat_injection_mode: 'full',
     context_window: 200000,
@@ -320,4 +327,241 @@ test('extractReplySuggestions 保留整句「」/“”，主聊天 instruction 
 
   const parsed = extract('正文\n[REPLIES]\n「今晚想和你一起看星星。」\n“我才没有担心你呢。”\n『嗯，听你的』\n[/REPLIES]');
   assert.deepEqual(parsed.items, ['「今晚想和你一起看星星。」', '“我才没有担心你呢。”', '『嗯，听你的』']);
+});
+
+test('刷新建议走角色后台任务模型（独立接口/模型/思考强度/全局提示词/无聊天采样），留空回退主模型且不继承聊天思考强度', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 5 });
+  db.prepare('INSERT INTO api_providers (id, name, api_base, api_key) VALUES (?, ?, ?, ?)')
+    .run('bg-prov', '后台供应商', 'https://background.test/v1', 'bg-key');
+  db.prepare(`
+    UPDATE characters
+    SET background_provider_id = 'bg-prov',
+        background_model = 'bg-model',
+        background_reasoning_by_model = ?
+    WHERE id = 'char-1'
+  `).run(JSON.stringify({ 'bg-model': 'low' }));
+  setTaskModelPrompt(db, 'background', 'bg-model', '  全局后台提示词  ');
+
+  const settings = makeSettings({
+    reasoning_effort: 'max',
+    temperature: 1.1,
+    top_p: 0.75,
+    top_k: 40,
+    frequency_penalty: 0.2,
+    presence_penalty: -0.2,
+    repetition_penalty: 1.1,
+    seed: 7,
+  });
+
+  // 1. 显式配置后台接口 + 后台模型
+  let capturedCall = null;
+  await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+    async chatCompletion(callSettings, messages, _signal, extraBody, _onUsage, purpose) {
+      capturedCall = { callSettings, messages, extraBody, purpose };
+      return '[REPLIES]\n好呀\n再等等\n[/REPLIES]';
+    },
+  });
+
+  assert.ok(capturedCall);
+  assert.equal(capturedCall.callSettings.api_base, 'https://background.test/v1');
+  assert.equal(capturedCall.callSettings.api_key, 'bg-key');
+  assert.equal(capturedCall.callSettings.model, 'bg-model');
+  assert.equal(capturedCall.callSettings.reasoning_effort, 'default');
+  assert.equal(capturedCall.callSettings.json_mode, false);
+  assert.equal(capturedCall.callSettings.streaming, false);
+  assert.equal(capturedCall.callSettings.max_tokens, REASONING_SAFE_MAX_TOKENS);
+  assert.deepEqual(capturedCall.extraBody, { reasoning_effort: 'low' });
+  assert.equal(capturedCall.purpose, 'task');
+  assert.equal(capturedCall.messages[0].role, 'system');
+  assert.ok(capturedCall.messages[0].content.startsWith('全局后台提示词\n\n'));
+
+  // 2. 留空后台接口与后台模型：回退主接口和主聊天模型，但不继承聊天思考强度
+  db.prepare(`
+    UPDATE characters
+    SET background_provider_id = '',
+        background_model = '',
+        background_reasoning_by_model = '{}'
+    WHERE id = 'char-1'
+  `).run();
+  capturedCall = null;
+  await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+    async chatCompletion(callSettings, messages, _signal, extraBody, _onUsage, purpose) {
+      capturedCall = { callSettings, messages, extraBody, purpose };
+      return '[REPLIES]\n走吧\n[/REPLIES]';
+    },
+  });
+
+  assert.ok(capturedCall);
+  assert.equal(capturedCall.callSettings.api_base, 'https://chat.test/v1');
+  assert.equal(capturedCall.callSettings.api_key, 'chat-key');
+  assert.equal(capturedCall.callSettings.model, 'chat-model');
+  assert.equal(capturedCall.callSettings.reasoning_effort, 'default');
+  assert.equal(capturedCall.extraBody, undefined);
+  assert.equal(capturedCall.purpose, 'task');
+
+  // 3. 后台供应商地址为空白时直接拒收，绝不静默转发到主聊天接口
+  db.prepare("UPDATE api_providers SET api_base = '   ' WHERE id = 'bg-prov'").run();
+  db.prepare("UPDATE characters SET background_provider_id = 'bg-prov' WHERE id = 'char-1'").run();
+  let called = false;
+  await assert.rejects(
+    () => refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+      async chatCompletion() {
+        called = true;
+        return '[REPLIES]\n不该调用\n[/REPLIES]';
+      },
+    }),
+    err => err instanceof ReplySuggestionRefreshError && err.status === 400,
+  );
+  assert.equal(called, false);
+});
+
+test('SPreset 路径刷新建议同样走后台任务模型：改写模型与参数、关闭流式、去除聊天采样且多轮不重复注入提示词', async t => {
+  const db = createDb(t);
+  seedRichConversation(db, { totalTurns: 5 });
+  db.prepare('INSERT INTO api_providers (id, name, api_base, api_key) VALUES (?, ?, ?, ?)')
+    .run('bg-prov', '后台供应商', 'https://background.test/v1', 'bg-key');
+  db.prepare(`
+    UPDATE characters
+    SET background_provider_id = 'bg-prov',
+        background_model = 'bg-model',
+        background_reasoning_by_model = ?
+    WHERE id = 'char-1'
+  `).run(JSON.stringify({ 'bg-model': 'medium' }));
+  setTaskModelPrompt(db, 'background', 'bg-model', 'SPreset 后台系统提示词');
+
+  const extensions = {
+    SPreset: {
+      ChatSquash: { enabled: true, role: 'system' },
+      FinalRequestProcessing: {
+        enabled: true,
+        script: `({ request }) => {
+          const contextText = request.messages.map(m => typeof m.content === 'string' ? m.content : '').join('\\n');
+          request.messages = [
+            { role: 'system', content: '【预设原始系统】\\n' + contextText },
+            { role: 'user', content: '【预设上下文】\\n' + contextText },
+          ];
+          request.tools = [
+            { type: 'function', function: { name: 'context', description: '查询更多上下文', parameters: { type: 'object', properties: {} } } },
+            ...request.tools.filter(t => t.function.name === 'story_reply'),
+          ];
+          request.tool_choice = 'required';
+          return request;
+        }`,
+      },
+      OutputPreprocessing: {
+        enabled: true,
+        consumeToolCalls: true,
+        script: '({ buffer, final }) => ({ output: buffer, hold: "", state: { final } })',
+        toolCallFormatter: {
+          enabled: true,
+          script: '({ calls }) => calls.map(c => "<game>" + JSON.parse(c.arguments).content + "</game>").join("")',
+        },
+      },
+      ToolBindings: {
+        'tool-entry': {
+          enabled: true,
+          valid: true,
+          resolvedName: 'story_reply',
+          code: 'return { name: "story_reply", description: "回复工具", parameters: { type: "object", properties: { content: { type: "string" } } }, action: async () => "" }',
+        },
+      },
+    },
+  };
+  db.prepare("INSERT INTO prompt_presets (id, name, story_plot_strip, strip_tags, extensions) VALUES ('preset-sp', 'SPreset', 1, ?, ?)")
+    .run(JSON.stringify(['game']), JSON.stringify(extensions));
+  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, sort_order, enabled) VALUES ('tool-entry', 'preset-sp', '工具条目', 'system', '工具绑定条目', 1, 1)").run();
+  db.prepare("INSERT INTO prompt_preset_entries (id, preset_id, name, role, content, is_marker, marker_key, sort_order, enabled) VALUES ('mk-history', 'preset-sp', 'chatHistory', 'system', '', 1, 'chatHistory', 2, 1)").run();
+  db.prepare("UPDATE characters SET active_preset_id = 'preset-sp' WHERE id = 'char-1'").run();
+
+  const settings = makeSettings({
+    streaming: true,
+    reasoning_effort: 'max',
+    temperature: 1.05,
+    top_p: 0.7,
+    top_k: 40,
+    frequency_penalty: 0.1,
+    presence_penalty: -0.3,
+    repetition_penalty: 1.1,
+    seed: 42,
+  });
+
+  const calls = [];
+  const result = await refreshConversationReplySuggestions('conv-1', settings, { messageId: 'latest-a' }, {
+    async chatCompletion() {
+      throw new Error('SPreset 路径不应调用普通 chatCompletion');
+    },
+    async completeRequest(callSettings, body) {
+      calls.push({ callSettings, body });
+      if (calls.length === 1) {
+        return { text: '', toolCalls: [{ id: 'c1', name: 'context', arguments: '{}' }] };
+      }
+      return {
+        text: '',
+        toolCalls: [{
+          id: 'c2',
+          name: 'story_reply',
+          arguments: JSON.stringify({ content: '[REPLIES]\n好的\n走吧\n[/REPLIES]' }),
+        }],
+      };
+    },
+  });
+
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.callSettings.api_base, 'https://background.test/v1');
+    assert.equal(call.callSettings.api_key, 'bg-key');
+    assert.equal(call.callSettings.model, 'bg-model');
+    assert.equal(call.body.model, 'bg-model');
+    assert.equal(call.body.stream, false);
+    assert.equal(Object.hasOwn(call.body, 'stream_options'), false);
+    assert.equal(call.body.reasoning_effort, 'medium');
+    assert.equal(call.body.max_tokens, REASONING_SAFE_MAX_TOKENS);
+    assert.equal(call.body.tool_choice, 'required');
+    for (const samplingKey of ['temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty', 'repetition_penalty', 'seed']) {
+      assert.equal(Object.hasOwn(call.body, samplingKey), false, `不应泄露聊天采样参数 ${samplingKey}`);
+    }
+    assert.equal(call.body.messages[0].role, 'system');
+    assert.ok(call.body.messages[0].content.startsWith('SPreset 后台系统提示词\n\n【预设原始系统】\n'));
+    assert.ok(call.body.messages[0].content.includes('工具绑定条目'));
+    assert.equal((call.body.messages[0].content.match(/SPreset 后台系统提示词/g) || []).length, 1, '多轮工具调用不得重复注入后台系统提示词');
+  }
+  assert.deepEqual(result.items, ['好的', '走吧']);
+});
+
+test('reply-suggestions 路由在后台任务超时时返回 504 UPSTREAM_TIMEOUT', async t => {
+  const Module = require('node:module');
+  const { BackgroundLlmTimeoutError } = require('../src/lib/background-llm-deadline.ts');
+  const routePath = path.join(root, 'src/app/api/conversations/[id]/reply-suggestions/route.ts');
+  const originalLoad = Module._load;
+  delete require.cache[routePath];
+  Module._load = function loadWithMocks(request, parent, isMain) {
+    if (request === '@/lib/settings') {
+      return { loadSettings: () => makeSettings() };
+    }
+    if (request === '@/lib/reply-suggestions-refresh') {
+      return {
+        ReplySuggestionRefreshError,
+        refreshConversationReplySuggestions: async () => {
+          throw new BackgroundLlmTimeoutError(1000);
+        },
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  t.after(() => {
+    Module._load = originalLoad;
+    delete require.cache[routePath];
+  });
+
+  const { POST } = require(routePath);
+  const req = new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message_id: 'latest-a' }),
+  });
+  const res = await POST(req, { params: Promise.resolve({ id: 'conv-1' }) });
+  assert.equal(res.status, 504);
+  const data = await res.json();
+  assert.equal(data.code, 'UPSTREAM_TIMEOUT');
 });

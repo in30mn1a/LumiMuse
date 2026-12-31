@@ -1,6 +1,7 @@
 import { getDb } from '@/lib/db';
-import type { Message, Settings } from '@/types';
+import type { Character, Message, Settings } from '@/types';
 import * as apiClient from '@/lib/api-client';
+import { prepareBackgroundTask } from '@/lib/background-llm';
 import type { ChatTimeContext } from '@/lib/chat-time';
 import { buildChatPromptSnapshot, finalizeAssistantResponse } from '@/lib/chat-engine';
 import { collapseDropBlocks } from '@/lib/story-plot-strip';
@@ -37,6 +38,7 @@ type RefreshModel = {
  * 手动刷新快捷回复：
  * - 上下文复用 buildChatPromptSnapshot（与真实聊天一致的历史、总结、性格、记忆、片单、预设和 SPreset 运行时），
  *   不设消息条数或场景字数上限；
+ * - 模型调用走角色的后台任务模型（prepareBackgroundTask），不继承聊天采样或聊天思考强度；
  * - 不写聊天记录、不修复消息 metadata、不增加记忆 usage_count，也不触发记忆提取。
  */
 export async function refreshConversationReplySuggestions(
@@ -57,14 +59,25 @@ export async function refreshConversationReplySuggestions(
     throw new ReplySuggestionRefreshError(404, 'Conversation not found');
   }
 
-  const character = db.prepare('SELECT id, reply_suggestions_enabled FROM characters WHERE id = ?')
-    .get(conversation.character_id) as { id: string; reply_suggestions_enabled: number } | undefined;
+  const character = db.prepare('SELECT * FROM characters WHERE id = ?')
+    .get(conversation.character_id) as Character | undefined;
   if (!character) {
     throw new ReplySuggestionRefreshError(404, 'Character not found');
   }
 
   if (!character.reply_suggestions_enabled) {
     throw new ReplySuggestionRefreshError(400, 'Reply suggestions are disabled for this character');
+  }
+
+  const task = prepareBackgroundTask(
+    { db, settings, characterRow: character, task: 'reply_suggestions' },
+    {
+      chatCompletion: llm.chatCompletion,
+      completeRequest: llm.completeRequest,
+    },
+  );
+  if (!task) {
+    throw new ReplySuggestionRefreshError(400, 'LLM API is not configured');
   }
 
   const chain = resolveConversationChain(db, conversationId);
@@ -96,12 +109,6 @@ export async function refreshConversationReplySuggestions(
     throw new ReplySuggestionRefreshError(422, 'Failed to build prompt context');
   }
 
-  const chatSettings: Settings = {
-    ...snapshot.chatSettings,
-    streaming: false,
-    json_mode: false,
-  };
-
   let rawText = '';
   let upstreamSawMarker = false;
   const completeOptions = {
@@ -110,37 +117,41 @@ export async function refreshConversationReplySuggestions(
     },
   };
   if (snapshot.runPlugin) {
-    // SPreset 运行时：用真实预设产出的 request（含预设自定义 tool_choice 与回复工具）。
+    // SPreset 运行时：用真实预设产出的 request（含预设自定义 tool_choice 与回复工具），
+    // 请求模型/接口/思考强度/系统提示词与超时由后台任务统一接管；
     // 刷新只读取结果，不执行外部绑定工具动作（executeNonReplyTools=false）。
+    const runPlugin = snapshot.runPlugin;
     let runError: Error | null = null;
-    await snapshot.runPlugin({
-      settings: chatSettings,
-      callbacks: {
-        onChunk: completeOptions.onText,
-        onDone: text => {
-          rawText = text;
+    await task.runRequestSession(async ({ signal, settings: taskSettings, completeRequest: sendRequest }) => {
+      await runPlugin({
+        settings: taskSettings,
+        callbacks: {
+          onChunk: completeOptions.onText,
+          onDone: text => {
+            rawText = text;
+          },
+          onPartial: () => {},
+          onError: error => {
+            runError = error;
+          },
+          signal,
         },
-        onPartial: () => {},
-        onError: error => {
-          runError = error;
+        complete: async (_settingsArg, body, opts) => {
+          const result = await sendRequest(body, opts);
+          if (hasReplySuggestionMarker(result.text)) upstreamSawMarker = true;
+          for (const call of result.toolCalls) {
+            if (hasReplySuggestionMarker(call.arguments)) upstreamSawMarker = true;
+          }
+          return result;
         },
-        signal: options?.signal,
-      },
-      complete: async (settingsArg, body, opts) => {
-        const result = await (llm.completeRequest ?? apiClient.completeRequest)(settingsArg, body, opts);
-        if (hasReplySuggestionMarker(result.text)) upstreamSawMarker = true;
-        for (const call of result.toolCalls) {
-          if (hasReplySuggestionMarker(call.arguments)) upstreamSawMarker = true;
-        }
-        return result;
-      },
-      executeNonReplyTools: false,
-    });
+        executeNonReplyTools: false,
+      });
+    }, options?.signal);
     if (runError) {
       throw new ReplySuggestionRefreshError(502, (runError as Error).message || 'Upstream request failed');
     }
   } else if (snapshot.messages) {
-    rawText = await llm.chatCompletion(chatSettings, snapshot.messages, options?.signal);
+    rawText = await task.complete(snapshot.messages, options?.signal);
   } else {
     throw new ReplySuggestionRefreshError(422, 'Failed to build prompt context');
   }

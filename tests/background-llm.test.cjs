@@ -47,7 +47,7 @@ test('background and image prompt requests omit chat sampling even on the main m
     Response.json({ choices: [{ message: { content: 'ok' } }] }));
   for (const fallback of [false, true]) {
     if (fallback) input.db.exec("UPDATE characters SET background_provider_id = '', background_model = '', image_prompt_model = ''");
-    for (const task of ['extract', 'profile', 'works', 'archive', 'image_prompt']) {
+    for (const task of ['extract', 'profile', 'works', 'archive', 'image_prompt', 'reply_suggestions']) {
       await prepareBackgroundTask({ ...input, task }).complete([user]);
       const body = JSON.parse(upstream.mock.calls.at(-1).arguments[1].body);
       assertNoChatSampling(body);
@@ -60,7 +60,7 @@ test('background and image prompt requests omit chat sampling even on the main m
 test('each ordinary task uses its own output policy and the character provider', async t => {
   const input = fixture(t);
   for (const [task, json, multiplier] of [
-    ['extract', false, 1], ['works', true, 1], ['profile', true, 1], ['archive', true, 2], ['image_prompt', false, 1],
+    ['extract', false, 1], ['works', true, 1], ['profile', true, 1], ['archive', true, 2], ['image_prompt', false, 1], ['reply_suggestions', false, 1],
   ]) {
     const image = task === 'image_prompt';
     const runner = prepareBackgroundTask({ ...input, task }, {
@@ -124,7 +124,7 @@ test('deleted provider and blank task models fall back without inheriting chat e
       return config.max_tokens;
     },
   };
-  for (const task of ['extract', 'profile', 'archive', 'works']) {
+  for (const task of ['extract', 'profile', 'archive', 'works', 'reply_suggestions']) {
     assert.equal(await prepareBackgroundTask({ ...input, task }, transport).complete(messages), 50000);
   }
   assert.equal(await prepareBackgroundTask({ ...input, task: 'image_prompt' }, transport).complete(messages), 16384);
@@ -143,7 +143,7 @@ test('deleted provider and blank task models fall back without inheriting chat e
 test('a whitespace-only provider address must not redirect private content to the main API', async t => {
   const input = fixture(t);
   input.db.prepare("UPDATE api_providers SET api_base = ? WHERE id = 'p'").run('   ');
-  for (const task of ['extract', 'profile', 'works', 'archive', 'image_prompt', 'summary']) {
+  for (const task of ['extract', 'profile', 'works', 'archive', 'image_prompt', 'summary', 'reply_suggestions']) {
     assert.equal(prepareBackgroundTask({ ...input, task }), null, task);
   }
   await assert.rejects(runBackgroundSearch(input, assert.fail), /后台模型未配置/);
@@ -209,4 +209,82 @@ test('search retries and synthesis share one deadline without appending system p
       return { text: '', toolCalls: [], completed: true };
     },
   });
+});
+
+test('runRequestSession adapts raw preset bodies to the background task model without mutating caller messages', async t => {
+  const input = fixture(t);
+  input.settings.memory_background_timeout_ms = 10000;
+  const calls = [];
+  const task = prepareBackgroundTask({ ...input, task: 'reply_suggestions' }, {
+    async completeRequest(config, body, options) {
+      assert.equal(config.api_base, 'https://background.test/v1');
+      assert.equal(config.api_key, 'background-key');
+      assert.equal(config.model, 'bg');
+      calls.push({ body, signal: options?.signal });
+      return { text: 'ok', toolCalls: [], completed: true };
+    },
+  });
+  const presetMessages = [user];
+  const rawBody = {
+    model: 'main',
+    messages: presetMessages,
+    max_tokens: 1024,
+    stream: true,
+    stream_options: { include_usage: true },
+    reasoning_effort: 'max',
+    ...chatSampling,
+    tools: [{ type: 'function', function: { name: 'story_reply' } }],
+    tool_choice: 'required',
+  };
+  await task.runRequestSession(async ({ signal, completeRequest }) => {
+    assert.ok(signal);
+    await completeRequest(rawBody);
+    await completeRequest({
+      ...rawBody,
+      messages: [...presetMessages, { role: 'tool', content: '{"ok":true}' }],
+    });
+  });
+
+  assert.equal(calls.length, 2);
+  assert.strictEqual(calls[0].signal, calls[1].signal);
+  for (const call of calls) {
+    assertNoChatSampling(call.body);
+    assert.equal(call.body.model, 'bg');
+    assert.equal(call.body.stream, false);
+    assert.equal(Object.hasOwn(call.body, 'stream_options'), false);
+    assert.equal(call.body.reasoning_effort, 'high');
+    assert.equal(call.body.max_tokens, REASONING_SAFE_MAX_TOKENS);
+    assert.equal(call.body.tool_choice, 'required');
+    assert.equal(call.body.tools.length, 1);
+    assert.equal(call.body.messages[0].role, 'system');
+    assert.equal(call.body.messages[0].content, 'background prompt');
+  }
+  assert.equal(calls[0].body.messages.length, 2);
+  assert.equal(calls[1].body.messages.length, 3);
+  assert.deepEqual(presetMessages, [user]);
+});
+
+test('runRequestSession does not duplicate an already-prefixed background system prompt', async t => {
+  const input = fixture(t);
+  const calls = [];
+  const task = prepareBackgroundTask({ ...input, task: 'reply_suggestions' }, {
+    async completeRequest(config, body) {
+      calls.push(body);
+      return { text: 'ok', toolCalls: [], completed: true };
+    },
+  });
+  const originalMessages = [
+    { role: 'system', content: 'background prompt\n\noriginal system text' },
+    user,
+  ];
+  await task.runRequestSession(async ({ completeRequest }) => {
+    await completeRequest({ model: 'main', messages: originalMessages });
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].messages[0].content, 'background prompt\n\noriginal system text');
+  assert.deepEqual(originalMessages, [
+    { role: 'system', content: 'background prompt\n\noriginal system text' },
+    user,
+  ]);
 });

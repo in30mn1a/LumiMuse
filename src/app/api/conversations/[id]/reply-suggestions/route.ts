@@ -3,6 +3,7 @@ import { loadSettings } from '@/lib/settings';
 import { formatZodFieldErrors, replySuggestionsRefreshBodySchema } from '@/lib/schemas';
 import { publicErrorMessage } from '@/lib/public-error';
 import { DEFAULT_MAX_JSON_BYTES, readTextWithLimit } from '@/lib/request-json';
+import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
 import {
   refreshConversationReplySuggestions,
   ReplySuggestionRefreshError,
@@ -55,6 +56,12 @@ export async function POST(
   } catch (error) {
     if (error instanceof ReplySuggestionRefreshError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (error instanceof BackgroundLlmTimeoutError) {
+      return NextResponse.json(
+        { error: '刷新建议超过服务器处理时限', code: 'UPSTREAM_TIMEOUT' },
+        { status: 504 },
+      );
     }
     if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
       return NextResponse.json({ error: 'Request aborted' }, { status: 499 });

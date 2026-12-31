@@ -8,6 +8,7 @@ import {
   sanitizeUpstreamError,
   upstreamStreamError,
   type ChatMessage,
+  type CompletionRequestOptions,
   type CompletionRequestResult,
 } from '@/lib/api-client';
 import { runWithBackgroundLlmDeadline } from '@/lib/background-llm-deadline';
@@ -20,15 +21,38 @@ import {
 import { parseSseStream } from '@/lib/sse-parser';
 import { safeFetch } from '@/lib/ssrf-guard';
 
-type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary';
+type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary' | 'reply_suggestions';
+
+const CHAT_SAMPLING_KEYS = [
+  'temperature',
+  'top_p',
+  'top_k',
+  'frequency_penalty',
+  'presence_penalty',
+  'repetition_penalty',
+  'seed',
+] as const;
 
 type TaskInput = {
   db: Database.Database;
   settings: Settings;
 } & ({ characterId: string } | { characterRow: unknown });
 
+export interface BackgroundRequestSession {
+  signal?: AbortSignal;
+  settings: Settings;
+  completeRequest(
+    body: Record<string, unknown>,
+    options?: CompletionRequestOptions,
+  ): Promise<CompletionRequestResult>;
+}
+
 export interface BackgroundTask {
   complete(messages: ChatMessage[], signal?: AbortSignal): Promise<string>;
+  runRequestSession<T>(
+    run: (session: BackgroundRequestSession) => Promise<T>,
+    externalSignal?: AbortSignal,
+  ): Promise<T>;
 }
 
 export interface BackgroundSearchSession {
@@ -92,6 +116,8 @@ function withSystemPrompt<T extends ChatMessage | Record<string, unknown>>(
   if (!prompt) return messages;
   const first = messages[0];
   if (first?.role === 'system' && typeof first.content === 'string') {
+    // 预设或调用方若复用上一轮已注入过后台提示词的 system 消息，直接原样保留，避免每轮重复前置。
+    if (first.content === prompt || first.content.startsWith(`${prompt}\n\n`)) return messages;
     const content = first.content.trim() ? `${prompt}\n\n${first.content}` : prompt;
     return [{ ...first, content }, ...messages.slice(1)];
   }
@@ -143,10 +169,37 @@ async function collectSummary(
   }
 }
 
+/** 把预设构造的原始请求体改写成后台任务请求：替换模型/思考强度/max_tokens、关闭流式、去除聊天采样并前置全局后台提示词。 */
+function adaptRequestBodyForTask(
+  body: Record<string, unknown>,
+  resolved: { settings: Settings; extraBody?: Record<string, unknown>; systemPrompt: string },
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...body };
+  for (const key of CHAT_SAMPLING_KEYS) {
+    delete next[key];
+  }
+  delete next.stream_options;
+  delete next.reasoning_effort;
+  next.model = resolved.settings.model;
+  next.max_tokens = resolved.settings.max_tokens;
+  next.stream = false;
+  if (resolved.extraBody) {
+    Object.assign(next, resolved.extraBody);
+  }
+  if (Array.isArray(next.messages)) {
+    next.messages = withSystemPrompt(next.messages as Record<string, unknown>[], resolved.systemPrompt);
+  }
+  return next;
+}
+
 /** 一次解析配置，缺少接口或模型时返回 null。记忆提取的两阶段复用配置，分别计时。 */
 export function prepareBackgroundTask(
   input: TaskInput & { task: TaskName },
-  transport: { chatCompletion?: typeof chatCompletion; safeFetch?: typeof safeFetch } = {},
+  transport: {
+    chatCompletion?: typeof chatCompletion;
+    completeRequest?: typeof completeRequest;
+    safeFetch?: typeof safeFetch;
+  } = {},
 ): BackgroundTask | null {
   const resolved = resolveTask(input, input.task);
   if (!resolved) return null;
@@ -160,6 +213,24 @@ export function prepareBackgroundTask(
           return collectSummary(settings, prompted, signal, extraBody, transport.safeFetch ?? safeFetch);
         }
         return (transport.chatCompletion ?? chatCompletion)(settings, prompted, signal, extraBody, undefined, 'task');
+      }, externalSignal);
+    },
+    runRequestSession(run, externalSignal) {
+      return runWithBackgroundLlmDeadline(settings.memory_background_timeout_ms, async signal => {
+        const result = await run({
+          signal,
+          settings,
+          completeRequest(body, options) {
+            signal?.throwIfAborted();
+            return (transport.completeRequest ?? completeRequest)(
+              settings,
+              adaptRequestBodyForTask(body, resolved),
+              { ...options, signal },
+            );
+          },
+        });
+        signal?.throwIfAborted();
+        return result;
       }, externalSignal);
     },
   };

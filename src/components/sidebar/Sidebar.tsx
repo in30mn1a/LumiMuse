@@ -8,13 +8,13 @@ import { MemoryIcon, SearchIcon, SettingsIcon, SparkIcon, ClockIcon } from '@/co
 import IconButton from '@/components/ui/IconButton';
 import { useMessageSearch, type MessageSearchResult } from '@/hooks/use-message-search';
 import type { TextHighlightRange } from '@/lib/text-highlight';
-import type { Character } from '@/types';
+import type { CharacterSummary } from '@/types';
 
 type SearchResult = MessageSearchResult;
 
 interface Props {
   selectedCharacterId: string | null;
-  onCharacterSelect: (id: string, character: Character) => void;
+  onCharacterSelect: (id: string, character: CharacterSummary) => void;
   onConversationSelect?: (characterId: string, conversationId: string, messageId: string, highlightRanges?: readonly TextHighlightRange[]) => void;
   chat?: SidebarChat | null;
 }

@@ -139,3 +139,40 @@ test('export and import both clear embeddings when memories are unchecked', asyn
   });
   checkDialog(editor, 'import.apply');
 });
+
+test('CharacterBackupScopeChecklist locks all checkboxes when disabled', async t => {
+  const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+  const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
+  const restore = installDomTestEnvironment();
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  t.after(() => cleanupReactDomTestEnvironment(restore));
+  const { render } = require('@testing-library/react');
+  const userEvent = require('@testing-library/user-event').default;
+  const React = require('react');
+  const {
+    CharacterBackupScopeChecklist,
+    DEFAULT_CHARACTER_BACKUP_PARTS,
+  } = require('../src/components/characters/CharacterBackupScopeChecklist.tsx');
+
+  let changes = 0;
+  const view = render(
+    React.createElement(CharacterBackupScopeChecklist, {
+      value: DEFAULT_CHARACTER_BACKUP_PARTS,
+      onChange: () => { changes += 1; },
+      disabled: true,
+    }),
+  );
+
+  const fieldset = view.container.querySelector('fieldset');
+  assert.ok(fieldset);
+  assert.equal(fieldset.disabled, true);
+
+  const checkboxes = view.getAllByRole('checkbox');
+  assert.equal(checkboxes.length, 5);
+  const user = userEvent.setup({ document: global.document });
+  for (const checkbox of checkboxes) {
+    assert.equal(checkbox.matches(':disabled'), true);
+    await user.click(checkbox);
+  }
+  assert.equal(changes, 0);
+});

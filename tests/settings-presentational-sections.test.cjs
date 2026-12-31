@@ -262,10 +262,10 @@ test.afterEach(() => {
 });
 
 test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
   delete require.extensions['.ts'];
   delete require.extensions['.tsx'];
-  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('provider presentation forwards list, editor, and persistence callbacks', async () => {

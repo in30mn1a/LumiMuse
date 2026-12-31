@@ -2,6 +2,12 @@
 
 import { useState } from 'react';
 import Modal from '@/components/ui/Modal';
+import {
+  CharacterBackupScopeChecklist,
+  DEFAULT_CHARACTER_BACKUP_PARTS,
+  isBackupScopeEmpty,
+} from '@/components/characters/CharacterBackupScopeChecklist';
+import type { BackupParts } from '@/lib/character-portability/format';
 import { useTranslation } from '@/lib/i18n-context';
 import type { ImportBackupOptions } from '@/lib/backup-client';
 
@@ -22,20 +28,12 @@ export function ImportBackupDialog({
   onConfirm: (options: ImportBackupOptions) => void;
 }) {
   const { t } = useTranslation();
-  const [includeCharacter, setIncludeCharacter] = useState(true);
-  const [includeMemories, setIncludeMemories] = useState(true);
-  const [includeConversations, setIncludeConversations] = useState(true);
-  const [includeProfiles, setIncludeProfiles] = useState(true);
-  // embedding 默认关闭，与 ExportDialog 对称
-  const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
+  const [parts, setParts] = useState<BackupParts>(DEFAULT_CHARACTER_BACKUP_PARTS);
+  const { includeCharacter, includeMemories, includeConversations, includeProfiles, includeEmbeddings } = parts;
   const [includeSettings, setIncludeSettings] = useState(mode === 'global');
 
   const showSettingsOption = mode === 'global';
-  const nothingSelected = !includeCharacter
-    && !includeMemories
-    && !includeConversations
-    && !includeProfiles
-    && (!showSettingsOption || !includeSettings);
+  const nothingSelected = isBackupScopeEmpty(parts) && (!showSettingsOption || !includeSettings);
 
   const title = mode === 'global'
     ? t('import.globalTitle')
@@ -55,50 +53,21 @@ export function ImportBackupDialog({
         {t('import.characterMemoryRisk')}
       </p>
       <p className="mb-5 truncate rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-xs text-text-muted">{fileName}</p>
-      <fieldset disabled={busy} className="space-y-2 disabled:opacity-60">
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeCharacter} onChange={e => setIncludeCharacter(e.target.checked)} />
-          {t('export.includeCharacters')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input
-            type="checkbox"
-            checked={includeMemories}
-            onChange={e => {
-              setIncludeMemories(e.target.checked);
-              if (!e.target.checked) setIncludeEmbeddings(false);
-            }}
-          />
-          {t('export.includeMemories')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeConversations} onChange={e => setIncludeConversations(e.target.checked)} />
-          {t('export.includeConversations')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeProfiles} onChange={e => setIncludeProfiles(e.target.checked)} />
-          {t('export.includeProfiles')}
-        </label>
-        <label className={`flex items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm ${includeMemories ? 'cursor-pointer text-text-secondary' : 'cursor-not-allowed opacity-50'}`}>
-          <input
-            type="checkbox"
-            checked={includeMemories && includeEmbeddings}
-            disabled={!includeMemories}
-            onChange={e => setIncludeEmbeddings(e.target.checked)}
-          />
-          {t('export.includeEmbeddings')}
-        </label>
+      <div className="space-y-2">
+        <CharacterBackupScopeChecklist value={parts} onChange={setParts} disabled={busy} />
         {showSettingsOption && (
-          <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-            <input
-              type="checkbox"
-              checked={includeSettings}
-              onChange={e => setIncludeSettings(e.target.checked)}
-            />
-            {t('export.includeSettings')}
-          </label>
+          <fieldset disabled={busy} className="disabled:opacity-60">
+            <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
+              <input
+                type="checkbox"
+                checked={includeSettings}
+                onChange={e => setIncludeSettings(e.target.checked)}
+              />
+              {t('export.includeSettings')}
+            </label>
+          </fieldset>
         )}
-      </fieldset>
+      </div>
       <div className="mt-5 flex justify-end gap-2">
         <button onClick={onCancel} disabled={busy} className="soft-button soft-button-secondary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50">{t('common.cancel')}</button>
         <button

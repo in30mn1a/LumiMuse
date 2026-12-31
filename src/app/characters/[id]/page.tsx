@@ -52,6 +52,7 @@ const PANEL = 'surface-panel space-y-5 p-4 sm:p-5';
 
 
 
+
 export default function CharacterEditor({ params }: Props) {
   const { id } = use(params);
   const router = useRouter();

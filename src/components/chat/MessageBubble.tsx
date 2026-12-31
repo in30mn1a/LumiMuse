@@ -240,7 +240,7 @@ function SummaryCard({
               className="textarea-rich text-sm"
               autoFocus
             />
-            <div className="flex items-center gap-2 text-xs text-text-muted">
+            <div className="desktop-key-hint hidden items-center gap-2 text-xs text-text-muted md:flex">
               <span>{t('message.editKeyHint')}</span>
             </div>
             <div className="flex gap-2">
@@ -641,7 +641,7 @@ function MessageBubbleInner({
               autoFocus
             />
             <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-              <span className={`text-xs ${isUser ? 'text-white/50' : 'text-text-muted/60'}`}>
+              <span className={`desktop-key-hint hidden text-xs md:inline ${isUser ? 'text-white/50' : 'text-text-muted/60'}`}>
                 {t(isUser && onEditAndRegenerate ? 'message.editKeyHintUser' : 'message.editKeyHint')}
               </span>
               <button

@@ -568,3 +568,83 @@ test('inline edit shows Save & Regenerate only on user messages, supports Ctrl+S
   await user.click(assistantView.getByRole('button', { name: 'message.edit' }));
   assert.equal(assistantView.queryByRole('button', { name: 'message.saveAndRegenerate' }), null);
 });
+
+test('inline edit hides keyboard shortcut hints on mobile across user, assistant, and summary editors', async () => {
+  const postcss = require('postcss');
+  const tailwindcss = require('@tailwindcss/postcss');
+  const user = userEvent.setup({ document });
+
+  // 1. User message editor
+  const userView = renderBubble({
+    message: {
+      ...assistantMessage(),
+      id: 'user-mobile-hint',
+      role: 'user',
+      content: 'hello',
+      metadata: {},
+    },
+    onEdit: () => true,
+    onEditAndRegenerate: () => true,
+  });
+  await user.click(userView.getByRole('button', { name: 'message.edit' }));
+  const userHint = userView.getByText('message.editKeyHintUser');
+  assert.ok(userHint.classList.contains('hidden'));
+  assert.ok(userHint.classList.contains('md:inline'));
+  assert.ok(userHint.classList.contains('desktop-key-hint'));
+  userView.unmount();
+
+  // 2. Assistant message editor
+  const assistantView = renderBubble({
+    onEdit: () => true,
+  });
+  await user.click(assistantView.getByRole('button', { name: 'message.edit' }));
+  const assistantHint = assistantView.getByText('message.editKeyHint');
+  assert.ok(assistantHint.classList.contains('hidden'));
+  assert.ok(assistantHint.classList.contains('md:inline'));
+  assert.ok(assistantHint.classList.contains('desktop-key-hint'));
+  assistantView.unmount();
+
+  // 3. Summary card editor
+  const summaryView = renderBubble({
+    message: {
+      ...assistantMessage(),
+      id: 'sum-mobile-hint',
+      role: 'system',
+      content: 'summary body',
+      metadata: { isSummary: true },
+    },
+    onEdit: () => true,
+  });
+  await user.click(summaryView.getByRole('button', { name: 'memory.edit' }));
+  const summaryHintContainer = summaryView.getByText('message.editKeyHint').parentElement;
+  assert.ok(summaryHintContainer);
+  assert.ok(summaryHintContainer.classList.contains('hidden'));
+  assert.ok(summaryHintContainer.classList.contains('md:flex'));
+  assert.ok(summaryHintContainer.classList.contains('desktop-key-hint'));
+  summaryView.unmount();
+
+  // 4. Compiled globals.css hides .desktop-key-hint outside @layer for narrow viewports and touch-only devices
+  const globalsPath = path.join(root, 'src/app/globals.css');
+  const compiled = await postcss([tailwindcss()]).process(fs.readFileSync(globalsPath, 'utf8'), { from: globalsPath });
+  const cssRoot = postcss.parse(compiled.css);
+  let foundHideRule = false;
+  cssRoot.walkRules(rule => {
+    if (!rule.selectors.includes('.desktop-key-hint')) return;
+    let inLayer = false;
+    const media = [];
+    for (let cur = rule.parent; cur; cur = cur.parent) {
+      if (cur.type === 'atrule' && cur.name === 'layer') inLayer = true;
+      if (cur.type === 'atrule' && cur.name === 'media') media.push(cur.params.replace(/\s+/g, ' ').trim());
+    }
+    if (inLayer || media.length !== 1) return;
+    const branches = media[0].split(',').map(part => part.replace(/\s/g, '')).sort();
+    if (branches.join(',') !== '(hover:none)and(pointer:coarse),(max-width:767px)') return;
+    rule.walkDecls('display', decl => {
+      if (decl.value === 'none') foundHideRule = true;
+    });
+  });
+  assert.ok(
+    foundHideRule,
+    'expected an unlayered globals.css rule hiding .desktop-key-hint under @media (max-width: 767px), (hover: none) and (pointer: coarse)',
+  );
+});

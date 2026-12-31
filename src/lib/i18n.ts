@@ -1323,6 +1323,17 @@ const translations: Record<Lang, Record<string, string>> = {
     'agent.proposal.undo': '撤销',
     'agent.proposal.undoing': '撤销中…',
     'agent.proposal.undoFailed': '无法撤销：{reason}',
+
+    'memories.selectCharacter': '选择角色',
+    'input.messageLabel': '输入消息',
+    'settings.enableSamplingParam': '启用 {label}',
+    'settings.artistStringsPresetLabel': '画师串预设',
+    'editor.rawTagInputLabel': '原始标签文本',
+    'editor.rawTagInputFor': '{label}（原始文本）',
+    'memory.contentLabel': '记忆内容',
+    'memory.tagsLabel': '记忆标签',
+    'message.editSummaryLabel': '编辑对话总结',
+    'search.inputLabel': '搜索对话内容',
   },
   en: {
     'sidebar.characters': 'Characters',
@@ -2646,6 +2657,17 @@ const translations: Record<Lang, Record<string, string>> = {
     'agent.proposal.undo': 'Undo',
     'agent.proposal.undoing': 'Undoing…',
     'agent.proposal.undoFailed': 'Cannot undo: {reason}',
+
+    'memories.selectCharacter': 'Select character',
+    'input.messageLabel': 'Message input',
+    'settings.enableSamplingParam': 'Enable {label}',
+    'settings.artistStringsPresetLabel': 'Artist string preset',
+    'editor.rawTagInputLabel': 'Raw tags text',
+    'editor.rawTagInputFor': '{label} (raw text)',
+    'memory.contentLabel': 'Memory content',
+    'memory.tagsLabel': 'Memory tags',
+    'message.editSummaryLabel': 'Edit conversation summary',
+    'search.inputLabel': 'Search messages',
   },
 };
 

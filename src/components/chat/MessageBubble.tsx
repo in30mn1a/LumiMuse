@@ -220,6 +220,7 @@ function SummaryCard({
         {editing ? (
           <div className="flex flex-col gap-2">
             <textarea
+              aria-label={t('message.editSummaryLabel')}
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
               onKeyDown={e => {
@@ -593,6 +594,7 @@ function MessageBubbleInner({
             )}
             <textarea
               ref={editTextareaRef}
+              aria-label={t('message.edit')}
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
               onKeyDown={handleEditKeyDown}

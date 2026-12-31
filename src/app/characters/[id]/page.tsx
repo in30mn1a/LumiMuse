@@ -4,8 +4,10 @@ import { useState, useEffect, use, useRef, type ChangeEvent } from 'react';
 import { Character } from '@/types';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
+import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
+import FormField from '@/components/ui/FormField';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import TagChipInput from '@/components/ui/TagChipInput';
@@ -733,18 +735,16 @@ export default function CharacterEditor({ params }: Props) {
               />
             </div>
 
-            <div className="min-w-0 flex-1">
-              <label className={FIELD_LABEL}>{t('editor.name')}</label>
+            <FormField label={t('editor.name')} className="min-w-0 flex-1" labelClassName={FIELD_LABEL}>
               <input
                 value={character.name}
                 onChange={e => update('name', e.target.value)}
                 className="input-rich"
                 placeholder={t('editor.namePlaceholder')}
               />
-            </div>
+            </FormField>
           </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.basicInfo')}</label>
+          <FormField label={t('editor.basicInfo')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.basic_info || ''}
               onChange={e => update('basic_info', e.target.value)}
@@ -752,9 +752,8 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.basicInfoPlaceholder')}
               className="textarea-rich"
             />
-          </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.personality')}</label>
+          </FormField>
+          <FormField label={t('editor.personality')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.personality}
               onChange={e => update('personality', e.target.value)}
@@ -762,12 +761,11 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.personalityPlaceholder')}
               className="textarea-rich"
             />
-          </div>
+          </FormField>
         </section>
 
         <section role="tabpanel" id="editor-panel-world" aria-labelledby="editor-tab-world" hidden={tab !== 'world'} className={PANEL}>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.scenario')}</label>
+          <FormField label={t('editor.scenario')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.scenario}
               onChange={e => update('scenario', e.target.value)}
@@ -775,9 +773,8 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.scenarioPlaceholder')}
               className="textarea-rich"
             />
-          </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.greeting')}</label>
+          </FormField>
+          <FormField label={t('editor.greeting')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.greeting}
               onChange={e => update('greeting', e.target.value)}
@@ -785,9 +782,8 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.greetingPlaceholder')}
               className="textarea-rich"
             />
-          </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.other')}</label>
+          </FormField>
+          <FormField label={t('editor.other')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.other_info || ''}
               onChange={e => update('other_info', e.target.value)}
@@ -795,9 +791,8 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.otherPlaceholder')}
               className="textarea-rich"
             />
-          </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.exampleDialogue')}</label>
+          </FormField>
+          <FormField label={t('editor.exampleDialogue')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.example_dialogue}
               onChange={e => update('example_dialogue', e.target.value)}
@@ -805,12 +800,11 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.dialoguePlaceholder')}
               className="textarea-rich font-mono"
             />
-          </div>
+          </FormField>
         </section>
 
         <section role="tabpanel" id="editor-panel-prompt" aria-labelledby="editor-tab-prompt" hidden={tab !== 'prompt'} className={PANEL}>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.systemPrompt')}</label>
+          <FormField label={t('editor.systemPrompt')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.system_prompt}
               onChange={e => update('system_prompt', e.target.value)}
@@ -818,7 +812,7 @@ export default function CharacterEditor({ params }: Props) {
               placeholder={t('editor.systemPromptPlaceholder')}
               className="textarea-rich font-mono"
             />
-          </div>
+          </FormField>
           <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border-light bg-surface/70 px-4 py-3">
             <span>
               <span id="editor-reply-suggestions" className="block text-sm font-medium text-text-secondary">{t('editor.replySuggestions')}</span>
@@ -910,28 +904,34 @@ export default function CharacterEditor({ params }: Props) {
         </section>
 
         <section role="tabpanel" id="editor-panel-image" aria-labelledby="editor-tab-image" hidden={tab !== 'image'} className={PANEL}>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.imageTags')}</label>
-            <p className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.imageTagsHint')}</p>
+          <FormField
+            label={t('editor.imageTags')}
+            hint={t('editor.imageTagsHint')}
+            labelClassName={FIELD_LABEL}
+          >
             <TagChipInput
               key={`image-tags-${tagResetRevision}`}
+              rawLabel={formatTemplate(t('editor.rawTagInputFor'), { label: t('editor.imageTags') })}
               value={character.image_tags || ''}
               onChange={val => update('image_tags', val)}
               onDraftChange={value => setTagDrafts(prev => ({ ...prev, image_tags: value }))}
               placeholder="1girl, silver hair, short hair, orange eyes, slender..."
             />
-          </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.userImageTags')}</label>
-            <p className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.userImageTagsHint')}</p>
+          </FormField>
+          <FormField
+            label={t('editor.userImageTags')}
+            hint={t('editor.userImageTagsHint')}
+            labelClassName={FIELD_LABEL}
+          >
             <TagChipInput
               key={`user-image-tags-${tagResetRevision}`}
+              rawLabel={formatTemplate(t('editor.rawTagInputFor'), { label: t('editor.userImageTags') })}
               value={character.user_image_tags || ''}
               onChange={val => update('user_image_tags', val)}
               onDraftChange={value => setTagDrafts(prev => ({ ...prev, user_image_tags: value }))}
               placeholder="1boy, black hair, brown eyes, glasses..."
             />
-          </div>
+          </FormField>
           <div>
             <label htmlFor="editor-image-prompt-other-requirements" className={FIELD_LABEL}>{t('editor.imagePromptOtherRequirements')}</label>
             <p id="editor-image-prompt-other-requirements-hint" className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.imagePromptOtherRequirementsHint')}</p>

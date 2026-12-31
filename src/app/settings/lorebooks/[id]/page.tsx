@@ -344,8 +344,9 @@ export default function LorebookDetailPage({ params }: Props) {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.name')}</label>
+              <label htmlFor="lorebook-name" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.name')}</label>
               <input
+                id="lorebook-name"
                 type="text"
                 value={book.name}
                 onChange={e => setBook({ ...book, name: e.target.value })}
@@ -353,8 +354,9 @@ export default function LorebookDetailPage({ params }: Props) {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.description')}</label>
+              <label htmlFor="lorebook-description" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.description')}</label>
               <input
+                id="lorebook-description"
                 type="text"
                 value={book.description}
                 onChange={e => setBook({ ...book, description: e.target.value })}
@@ -365,8 +367,9 @@ export default function LorebookDetailPage({ params }: Props) {
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.scanDepth')}</label>
+              <label htmlFor="lorebook-scan-depth" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.scanDepth')}</label>
               <input
+                id="lorebook-scan-depth"
                 type="number"
                 min={0}
                 max={200}
@@ -376,8 +379,9 @@ export default function LorebookDetailPage({ params }: Props) {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.tokenBudget')}</label>
+              <label htmlFor="lorebook-token-budget" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.tokenBudget')}</label>
               <input
+                id="lorebook-token-budget"
                 type="number"
                 min={0}
                 max={200000}
@@ -387,8 +391,9 @@ export default function LorebookDetailPage({ params }: Props) {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.maxRecursionDepth')}</label>
+              <label htmlFor="lorebook-max-recursion-depth" className="mb-1.5 block text-sm font-medium text-text-secondary">{t('lorebook.maxRecursionDepth')}</label>
               <input
+                id="lorebook-max-recursion-depth"
                 type="number"
                 min={0}
                 max={5}
@@ -588,8 +593,9 @@ export default function LorebookDetailPage({ params }: Props) {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryName')}</label>
+                <label htmlFor="lorebook-entry-name" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryName')}</label>
                 <input
+                  id="lorebook-entry-name"
                   type="text"
                   value={editingEntry.name}
                   onChange={e => setEditingEntry({ ...editingEntry, name: e.target.value })}
@@ -598,8 +604,9 @@ export default function LorebookDetailPage({ params }: Props) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryPriority')}</label>
+                <label htmlFor="lorebook-entry-priority" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryPriority')}</label>
                 <input
+                  id="lorebook-entry-priority"
                   type="number"
                   value={editingEntry.priority}
                   onChange={e => setEditingEntry({ ...editingEntry, priority: Number(e.target.value) || 0 })}
@@ -609,8 +616,9 @@ export default function LorebookDetailPage({ params }: Props) {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryKeys')}</label>
+              <label htmlFor="lorebook-entry-keys" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryKeys')}</label>
               <input
+                id="lorebook-entry-keys"
                 type="text"
                 value={editingEntry.keysText}
                 onChange={e => setEditingEntry({ ...editingEntry, keysText: e.target.value })}
@@ -621,8 +629,9 @@ export default function LorebookDetailPage({ params }: Props) {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entrySecondaryKeys')}</label>
+                <label htmlFor="lorebook-entry-secondary-keys" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entrySecondaryKeys')}</label>
                 <input
+                  id="lorebook-entry-secondary-keys"
                   type="text"
                   value={editingEntry.secondaryKeysText}
                   onChange={e => setEditingEntry({ ...editingEntry, secondaryKeysText: e.target.value })}
@@ -631,8 +640,9 @@ export default function LorebookDetailPage({ params }: Props) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entrySelectiveLogic')}</label>
+                <label htmlFor="lorebook-entry-selective-logic" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entrySelectiveLogic')}</label>
                 <select
+                  id="lorebook-entry-selective-logic"
                   value={editingEntry.selective_logic}
                   onChange={e => setEditingEntry({ ...editingEntry, selective_logic: e.target.value as LorebookSelectiveLogic })}
                   className="select-rich w-full"
@@ -647,8 +657,9 @@ export default function LorebookDetailPage({ params }: Props) {
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryPosition')}</label>
+                <label htmlFor="lorebook-entry-position" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryPosition')}</label>
                 <select
+                  id="lorebook-entry-position"
                   value={editingEntry.position}
                   onChange={e => setEditingEntry({ ...editingEntry, position: e.target.value as LorebookPosition })}
                   className="select-rich w-full"
@@ -659,8 +670,9 @@ export default function LorebookDetailPage({ params }: Props) {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryDepth')}</label>
+                <label htmlFor="lorebook-entry-depth" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryDepth')}</label>
                 <input
+                  id="lorebook-entry-depth"
                   type="number"
                   min={0}
                   max={999}
@@ -671,8 +683,9 @@ export default function LorebookDetailPage({ params }: Props) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryRole')}</label>
+                <label htmlFor="lorebook-entry-role" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryRole')}</label>
                 <select
+                  id="lorebook-entry-role"
                   disabled={editingEntry.position !== 'in_chat'}
                   value={editingEntry.role}
                   onChange={e => setEditingEntry({ ...editingEntry, role: e.target.value as LorebookEntryRole })}
@@ -753,8 +766,9 @@ export default function LorebookDetailPage({ params }: Props) {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryContent')}</label>
+              <label htmlFor="lorebook-entry-content" className="mb-1 block text-xs font-medium text-text-secondary">{t('lorebook.entryContent')}</label>
               <textarea
+                id="lorebook-entry-content"
                 rows={6}
                 value={editingEntry.content}
                 onChange={e => setEditingEntry({ ...editingEntry, content: e.target.value })}

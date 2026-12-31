@@ -31,7 +31,45 @@ require.extensions['.ts'] = function loadTs(module, filename) {
   module._compile(output.outputText, filename);
 };
 
-const { contentSimilarity, supersedeTextSimilarity } = require('../src/lib/text-similarity');
+const {
+  contentSimilarity,
+  contentSimilarityFromPrepared,
+  prepareTextBigrams,
+  supersedeTextSimilarity,
+  supersedeTextSimilarityFromPrepared,
+} = require('../src/lib/text-similarity');
+
+function referenceContentSimilarity(a, b) {
+  const left = a.replace(/\s+/g, '').toLowerCase();
+  const right = b.replace(/\s+/g, '').toLowerCase();
+  if (!left || !right) return 0;
+
+  const bigramsA = new Set();
+  const bigramsB = new Set();
+  for (let i = 0; i < left.length - 1; i += 1) bigramsA.add(left[i] + left[i + 1]);
+  for (let i = 0; i < right.length - 1; i += 1) bigramsB.add(right[i] + right[i + 1]);
+
+  const intersectionSize = [...bigramsA].filter(item => bigramsB.has(item)).length;
+  const unionSize = new Set([...bigramsA, ...bigramsB]).size;
+  return unionSize === 0 ? 0 : intersectionSize / unionSize;
+}
+
+function referenceSupersedeTextSimilarity(a, b) {
+  const left = a.replace(/\s+/g, '').toLowerCase();
+  const right = b.replace(/\s+/g, '').toLowerCase();
+  if (left.length < 2 || right.length < 2) return referenceContentSimilarity(a, b);
+  const shorterLength = Math.min(left.length, right.length);
+
+  const bigramsA = new Set();
+  const bigramsB = new Set();
+  for (let i = 0; i < left.length - 1; i += 1) bigramsA.add(left[i] + left[i + 1]);
+  for (let i = 0; i < right.length - 1; i += 1) bigramsB.add(right[i] + right[i + 1]);
+
+  const intersectionSize = [...bigramsA].filter(item => bigramsB.has(item)).length;
+  const smallerSize = Math.min(bigramsA.size, bigramsB.size);
+  const containmentSimilarity = smallerSize === 0 || shorterLength < 20 ? 0 : intersectionSize / smallerSize;
+  return Math.max(referenceContentSimilarity(a, b), containmentSimilarity);
+}
 
 test('contentSimilarity: identical strings → 1', () => {
   assert.equal(contentSimilarity('喜欢吃苹果', '喜欢吃苹果'), 1);
@@ -62,4 +100,82 @@ test('supersedeTextSimilarity: short texts do not get containment boost below 20
   const jaccard = contentSimilarity(a, b);
   const supersede = supersedeTextSimilarity(a, b);
   assert.equal(supersede, jaccard);
+});
+
+test('prepared helpers: empty, whitespace-only, and single-character strings return 0', () => {
+  const edgeCases = ['', '   \t\n ', 'a', ' 猫 ', 'ab', '喜欢猫'];
+  for (const a of edgeCases) {
+    for (const b of edgeCases) {
+      const preparedA = prepareTextBigrams(a);
+      const preparedB = prepareTextBigrams(b);
+      assert.equal(contentSimilarityFromPrepared(preparedA, preparedB), referenceContentSimilarity(a, b));
+      assert.equal(contentSimilarity(a, b), referenceContentSimilarity(a, b));
+      assert.equal(supersedeTextSimilarityFromPrepared(preparedA, preparedB), referenceSupersedeTextSimilarity(a, b));
+      assert.equal(supersedeTextSimilarity(a, b), referenceSupersedeTextSimilarity(a, b));
+    }
+  }
+  assert.equal(contentSimilarity('a', 'a'), 0);
+  assert.equal(contentSimilarity('a', 'ab'), 0);
+  assert.equal(supersedeTextSimilarity('a', 'a'), 0);
+  assert.equal(supersedeTextSimilarity('   ', '   '), 0);
+});
+
+test('prepared helpers: exact equivalence across < 20 vs >= 20 normalized-character containment boundary', () => {
+  // 19 normalized chars (with whitespace making raw length >= 20) must NOT enable containment boost
+  const len19WithSpaces = '一 二 三 四 五 六 七 八 九 十 甲 乙 丙 丁 戊 己 庚 辛 壬';
+  assert.equal(prepareTextBigrams(len19WithSpaces).normalizedLength, 19);
+  // 20 normalized chars enables containment boost
+  const len20 = '一二三四五六七八九十甲乙丙丁戊己庚辛壬癸';
+  assert.equal(prepareTextBigrams(len20).normalizedLength, 20);
+  const extended = `${len20}子丑寅卯辰巳午未申酉戌亥附加说明文本`;
+
+  // 19 chars: containment disabled -> equals Jaccard
+  assert.equal(
+    supersedeTextSimilarity(len19WithSpaces, extended),
+    contentSimilarity(len19WithSpaces, extended),
+  );
+  assert.equal(
+    supersedeTextSimilarityFromPrepared(prepareTextBigrams(len19WithSpaces), prepareTextBigrams(extended)),
+    referenceSupersedeTextSimilarity(len19WithSpaces, extended),
+  );
+
+  // 20 chars: containment enabled -> strictly greater than Jaccard
+  const jaccard20 = contentSimilarity(len20, extended);
+  const supersede20 = supersedeTextSimilarity(len20, extended);
+  assert.ok(supersede20 > jaccard20, `expected containment boost at 20 chars: ${supersede20} > ${jaccard20}`);
+  assert.equal(
+    supersedeTextSimilarityFromPrepared(prepareTextBigrams(len20), prepareTextBigrams(extended)),
+    referenceSupersedeTextSimilarity(len20, extended),
+  );
+});
+
+test('prepared helpers: exact numerical equivalence across diverse string pairs', () => {
+  const samples = [
+    '',
+    '  ',
+    'x',
+    'Hello World',
+    'hello  world',
+    'HELLO world!',
+    '喜欢喝美式咖啡',
+    '喜欢喝冰美式咖啡和拿铁',
+    '用户非常喜欢在周末的时候去附近的公园散步放松心情',
+    '用户非常喜欢在周末的时候去附近的公园散步放松心情并且有时会带上相机拍照记录',
+    '完全不相关的另一段较长记忆内容用于验证零交集与低重叠场景',
+  ];
+  const prepared = samples.map(prepareTextBigrams);
+  for (let i = 0; i < samples.length; i += 1) {
+    for (let j = 0; j < samples.length; j += 1) {
+      assert.equal(
+        contentSimilarityFromPrepared(prepared[i], prepared[j]),
+        referenceContentSimilarity(samples[i], samples[j]),
+        `contentSimilarity mismatch for [${i}, ${j}]`,
+      );
+      assert.equal(
+        supersedeTextSimilarityFromPrepared(prepared[i], prepared[j]),
+        referenceSupersedeTextSimilarity(samples[i], samples[j]),
+        `supersedeTextSimilarity mismatch for [${i}, ${j}]`,
+      );
+    }
+  }
 });

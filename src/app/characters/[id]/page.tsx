@@ -15,6 +15,7 @@ import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
@@ -491,9 +492,11 @@ export default function CharacterEditor({ params }: Props) {
         // embedding 默认关闭，仅在勾选时传 1，不传 0（与导出端语义对称：默认关）
         ...(options.includeEmbeddings ? { include_embeddings: '1' } : {}),
       });
+      const isPngFile = pendingImport.file.type === 'image/png'
+        || pendingImport.file.name.toLowerCase().endsWith('.png');
       const response = await fetch('/api/import?' + params.toString(), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': isPngFile ? 'image/png' : 'application/json' },
         body: pendingImport.file,
       });
       const data = await response.json() as ImportResponse;
@@ -559,6 +562,7 @@ export default function CharacterEditor({ params }: Props) {
     return <div className="px-6 py-10 text-text-muted">{t('editor.loading')}</div>;
   }
 
+  const alternateGreetings = normalizeAlternateGreetings(character.alternate_greetings);
   const memoryChatInjectionMode = character.memory_chat_injection_mode ?? 'full';
   const memoryChatInjectionModeHint = {
     full: t('editor.memoryChatInjectionModeFullHint'),
@@ -569,7 +573,13 @@ export default function CharacterEditor({ params }: Props) {
 
   return (
     <div className="app-shell flex min-h-dvh flex-col">
-      {exportOpen && <CharacterExportDialog characterId={id} onClose={() => setExportOpen(false)} />}
+      {exportOpen && (
+        <CharacterExportDialog
+          characterId={id}
+          avatarUrl={character.avatar_url}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
       {pendingImport && (
         <ImportDialog
           fileName={pendingImport.fileName}
@@ -634,7 +644,7 @@ export default function CharacterEditor({ params }: Props) {
             <h1 className="truncate text-base font-semibold leading-tight text-text-primary">{t('editor.title')}</h1>
             <p className="truncate text-xs text-text-muted">{character.name}</p>
           </div>
-          <input ref={characterImportRef} type="file" accept=".json,application/json" onChange={handleImportCharacterCard} className="hidden" />
+          <input ref={characterImportRef} type="file" accept=".png,image/png,.json,application/json" onChange={handleImportCharacterCard} className="hidden" />
           <div ref={moreMenuRef} data-role="headerActions" className="relative">
             <button
               ref={moreTriggerRef}
@@ -778,6 +788,88 @@ export default function CharacterEditor({ params }: Props) {
               className="textarea-rich"
             />
           </FormField>
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div>
+                <div className="block text-sm font-medium text-text-secondary">{t('editor.alternateGreetings')}</div>
+                <p className="mt-0.5 text-xs text-text-muted">{t('editor.alternateGreetingsHint')}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => update('alternate_greetings', [...alternateGreetings, ''])}
+                className="soft-button soft-button-secondary shrink-0 px-3 py-1.5 text-xs"
+              >
+                + {t('editor.addAlternateGreeting')}
+              </button>
+            </div>
+            {alternateGreetings.length > 0 && (
+              <div className="space-y-3">
+                {alternateGreetings.map((altGreeting, index, list) => (
+                  <div key={index} className="rounded-2xl border border-border-light bg-surface/60 p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <label htmlFor={`alternate-greeting-${index}`} className="text-xs font-medium text-text-muted">
+                        {t('editor.alternateGreetingLabel').replace('{index}', String(index + 1))}
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => {
+                            const next = [...list];
+                            [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs disabled:opacity-40"
+                          aria-label={t('editor.moveUp')}
+                          title={t('editor.moveUp')}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === list.length - 1}
+                          onClick={() => {
+                            const next = [...list];
+                            [next[index], next[index + 1]] = [next[index + 1], next[index]];
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs disabled:opacity-40"
+                          aria-label={t('editor.moveDown')}
+                          title={t('editor.moveDown')}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = list.filter((_, i) => i !== index);
+                            update('alternate_greetings', next);
+                          }}
+                          className="soft-button soft-button-secondary px-2 py-1 text-xs text-danger"
+                          aria-label={t('editor.removeAlternateGreeting')}
+                          title={t('editor.removeAlternateGreeting')}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      id={`alternate-greeting-${index}`}
+                      value={altGreeting}
+                      onChange={e => {
+                        const next = [...list];
+                        next[index] = e.target.value;
+                        update('alternate_greetings', next);
+                      }}
+                      rows={3}
+                      placeholder={t('editor.alternateGreetingPlaceholder')}
+                      className="textarea-rich"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <FormField label={t('editor.other')} labelClassName={FIELD_LABEL}>
             <textarea
               value={character.other_info || ''}

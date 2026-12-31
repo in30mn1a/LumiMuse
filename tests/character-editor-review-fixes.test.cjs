@@ -401,7 +401,7 @@ test('discard rejects a late imported form while preserving the completed import
     return json({ ok: true, characterDraft: { name: 'Late imported name' }, memoriesImported: 1 });
   };
   fireEvent.change(view.getByPlaceholderText('editor.namePlaceholder'), { target: { value: 'Draft' } });
-  fireEvent.change(view.container.querySelector('input[accept=".json,application/json"]'), {
+  fireEvent.change(view.container.querySelector('input[accept*="json"]'), {
     target: { files: [new File(['{}'], 'character.json', { type: 'application/json' })] },
   });
   fireEvent.click(view.getByRole('button', { name: 'import.apply' }));

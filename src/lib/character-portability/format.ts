@@ -1,3 +1,4 @@
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { EMPTY_CHARACTER_STORED_TASK_MODELS, normalizeCharacterStoredTaskModels } from '@/lib/character-task-models';
 import type { Character } from '@/types';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
@@ -69,6 +70,7 @@ export type CharacterDraft = Pick<Character,
   'personality' |
   'scenario' |
   'greeting' |
+  'alternate_greetings' |
   'example_dialogue' |
   'system_prompt' |
   'other_info' |
@@ -87,6 +89,12 @@ export type CharacterDraft = Pick<Character,
 
 function firstText(...values: unknown[]): string {
   return values.map(value => asString(value)).find(value => value.trim()) ?? '';
+}
+
+function firstAvatar(...values: unknown[]): string {
+  return values
+    .map(value => asString(value).trim())
+    .find(value => value.length > 0 && value.toLowerCase() !== 'none') ?? '';
 }
 
 /** 备份沿用 SQLite 的 0/1，角色编辑器使用布尔值。 */
@@ -117,12 +125,13 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
   if (lumimuseCharacter && asString(lumimuseCharacter.name)) {
     return {
       name: asString(lumimuseCharacter.name),
-      avatar_url: firstText(lumimuseCharacter.avatar_url, lumimuseCharacter.avatar),
+      avatar_url: firstAvatar(lumimuseCharacter.avatar_url, lumimuseCharacter.avatar),
       basic_info: asString(lumimuseCharacter.basic_info),
       personality: asString(lumimuseCharacter.personality),
       scenario: asString(lumimuseCharacter.scenario),
-      greeting: asString(lumimuseCharacter.greeting),
-      example_dialogue: asString(lumimuseCharacter.example_dialogue),
+      greeting: firstText(lumimuseCharacter.greeting, lumimuseCharacter.first_mes),
+      alternate_greetings: normalizeAlternateGreetings(lumimuseCharacter.alternate_greetings),
+      example_dialogue: firstText(lumimuseCharacter.example_dialogue, lumimuseCharacter.mes_example),
       system_prompt: asString(lumimuseCharacter.system_prompt),
       other_info: asString(lumimuseCharacter.other_info),
       image_tags: asString(lumimuseCharacter.image_tags),
@@ -138,28 +147,41 @@ export function normalizeCharacterCard(payload: unknown): CharacterDraft | null 
 
   if (!data || !asString(data.name)) return null;
 
+  const lumimuseExt = asRecord(asRecord(data.extensions)?.lumimuse);
+
   return {
     name: asString(data.name),
-    avatar_url: firstText(data.avatar, data.avatar_url),
-    basic_info: joinSections([
-      ['角色描述', asString(data.description)],
-      ['创作者', asString(data.creator)],
-      ['版本', asString(data.character_version)],
-    ]),
+    avatar_url: firstAvatar(data.avatar, data.avatar_url),
+    basic_info: lumimuseExt && typeof lumimuseExt.basic_info === 'string'
+      ? lumimuseExt.basic_info
+      : joinSections([
+          ['角色描述', asString(data.description)],
+          ['创作者', asString(data.creator)],
+          ['版本', asString(data.character_version)],
+        ]),
     personality: asString(data.personality),
     scenario: asString(data.scenario),
     greeting: firstText(data.first_mes, data.greeting),
+    alternate_greetings: normalizeAlternateGreetings(data.alternate_greetings),
     example_dialogue: firstText(data.mes_example, data.example_dialogue),
     system_prompt: asString(data.system_prompt),
-    other_info: joinSections([
-      ['历史后置指令', asString(data.post_history_instructions)],
-      ['作者备注', asString(data.creator_notes)],
-    ]),
-    image_tags: tagsToText(data.tags),
-    user_image_tags: '',
-    image_prompt_other_requirements: '',
-    memory_chat_injection_mode: 'full',
-    reply_suggestions_enabled: false,
+    other_info: lumimuseExt && typeof lumimuseExt.other_info === 'string'
+      ? lumimuseExt.other_info
+      : joinSections([
+          ['历史后置指令', asString(data.post_history_instructions)],
+          ['作者备注', asString(data.creator_notes)],
+        ]),
+    image_tags: lumimuseExt && typeof lumimuseExt.image_tags === 'string'
+      ? lumimuseExt.image_tags
+      : tagsToText(data.tags),
+    user_image_tags: lumimuseExt ? asString(lumimuseExt.user_image_tags) : '',
+    image_prompt_other_requirements: lumimuseExt ? asString(lumimuseExt.image_prompt_other_requirements) : '',
+    memory_chat_injection_mode: lumimuseExt
+      ? normalizeCharacterMemoryChatInjectionMode(lumimuseExt.memory_chat_injection_mode)
+      : 'full',
+    reply_suggestions_enabled: lumimuseExt
+      ? readReplySuggestionsEnabled(lumimuseExt.reply_suggestions_enabled)
+      : false,
     ...EMPTY_CHARACTER_STORED_TASK_MODELS,
   };
 }

@@ -128,9 +128,17 @@ export function useNewChat({
         writeCharacterContext(originCharacterId, { conversations: [conversation], memories: [] });
       }
       if (isCurrent()) finishConversationListUpdate?.(originCharacterId);
+      // 主开场白与备选开场白都必须取自补全后的完整详情 activeCharacter
+      const greetings = [
+        ...(activeCharacter.greeting ? [activeCharacter.greeting] : []),
+        ...(Array.isArray(activeCharacter.alternate_greetings)
+          ? activeCharacter.alternate_greetings.filter(entry => typeof entry === 'string' && entry.trim().length > 0)
+          : []),
+      ];
+
       // 若角色有开场白，在选中对话前先打开 seedingGreeting 围栏，
       // 阻止 useMessagePaging 立刻发出冗余空 GET 把刚写入的开场白覆写掉。
-      if (activeCharacter.greeting) {
+      if (greetings.length > 0) {
         seedingConvId = conversation.id;
         chatRuntimeStore.setConvFlag(conversation.id, 'seedingGreeting', true);
       }
@@ -142,7 +150,7 @@ export function useNewChat({
         isNewSelectionCurrent = () => readNavigation() === selectedNavigation;
       }
 
-      if (activeCharacter.greeting) {
+      if (greetings.length > 0) {
         try {
           let effectiveUserName = userName;
           let effectiveTimeZone = clientTimezone;
@@ -151,15 +159,15 @@ export function useNewChat({
           // 不含 {{user}}（含经 {{description}} 等间接引用）的开场白不受显示名影响，不额外发请求。
           if (effectiveUserName === undefined) {
             const probeTimeZone = clientTimezone || (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined);
-            const dependsOnUserName = renderCharacterGreeting(activeCharacter.greeting, activeCharacter, {
+            const dependsOnUserName = greetings.some(greeting => renderCharacterGreeting(greeting, activeCharacter, {
               userName: '',
               timeZone: probeTimeZone,
               seedBase: conversation.id,
-            }) !== renderCharacterGreeting(activeCharacter.greeting, activeCharacter, {
+            }) !== renderCharacterGreeting(greeting, activeCharacter, {
               userName: '\u0000name-probe',
               timeZone: probeTimeZone,
               seedBase: conversation.id,
-            });
+            }));
             if (dependsOnUserName) {
               const settings = await parseJsonResponse<Partial<Settings>>(await fetch('/api/settings'));
               effectiveUserName = settings.user_name ?? '';
@@ -169,20 +177,27 @@ export function useNewChat({
           const browserTimeZone = typeof Intl !== 'undefined'
             ? Intl.DateTimeFormat().resolvedOptions().timeZone
             : undefined;
-          const greetingContent = renderCharacterGreeting(activeCharacter.greeting, activeCharacter, {
+          const renderedGreetings = greetings.map(greeting => renderCharacterGreeting(greeting, activeCharacter, {
             userName: effectiveUserName,
             timeZone: effectiveTimeZone || browserTimeZone,
             seedBase: conversation.id,
-          });
+          }));
+          const greetingPayload: Record<string, unknown> = {
+            conversation_id: conversation.id,
+            role: 'assistant',
+            content: renderedGreetings[0],
+            token_count: 0,
+          };
+          if (renderedGreetings.length > 1) {
+            greetingPayload.metadata = {
+              versions: renderedGreetings.map(content => ({ content, token_count: 0 })),
+              activeVersion: 0,
+            };
+          }
           const greetingResponse = await fetch('/api/messages', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              conversation_id: conversation.id,
-              role: 'assistant',
-              content: greetingContent,
-              token_count: 0,
-            }),
+            body: JSON.stringify(greetingPayload),
           });
           const greetingMessage = parseGreetingMessage(
             await parseJsonResponse<unknown>(greetingResponse),

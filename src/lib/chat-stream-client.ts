@@ -1,5 +1,5 @@
 import type { ExtractionStatusItem, Message } from '@/types';
-import type { ReplySuggestions } from '@/lib/reply-suggestions';
+import type { ReplySuggestionParseStatus, ReplySuggestions } from '@/lib/reply-suggestions';
 import { parseJsonArrayResponse, parseJsonResponse } from './http';
 
 export type MessagesResponse = {
@@ -14,6 +14,7 @@ export type MessagesResponse = {
 export type ChatSseHandlers = {
   onChunk: (text: string) => void;
   onSuggestions?: (suggestions: ReplySuggestions) => void;
+  onSuggestionStatus?: (status: ReplySuggestionParseStatus) => void;
   onMemoryExtracting: () => void;
   getErrorMessage: () => string;
   /**
@@ -96,6 +97,23 @@ export async function fetchExtractionStatus(
   return parseJsonArrayResponse<ExtractionStatusItem>(response);
 }
 
+export async function fetchReplySuggestionsRefresh(
+  conversationId: string,
+  messageId: string,
+  options?: { signal?: AbortSignal },
+): Promise<ReplySuggestions> {
+  const response = await fetch(
+    `/api/conversations/${encodeURIComponent(conversationId)}/reply-suggestions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: messageId }),
+      signal: options?.signal,
+    },
+  );
+  return parseJsonResponse<ReplySuggestions>(response);
+}
+
 export function parseChatSsePart(part: string): { eventType: string; eventData: string } {
   let eventType = '';
   const eventDataLines: string[] = [];
@@ -111,7 +129,16 @@ export function parseChatSsePart(part: string): { eventType: string; eventData: 
 export function handleChatSseEvent(eventType: string, eventData: string, handlers: ChatSseHandlers): void {
   if (!eventData) return;
 
-  let parsed: { text?: unknown; status?: unknown; message?: unknown; prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown; suggestions?: ReplySuggestions };
+  let parsed: {
+    text?: unknown;
+    status?: unknown;
+    message?: unknown;
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+    suggestions?: ReplySuggestions;
+    suggestion_status?: unknown;
+  };
   try {
     parsed = JSON.parse(eventData) as typeof parsed;
   } catch (parseErr) {
@@ -123,11 +150,23 @@ export function handleChatSseEvent(eventType: string, eventData: string, handler
 
   if ((eventType === 'chunk' || eventType === '') && typeof parsed.text === 'string' && parsed.text) {
     handlers.onChunk(parsed.text);
-  } else if (eventType === 'done' && parsed.suggestions) {
-    const { messageId, version, items } = parsed.suggestions;
-    if (typeof messageId === 'string' && Number.isInteger(version)
-      && Array.isArray(items) && items.length === 3 && items.every(item => typeof item === 'string' && item.trim())) {
-      handlers.onSuggestions?.({ messageId, version, items });
+  } else if (eventType === 'done') {
+    if (parsed.suggestions) {
+      const { messageId, version, items } = parsed.suggestions;
+      if (typeof messageId === 'string' && Number.isInteger(version)
+        && Array.isArray(items) && items.length >= 1 && items.length <= 3
+        && items.every(item => typeof item === 'string' && item.trim())) {
+        handlers.onSuggestions?.({ messageId, version, items });
+      }
+    }
+    const suggestionStatus = parsed.suggestion_status;
+    if (
+      suggestionStatus === 'parsed'
+      || suggestionStatus === 'missing_marker'
+      || suggestionStatus === 'filtered'
+      || suggestionStatus === 'invalid_format'
+    ) {
+      handlers.onSuggestionStatus?.(suggestionStatus);
     }
   } else if (eventType === 'memory' && parsed.status === 'extracting') {
     handlers.onMemoryExtracting();

@@ -135,8 +135,12 @@ export async function POST(request: NextRequest) {
           onSearch: (event) => send('search', JSON.stringify(event.status === 'failed'
             ? { status: 'failed', message: publicErrorMessage(event.error, UNKNOWN_ERROR_LABEL) }
             : event)),
-          onDone: (_fullText, tokenCount, suggestions) => {
-            send('done', JSON.stringify({ token_count: tokenCount, suggestions }));
+          onDone: (_fullText, tokenCount, suggestions, suggestionStatus) => {
+            send('done', JSON.stringify({
+              token_count: tokenCount,
+              suggestions,
+              ...(suggestionStatus ? { suggestion_status: suggestionStatus } : {}),
+            }));
             if (suggestions) {
               structuredLog('info', 'chat.reply_suggestions.delivery', {
                 conversationId: conversation_id, messageId: suggestions.messageId,

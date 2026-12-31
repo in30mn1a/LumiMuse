@@ -532,6 +532,12 @@ export const conversationMessageCreateSchema = z.object({
 });
 export type ConversationMessageCreate = z.infer<typeof conversationMessageCreateSchema>;
 
+// --------- /api/conversations/[id]/reply-suggestions POST ---------
+export const replySuggestionsRefreshBodySchema = z.object({
+  message_id: z.string().min(1).max(64).optional(),
+});
+export type ReplySuggestionsRefreshBody = z.infer<typeof replySuggestionsRefreshBodySchema>;
+
 // --------- /api/messages POST ---------
 export const messageCreateSchema = z.object({
   conversation_id: z.string().min(1).max(64),

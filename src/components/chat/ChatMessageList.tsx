@@ -15,7 +15,9 @@ import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { formatTemplate } from '@/lib/i18n';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
-import { CheckIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
+import type { ReplySuggestionStatus } from '@/lib/reply-suggestions';
+import type { ReplySuggestionFailureReason } from '@/lib/chat-runtime-store';
+import { CheckIcon, MemoryIcon, RefreshIcon, SendIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
 import StreamingMessageBubble from './StreamingMessageBubble';
@@ -35,6 +37,11 @@ interface Props {
   activeConvId?: string | null;
   visibleMessages: Message[];
   quickReplies?: readonly string[];
+  quickReplyStatus?: ReplySuggestionStatus;
+  quickReplyFailureReason?: ReplySuggestionFailureReason | null;
+  canRefreshQuickReplies?: boolean;
+  onRefreshQuickReplies?: () => void;
+  onInsertQuickReply?: (text: string) => void;
   onQuickReply: (text: string) => void;
   hiddenMessageId: string | null;
   streamingTargetId: string | null;
@@ -198,6 +205,11 @@ function ChatMessageList(
     activeConvId = null,
     visibleMessages,
     quickReplies,
+    quickReplyStatus = 'idle',
+    quickReplyFailureReason = null,
+    canRefreshQuickReplies = false,
+    onRefreshQuickReplies,
+    onInsertQuickReply,
     onQuickReply,
     hiddenMessageId,
     streamingTargetId,
@@ -601,22 +613,78 @@ function ChatMessageList(
       {/* 正在生成时显示占位气泡（仅当没有对应已存在的目标消息时；否则气泡由列表内的 streamingTarget 行渲染） */}
       {isStreamingHere && !streamingTargetId && !streamingInsertAfterUserId && streamingBubble}
 
-      {quickReplies && !selectMode && (
-        <div role="group" aria-label={t('chat.quickReplies')} className="mb-4 flex flex-col items-end gap-2">
-          {[...quickReplies].sort((a, b) => Array.from(a).length - Array.from(b).length).map(text => (
-            <button
-              key={text}
-              type="button"
-              title={t('chat.sendSuggestion')}
-              onClick={() => onQuickReply(text)}
-              className="flex min-h-10 max-w-full items-center gap-2 rounded-2xl border border-accent/25 bg-accent/5 px-3.5 py-2 text-left text-sm leading-snug text-accent-dark transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
-              <SendIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
-            </button>
-          ))}
-        </div>
-      )}
+      {!selectMode && !isStreamingHere && (
+        (quickReplies && quickReplies.length > 0)
+        || quickReplyStatus === 'loading'
+        || quickReplyStatus === 'error'
+        || (canRefreshQuickReplies && Boolean(onRefreshQuickReplies))
+      ) && (() => {
+        const hasQuickReplies = Boolean(quickReplies && quickReplies.length > 0);
+        const failureHint = quickReplyFailureReason === 'missing_marker'
+          ? t('chat.suggestionsMissingMarker')
+          : quickReplyFailureReason === 'filtered'
+            ? t('chat.suggestionsFiltered')
+            : quickReplyFailureReason === 'invalid_format'
+              ? t('chat.suggestionsInvalidFormat')
+              : t('chat.suggestionsFailed');
+        return (
+          <div className="mb-4 flex flex-col items-end gap-2">
+            {hasQuickReplies && quickReplies && (
+              <div role="group" aria-label={t('chat.quickReplies')} className="flex max-w-full flex-col items-end gap-2">
+                {[...quickReplies].sort((a, b) => Array.from(a).length - Array.from(b).length).map(text => (
+                  <div
+                    key={text}
+                    className="inline-flex max-w-full items-stretch overflow-hidden rounded-2xl border border-accent/25 bg-accent/5 text-accent-dark transition-colors hover:border-accent/50"
+                  >
+                    <button
+                      type="button"
+                      title={t('chat.insertSuggestion')}
+                      onClick={() => (onInsertQuickReply ? onInsertQuickReply(text) : onQuickReply(text))}
+                      className="flex min-h-10 min-w-0 items-center px-3.5 py-2 text-left text-sm leading-snug transition-colors hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                    >
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title={t('chat.sendSuggestion')}
+                      aria-label={formatTemplate(t('chat.sendSuggestionItem'), { text })}
+                      onClick={() => onQuickReply(text)}
+                      className="flex min-h-10 shrink-0 items-center justify-center border-l border-accent/20 px-2.5 text-accent-dark/75 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                    >
+                      <SendIcon className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {(quickReplyStatus === 'loading' || quickReplyStatus === 'error' || (canRefreshQuickReplies && onRefreshQuickReplies)) && (
+              <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-text-muted">
+                {quickReplyStatus === 'error' && (
+                  <span role="status" className="text-text-muted">
+                    {failureHint}
+                  </span>
+                )}
+                {quickReplyStatus === 'loading' && (
+                  <span role="status" className="inline-flex items-center gap-1.5 text-text-muted">
+                    <RefreshIcon className="h-3.5 w-3.5 animate-spin" />
+                    <span>{t('chat.refreshingSuggestions')}</span>
+                  </span>
+                )}
+                {canRefreshQuickReplies && onRefreshQuickReplies && quickReplyStatus !== 'loading' && (
+                  <button
+                    type="button"
+                    onClick={onRefreshQuickReplies}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-border-light bg-surface/80 px-2.5 py-1 text-xs text-text-secondary transition-colors hover:border-accent/40 hover:bg-accent/5 hover:text-accent-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  >
+                    <RefreshIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t('chat.refreshSuggestions')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 底部锚点：由 useChatScrollController 控制滚动到底部。 */}
       <div ref={messagesEndRef} />

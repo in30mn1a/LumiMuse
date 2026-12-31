@@ -1,5 +1,7 @@
 import type { RealUsage } from '@/components/chat/TokenBreakdownModal';
-import type { ReplySuggestions } from '@/lib/reply-suggestions';
+import type { ReplySuggestionParseStatus, ReplySuggestions, ReplySuggestionStatus } from '@/lib/reply-suggestions';
+
+export type ReplySuggestionFailureReason = Exclude<ReplySuggestionParseStatus, 'parsed'> | 'request_failed';
 
 export type StreamAbortReason = 'user' | 'deleted';
 
@@ -17,6 +19,9 @@ export type ConvRuntimeSnapshot = {
   readonly webSearching: boolean;
   readonly streamingUsage: RealUsage | null;
   readonly replySuggestions: (ReplySuggestions & { sourceContent: string }) | null;
+  readonly replySuggestionStatus: ReplySuggestionStatus;
+  readonly replySuggestionFailureReason: ReplySuggestionFailureReason | null;
+  readonly replySuggestionTargetId: string | null;
   readonly summarizing: boolean;
   readonly seedingGreeting: boolean;
   readonly loadingOlder: boolean;
@@ -36,6 +41,17 @@ export type BeginStreamOptions = {
 export type FinishStreamOptions = {
   clearRegenerationState?: boolean;
   replySuggestions?: ConvRuntimeSnapshot['replySuggestions'];
+  replySuggestionStatus?: ReplySuggestionStatus;
+  replySuggestionFailureReason?: ReplySuggestionFailureReason | null;
+  replySuggestionTargetId?: string | null;
+};
+
+export type FinishSuggestionRefreshOptions = {
+  token: number;
+  status: Exclude<ReplySuggestionStatus, 'loading'>;
+  replySuggestions?: ConvRuntimeSnapshot['replySuggestions'];
+  failureReason?: ReplySuggestionFailureReason | null;
+  targetMessageId?: string | null;
 };
 
 export type ChatRuntimeScheduler = {
@@ -57,6 +73,9 @@ export const IDLE_CONV_RUNTIME: ConvRuntimeSnapshot = Object.freeze({
   webSearching: false,
   streamingUsage: null,
   replySuggestions: null,
+  replySuggestionStatus: 'idle',
+  replySuggestionFailureReason: null,
+  replySuggestionTargetId: null,
   summarizing: false,
   seedingGreeting: false,
   loadingOlder: false,
@@ -95,6 +114,9 @@ function isIdleConvRuntime(entry: ConvRuntimeSnapshot): boolean {
     && !entry.webSearching
     && entry.streamingUsage === null
     && entry.replySuggestions === null
+    && entry.replySuggestionStatus === 'idle'
+    && entry.replySuggestionFailureReason === null
+    && entry.replySuggestionTargetId === null
     && !entry.summarizing
     && !entry.seedingGreeting
     && !entry.loadingOlder;
@@ -140,6 +162,10 @@ export type ChatRuntimeStore = {
   abortStream(convId: string | null, reason?: StreamAbortReason): boolean;
   getAbortReason(convId: string, token: number): StreamAbortReason | null;
 
+  beginSuggestionRefresh(convId: string, targetMessageId: string): { controller: AbortController; token: number };
+  finishSuggestionRefresh(convId: string, options: FinishSuggestionRefreshOptions): void;
+  abortSuggestionRefresh(convId: string | null): boolean;
+
   setConvFlag(convId: string, key: 'summarizing' | 'seedingGreeting' | 'loadingOlder', value: boolean): void;
   clearConversationRuntime(convId: string): void;
   reset(): void;
@@ -158,10 +184,12 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
   const convEntries = new Map<string, ConvRuntimeSnapshot>();
   const charEntries = new Map<string, CharRuntimeFlags>();
   const abortControllers = new Map<string, { controller: AbortController; token: number }>();
+  const suggestionAbortControllers = new Map<string, { controller: AbortController; token: number }>();
   const abortReasons = new Map<string, StreamAbortReason>();
   const pendingTextByConv = new Map<string, { token: number; text: string }>();
   let rafHandle: number | null = null;
   let nextStreamToken = 1;
+  let nextSuggestionToken = 1;
 
   const activeListeners = new Set<() => void>();
   const convListeners = new Map<string, Set<() => void>>();
@@ -212,6 +240,9 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       || prev.webSearching !== next.webSearching
       || prev.streamingUsage !== next.streamingUsage
       || prev.replySuggestions !== next.replySuggestions
+      || prev.replySuggestionStatus !== next.replySuggestionStatus
+      || prev.replySuggestionFailureReason !== next.replySuggestionFailureReason
+      || prev.replySuggestionTargetId !== next.replySuggestionTargetId
       || prev.summarizing !== next.summarizing
       || prev.seedingGreeting !== next.seedingGreeting
       || prev.loadingOlder !== next.loadingOlder;
@@ -255,8 +286,31 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
 
   const abortReasonKey = (convId: string, token: number) => `${convId}:${token}`;
 
+  const abortSuggestionRefreshInternal = (convId: string | null, resetLoadingStatus = true): boolean => {
+    if (!convId) return false;
+    const tracked = suggestionAbortControllers.get(convId);
+    if (!tracked) return false;
+    suggestionAbortControllers.delete(convId);
+    tracked.controller.abort();
+    if (resetLoadingStatus) {
+      const current = convEntries.get(convId);
+      if (current && current.replySuggestionStatus === 'loading') {
+        patchConvEntry(convId, {
+          replySuggestionStatus: current.replySuggestions ? 'ready' : 'idle',
+          replySuggestionFailureReason: null,
+          replySuggestionTargetId: current.replySuggestions?.messageId ?? null,
+        });
+      }
+    }
+    return true;
+  };
+
   const setActiveContext = (characterId: string | null, convId: string | null) => {
     if (activeContext.characterId === characterId && activeContext.convId === convId) return;
+    const previousConvId = activeContext.convId;
+    if (previousConvId && previousConvId !== convId) {
+      abortSuggestionRefreshInternal(previousConvId);
+    }
     activeContext = (characterId === null && convId === null)
       ? IDLE_ACTIVE_CONTEXT
       : Object.freeze({ characterId, convId });
@@ -399,6 +453,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
 
     beginStream(convId, options) {
       cancelPendingTextForConv(convId);
+      abortSuggestionRefreshInternal(convId, false);
       const token = nextStreamToken++;
       const controller = new AbortController();
       abortControllers.set(convId, { controller, token });
@@ -413,6 +468,9 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         webSearching: false,
         streamingUsage: null,
         replySuggestions: null,
+        replySuggestionStatus: 'idle',
+        replySuggestionFailureReason: null,
+        replySuggestionTargetId: null,
         regenerateAssistantId: targetId,
         insertAfterUserId: insertAfterId,
       });
@@ -470,12 +528,28 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         abortReasons.delete(abortReasonKey(convId, current.streamToken));
       }
 
+      const nextSuggestions = options?.replySuggestions ?? null;
+      const nextSuggestionStatus: ReplySuggestionStatus = nextSuggestions
+        ? 'ready'
+        : (options?.replySuggestionStatus ?? 'idle');
+      const nextFailureReason = nextSuggestionStatus === 'error'
+        ? (options?.replySuggestionFailureReason ?? null)
+        : null;
+      const nextTargetId = nextSuggestions
+        ? nextSuggestions.messageId
+        : nextSuggestionStatus === 'error'
+          ? (options?.replySuggestionTargetId ?? null)
+          : null;
+
       patchConvEntry(convId, {
         streaming: false,
         streamToken: 0,
         streamingText: '',
         webSearching: false,
-        replySuggestions: options?.replySuggestions ?? null,
+        replySuggestions: nextSuggestions,
+        replySuggestionStatus: nextSuggestionStatus,
+        replySuggestionFailureReason: nextFailureReason,
+        replySuggestionTargetId: nextTargetId,
         ...(options?.clearRegenerationState
           ? { regenerateAssistantId: null, insertAfterUserId: null }
           : {}),
@@ -490,6 +564,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       abortReasons.set(abortReasonKey(convId, token), reason);
       if (reason === 'deleted') {
         cancelPendingTextForConv(convId);
+        abortSuggestionRefreshInternal(convId, false);
         abortControllers.delete(convId);
         patchConvEntry(convId, {
           streaming: false,
@@ -497,6 +572,10 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
           streamingText: '',
           webSearching: false,
           streamingUsage: null,
+          replySuggestions: null,
+          replySuggestionStatus: 'idle',
+          replySuggestionFailureReason: null,
+          replySuggestionTargetId: null,
           regenerateAssistantId: null,
           insertAfterUserId: null,
           summarizing: false,
@@ -512,12 +591,46 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       return abortReasons.get(abortReasonKey(convId, token)) ?? null;
     },
 
+    beginSuggestionRefresh(convId, targetMessageId) {
+      abortSuggestionRefreshInternal(convId, false);
+      const token = nextSuggestionToken++;
+      const controller = new AbortController();
+      suggestionAbortControllers.set(convId, { controller, token });
+      patchConvEntry(convId, {
+        replySuggestions: null,
+        replySuggestionStatus: 'loading',
+        replySuggestionFailureReason: null,
+        replySuggestionTargetId: targetMessageId,
+      });
+      return { controller, token };
+    },
+
+    finishSuggestionRefresh(convId, options) {
+      const tracked = suggestionAbortControllers.get(convId);
+      if (!tracked || tracked.token !== options.token) return;
+      suggestionAbortControllers.delete(convId);
+      if (isStreaming(convId)) return;
+      const nextSuggestions = options.status === 'ready' ? (options.replySuggestions ?? null) : null;
+      const nextStatus: ReplySuggestionStatus = nextSuggestions ? 'ready' : options.status === 'ready' ? 'idle' : options.status;
+      patchConvEntry(convId, {
+        replySuggestions: nextSuggestions,
+        replySuggestionStatus: nextStatus,
+        replySuggestionFailureReason: nextStatus === 'error' ? (options.failureReason ?? 'request_failed') : null,
+        replySuggestionTargetId: nextSuggestions?.messageId ?? (nextStatus === 'error' ? (options.targetMessageId ?? null) : null),
+      });
+    },
+
+    abortSuggestionRefresh(convId) {
+      return abortSuggestionRefreshInternal(convId);
+    },
+
     setConvFlag(convId, key, value) {
       patchConvEntry(convId, { [key]: value });
     },
 
     clearConversationRuntime(convId) {
       cancelPendingTextForConv(convId);
+      abortSuggestionRefreshInternal(convId, false);
       const tracked = abortControllers.get(convId);
       if (tracked) {
         abortReasons.delete(abortReasonKey(convId, tracked.token));
@@ -540,6 +653,10 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         controller.abort();
       }
       abortControllers.clear();
+      for (const { controller } of suggestionAbortControllers.values()) {
+        controller.abort();
+      }
+      suggestionAbortControllers.clear();
       abortReasons.clear();
       const prevConvEntries = [...convEntries.entries()];
       const prevCharIds = [...charEntries.keys()];

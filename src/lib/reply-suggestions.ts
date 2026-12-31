@@ -5,6 +5,9 @@ export interface ReplySuggestions {
   items: string[];
 }
 
+export type ReplySuggestionParseStatus = 'parsed' | 'missing_marker' | 'filtered' | 'invalid_format';
+export type ReplySuggestionStatus = 'idle' | 'loading' | 'ready' | 'error';
+
 export function replySuggestionInstruction(withImage: boolean): string {
   const position = withImage ? '完整角色正文之后、[IMG] 块之前' : '完整角色正文之后';
   return `（系统附加要求，不算跳出角色）请在${position}另起一行，用 [REPLIES] 和 [/REPLIES] 包裹恰好三条用户可以直接发送的下一轮回复。
@@ -14,6 +17,44 @@ export function replySuggestionInstruction(withImage: boolean): string {
 }
 
 const OPEN = /\[REPLIES[ \t]*\]/i;
+const CLOSE_GLOBAL = /\[\/REPLIES[ \t]*\]/gi;
+const LIST_PREFIX = /^(?:[-*•·]\s+|[（(]\d+[)）][.、:：]?\s*|\d+(?:[、)）:：](?!\d)|\.(?!\d))\s*)/;
+const OUTER_QUOTE_PAIRS: readonly [string, string][] = [
+  ['"', '"'],
+  ["'", "'"],
+  ['“', '”'],
+  ['‘', '’'],
+  ['「', '」'],
+  ['『', '』'],
+];
+
+function stripOuterQuotes(line: string): string {
+  let current = line.trim();
+  for (const [open, close] of OUTER_QUOTE_PAIRS) {
+    if (current.length >= 2 && current.startsWith(open) && current.endsWith(close)) {
+      const inner = current.slice(open.length, current.length - close.length).trim();
+      if (inner && !inner.includes(close)) {
+        current = inner;
+        break;
+      }
+    }
+  }
+  return current;
+}
+
+/** 清理列表前缀与外层引号，按原顺序去重并保留 1 至 3 条非空建议。 */
+export function parseReplySuggestionLines(raw: string): string[] {
+  const seen = new Set<string>();
+  const items: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const cleaned = stripOuterQuotes(line.trim().replace(LIST_PREFIX, ''));
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    items.push(cleaned);
+    if (items.length === 3) break;
+  }
+  return items;
+}
 
 /** 诊断也识别截断的开头，避免把不完整的建议块误报为完全漏写。 */
 export function hasReplySuggestionMarker(text: string): boolean {
@@ -47,7 +88,7 @@ export function hideReplySuggestionTail(emit: (text: string) => void) {
   };
 }
 
-/** 模型漏写闭合标记时也剥离建议，保留独立的生图块。只展示完整且互不重复的三条。 */
+/** 模型漏写闭合标记时也解析并剥离建议，保留独立的生图块。按序去重，保留 1 至 3 条有效建议。 */
 export function extractReplySuggestions(text: string) {
   let items: string[] | undefined;
   // 优先配对闭合标记，防止建议中提到 [IMG] 时把剩余建议误当成正文。
@@ -66,17 +107,20 @@ export function extractReplySuggestions(text: string) {
         return whole;
       }
     }
+    let suffix = '';
     if (!close) {
       const image = raw.search(/^[ \t]*\[IMG\]/im);
-      return image < 0 ? prefix : prefix + raw.slice(image);
+      if (image >= 0) {
+        suffix = raw.slice(image);
+        raw = raw.slice(0, image);
+      }
     }
-    if (OPEN.test(raw)) return prefix;
-    const lines = raw.split(/\r?\n/)
-      .map(line => line.trim().replace(/^(?:[-*•]\s+|[1-3](?:[、)]|\.(?!\d))\s*)/, ''))
-      .filter(Boolean);
-    if (lines.length === 3 && new Set(lines).size === 3) items = lines;
-    return prefix;
+    if (OPEN.test(raw)) return prefix + suffix;
+    const lines = parseReplySuggestionLines(raw);
+    if (lines.length >= 1) items = lines;
+    return prefix + suffix;
   });
+  body = body.replace(CLOSE_GLOBAL, '');
   const partial = partialMarker(body);
   if (partial.length >= '[REPL'.length) body = body.slice(0, -partial.length);
   return { body: body === text ? body : body.trimEnd(), items };

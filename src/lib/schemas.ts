@@ -42,11 +42,7 @@ const MAX_MODEL_NAME = 200;
 const MAX_COMFYUI_WORKFLOW = 64 * 1024;
 const MAX_SHORT_SETTING = 512;
 
-// --------- 基础 schema ---------
-const unknownRecordSchema = z.record(z.string(), z.unknown());
-
 // --------- /api/settings PUT ---------
-const settingLargeTextSchema = z.string().max(MAX_LARGE_TEXT);
 const settingMediumTextSchema = z.string().max(MAX_MEDIUM_TEXT);
 const settingUrlSchema = z.string().max(MAX_URL);
 const settingApiBaseSchema = z.string().max(MAX_API_BASE);

@@ -555,14 +555,6 @@ export function triggerQueue(): void {
   extractionDrainGate.trigger();
 }
 
-export function getQueueLength(): number {
-  const db = getDb();
-  const row = db.prepare(
-    "SELECT COUNT(*) as cnt FROM memory_tasks WHERE status IN ('pending','processing')"
-  ).get() as { cnt: number };
-  return row.cnt;
-}
-
 export function isProcessing(): boolean {
   return extractionDrainGate.isActive();
 }

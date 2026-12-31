@@ -14,6 +14,8 @@ export interface ImageGenCardProps {
   allImages: Array<GeneratedImageVersion>;
   initialIndex: number;
   messageId: string;
+  characterName?: string;
+  createdAt?: string;
   onRegenerate?: (id: string, prompt?: string, replaceImageId?: string) => void;
   isGenerating?: boolean;
   onDelete?: (messageId: string, imgId: string, versionId?: string) => void;
@@ -35,6 +37,8 @@ export function ImageGenCard({
   allImages,
   initialIndex,
   messageId,
+  characterName,
+  createdAt,
   onRegenerate,
   isGenerating,
   onDelete,
@@ -232,11 +236,18 @@ export function ImageGenCard({
       </div>
       {lightboxIndex !== null && (
         <ImageLightbox
-          images={allImages}
+          images={allImages.map(version => ({
+            ...version,
+            characterName,
+            createdAt,
+            messageId,
+            imageId: img.id,
+          }))}
           initialIndex={lightboxIndex}
           onClose={() => setLightboxIndex(null)}
           onConfirm={onSetPrimary ? (idx) => onSetPrimary(allImages[idx].id) : undefined}
           onDelete={onDelete ? (idxToDelete) => onDelete(messageId, img.id, allImages[idxToDelete].id) : undefined}
+          deleteConfirmBody={t('message.imageDeleteVersionConfirmBody')}
         />
       )}
     </>

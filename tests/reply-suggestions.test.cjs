@@ -254,3 +254,19 @@ test('refreshConversationReplySuggestions returns 422 when model returns unparse
     err => err instanceof ReplySuggestionRefreshError && err.status === 422,
   );
 });
+
+test('refreshConversationReplySuggestions rejects prose without a [REPLIES] marker instead of offering it as suggestions', async t => {
+  const db = withTempDb(t);
+  seedConversation(db, { replySuggestionsEnabled: 1 });
+  insertMsg(db, { id: 'u1', role: 'user', content: '今晚去哪？', seq: 1 });
+  insertMsg(db, { id: 'a1', role: 'assistant', content: '去海边吹风吧。', seq: 2 });
+
+  for (const prose of ['她把外套披在你肩上，轻声说：“走吧。”', '海风很凉。\n她牵起你的手。\n“别走散了。”']) {
+    await assert.rejects(
+      () => refreshConversationReplySuggestions('conv-1', dummySettings, { messageId: 'a1' }, {
+        async chatCompletion() { return prose; },
+      }),
+      err => err instanceof ReplySuggestionRefreshError && err.status === 422,
+    );
+  }
+});

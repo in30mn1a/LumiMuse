@@ -11,9 +11,7 @@ import {
   resolveConversationChain,
 } from '@/lib/conversation-chain';
 import {
-  extractReplySuggestions,
   hasReplySuggestionMarker,
-  parseReplySuggestionLines,
   refreshReplySuggestionInstruction,
   type ReplySuggestions,
 } from '@/lib/reply-suggestions';
@@ -155,9 +153,8 @@ export async function refreshConversationReplySuggestions(
     userImageTags: snapshot.character.user_image_tags ?? '',
     replySuggestionsEnabled: true,
   });
-  const fullText = finalized.fullText;
-  const items = finalized.suggestions
-    ?? (!hasReplySuggestionMarker(rawText) ? parseReplySuggestionLines(fullText) : []);
+  // 没有标记时不按行猜测：模型可能直接续写了剧情，不能把角色正文当成用户的回复。
+  const items = finalized.suggestions;
 
   if (!items || items.length === 0) {
     const stripped = snapshot.storyPlotStrip

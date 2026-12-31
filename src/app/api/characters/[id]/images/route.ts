@@ -36,6 +36,7 @@ export async function GET(
     INNER JOIN conversations ON conversations.id = messages.conversation_id
     WHERE conversations.character_id = ?
       AND messages.role = 'assistant'
+      AND messages.metadata LIKE '%"generatedImages"%'
     ORDER BY messages.created_at DESC, messages.seq DESC
   `).all(id) as Array<{
     messageId: string;
@@ -87,6 +88,7 @@ export async function DELETE(
       INNER JOIN conversations ON conversations.id = messages.conversation_id
       WHERE conversations.character_id = ?
         AND messages.role = 'assistant'
+        AND messages.metadata LIKE '%"generatedImages"%'
     `).all(id) as Array<{ id: string; metadata: string }>;
 
     const cleanup = db.transaction(() => {

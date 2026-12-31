@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { loadSettings } from '@/lib/settings';
 import { safeFetch } from '@/lib/ssrf-guard';
-import { readJsonObject } from '@/lib/request-json';
+import { parseJsonBody } from '@/lib/request-json';
 import { API_KEY_MASK } from '@/lib/constants';
-import { formatZodFieldErrors, naiAccountBodySchema } from '@/lib/schemas';
+import { naiAccountBodySchema } from '@/lib/schemas';
 import { NAI_OFFICIAL_SUBSCRIPTION_URL, parseNaiSubscription } from '@/lib/nai-account';
 
 const QUERY_TIMEOUT_MS = 15_000;
@@ -21,15 +21,8 @@ function isQueryTimeout(error: unknown): boolean {
  * 返回: { account: NaiAccountSummary } 或 { error: string }
  */
 export async function POST(request: NextRequest) {
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = naiAccountBodySchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, naiAccountBodySchema);
+  if (!parsed.ok) return parsed.response;
 
   const draftKey = parsed.data.api_key?.trim();
   const apiKey = draftKey && draftKey !== API_KEY_MASK

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
 import type { Character } from '@/types';
 import Modal from '@/components/ui/Modal';
 import { useTranslation } from '@/lib/i18n-context';
@@ -114,7 +114,7 @@ function CharacterGroupEditorDialog({ mode, group, createSeed, layout, character
     return result;
   }, [layout, characterById, memberIds, currentGroupId]);
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!normalizedName) return;
     if (isCreate) {
@@ -130,6 +130,7 @@ function CharacterGroupEditorDialog({ mode, group, createSeed, layout, character
       open
       onClose={onClose}
       padded={false}
+      scrollable={false}
       title={isCreate ? t('sidebar.groupCreate') : t('sidebar.groupEdit')}
       dialogClassName="surface-panel flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl shadow-xl outline-none"
     >

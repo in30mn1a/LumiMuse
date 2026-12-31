@@ -99,11 +99,13 @@ test('globals.css defines compliant focus-within, [role="option"], hover-reveal,
   assert.match(css, /:where\([^)]*\[role='option'\][^)]*\):focus-visible\s*\{/);
   assert.match(css, /:where\(\[role='option'\]\):focus-visible\s*\{[\s\S]*?outline:\s*2px solid var\(--color-accent\);[\s\S]*?outline-offset:\s*-2px;/);
 
-  // .chip:focus-within matches .input-rich:focus
-  assert.match(css, /\.chip:focus-within\s*\{[\s\S]*?border-color:\s*var\(--color-accent\);[\s\S]*?box-shadow:\s*0 0 0 3px color-mix\(in srgb, var\(--color-accent\) 18%, transparent\);/);
+  // label.chip:focus-within matches .input-rich:focus，且不能只写 .chip:focus-within（否则 chip 按钮本身残留光圈）
+  assert.match(css, /label\.chip:focus-within\s*\{[\s\S]*?border-color:\s*var\(--color-accent\);[\s\S]*?box-shadow:\s*0 0 0 3px color-mix\(in srgb, var\(--color-accent\) 18%, transparent\);/);
+  assert.doesNotMatch(css, /(^|[\s,}])\.chip:focus-within\s*\{/m, '不能保留未限定 label 的 .chip:focus-within');
 
   // Shared focus-within container rule
   assert.match(css, /\.focus-ring-within:focus-within\s*\{[\s\S]*?border-color:\s*var\(--color-accent\);[\s\S]*?box-shadow:\s*inset 0 0 0 2px var\(--color-accent\);/);
+  assert.match(css, /\.focus-ring-within\s*\{[\s\S]*?border-top-left-radius:\s*inherit;[\s\S]*?border-top-right-radius:\s*inherit;[\s\S]*?border-bottom-left-radius:\s*0;[\s\S]*?border-bottom-right-radius:\s*0;/);
 
   // Shared hover-reveal utility covers hover, focus-visible, focus-within, and @media (hover: none)
   assert.match(css, /\.hover-reveal\s*\{\s*opacity:\s*0;\s*\}/);
@@ -153,6 +155,9 @@ test('GlobalSearch search header applies focus-ring-within without layout-shifti
   const dialog = within(document.body).getByRole('dialog');
   const input = within(dialog).getByRole('textbox');
   assert.ok(input.parentElement.classList.contains('focus-ring-within'));
+  // 圆角通过 CSS border-radius: inherit 逐层继承面板圆角（手机 16px、桌面 20px），不写死 19px
+  assert.doesNotMatch(input.parentElement.className, /rounded-t-\[19px\]/);
+  assert.ok(input.parentElement.parentElement.classList.contains('rounded-[inherit]'));
 });
 
 test('ComposerModelPickers options and dialog rows do not suppress focus outlines and reveal pin buttons', () => {

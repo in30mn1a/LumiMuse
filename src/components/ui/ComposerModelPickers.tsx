@@ -46,9 +46,6 @@ export function ModelPicker({
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelError, setModelError] = useState('');
-  // 触屏没有悬停：第一次点星标位置只把它显示出来，再点一次才切换置顶，避免点模型名时误触
-  const [revealedPinModel, setRevealedPinModel] = useState<string | null>(null);
-  const pinPointerTypeRef = useRef('');
   const pinRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const headerId = useId();
   const popupId = useId();
@@ -83,7 +80,6 @@ export function ModelPicker({
       return;
     }
     setModelPickerOpen(true);
-    setRevealedPinModel(null);
     setModelError('');
     if (fetchedModels.length === 0 && !modelLoading && (!externalModelList || externalModelList.length === 0)) {
       setModelLoading(true);
@@ -105,15 +101,8 @@ export function ModelPicker({
     closeModelPicker(true);
   };
 
-  const handlePinClick = (e: MouseEvent<HTMLButtonElement>, model: string, pinned: boolean) => {
+  const handlePinClick = (e: MouseEvent<HTMLButtonElement>, model: string) => {
     e.stopPropagation();
-    const pointerType = pinPointerTypeRef.current;
-    pinPointerTypeRef.current = '';
-    if (!pinned && pointerType === 'touch' && revealedPinModel !== model) {
-      setRevealedPinModel(model);
-      return;
-    }
-    setRevealedPinModel(null);
     onTogglePinnedModel?.(model);
     // 置顶会重排选项，被移动的节点可能丢焦点；键盘用户继续停在这颗星标上
     if (e.currentTarget === document.activeElement) {
@@ -231,8 +220,7 @@ export function ModelPicker({
                       ref={(el) => {
                         pinRefs.current[index] = el;
                       }}
-                      onPointerDown={(e) => { pinPointerTypeRef.current = e.pointerType; }}
-                      onClick={(e) => handlePinClick(e, model, isPinned)}
+                      onClick={(e) => handlePinClick(e, model)}
                       onKeyDown={(e) => handlePinButtonKeyDown(e, index)}
                       aria-pressed={isPinned}
                       aria-label={pinLabel}
@@ -240,7 +228,7 @@ export function ModelPicker({
                       className={`mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md transition-opacity focus-visible:opacity-100 focus-visible:-outline-offset-2 ${
                         isPinned
                           ? 'text-accent-dark'
-                          : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'hover-reveal opacity-0 group-hover:opacity-100'}`
+                          : 'text-text-muted hover:text-accent-dark hover-reveal opacity-0 group-hover:opacity-100'
                       }`}
                     >
                       <PinIcon className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />

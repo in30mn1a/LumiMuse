@@ -223,26 +223,39 @@ test('置顶重排时焦点和滚动不被拉回当前选中模型；键盘焦�
   fireEvent.click(keyboardStar);
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
   assert.ok(document.activeElement === keyboardStar, '键盘切换置顶后焦点继续停在这颗星标上');
+
+  // #127 触屏一次点击生效后同样不能把焦点拉回当前选中模型（model-c）
+  selectedFocusCalls = 0;
+  popup.focus();
+  const touchStar = starFor(view, 'model-a');
+  pointerDown(touchStar, 'touch');
+  fireEvent.click(touchStar);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  assert.equal(selectedFocusCalls, 0, '触屏一次点击置顶后同样不能 focus 回当前选中模型');
+  assert.ok(document.activeElement !== selectedModelButton(), '触屏置顶后焦点不在选中模型上');
 });
 
-test('触屏第一次点星标位置只显示星标，第二次才置顶；已置顶的一次点击即可取消', () => {
+test('触屏星标常显且点一次即置顶/取消，点模型名不触发置顶', () => {
   const { view, calls, rerender } = renderPicker();
+  // #127 起未置顶星标使用 hover-reveal，触屏（hover: none）下满不透明度常显
+  assert.match(starFor(view, 'model-a').className, /hover-reveal/, '未置顶星标使用 hover-reveal，触屏常显');
+
   const tap = model => {
     const star = starFor(view, model);
     pointerDown(star, 'touch');
     fireEvent.click(star);
   };
   tap('model-b');
-  assert.deepEqual(calls.toggled, []);
-  assert.doesNotMatch(starFor(view, 'model-b').className, /opacity-0/);
-  assert.match(starFor(view, 'model-a').className, /opacity-0/, '只显示被点的那一颗');
-  tap('model-b');
-  assert.deepEqual(calls.toggled, ['model-b']);
-  assert.deepEqual(calls.selected, []);
+  assert.deepEqual(calls.toggled, ['model-b'], '第一次点触屏星标立即置顶');
+  assert.deepEqual(calls.selected, [], '点星标不选中模型');
 
   rerender({ pinnedModels: ['model-b'] });
   tap('model-b');
-  assert.deepEqual(calls.toggled, ['model-b', 'model-b']);
+  assert.deepEqual(calls.toggled, ['model-b', 'model-b'], '再点一次立即取消置顶');
+
+  // 点模型名仍只选中模型
+  fireEvent.click(view.getAllByRole('listitem')[0].querySelector('button'));
+  assert.deepEqual(calls.selected, ['model-b']);
 });
 
 test('没有置顶回调时不渲染星标', () => {

@@ -94,9 +94,9 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
       dialogClassName="surface-panel w-full max-w-xl overflow-hidden outline-none"
       overlayClassName="fixed inset-0 z-[70] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-sm"
     >
-      <div>
+      <div className="rounded-[inherit]">
         {/* 搜索输入框 */}
-        <div className="focus-ring-within flex items-center gap-3 rounded-t-[19px] border-b border-border-light px-4 py-3">
+        <div className="focus-ring-within flex items-center gap-3 border-b border-border-light px-4 py-3">
           <SearchIcon className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             ref={inputRef}

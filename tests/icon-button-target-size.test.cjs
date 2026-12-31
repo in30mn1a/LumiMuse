@@ -233,4 +233,10 @@ test('ImageManagerModal gallery selection button uses IconButton, reveals on foc
   assert.equal(selectBtn.getAttribute('aria-label'), 'chat.imageSelect');
   // Clicking the selection button must not open the full-tile preview dialog.
   assert.equal(view.queryByRole('dialog'), null);
+
+  // chat.imageUnselect 已不再使用：中英文案和组件引用都已清理
+  const i18nSrc = fs.readFileSync(path.join(root, 'src/lib/i18n.ts'), 'utf8');
+  const modalSrc = fs.readFileSync(path.join(root, 'src/components/chat/ImageManagerModal.tsx'), 'utf8');
+  assert.equal(i18nSrc.includes("'chat.imageUnselect':"), false);
+  assert.equal(/imageUnselect(?!All)/.test(modalSrc), false);
 });

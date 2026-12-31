@@ -386,7 +386,7 @@
       box-shadow 150ms ease;
   }
 
-  .chip:focus-within {
+  label.chip:focus-within {
     border-color: var(--color-accent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
   }
@@ -786,6 +786,11 @@
 
 /* ── 共享容器焦点环：用于嵌套无描边输入框的容器（如全局搜索头部），内缩避免被 overflow-hidden 裁切 ── */
 .focus-ring-within {
+  /* 上圆角跟随父面板（手机 16px、桌面 20px），下缘紧贴列表内容保持直角 */
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
   transition:
     border-color 150ms ease,
     box-shadow 150ms ease;

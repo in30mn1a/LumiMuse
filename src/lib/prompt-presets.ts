@@ -13,6 +13,7 @@
 
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
+import { computeReorderedSortOrders } from '@/lib/preset-entry-order';
 import {
   presetImportWarningsSchema,
   presetInjectionTriggerSchema,
@@ -328,6 +329,7 @@ export function deleteEntry(entryId: string): void {
  * 按原槽位分配编号：被移动条目占据哪些 sort_order 槽位，重排后仍使用这组槽位值（升序）；
  * 不在 entryIds 中的条目 sort_order 保持不变。这样单分区拖拽不会改变其他分区的相对次序，
  * 也不会打乱全局按 sort_order 求值的变量宏槽位。
+ * 例外：预设里有重复的 sort_order 时整体重新编号，各条目的相对次序仍按上述规则。
  */
 export function reorderEntries(presetId: string, entryIds: string[]): PresetEntry[] | null {
   if (entryIds.length === 0) return null;
@@ -349,13 +351,10 @@ export function reorderEntries(presetId: string, entryIds: string[]): PresetEntr
       if (!checkStmt.get(entryId, presetId)) return false;
     }
     const all = listEntries(presetId);
-    const idSet = new Set(ids);
-    const slotOrders = all
-      .filter(entry => idSet.has(entry.id))
-      .map(entry => entry.sort_order)
-      .sort((a, b) => a - b);
-    for (let i = 0; i < ids.length; i += 1) {
-      updateStmt.run(slotOrders[i], now, ids[i], presetId);
+    const nextOrders = computeReorderedSortOrders(all, ids);
+    for (const entry of all) {
+      const sortOrder = nextOrders.get(entry.id)!;
+      if (sortOrder !== entry.sort_order) updateStmt.run(sortOrder, now, entry.id, presetId);
     }
     return true;
   })(entryIds);

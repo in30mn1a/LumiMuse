@@ -630,6 +630,46 @@ test('entries reorder PUT atomically updates sort_order and rejects foreign or d
   assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.id), [e3.id, e1.id, e2.id]);
 });
 
+test('reorder moves entries that share a sort_order instead of snapping back', async () => {
+  const reorderRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'entries', 'reorder', 'route.ts',
+  ));
+  const preset = presetLib.createPreset({ name: 'Duplicate order preset' });
+  const add = (name, position, sortOrder) => presetLib.upsertEntry({
+    preset_id: preset.id, name, role: 'system', content: name, injection_position: position, sort_order: sortOrder,
+  });
+  add('A', 0, 0);
+  add('B', 0, 10);
+  add('C', 0, 10);
+  add('chat', 1, 10);
+  add('D', 0, 20);
+  const names = () => presetLib.listEntries(preset.id).map(e => e.name);
+  const reorder = async ids => {
+    const res = await reorderRoute.PUT(
+      new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries/reorder`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      }),
+      { params: Promise.resolve({ id: preset.id }) },
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()).entries.map(e => e.name);
+  };
+
+  // 序号相同的条目按 id 排，三条的初始次序随机；拖动后本分区倒序，另一分区条目留在原位置。
+  for (let round = 0; round < 2; round += 1) {
+    const before = presetLib.listEntries(preset.id);
+    const chatIndex = before.findIndex(e => e.name === 'chat');
+    const reversed = before.filter(e => e.injection_position === 0).reverse();
+    const expected = reversed.map(e => e.name);
+    expected.splice(chatIndex, 0, 'chat');
+    assert.deepEqual(await reorder(reversed.map(e => e.id)), expected);
+    assert.deepEqual(names(), expected);
+  }
+  assert.equal(new Set(presetLib.listEntries(preset.id).map(e => e.sort_order)).size, 5);
+});
+
 test('preview POST runs assemblePresetPrompt read-only for character, conversation, and generationType', async () => {
   const previewRoute = require(path.join(
     root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'preview', 'route.ts',

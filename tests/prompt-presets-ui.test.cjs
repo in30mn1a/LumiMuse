@@ -1574,3 +1574,53 @@ test('聊天内注入分区拖拽排序只提交本分区顺序，且乐观更�
     ['r3', 0], ['c1', 10], ['r1', 20], ['c2', 30], ['r2', 40],
   ]);
 });
+
+test('dragging entries that share a sort_order shows the new order before the server replies', async () => {
+  const originalDndCore = require('@dnd-kit/core');
+  const dragHandlers = [];
+  const dndCoreMock = {
+    ...originalDndCore,
+    DndContext: ({ children, onDragEnd }) => {
+      dragHandlers.push(onDragEnd);
+      return React.createElement('div', null, children);
+    },
+  };
+  const entries = [
+    { ...ENTRY, id: 'e1', name: 'Alpha', injection_position: 0, sort_order: 10 },
+    { ...ENTRY, id: 'e2', name: 'Bravo', injection_position: 0, sort_order: 10 },
+    { ...ENTRY, id: 'e3', name: 'Charlie', injection_position: 0, sort_order: 20 },
+  ];
+  let failSave = null;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') return jsonResponse({ entries });
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries/reorder` && method === 'PUT') {
+      return new Promise(resolve => { failSave = () => resolve(jsonResponse({ error: 'save failed' }, 500)); });
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    extraMocks: { '@dnd-kit/core': dndCoreMock },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByText('Alpha');
+  const shownOrder = () => ['Alpha', 'Bravo', 'Charlie']
+    .sort((a, b) => view.container.textContent.indexOf(a) - view.container.textContent.indexOf(b));
+  assert.deepEqual(shownOrder(), ['Alpha', 'Bravo', 'Charlie']);
+
+  let saving;
+  await act(async () => {
+    saving = dragHandlers[0]({ active: { id: 'e2' }, over: { id: 'e1' } });
+  });
+  assert.deepEqual(shownOrder(), ['Bravo', 'Alpha', 'Charlie']);
+
+  await act(async () => {
+    failSave();
+    await saving;
+  });
+  assert.deepEqual(shownOrder(), ['Alpha', 'Bravo', 'Charlie']);
+});

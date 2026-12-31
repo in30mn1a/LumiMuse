@@ -38,6 +38,7 @@ import {
   SearchIcon,
   XIcon,
 } from '@/components/ui/icons';
+import { comparePresetEntryOrder, computeReorderedSortOrders } from '@/lib/preset-entry-order';
 import { LEGACY_STORY_PLOT_TAGS, usesLegacyStoryPlotRules } from '@/lib/story-plot-strip';
 import { estimateClientTokens } from '@/lib/token-counter-client';
 import PresetCompatibilityReport from '@/components/ui/PresetCompatibilityReport';
@@ -667,17 +668,10 @@ export default function PresetDetailPage({ params }: Props) {
     if (!beginAction(`reorder:${position}`)) return;
     const previousEntries = entries;
     const reorderedIds = arrayMove(sectionEntries, oldIndex, newIndex).map(entry => entry.id);
-    // 与后端 reorderEntries 一致的原槽位语义：其他分区的 sort_order 不动，本分区占据原有槽位
-    const sortedByOrder = [...entries].sort((a, b) => a.sort_order - b.sort_order);
-    const movedIdSet = new Set(reorderedIds);
-    const slotOrders = sortedByOrder
-      .filter(entry => movedIdSet.has(entry.id))
-      .map(entry => entry.sort_order)
-      .sort((a, b) => a - b);
-    const nextSortById = new Map(reorderedIds.map((entryId, index) => [entryId, slotOrders[index]]));
-    const optimisticEntries = sortedByOrder
-      .map(entry => nextSortById.has(entry.id) ? { ...entry, sort_order: nextSortById.get(entry.id)! } : entry)
-      .sort((a, b) => a.sort_order - b.sort_order);
+    const nextOrders = computeReorderedSortOrders(entries, reorderedIds);
+    const optimisticEntries = entries
+      .map(entry => ({ ...entry, sort_order: nextOrders.get(entry.id)! }))
+      .sort(comparePresetEntryOrder);
 
     await withScrollPreserved(async () => {
       setEntries(optimisticEntries);

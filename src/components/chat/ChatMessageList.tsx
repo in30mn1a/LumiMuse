@@ -14,9 +14,11 @@ import { sanitizeGeneratedImages } from '@/lib/generated-image-assets';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
 import type { TextHighlightRange } from '@/lib/text-highlight';
 import { formatTemplate } from '@/lib/i18n';
+import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { CheckIcon, MemoryIcon, SendIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 import MessageBubble from './MessageBubble';
+import StreamingMessageBubble from './StreamingMessageBubble';
 
 interface VersionInfo {
   total: number;
@@ -30,6 +32,7 @@ export interface SearchHighlight {
 }
 
 interface Props {
+  activeConvId?: string | null;
   visibleMessages: Message[];
   quickReplies?: readonly string[];
   onQuickReply: (text: string) => void;
@@ -40,15 +43,14 @@ interface Props {
   activeScrollTargetId: string | null;
   searchHighlight: SearchHighlight | null;
   isStreamingHere: boolean;
+  webSearching?: boolean;
   hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
   showTimestamps: boolean;
   renderMarkdown: boolean;
   loadingThread?: boolean;
   loadFailed?: boolean;
-  streamingText: string;
   character: Character;
-  streamingBubble: React.ReactNode;
   versionInfoByMessageId: Map<string, VersionInfo | undefined>;
   messagesEndRef: Ref<HTMLDivElement>;
   topSentinelRef: Ref<HTMLDivElement>;
@@ -193,6 +195,7 @@ function restoreDeletionAnchor(
  */
 function ChatMessageList(
   {
+    activeConvId = null,
     visibleMessages,
     quickReplies,
     onQuickReply,
@@ -203,15 +206,14 @@ function ChatMessageList(
     activeScrollTargetId,
     searchHighlight,
     isStreamingHere,
+    webSearching = false,
     hasOlderMessages,
     loadingOlderMessages,
     showTimestamps,
     renderMarkdown,
     loadingThread = false,
     loadFailed = false,
-    streamingText,
     character,
-    streamingBubble,
     versionInfoByMessageId,
     messagesEndRef,
     topSentinelRef,
@@ -391,18 +393,43 @@ function ChatMessageList(
   });
 
   // 流式生成时最后一条 bubble 高度会持续变化。ResizeObserver 已经能捕获绝大多数变化，
-  // 但纯文本追加偶尔会在同一帧内多次变化，强制在 streamingText 变化时再触发一次 re-measure，
-  // 让虚拟列表 totalSize / 后续 row 偏移及时跟上，避免「跟随滚动到底部」时少几个像素。
+  // 但纯文本追加偶尔会在同一帧内多次变化，直接订阅文本通道按帧触发 re-measure，
+  // 让虚拟列表 totalSize / 后续 row 偏移及时跟上，同时不触发 ChatView / ChatMessageList 重渲染。
   useEffect(() => {
     const activeRowId = streamingTargetId ?? streamingInsertAfterUserId;
-    if (!isStreamingHere || !activeRowId) return;
-    const idx = filtered.findIndex(m => m.id === activeRowId);
-    if (idx === -1) return;
-    // virtualItems 已渲染时才会有真实 DOM；不在窗口内则无需测量
-    if (!virtualItems.some(v => v.index === idx)) return;
-    const el = document.querySelector(`[data-virtual-index="${idx}"]`) as HTMLElement | null;
-    if (el) virtualizer.measureElement(el);
-  }, [streamingText, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualItems, virtualizer]);
+    if (!isStreamingHere || !activeRowId || !activeConvId) return;
+
+    const measureActiveRow = () => {
+      const idx = filtered.findIndex(m => m.id === activeRowId);
+      if (idx === -1) return;
+      // virtualItems 已渲染时才会有真实 DOM；不在窗口内则无需测量
+      if (!virtualizer.getVirtualItems().some(v => v.index === idx)) return;
+      const el = document.querySelector(`[data-virtual-index="${idx}"]`) as HTMLElement | null;
+      if (el) virtualizer.measureElement(el);
+    };
+
+    let measureRafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        measureActiveRow();
+        return;
+      }
+      if (measureRafId !== null) return;
+      measureRafId = requestAnimationFrame(() => {
+        measureRafId = null;
+        measureActiveRow();
+      });
+    };
+
+    measureActiveRow();
+    const unsubscribe = chatRuntimeStore.subscribeStreamingText(activeConvId, scheduleMeasure);
+    return () => {
+      unsubscribe();
+      if (measureRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(measureRafId);
+      }
+    };
+  }, [activeConvId, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualizer]);
 
   // 暴露给 React 的 row ref —— 同时收集与解绑 virtualizer 测量需要的 element。
   const setRowRef = useCallback(
@@ -412,7 +439,17 @@ function ChatMessageList(
     [virtualizer],
   );
 
-  const isEmpty = visibleMessages.length === 0 && !streamingText && !isStreamingHere;
+  const isEmpty = visibleMessages.length === 0 && !isStreamingHere;
+  const streamingBubble = isStreamingHere ? (
+    <StreamingMessageBubble
+      activeConvId={activeConvId}
+      characterName={character.name}
+      avatarUrl={character.avatar_url}
+      renderMarkdown={renderMarkdown}
+      isStreamingHere={isStreamingHere}
+      webSearching={webSearching}
+    />
+  ) : null;
 
   return (
     <div

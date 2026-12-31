@@ -215,3 +215,67 @@ test('snapshots maintain referential stability for useSyncExternalStore and scop
   assert.equal(store.getConvSnapshot('conv-1'), IDLE_CONV_RUNTIME);
   assert.equal(store.getCharFlags('char-1'), IDLE_CHAR_FLAGS);
 });
+
+test('streamingText flushes notify dedicated text subscribers without waking coarse conv subscribers', () => {
+  const scheduler = createManualScheduler();
+  const store = createChatRuntimeStore(scheduler);
+
+  assert.equal(store.getStreamingText(null), '');
+  assert.equal(store.getStreamingText('conv-a'), '');
+  assert.equal(store.getServerStreamingText(), '');
+
+  let coarseCalls = 0;
+  let textCalls = 0;
+  let otherTextCalls = 0;
+  const unsubConv = store.subscribeConv('conv-a', () => { coarseCalls += 1; });
+  const unsubText = store.subscribeStreamingText('conv-a', () => { textCalls += 1; });
+  const unsubOther = store.subscribeStreamingText('conv-b', () => { otherTextCalls += 1; });
+
+  const { token } = store.beginStream('conv-a');
+  assert.equal(coarseCalls, 1);
+  assert.equal(textCalls, 0);
+
+  for (let i = 1; i <= 30; i += 1) {
+    store.scheduleStreamingText('conv-a', `chunk-${i}`, token);
+    scheduler.flushAll();
+  }
+
+  assert.equal(coarseCalls, 1, 'streamingText frame flushes must not notify coarse conv subscribers');
+  assert.equal(textCalls, 30, 'every changed streamingText frame must notify text subscribers');
+  assert.equal(otherTextCalls, 0, 'text notifications must remain isolated per conversation');
+  assert.equal(store.getStreamingText('conv-a'), 'chunk-30');
+  assert.equal(store.getConvSnapshot('conv-a').streamingText, 'chunk-30');
+
+  // Lifecycle transitions still notify coarse subscribers and do not spuriously notify text subscribers
+  store.setWebSearching('conv-a', true, token);
+  store.setStreamingUsage('conv-a', { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, token);
+  assert.equal(coarseCalls, 3);
+  assert.equal(textCalls, 30);
+
+  // Finishing stream notifies coarse subscribers AND notifies text subscribers as text resets to ''
+  store.finishStream('conv-a', { token });
+  assert.equal(coarseCalls, 4);
+  assert.equal(textCalls, 31);
+  assert.equal(store.getStreamingText('conv-a'), '');
+
+  // clearConversationRuntime and reset also notify text subscribers when clearing non-empty text
+  const s2 = store.beginStream('conv-a');
+  store.scheduleStreamingText('conv-a', 'partial', s2.token);
+  scheduler.flushAll();
+  const textCallsBeforeClear = textCalls;
+  store.clearConversationRuntime('conv-a');
+  assert.equal(textCalls, textCallsBeforeClear + 1);
+  assert.equal(store.getStreamingText('conv-a'), '');
+
+  const s3 = store.beginStream('conv-a');
+  store.scheduleStreamingText('conv-a', 'partial-2', s3.token);
+  scheduler.flushAll();
+  const textCallsBeforeReset = textCalls;
+  store.reset();
+  assert.equal(textCalls, textCallsBeforeReset + 1);
+  assert.equal(store.getStreamingText('conv-a'), '');
+
+  unsubConv();
+  unsubText();
+  unsubOther();
+});

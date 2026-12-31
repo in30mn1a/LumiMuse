@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { chatRuntimeStore } from '../../lib/chat-runtime-store';
 import type { ScrollIntent, WaitForScrollIdle } from './useMessagePaging';
 
 type IdentifiedMessage = {
@@ -24,7 +25,7 @@ type UseChatScrollControllerOptions = {
   visibleMessages: readonly IdentifiedMessage[];
   messages: readonly IdentifiedMessage[];
   activeConvId: string | null;
-  streamingText: string;
+  streamingText?: string;
   streamingTargetId: string | null;
   streamingInsertAfterUserId?: string | null;
   streamingConvId: string | null;
@@ -675,17 +676,49 @@ export function useChatScrollController({
   // 重新生成（streamingTargetId）或中段插入（streamingInsertAfterUserId）时气泡在对话中间，不得强制拽回底部。
   useEffect(() => {
     if (
-      !streamingText
-      || streamingTargetId
+      streamingTargetId
       || streamingInsertAfterUserId
+      || !streamingConvId
       || streamingConvId !== activeConvId
-      || pendingScrollRef.current
-      || !isMessageListNearBottom()
     ) {
       return;
     }
-    const scroller = scrollContainerRef.current;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+
+    const followStreamingText = () => {
+      const currentStreamingText = streamingText ?? chatRuntimeStore.getStreamingText(streamingConvId);
+      if (
+        !currentStreamingText
+        || pendingScrollRef.current
+        || !isMessageListNearBottom()
+      ) {
+        return;
+      }
+      const scroller = scrollContainerRef.current;
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    };
+
+    followStreamingText();
+
+    let followRafId: number | null = null;
+    const scheduleFollow = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        followStreamingText();
+        return;
+      }
+      if (followRafId !== null) return;
+      followRafId = requestAnimationFrame(() => {
+        followRafId = null;
+        followStreamingText();
+      });
+    };
+
+    const unsubscribe = chatRuntimeStore.subscribeStreamingText(streamingConvId, scheduleFollow);
+    return () => {
+      unsubscribe();
+      if (followRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(followRafId);
+      }
+    };
   }, [
     activeConvId,
     isMessageListNearBottom,

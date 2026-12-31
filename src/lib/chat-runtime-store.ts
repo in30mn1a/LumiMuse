@@ -115,6 +115,10 @@ export type ChatRuntimeStore = {
   getServerConvSnapshot(): ConvRuntimeSnapshot;
   subscribeConv(convId: string | null, listener: () => void): () => void;
 
+  getStreamingText(convId: string | null): string;
+  getServerStreamingText(): string;
+  subscribeStreamingText(convId: string | null, listener: () => void): () => void;
+
   isStreaming(convId: string | null): boolean;
   canBeginSend(convId: string | null, characterId: string | null): boolean;
 
@@ -157,6 +161,7 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
 
   const activeListeners = new Set<() => void>();
   const convListeners = new Map<string, Set<() => void>>();
+  const streamingTextListeners = new Map<string, Set<() => void>>();
   const charListeners = new Map<string, Set<() => void>>();
 
   const emitSet = (set: Set<() => void>) => {
@@ -165,6 +170,11 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
 
   const emitConv = (convId: string) => {
     const set = convListeners.get(convId);
+    if (set) emitSet(set);
+  };
+
+  const emitStreamingText = (convId: string) => {
+    const set = streamingTextListeners.get(convId);
     if (set) emitSet(set);
   };
 
@@ -188,19 +198,19 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
 
   const writeConvEntry = (convId: string, next: ConvRuntimeSnapshot) => {
     const prev = convEntries.get(convId) ?? IDLE_CONV_RUNTIME;
-    if (
-      prev.streaming === next.streaming
-      && prev.streamToken === next.streamToken
-      && prev.streamingText === next.streamingText
-      && prev.regenerateAssistantId === next.regenerateAssistantId
-      && prev.insertAfterUserId === next.insertAfterUserId
-      && prev.webSearching === next.webSearching
-      && prev.streamingUsage === next.streamingUsage
-      && prev.replySuggestions === next.replySuggestions
-      && prev.summarizing === next.summarizing
-      && prev.seedingGreeting === next.seedingGreeting
-      && prev.loadingOlder === next.loadingOlder
-    ) {
+    const textChanged = prev.streamingText !== next.streamingText;
+    const coarseChanged =
+      prev.streaming !== next.streaming
+      || prev.streamToken !== next.streamToken
+      || prev.regenerateAssistantId !== next.regenerateAssistantId
+      || prev.insertAfterUserId !== next.insertAfterUserId
+      || prev.webSearching !== next.webSearching
+      || prev.streamingUsage !== next.streamingUsage
+      || prev.replySuggestions !== next.replySuggestions
+      || prev.summarizing !== next.summarizing
+      || prev.seedingGreeting !== next.seedingGreeting
+      || prev.loadingOlder !== next.loadingOlder;
+    if (!coarseChanged && !textChanged) {
       return;
     }
     if (isIdleConvRuntime(next)) {
@@ -208,7 +218,8 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
     } else {
       convEntries.set(convId, next);
     }
-    emitConv(convId);
+    if (coarseChanged) emitConv(convId);
+    if (textChanged) emitStreamingText(convId);
   };
 
   const patchConvEntry = (convId: string, patch: Partial<ConvRuntimeSnapshot>) => {
@@ -292,6 +303,33 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         current.delete(listener);
         if (current.size === 0) {
           convListeners.delete(convId);
+        }
+      };
+    },
+
+    getStreamingText(convId) {
+      if (!convId) return '';
+      return convEntries.get(convId)?.streamingText ?? '';
+    },
+
+    getServerStreamingText() {
+      return '';
+    },
+
+    subscribeStreamingText(convId, listener) {
+      if (!convId) return () => {};
+      let set = streamingTextListeners.get(convId);
+      if (!set) {
+        set = new Set();
+        streamingTextListeners.set(convId, set);
+      }
+      set.add(listener);
+      return () => {
+        const current = streamingTextListeners.get(convId);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) {
+          streamingTextListeners.delete(convId);
         }
       };
     },
@@ -469,7 +507,11 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
         abortReasons.delete(abortReasonKey(convId, tracked.token));
         abortControllers.delete(convId);
       }
-      if (convEntries.delete(convId)) emitConv(convId);
+      const prev = convEntries.get(convId);
+      if (convEntries.delete(convId)) {
+        emitConv(convId);
+        if (prev && prev.streamingText !== '') emitStreamingText(convId);
+      }
     },
 
     reset() {
@@ -483,14 +525,17 @@ export function createChatRuntimeStore(scheduler: ChatRuntimeScheduler = createD
       }
       abortControllers.clear();
       abortReasons.clear();
-      const prevConvIds = [...convEntries.keys()];
+      const prevConvEntries = [...convEntries.entries()];
       const prevCharIds = [...charEntries.keys()];
       const hadActive = activeContext !== IDLE_ACTIVE_CONTEXT;
       convEntries.clear();
       charEntries.clear();
       activeContext = IDLE_ACTIVE_CONTEXT;
       if (hadActive) emitSet(activeListeners);
-      for (const convId of prevConvIds) emitConv(convId);
+      for (const [convId, prev] of prevConvEntries) {
+        emitConv(convId);
+        if (prev.streamingText !== '') emitStreamingText(convId);
+      }
       for (const charId of prevCharIds) emitChar(charId);
     },
   };

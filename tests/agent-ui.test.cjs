@@ -45,15 +45,24 @@ function useSearchParams() {
 
 // Toast 自带不随卸载清理的定时器，测试里改成同步记录
 const toasts = [];
+const forgottenBlobs = [];
+let onMarkdownRender = null;
 const mocks = {
   '@/components/ui/Toast': { useToast: () => ({ showToast: (message, type) => { toasts.push({ message, type }); } }) },
   '@/lib/i18n-context': { useTranslation: () => ({ t: key => key }) },
+  '@/lib/image-blob-cache': { forgetImageBlobs: async urls => { forgottenBlobs.push(urls); } },
   'next/navigation': { useRouter: () => router, useSearchParams },
   'next/link': {
     __esModule: true,
     default: ({ children, href, ...props }) => React.createElement('a', { href, ...props }, children),
   },
-  'react-markdown': { __esModule: true, default: ({ children }) => React.createElement('div', { 'data-markdown': '' }, children) },
+  'react-markdown': {
+    __esModule: true,
+    default: ({ children }) => {
+      onMarkdownRender?.(children);
+      return React.createElement('div', { 'data-markdown': '' }, children);
+    },
+  },
   'remark-gfm': { __esModule: true, default: () => {} },
   '@/components/chat/ReservedChatImage': { __esModule: true, default: ({ src, alt }) => React.createElement('img', { src, alt }) },
 };
@@ -88,6 +97,7 @@ require.extensions['.tsx'] = loadTs;
 const AgentPage = require('../src/app/agent/page.tsx').default;
 const { buildAgentDisplayItems, groupAgentDisplayItems, hasUndecidedProposal } = require('../src/components/agent/AgentMessageList.tsx');
 const { readAgentStream } = require('../src/hooks/agent/agent-stream.ts');
+const { useAgentChat } = require('../src/hooks/agent/useAgentChat.ts');
 
 // ---- 虚构数据 ----
 const SESSION = {
@@ -179,6 +189,7 @@ test.afterEach(async () => {
   global.fetch = originalFetch;
   replacedUrls.length = 0;
   toasts.length = 0;
+  forgottenBlobs.length = 0;
 });
 test.after(() => {
   Module._resolveFilename = originalResolve;
@@ -602,7 +613,8 @@ test('the composer switches the Agent model and reasoning effort using the Agent
 
   const readsBeforeModel = statusReads();
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  const modelDialog = view.getByRole('dialog', { name: 'input.modelSelect' });
+  fireEvent.click(await within(modelDialog).findByRole('button', { name: 'deep-model' }));
   await waitFor(() => assert.deepEqual(puts(), [{ agent_model: 'deep-model' }]));
   assert.deepEqual(calls.find(call => call.url === '/api/models').body, { provider_id: 'prov-2' }, 'the list comes from the Agent provider');
   assert.ok(view.getByRole('button', { name: 'deep-model' }));
@@ -619,7 +631,7 @@ test('a failed model switch says why and returns to the saved model', async () =
   installModelFetch(() => json({ error: 'disk full' }, 500));
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' }));
   await waitFor(() => assert.deepEqual(toasts, [{ message: 'settings.saveFailed: disk full', type: 'error' }]));
   await view.findByRole('button', { name: 'fake-model' });
   assert.equal(view.queryByRole('button', { name: 'deep-model' }), null);
@@ -629,11 +641,12 @@ test('the Agent model picker pins models to the shared list', async () => {
   const calls = installModelFetch(() => json({ ok: true }), { ...SETTINGS, pinned_models: ['deep-model'] });
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  const order = () => view.getAllByRole('option').map(option => option.textContent);
+  const rows = () => within(view.getByRole('dialog', { name: 'input.modelSelect' })).getAllByRole('listitem');
+  const order = () => rows().map(row => row.querySelector('button').textContent);
   await waitFor(() => assert.deepEqual(order(), ['deep-model', 'main-model', 'fake-model']), { timeout: 2000 });
-  const mainOption = view.getAllByRole('option')[1];
-  assert.equal(within(mainOption).getByRole('button').getAttribute('aria-pressed'), 'false');
-  fireEvent.click(within(mainOption).getByRole('button'));
+  const mainPin = rows()[1].querySelectorAll('button')[1];
+  assert.equal(mainPin.getAttribute('aria-pressed'), 'false');
+  fireEvent.click(mainPin);
 
   await waitFor(() => assert.deepEqual(
     calls.filter(call => call.url === '/api/settings' && call.method === 'PUT').map(call => call.body),
@@ -641,30 +654,30 @@ test('the Agent model picker pins models to the shared list', async () => {
   ));
   // 置顶组内部保持上游顺序，所以两个置顶的模型按上游顺序排
   assert.deepEqual(order(), ['main-model', 'deep-model', 'fake-model']);
-  assert.ok(view.getByRole('button', { name: 'fake-model' }), 'pinning does not change the selected model');
+  assert.ok(view.getByRole('button', { name: 'fake-model', expanded: true }), 'pinning does not change the selected model');
 });
 
 test('a failed pin says why and restores the saved list', async () => {
   installModelFetch(() => json({ error: 'disk full' }, 500), { ...SETTINGS, pinned_models: ['deep-model'] });
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  const order = () => view.getAllByRole('option').map(option => option.textContent);
+  const rows = () => within(view.getByRole('dialog', { name: 'input.modelSelect' })).getAllByRole('listitem');
+  const order = () => rows().map(row => row.querySelector('button').textContent);
   await waitFor(() => assert.deepEqual(order(), ['deep-model', 'main-model', 'fake-model']), { timeout: 2000 });
-  const fakeOption = view.getAllByRole('option')[2];
-  fireEvent.click(within(fakeOption).getByRole('button'));
+  fireEvent.click(rows()[2].querySelectorAll('button')[1]);
   assert.deepEqual(order(), ['fake-model', 'deep-model', 'main-model'], 'the optimistic order shows immediately');
 
   await waitFor(() => assert.deepEqual(toasts, [{ message: 'settings.saveFailed: disk full', type: 'error' }]));
   await waitFor(() => assert.deepEqual(order(), ['deep-model', 'main-model', 'fake-model']));
-  const restored = view.getAllByRole('option').find(option => option.textContent === 'fake-model');
-  assert.equal(within(restored).getByRole('button').getAttribute('aria-pressed'), 'false');
+  const restored = rows().find(row => row.querySelector('button').textContent === 'fake-model');
+  assert.equal(restored.querySelectorAll('button')[1].getAttribute('aria-pressed'), 'false');
 });
 
 test('picking the main model the Agent already follows does not pin it', async () => {
   const calls = installModelFetch(() => json({ ok: true }), { ...SETTINGS, agent_model: '' });
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'main-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'main-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'main-model' }));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   assert.equal(calls.filter(call => call.method === 'PUT').length, 0, 'an empty agent_model keeps following the main model');
   assert.ok(view.getByRole('button', { name: 'main-model' }));
@@ -726,7 +739,7 @@ function pendingModelServer(t, {
 
 async function selectAgentModel(view, current, next) {
   fireEvent.click(await view.findByRole('button', { name: current }));
-  fireEvent.click(await view.findByRole('option', { name: next }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: next }));
 }
 
 for (const entry of ['composer', 'quick prompt', 'approve and continue']) {
@@ -832,8 +845,9 @@ test('model saves: failed model choices roll back before a later pin write finis
   await selectAgentModel(view, 'fake-model', 'deep-model');
   await waitFor(() => assert.equal(server.writes.length, 1));
   fireEvent.click(view.getByRole('button', { name: 'deep-model' }));
-  fireEvent.click(within(await view.findByRole('option', { name: 'latest-model' })).getByRole('button'));
-  fireEvent.click(view.getByRole('button', { name: 'deep-model' }));
+  const latestModelBtn = await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'latest-model' });
+  fireEvent.click(latestModelBtn.parentElement.querySelectorAll('button')[1]);
+  fireEvent.click(view.getByRole('button', { name: 'deep-model', expanded: true }));
   const input = view.getByLabelText('agent.inputLabel');
   fireEvent.change(input, { target: { value: '失败后等待明确重试' } });
   fireEvent.click(view.getByRole('button', { name: 'agent.send' }));
@@ -891,9 +905,10 @@ test('model saves: a failed pin does not cancel a send using unchanged configura
   const server = pendingModelServer(t);
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(within(await view.findByRole('option', { name: 'deep-model' })).getByRole('button'));
+  const deepModelBtn = await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' });
+  fireEvent.click(deepModelBtn.parentElement.querySelectorAll('button')[1]);
   await waitFor(() => assert.equal(server.writes.length, 1));
-  fireEvent.click(view.getByRole('button', { name: 'fake-model' }));
+  fireEvent.click(view.getByRole('button', { name: 'fake-model', expanded: true }));
   fireEvent.change(view.getByLabelText('agent.inputLabel'), { target: { value: '不等待置顶保存' } });
   fireEvent.click(view.getByRole('button', { name: 'agent.send' }));
   await waitFor(() => assert.equal(server.usedChoices.length, 1));
@@ -1327,15 +1342,38 @@ test('the composer shows context usage and its details, without real usage when 
   const view = renderPage(`session=${SESSION.id}`);
   const meter = await view.findByRole('button', { name: '上下文占用 20%' });
   assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 仅获得焦点不应自动弹出详情面板
   await act(async () => { meter.focus(); });
-  assert.ok(view.getByRole('dialog', { name: 'agent.context.title' }), 'keyboard focus opens the details');
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 点击触发按钮可展开，再点一次可收起
   fireEvent.click(meter);
   const panel = view.getByRole('dialog', { name: 'agent.context.title' });
+  assert.equal(meter.getAttribute('aria-expanded'), 'true');
   assert.ok(within(panel).getByText('54.4k / 272k（20%）'));
   assert.ok(within(panel).getByText('超过 204k（75%）时'));
   assert.ok(within(panel).getByText('输入 51.2k · 输出 812'));
   assert.ok(within(panel).getByText('缓存命中 48k'));
+  fireEvent.click(meter);
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 焦点在组件内部移动时保持打开，移出组件后自动关闭
+  fireEvent.click(meter);
+  const openPanel = view.getByRole('dialog', { name: 'agent.context.title' });
+  const compactButton = within(openPanel).getByRole('button', { name: 'agent.context.compact' });
+  await act(async () => { compactButton.focus(); });
+  assert.ok(view.getByRole('dialog', { name: 'agent.context.title' }), 'moving focus to the compact button keeps the dialog open');
   await act(async () => { view.getByRole('textbox', { name: 'agent.inputLabel' }).focus(); });
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null, 'moving focus outside the meter closes the dialog');
+
+  // Escape 关闭并把焦点交还给触发按钮
+  fireEvent.click(meter);
+  const reopenedPanel = view.getByRole('dialog', { name: 'agent.context.title' });
+  await act(async () => { within(reopenedPanel).getByRole('button', { name: 'agent.context.compact' }).focus(); });
   fireEvent.keyDown(document, { key: 'Escape' });
   assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
   assert.equal(document.activeElement, meter, 'focus returns to the meter');
@@ -1368,7 +1406,7 @@ test('switching the composer model refreshes the session context calibration', a
   const view = renderPage(`session=${SESSION.id}`);
   await view.findByRole('button', { name: '上下文占用 60%' });
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' }));
   await view.findByRole('button', { name: '上下文占用 20%' });
   assert.equal(selected, 'deep-model');
   assert.equal(calls.filter(call => call.url === `/api/agent/sessions/${SESSION.id}`).length, 2);
@@ -1408,7 +1446,7 @@ test('switching the composer model during a turn keeps its live context until th
   const readsBefore = calls.filter(call => call.url === `/api/agent/sessions/${SESSION.id}`).length;
   const statusReadsBefore = calls.filter(call => call.url === '/api/agent/status').length;
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' }));
   await waitFor(() => assert.ok(calls.filter(call => call.url === '/api/agent/status').length > statusReadsBefore));
   assert.equal(selected, 'deep-model');
   assert.equal(calls.filter(call => call.url === `/api/agent/sessions/${SESSION.id}`).length, readsBefore);
@@ -1962,4 +2000,798 @@ test('without web search in settings there is no switch, and a switch left on se
   fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '问一句' } });
   fireEvent.click(sendButton(view));
   await waitFor(() => assert.deepEqual(chatBodies(calls), [{ session_id: SESSION.id, content: '问一句' }]));
+});
+
+test('deleting a session from the sidebar can be canceled without sending DELETE', async () => {
+  const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION, other], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(SESSION.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${SESSION.title}` }));
+  const dialog = await view.findByRole('dialog');
+  assert.ok(within(dialog).getByText('agent.deleteSessionConfirm'));
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  assert.equal(calls.some(call => call.method === 'DELETE'), false);
+  assert.ok(sidebar.getByText(SESSION.title));
+  assert.deepEqual(replacedUrls, []);
+});
+
+test('confirming deletion of the active session deletes it, cleans image blobs, and redirects to /agent', async () => {
+  const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };
+  const deletedUrls = ['/api/files/deleted-1.png'];
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION, other], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'DELETE') {
+      return json({ ok: true, deletedUrls });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(SESSION.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${SESSION.title}` }));
+  const dialog = await view.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.delete' }));
+
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  await waitFor(() => assert.ok(sidebar.queryByText(SESSION.title) === null));
+  assert.ok(sidebar.getByText(other.title));
+
+  const deleteCall = calls.find(call => call.method === 'DELETE');
+  assert.ok(deleteCall);
+  assert.equal(deleteCall.url, `/api/agent/sessions/${SESSION.id}`);
+  assert.equal(deleteCall.headers.get('content-type'), 'application/json');
+  assert.deepEqual(forgottenBlobs, [deletedUrls]);
+  assert.deepEqual(replacedUrls, ['/agent']);
+  assert.deepEqual(toasts, []);
+});
+
+test('confirming deletion of an inactive session removes it without redirecting', async () => {
+  const other = { ...SESSION, id: 'agent-session-2', title: '另一个会话' };
+  const calls = installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION, other], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === `/api/agent/sessions/${other.id}` && call.method === 'DELETE') {
+      return json({ ok: true, deletedUrls: [] });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(other.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${other.title}` }));
+  const dialog = await view.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.delete' }));
+
+  await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+  await waitFor(() => assert.ok(sidebar.queryByText(other.title) === null));
+  assert.ok(sidebar.getByText(SESSION.title));
+  assert.ok(calls.some(call => call.method === 'DELETE' && call.url === `/api/agent/sessions/${other.id}`));
+  assert.deepEqual(forgottenBlobs, [[]]);
+  assert.deepEqual(replacedUrls, []);
+  assert.deepEqual(toasts, []);
+});
+
+test('a failed session deletion shows an error toast without redirecting or removing the row', async () => {
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'GET') {
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === `/api/agent/sessions/${SESSION.id}` && call.method === 'DELETE') {
+      return json({ error: 'cannot delete session' }, 500);
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  const sidebar = within(view.container.querySelector('aside'));
+  await sidebar.findByText(SESSION.title);
+
+  fireEvent.click(sidebar.getByRole('button', { name: `agent.deleteSession: ${SESSION.title}` }));
+  const dialog = await view.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'common.delete' }));
+
+  await waitFor(() => assert.deepEqual(toasts, [{ message: 'common.operationFailed: cannot delete session', type: 'error' }]));
+  assert.ok(sidebar.getByText(SESSION.title));
+  assert.deepEqual(replacedUrls, []);
+  assert.deepEqual(forgottenBlobs, []);
+});
+
+test('session list shows an error alert on load failure and recovers when retry is clicked', async () => {
+  let listAttempts = 0;
+  const calls = installFetch(call => {
+    if (call.url === '/api/agent/sessions?limit=50') {
+      listAttempts += 1;
+      if (listAttempts === 1) return json({ error: 'sessions offline' }, 500);
+      return json({ sessions: [SESSION], has_more: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage('');
+  const sidebar = within(view.container.querySelector('aside'));
+
+  const alert = await sidebar.findByRole('alert');
+  assert.match(alert.textContent, /common\.loadFailed: sessions offline/);
+
+  fireEvent.click(within(alert).getByRole('button', { name: 'common.retry' }));
+  await sidebar.findByText(SESSION.title);
+  assert.ok(sidebar.queryByRole('alert') === null);
+  assert.equal(calls.filter(call => call.url === '/api/agent/sessions?limit=50').length, 2);
+});
+
+test('session list load-more paginates older sessions, deduplicates overlapping IDs, and hides when exhausted', async () => {
+  const second = { ...SESSION, id: 'agent-session-2', title: '第二个会话' };
+  const third = { ...SESSION, id: 'agent-session-3', title: '第三个会话' };
+  const calls = installFetch(call => {
+    if (call.url === '/api/agent/sessions?limit=50') {
+      return json({ sessions: [SESSION, second], has_more: true });
+    }
+    if (call.url === '/api/agent/sessions?limit=50&offset=2') {
+      return json({ sessions: [{ ...second, title: '第二个会话（重复）' }, third], has_more: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage('');
+  const sidebar = within(view.container.querySelector('aside'));
+
+  await sidebar.findByText(SESSION.title);
+  assert.ok(sidebar.getByText(second.title));
+  const loadMoreButton = sidebar.getByRole('button', { name: 'agent.loadMore' });
+
+  fireEvent.click(loadMoreButton);
+  await sidebar.findByText(third.title);
+  await waitFor(() => assert.ok(sidebar.queryByRole('button', { name: 'agent.loadMore' }) === null));
+
+  assert.equal(sidebar.getAllByText(second.title).length, 1);
+  assert.ok(sidebar.queryByText('第二个会话（重复）') === null);
+  assert.ok(calls.some(call => call.url === '/api/agent/sessions?limit=50&offset=2'));
+});
+
+test('streaming skips re-rendering historical AssistantBubble Markdown and defers prettyJson until tool details open', async t => {
+  const originalJsonParse = JSON.parse;
+  t.after(() => {
+    onMarkdownRender = null;
+    JSON.parse = originalJsonParse;
+  });
+
+  const multiTurnHistory = [];
+  let nextId = 1;
+  for (let turn = 1; turn <= 4; turn += 1) {
+    multiTurnHistory.push(storedMessage(nextId++, 'user', { content: `历史提问 ${turn}` }));
+    multiTurnHistory.push(storedMessage(nextId++, 'assistant', {
+      tool_calls: [{ id: `hist_call_${turn}`, name: 'search_memories', arguments: `{"unique_arg_token_${turn}":${turn}}` }],
+    }));
+    multiTurnHistory.push(storedMessage(nextId++, 'tool', {
+      tool_call_id: `hist_call_${turn}`,
+      tool_name: 'search_memories',
+      tool_ok: true,
+      content: `{"ok":true,"unique_res_token_${turn}":"value_${turn}"}`,
+    }));
+    multiTurnHistory.push(storedMessage(nextId++, 'assistant', { content: `历史回复 #${turn}` }));
+  }
+
+  let streamController = null;
+  const encoder = new TextEncoder();
+  agentBackend({
+    messages: () => multiTurnHistory,
+    chat: () => new Response(new ReadableStream({
+      start(controller) { streamController = controller; },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+  });
+
+  let historicalMarkdownRenders = 0;
+  let liveMarkdownRenders = 0;
+  onMarkdownRender = content => {
+    if (typeof content === 'string' && content.startsWith('历史回复 #')) {
+      historicalMarkdownRenders += 1;
+    } else {
+      liveMarkdownRenders += 1;
+    }
+  };
+
+  let toolPayloadParses = 0;
+  JSON.parse = function spiedParse(text, reviver) {
+    if (typeof text === 'string' && (text.startsWith('{"unique_arg_token_') || text.startsWith('{"ok":true,"unique_res_token_'))) {
+      toolPayloadParses += 1;
+    }
+    return originalJsonParse.call(this, text, reviver);
+  };
+
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('历史回复 #4');
+  assert.equal(toolPayloadParses, 0, 'prettyJson must not run for collapsed tool groups on initial render');
+  const rendersAfterMount = historicalMarkdownRenders;
+  assert.ok(rendersAfterMount >= 4);
+
+  fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '开始流式输出' } });
+  fireEvent.click(sendButton(view));
+  await waitFor(() => assert.ok(streamController));
+
+  // Reset counters before streaming multiple text chunks
+  historicalMarkdownRenders = 0;
+  liveMarkdownRenders = 0;
+  toolPayloadParses = 0;
+
+  for (const chunk of ['第一段', '第二段', '第三段', '第四段']) {
+    await act(async () => {
+      streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: chunk })}\n\n`));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+  }
+
+  await view.findByText('第一段第二段第三段第四段');
+  assert.equal(historicalMarkdownRenders, 0, 'historical AssistantBubble Markdown must not re-render while streaming');
+  assert.ok(liveMarkdownRenders >= 1, 'live AssistantBubble renders streamed text');
+  assert.equal(toolPayloadParses, 0, 'prettyJson must not run for collapsed tool rows during streaming');
+
+  // Expanding a historical ToolGroup alone still keeps prettyJson deferred while <details> is closed
+  const firstGroupButton = within(view.container.querySelectorAll('[data-agent-tool-group]')[0]).getByRole('button');
+  fireEvent.click(firstGroupButton);
+  assert.equal(firstGroupButton.getAttribute('aria-expanded'), 'true');
+  assert.equal(toolPayloadParses, 0, 'prettyJson must remain deferred until the <details> row opens');
+
+  // Opening the <details> row formats and displays its JSON arguments and result immediately
+  const firstDetails = view.container.querySelectorAll('[data-agent-tool-group]')[0].querySelector('details[data-agent-tool="search_memories"]');
+  firstDetails.open = true;
+  fireEvent(firstDetails, new Event('toggle'));
+  await waitFor(() => {
+    assert.match(firstDetails.textContent, /"unique_arg_token_1": 1/);
+    assert.match(firstDetails.textContent, /"unique_res_token_1": "value_1"/);
+  });
+  assert.equal(toolPayloadParses, 2, 'opening the tool row formats arguments and result once');
+
+  // Close stream cleanly
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+  });
+  await waitFor(() => assert.equal(view.queryByRole('button', { name: 'agent.stop' }), null));
+});
+
+test('useAgentChat coalesces burst SSE events per animation frame and flushes on completion, error, and rAF fallback', async t => {
+  const originalRaf = global.requestAnimationFrame;
+  const originalCancelRaf = global.cancelAnimationFrame;
+  t.after(() => {
+    global.requestAnimationFrame = originalRaf;
+    global.cancelAnimationFrame = originalCancelRaf;
+  });
+
+  const frameQueue = [];
+  let nextFrameId = 1;
+  let cancelledCount = 0;
+  global.requestAnimationFrame = cb => {
+    const id = nextFrameId++;
+    frameQueue.push({ id, cb });
+    return id;
+  };
+  global.cancelAnimationFrame = id => {
+    const idx = frameQueue.findIndex(item => item.id === id);
+    if (idx !== -1) {
+      frameQueue.splice(idx, 1);
+      cancelledCount += 1;
+    }
+  };
+  const flushFrames = () => {
+    const pending = frameQueue.splice(0, frameQueue.length);
+    for (const item of pending) item.cb(Date.now());
+  };
+
+  let streamController = null;
+  let releaseReload = null;
+  let holdReload = false;
+  installFetch(async call => {
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) {
+      if (holdReload) await new Promise(resolve => { releaseReload = resolve; });
+      return json({ session: SESSION, messages: [], running: false });
+    }
+    if (call.url === '/api/agent/chat') {
+      return new Response(new ReadableStream({
+        start(controller) { streamController = controller; },
+      }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+
+  const liveCommits = [];
+  let latestChat = null;
+  function Harness() {
+    const chat = useAgentChat(SESSION.id);
+    latestChat = chat;
+    React.useEffect(() => {
+      if (chat.live) {
+        const text = chat.live.segments.filter(s => s.kind === 'text').map(s => s.text).join('');
+        liveCommits.push({ text, error: chat.live.error });
+      }
+    }, [chat.live]);
+    return null;
+  }
+
+  render(React.createElement(Harness));
+  await waitFor(() => assert.ok(latestChat?.detail));
+
+  const encoder = new TextEncoder();
+  holdReload = true;
+  let sendPromise;
+  await act(async () => {
+    sendPromise = latestChat.send(SESSION.id, 'burst test');
+  });
+  await waitFor(() => assert.ok(streamController));
+  liveCommits.length = 0;
+
+  // Enqueue 5 SSE text chunks before firing requestAnimationFrame
+  await act(async () => {
+    for (const part of ['A', 'B', 'C', 'D', 'E']) {
+      streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: part })}\n\n`));
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.equal(frameQueue.length, 1, 'burst events schedule only a single animation frame');
+  assert.equal(liveCommits.length, 0, 'no React live commit occurs before the animation frame fires');
+
+  // Fire the single animation frame -> all 5 chunks coalesce into 1 commit
+  await act(async () => { flushFrames(); });
+  assert.deepEqual(liveCommits, [{ text: 'ABCDE', error: null }], 'all burst events commit in a single frame');
+
+  // Enqueue trailing chunks and close stream BEFORE the next rAF fires -> must flush synchronously
+  liveCommits.length = 0;
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'F' })}\n\n`));
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'G' })}\n\n`));
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.equal(frameQueue.length, 0, 'pending animation frame is cancelled on synchronous completion flush');
+  assert.ok(cancelledCount >= 1);
+  assert.deepEqual(liveCommits, [{ text: 'ABCDEFG', error: null }], 'trailing buffered chunks flush synchronously before reload');
+
+  await act(async () => {
+    releaseReload();
+    await sendPromise;
+  });
+  assert.equal(latestChat.live, null);
+
+  // Stream error case: buffered text + error event flush synchronously before clearing live state
+  streamController = null;
+  liveCommits.length = 0;
+  await act(async () => {
+    sendPromise = latestChat.send(SESSION.id, 'error flush test');
+  });
+  await waitFor(() => assert.ok(streamController));
+  liveCommits.length = 0;
+
+  await act(async () => {
+    streamController.enqueue(encoder.encode(
+      `event: text\ndata: ${JSON.stringify({ text: 'partial' })}\n\n`
+      + `event: error\ndata: ${JSON.stringify({ error: 'upstream boom' })}\n\n`,
+    ));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    streamController.error(new Error('stream broken'));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.deepEqual(liveCommits, [{ text: 'partial', error: 'upstream boom' }], 'buffered events flush synchronously on stream error');
+  await act(async () => {
+    releaseReload();
+    await sendPromise;
+  });
+
+  // Fallback when requestAnimationFrame is unavailable
+  global.requestAnimationFrame = undefined;
+  global.cancelAnimationFrame = undefined;
+  holdReload = false;
+  streamController = null;
+  liveCommits.length = 0;
+  await act(async () => {
+    sendPromise = latestChat.send(SESSION.id, 'no raf fallback');
+  });
+  await waitFor(() => assert.ok(streamController));
+  liveCommits.length = 0;
+
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'X' })}\n\n`));
+    streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: 'Y' })}\n\n`));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  assert.deepEqual(liveCommits, [{ text: 'XY', error: null }], 'microtask fallback flushes queued chunks cleanly');
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+    await sendPromise;
+  });
+});
+
+test('collapsing a tool group keeps expanded details mounted for the collapse transition', async t => {
+  withToolGroupLabels(t);
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) return json({ session: SESSION, messages: HISTORY, running: false });
+    if (call.url === '/api/agent/status') return json(STATUS);
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('没有失败的提取任务。');
+
+  const group = view.container.querySelector('[data-agent-tool-group]');
+  assert.ok(group);
+  fireEvent.click(within(group).getByRole('button'));
+
+  const row = group.querySelector('details[data-agent-tool="list_failed_tasks"]');
+  assert.ok(row);
+  row.open = true;
+  fireEvent(row, new Event('toggle'));
+  await view.findByText('agent.toolArguments');
+  assert.ok(within(row).getByText('agent.toolResult'));
+
+  // 收起外层工具组：高度过渡期间详情正文必须留在 DOM 中，不能立刻卸载导致高度跳变
+  fireEvent.click(within(group).getByRole('button'));
+  assert.ok(within(row).queryByText('agent.toolArguments') !== null, 'arguments stay mounted while the group collapses');
+  assert.ok(within(row).queryByText('agent.toolResult') !== null, 'result stays mounted while the group collapses');
+
+  // 组重新展开时，原先打开过的行详情仍保持原样
+  fireEvent.click(within(group).getByRole('button'));
+  assert.ok(row.open, 'the details element keeps its own open state');
+  assert.ok(within(row).queryByText('agent.toolArguments') !== null);
+});
+
+test('memoized ProposalCard skips re-rendering during streaming and re-renders when busy changes', async t => {
+  const textDiff = require('../src/lib/text-diff.ts');
+  const originalDiffText = textDiff.diffText;
+  let diffCalls = 0;
+  textDiff.diffText = (before, after) => {
+    diffCalls += 1;
+    return originalDiffText(before, after);
+  };
+  t.after(() => { textDiff.diffText = originalDiffText; });
+
+  const messages = [
+    storedMessage(1, 'user', { content: '整理这条记忆' }),
+    storedMessage(2, 'assistant', { tool_calls: [{ id: 'proposal-call', name: 'create_memory_proposal', arguments: '{}' }] }),
+    storedMessage(3, 'tool', {
+      tool_call_id: 'proposal-call', tool_name: 'create_memory_proposal', tool_ok: true,
+      content: '{"ok":true,"proposal_id":71,"pending_items":1}',
+    }),
+  ];
+  const proposal = {
+    id: 71, session_id: SESSION.id, character_id: 'char-a', summary: '待确认的虚构提案',
+    status: 'pending', created_at: SESSION.created_at, decided_at: null,
+    items: [{
+      id: 72, seq: 1, op: 'update', reason: '补充细节', confidence: 0.9, evidence: { message_ids: ['msg-1'] },
+      before: { memories: [{ id: 'mem-1', snapshot: { content: '主人喜欢喝茶', status: 'active' } }] },
+      after: { content: '主人喜欢喝热茶' }, state: 'pending',
+    }],
+    evidence_messages: [{ id: 'msg-1', role: 'user', content: '我喝茶', created_at: '' }], evidence_memories: [],
+  };
+
+  let streamController = null;
+  const encoder = new TextEncoder();
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) return json({ session: SESSION, messages, running: false });
+    if (call.url === '/api/agent/status') return json(STATUS);
+    if (call.url === '/api/agent/proposals/71' && call.method === 'GET') return json(proposal);
+    if (call.url === '/api/agent/chat') {
+      return new Response(new ReadableStream({ start(controller) { streamController = controller; } }), {
+        status: 200, headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  const view = renderPage(`session=${SESSION.id}`);
+  await waitFor(() => {
+    const item = view.container.querySelector('[data-proposal-item="72"]');
+    assert.ok(item && item.textContent.includes('主人喜欢喝热茶'), 'proposal diff renders new content');
+  });
+  await waitFor(() => assert.ok(diffCalls > 0, 'proposal diff is computed on mount'));
+
+  fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '继续' } });
+  fireEvent.click(sendButton(view));
+  await waitFor(() => assert.ok(streamController));
+
+  diffCalls = 0;
+  for (const chunk of ['第一段回复', '第二段回复', '第三段回复']) {
+    await act(async () => {
+      streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: chunk })}\n\n`));
+      await new Promise(resolve => setTimeout(resolve, 20));
+    });
+    await view.findByText(chunk === '第一段回复' ? '第一段回复' : chunk === '第二段回复' ? '第一段回复第二段回复' : '第一段回复第二段回复第三段回复');
+  }
+  assert.equal(diffCalls, 0, 'historical ProposalCard must not re-render while assistant text streams');
+
+  // 运行结束后（busy 变化），提案卡片应当重渲染以更新可操作状态
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+  });
+  await waitFor(() => assert.ok(view.queryByRole('button', { name: 'agent.stop' }) === null));
+  await waitFor(() => assert.ok(diffCalls > 0, 'ProposalCard re-renders when busy changes'));
+});
+
+/** 手动控制 requestAnimationFrame：模拟切后台时动画帧暂停，回前台时统一派发 */
+function mockManualRaf(t) {
+  const originalRaf = global.requestAnimationFrame;
+  const originalCancelRaf = global.cancelAnimationFrame;
+  const queue = [];
+  global.requestAnimationFrame = cb => {
+    const entry = { cb };
+    queue.push(entry);
+    return entry;
+  };
+  global.cancelAnimationFrame = entry => {
+    const index = queue.indexOf(entry);
+    if (index >= 0) queue.splice(index, 1);
+  };
+  t.after(() => {
+    global.requestAnimationFrame = originalRaf;
+    global.cancelAnimationFrame = originalCancelRaf;
+  });
+  return {
+    runFrames() {
+      const batch = queue.splice(0, queue.length);
+      for (const entry of batch) entry.cb(Date.now());
+    },
+    pending() { return queue.length; },
+  };
+}
+
+test('stream tail and order survive background rAF pause, final load failure, and a later retry', async t => {
+  const raf = mockManualRaf(t);
+  const encoder = new TextEncoder();
+  let streamController = null;
+  let failReload = false;
+  let turnFinished = false;
+  const fullReply = '先看片单。前半段结论；中间查了资料；末段是不该丢的建议。';
+  const storedReply = storedMessage(3, 'assistant', { content: fullReply });
+
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) {
+      if (failReload) return json({ error: 'network unreachable right after backgrounding' }, 503);
+      return json({
+        session: SESSION,
+        messages: turnFinished ? [storedMessage(1, 'user', { content: '推荐部电影' }), storedReply] : [],
+        running: false,
+      });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    if (call.url === '/api/agent/chat') {
+      return new Response(new ReadableStream({ start(controller) { streamController = controller; } }), {
+        status: 200, headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('agent.emptyTitle');
+  fireEvent.change(view.getByRole('textbox', { name: 'agent.inputLabel' }), { target: { value: '推荐部电影' } });
+  fireEvent.click(sendButton(view));
+  await waitFor(() => assert.ok(streamController));
+
+  // 模拟切到后台：动画帧全部暂停，事件持续积压
+  const parts = ['先看片单。', '前半段结论；', '中间查了资料；', '末段是不该丢的建议。'];
+  for (const part of parts) {
+    await act(async () => {
+      streamController.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: part })}\n\n`));
+      await new Promise(resolve => setTimeout(resolve, 5));
+    });
+  }
+  assert.ok(raf.pending() >= 1, 'stream updates scheduled an animation frame while paused');
+
+  // 切后台期间流结束，回到前台网络还没恢复导致收尾 GET 失败
+  failReload = true;
+  await act(async () => {
+    streamController.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    streamController.close();
+  });
+  await act(async () => { raf.runFrames(); });
+  await waitFor(() => assert.ok(view.queryByRole('button', { name: 'agent.stop' }) === null));
+
+  // 即使收尾重读历史失败，已收到的完整回复仍按顺序完整显示，不能丢末段，也不切到全屏错误页
+  assert.ok(view.queryByText('agent.loadSessionFailed') === null, 'full-screen load error must not hide the retained reply');
+  const bubbles = view.container.querySelectorAll('[data-markdown]');
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles[0].textContent, fullReply);
+
+  // 网络恢复后由轮询自动重读历史，入库回复与实时回复完全一致且不重复
+  failReload = false;
+  turnFinished = true;
+  await waitFor(() => {
+    const items = [...view.container.querySelectorAll('[data-markdown]')];
+    assert.deepEqual(items.map(node => node.textContent), [fullReply]);
+  }, { timeout: 5000 });
+});
+
+test('stream order and tail are preserved when the server reports error or interruption after partial text', async t => {
+  const encoder = new TextEncoder();
+  let attempt = 0;
+  const partial = '这是出错前已经流式输出的半截回答，';
+  const partial2 = '这是连接中断前已经输出的内容。';
+
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) {
+      const messages = attempt === 0
+        ? []
+        : attempt === 1
+          ? [
+              storedMessage(1, 'user', { content: '第一句' }),
+              storedMessage(2, 'assistant', { content: partial }),
+              storedMessage(3, 'event', { event: { kind: 'error', message: 'upstream boom' } }),
+            ]
+          : [
+              storedMessage(1, 'user', { content: '第一句' }),
+              storedMessage(2, 'assistant', { content: partial }),
+              storedMessage(3, 'event', { event: { kind: 'error', message: 'upstream boom' } }),
+              storedMessage(4, 'user', { content: '第二句' }),
+              storedMessage(5, 'assistant', { content: partial2 }),
+              storedMessage(6, 'event', { event: { kind: 'interrupted' } }),
+            ];
+      return json({ session: SESSION, messages, running: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    if (call.url === '/api/agent/chat') {
+      attempt += 1;
+      if (attempt === 1) {
+        return sseResponse([
+          ['text', { text: partial }],
+          ['error', { error: 'upstream boom' }],
+          ['done', { status: 'error', rounds: 1 }],
+        ]);
+      }
+      // 第二轮：流式输出后连接直接断开（服务端仍会继续跑或标记中断），重读历史时标为 running
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: partial2 })}\n\n`));
+          // 模拟真实网络断流：数据先到达被读取，随后下一次 read 才失败（同步 error 会按规范清空未读队列）
+          setTimeout(() => controller.error(new TypeError('network connection lost')), 10);
+        },
+      }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+  // 第二轮模拟切后台/断流后服务端仍在运行：第一次收尾读取返回 running=true
+  let secondTurnLoads = 0;
+  const originalFetch = global.fetch;
+  global.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === `/api/agent/sessions/${SESSION.id}` && attempt === 2) {
+      secondTurnLoads += 1;
+      if (secondTurnLoads === 1) {
+        return json({
+          session: SESSION,
+          messages: [storedMessage(1, 'user', { content: '第一句' }), storedMessage(2, 'assistant', { content: partial })],
+          running: true,
+        });
+      }
+    }
+    return originalFetch(input, init);
+  };
+  t.after(() => { global.fetch = originalFetch; });
+
+  const view = renderPage(`session=${SESSION.id}`);
+  await view.findByText('agent.emptyTitle');
+  const input = view.getByRole('textbox', { name: 'agent.inputLabel' });
+  fireEvent.change(input, { target: { value: '第一句' } });
+  fireEvent.click(view.getByRole('button', { name: 'agent.send' }));
+
+  // 第一轮：上游报错前已流出的文字在收尾后不能消失
+  await waitFor(() => {
+    const texts = [...view.container.querySelectorAll('[data-markdown]')].map(node => node.textContent);
+    assert.ok(texts.includes(partial), `expected partial text ${partial} to remain, got ${JSON.stringify(texts)}`);
+  });
+
+  // 第二轮：断流后服务端仍在跑，已收到的正文也保持显示、顺序不乱
+  fireEvent.change(input, { target: { value: '第二句' } });
+  fireEvent.click(view.getByRole('button', { name: 'agent.send' }));
+  await view.findByText('agent.runningOnServer');
+  await waitFor(() => {
+    const texts = [...view.container.querySelectorAll('[data-markdown]')].map(node => node.textContent);
+    assert.deepEqual(texts, [partial, partial2], 'previous and current streamed text both stay in order');
+  });
+
+  // 服务端完成中断记录后轮询落库，内容无缝衔接且只出现一次
+  await view.findByText('agent.event.interrupted', undefined, { timeout: 5000 });
+  await waitFor(() => {
+    const texts = [...view.container.querySelectorAll('[data-markdown]')].map(node => node.textContent);
+    assert.deepEqual(texts, [partial, partial2]);
+  });
+});
+
+test('a late finalization load from an earlier turn cannot clear or reorder the next turn live stream', async t => {
+  const encoder = new TextEncoder();
+  let releaseFirstLoad = null;
+  let firstLoadStarted = false;
+  const controllers = [];
+  let secondTurnMessages = [];
+
+  installFetch(call => {
+    if (call.url.startsWith('/api/agent/sessions?')) return json({ sessions: [SESSION], has_more: false });
+    if (call.url === `/api/agent/sessions/${SESSION.id}`) {
+      // 第一次是挂载初始读取；第二次是第一轮收尾读取（挂起）；第三次及以后是第二轮收尾
+      if (!firstLoadStarted) {
+        firstLoadStarted = true;
+        return json({ session: SESSION, messages: [], running: false });
+      }
+      if (releaseFirstLoad === null) {
+        return new Promise(resolve => {
+          releaseFirstLoad = () => resolve(json({ session: SESSION, messages: [], running: false }));
+        });
+      }
+      return json({ session: SESSION, messages: secondTurnMessages, running: false });
+    }
+    if (call.url === '/api/agent/status') return json(STATUS);
+    if (call.url === '/api/agent/chat') {
+      return new Response(new ReadableStream({
+        start(controller) { controllers.push(controller); },
+      }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    throw new Error(`unexpected fetch ${call.method} ${call.url}`);
+  });
+
+  let latest = null;
+  function Harness() {
+    latest = useAgentChat(SESSION.id);
+    return null;
+  }
+  render(React.createElement(Harness));
+  await waitFor(() => assert.ok(latest.detail));
+
+  let firstSend;
+  await act(async () => { firstSend = latest.send(SESSION.id, '第一轮'); });
+  await waitFor(() => assert.equal(controllers.length, 1));
+  await act(async () => {
+    controllers[0].enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    controllers[0].close();
+  });
+  await waitFor(() => assert.notEqual(releaseFirstLoad, null));
+
+  // 第一轮还卡在收尾重读历史里时开始第二轮（例如切换状态后重发/自动继续）
+  let secondSend;
+  await act(async () => { secondSend = latest.send(SESSION.id, '第二轮'); });
+  await waitFor(() => assert.equal(controllers.length, 2));
+  await act(async () => {
+    controllers[1].enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: '第二轮前半句。' })}\n\n`));
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+
+  // 第一轮迟到的收尾返回：绝不能清掉正在进行的第二轮实时内容
+  await act(async () => { releaseFirstLoad(); await firstSend; });
+  assert.ok(latest.live !== null, 'late finalization of the previous turn must not clear the active turn');
+  await act(async () => {
+    controllers[1].enqueue(encoder.encode(`event: text\ndata: ${JSON.stringify({ text: '第二轮末段。' })}\n\n`));
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+  const text = latest.live.segments.filter(s => s.kind === 'text').map(s => s.text).join('');
+  assert.equal(text, '第二轮前半句。第二轮末段。');
+
+  secondTurnMessages = [storedMessage(9, 'assistant', { content: '第二轮前半句。第二轮末段。' })];
+  await act(async () => {
+    controllers[1].enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ status: 'done', rounds: 1 })}\n\n`));
+    controllers[1].close();
+    await secondSend;
+  });
+  assert.equal(latest.live, null);
 });

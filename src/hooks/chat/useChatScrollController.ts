@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { chatRuntimeStore } from '../../lib/chat-runtime-store';
 import type { ScrollIntent, WaitForScrollIdle } from './useMessagePaging';
 
 type IdentifiedMessage = {
@@ -24,7 +25,6 @@ type UseChatScrollControllerOptions = {
   visibleMessages: readonly IdentifiedMessage[];
   messages: readonly IdentifiedMessage[];
   activeConvId: string | null;
-  streamingText: string;
   streamingTargetId: string | null;
   streamingInsertAfterUserId?: string | null;
   streamingConvId: string | null;
@@ -358,7 +358,6 @@ export function useChatScrollController({
   visibleMessages,
   messages,
   activeConvId,
-  streamingText,
   streamingTargetId,
   streamingInsertAfterUserId = null,
   streamingConvId,
@@ -382,6 +381,8 @@ export function useChatScrollController({
   const skipScrollRef = useRef(false);
   const forceScrollToBottomRef = useRef(false);
   const followRepliesRef = useRef<string | null>(null);
+  // 新消息触发的滚底还在途中：此时离底部可能超过 near-bottom 阈值，但不是用户往上翻
+  const settlingToBottomRef = useRef(false);
   const previousMessagesRef = useRef(messages);
   const previousMessagesConvIdRef = useRef(activeConvId);
   const loadOlderMessagesRef = useRef(loadOlderMessages);
@@ -429,7 +430,8 @@ export function useChatScrollController({
 
   // 开始重生成前记录位置。换成短占位气泡之后再判断，会把正在翻历史的人误判为贴底。
   const watchRegeneratedReplies = useCallback((messageId: string) => {
-    followRepliesRef.current = !pendingScrollRef.current && isMessageListNearBottom() ? messageId : null;
+    const atBottom = settlingToBottomRef.current || isMessageListNearBottom();
+    followRepliesRef.current = !pendingScrollRef.current && atBottom ? messageId : null;
   }, [isMessageListNearBottom]);
 
   useEffect(() => {
@@ -462,6 +464,7 @@ export function useChatScrollController({
     if (activeConvIdRef.current === activeConvId) return;
     activeConvIdRef.current = activeConvId;
     followRepliesRef.current = null;
+    settlingToBottomRef.current = false;
     scrollTargetRequestIdRef.current += 1;
     pendingScrollRef.current = null;
     // 旧会话尚未完成的滚底/跳过标记同样失效；新会话加载完成后会重新显式发出滚动意图。
@@ -475,6 +478,7 @@ export function useChatScrollController({
 
   const markTargetForScroll = useCallback((messageId: string, imageId: string | null = null) => {
     followRepliesRef.current = null;
+    settlingToBottomRef.current = false;
     clearHighlightTimer();
     const requestId = scrollTargetRequestIdRef.current + 1;
     scrollTargetRequestIdRef.current = requestId;
@@ -672,20 +676,61 @@ export function useChatScrollController({
   }, [clearHighlightTimer]);
 
   // 流式跟随：直接写 scrollTop 而非 scrollIntoView('smooth')。
+  // 订阅流式气泡的提交信号并在 layout effect 中同步滚底，保证正文提交和滚动落在同一帧（不等下一次 RAF）。
   // 重新生成（streamingTargetId）或中段插入（streamingInsertAfterUserId）时气泡在对话中间，不得强制拽回底部。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
-      !streamingText
-      || streamingTargetId
+      streamingTargetId
       || streamingInsertAfterUserId
+      || !streamingConvId
       || streamingConvId !== activeConvId
-      || pendingScrollRef.current
-      || !isMessageListNearBottom()
     ) {
       return;
     }
+
+    const convId = streamingConvId;
+    // 记录上一次贴底时的滚位与内容高度：若 scrollTop 未变而 scrollHeight 增大，说明是正文长高把底部顶远了，
+    // 而不是用户往上翻（否则单帧长高超过 near-bottom 阈值就会误判脱底、后续整段都不再跟随）。
+    let lastPinned: { scrollTop: number; scrollHeight: number } | null = null;
+
+    const followStreamingText = () => {
+      const scroller = scrollContainerRef.current;
+      if (
+        !scroller
+        || activeConvIdRef.current !== convId
+        || !chatRuntimeStore.getStreamingText(convId)
+        || pendingScrollRef.current
+      ) {
+        return;
+      }
+      if (!isMessageListNearBottom()) {
+        const grewFromPinnedBottom = lastPinned !== null
+          && scroller.scrollTop === lastPinned.scrollTop
+          && scroller.scrollHeight > lastPinned.scrollHeight
+          && isScrollMetricsNearBottom({ ...lastPinned, clientHeight: scroller.clientHeight });
+        if (!grewFromPinnedBottom) return;
+      }
+      scroller.scrollTop = scroller.scrollHeight;
+      lastPinned = { scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight };
+    };
+
+    const recordScrollPosition = () => {
+      const scroller = scrollContainerRef.current;
+      if (scroller && isMessageListNearBottom()) {
+        lastPinned = { scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight };
+      } else {
+        lastPinned = null;
+      }
+    };
+
+    followStreamingText();
     const scroller = scrollContainerRef.current;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    scroller?.addEventListener('scroll', recordScrollPosition, { passive: true });
+    const unsubscribe = chatRuntimeStore.subscribeStreamingCommit(followStreamingText);
+    return () => {
+      scroller?.removeEventListener('scroll', recordScrollPosition);
+      unsubscribe();
+    };
   }, [
     activeConvId,
     isMessageListNearBottom,
@@ -693,7 +738,6 @@ export function useChatScrollController({
     streamingConvId,
     streamingInsertAfterUserId,
     streamingTargetId,
-    streamingText,
   ]);
 
   useEffect(() => {
@@ -702,6 +746,7 @@ export function useChatScrollController({
 
     let previousHeight = scroller.clientHeight;
     let previousContentHeight = scroller.scrollHeight;
+    let previousScrollTop = scroller.scrollTop;
     let resizeFollowFrame: number | null = null;
     let resizeTargetRequestId = 0;
 
@@ -730,12 +775,19 @@ export function useChatScrollController({
     };
     const onScroll = () => {
       const { clientHeight, scrollHeight, scrollTop } = scroller;
+      // 滚底途中滚位只增不减；变小说明用户往上翻，到底则滚动已完成
+      if (scrollTop < previousScrollTop || scrollTop >= scrollHeight - clientHeight - 2) settlingToBottomRef.current = false;
+      previousScrollTop = scrollTop;
       if (clientHeight !== previousHeight) return;
       if (resizeFollowFrame !== null && scrollHeight === previousContentHeight
         && scrollTop < scrollHeight - clientHeight - 2) {
         stopResizeFollow();
       }
-      previousContentHeight = scrollHeight;
+      // 虚拟列表会在滚动监听里同步重排，滚动事件可能先于 ResizeObserver 看到内容长高。
+      // 滚位仍在原先的底部时保留旧高度，由 observer 识别这次长高并补滚。
+      const grewAtBottom = scrollHeight > previousContentHeight
+        && scrollTop >= previousContentHeight - clientHeight - 2;
+      if (!grewAtBottom) previousContentHeight = scrollHeight;
     };
 
     const observer = new ResizeObserver(() => {
@@ -810,6 +862,7 @@ export function useChatScrollController({
       && hasAppendedTailMessage(previousMessages, messages)
       && isMessageListNearBottom()
     )) {
+      settlingToBottomRef.current = true;
       const raf = requestAnimationFrame(() => {
         forceScrollToBottomRef.current = false;
         if (!pendingScrollRef.current) {

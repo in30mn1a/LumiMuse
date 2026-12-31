@@ -122,14 +122,15 @@ test('streaming follow writes scrollTop directly and stays gated on the near-bot
     'streaming follow must jump straight to the bottom instead of animating toward a moving target',
   );
 
-  const effectStart = hook.lastIndexOf('useEffect(() => {', marker);
+  const effectStart = hook.lastIndexOf('useLayoutEffect(() => {', marker);
   const effectEnd = hook.indexOf('}, [', marker);
   assert.notEqual(effectStart, -1, 'missing streaming follow effect start');
   assert.notEqual(effectEnd, -1, 'missing streaming follow effect end');
 
   const followEffect = hook.slice(effectStart, effectEnd);
 
-  assert.match(followEffect, /streamingText/, 'the direct scrollTop write should live in the streaming follow effect');
+  assert.match(followEffect, /subscribeStreamingCommit/, 'the direct scrollTop write should follow committed streaming bubble frames');
+  assert.doesNotMatch(followEffect, /requestAnimationFrame/, 'streaming follow must run in the same frame as the bubble commit');
   assert.doesNotMatch(
     followEffect,
     /scrollToBottom\(|scrollIntoView\(/,

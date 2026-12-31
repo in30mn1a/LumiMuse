@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { Character, Message } from '@/types';
+import type { CharacterDisplay, Message } from '@/types';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { DuplicateMode } from '@/components/chat/DuplicateConvModal';
 import type { ToastType } from '@/components/ui/Toast';
@@ -33,7 +33,7 @@ type UpdateMessagesForConversation = (
 ) => void;
 
 type UseChatConversationActionsOptions = {
-  character: Character | null;
+  character: CharacterDisplay | null;
   getNavigationGeneration?: () => number;
   selectUserConversation: (id: string | null) => void;
   refreshConversationState: UseConversationLoaderResult['refreshConversationState'];
@@ -219,6 +219,7 @@ export function useChatConversationActions({
     targetCharacterId: string,
     targetConvId: string,
     mode: DuplicateMode,
+    upToMessageId?: string,
   ) => {
     if (!targetConvId || chatRuntimeStore.isStreaming(targetConvId)) return;
     if (chatRuntimeStore.getCharFlags(targetCharacterId).duplicating) return;
@@ -230,7 +231,7 @@ export function useChatConversationActions({
       const res = await fetch(`/api/conversations/${targetConvId}/duplicate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify(upToMessageId ? { mode, upToMessageId } : { mode }),
       });
       if (!res.ok) {
         const err = await res.json() as { error?: string };
@@ -244,7 +245,7 @@ export function useChatConversationActions({
           && getNavigationGeneration?.() === navigationAtStart
         ));
       }
-      showToast(t('chat.duplicateSuccess'), 'info');
+      showToast(t(upToMessageId ? 'chat.branchSuccess' : 'chat.duplicateSuccess'), 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('chat.duplicateError'));
     } finally {

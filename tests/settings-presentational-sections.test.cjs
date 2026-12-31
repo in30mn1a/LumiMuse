@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -260,12 +261,11 @@ test.afterEach(() => {
   delete global.fetch;
 });
 
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
   delete require.extensions['.ts'];
   delete require.extensions['.tsx'];
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 test('provider presentation forwards list, editor, and persistence callbacks', async () => {
@@ -636,4 +636,42 @@ test('saving reconciles nested masked keys while retaining edits made during the
   assert.equal(saved.body.api_key, 'new-main-key');
   const sync = harness.requests.find(request => request.url === '/api/providers' && request.method === 'PUT');
   assert.deepEqual(sync.body, { id: 'provider-a', sync_from_settings: true });
+});
+
+test('DisplaySettingsSection exposes labeled font style and font size toggle groups with aria-pressed states', async () => {
+  const harness = createPageHarness({
+    initialSettings: { font_style: 'wenkai', font_size: 'medium' },
+  });
+  const view = render(React.createElement(harness.SettingsPage));
+  await waitFor(() => assert.equal(view.container.querySelector('#settings-api-base').value, 'https://initial.example/v1'));
+
+  fireEvent.click(view.getByRole('button', { name: 'settings.tabAppearance' }));
+
+  const fontStyleGroup = view.getByRole('group', { name: 'settings.font' });
+  const wenkaiBtn = within(fontStyleGroup).getByRole('button', { name: /settings\.fontNameWenkai/ });
+  const systemBtn = within(fontStyleGroup).getByRole('button', { name: /settings\.fontNameSystem/ });
+  const serifBtn = within(fontStyleGroup).getByRole('button', { name: /settings\.fontNameSerif/ });
+
+  assert.equal(wenkaiBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(systemBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(serifBtn.getAttribute('aria-pressed'), 'false');
+
+  fireEvent.click(serifBtn);
+  assert.equal(wenkaiBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(systemBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(serifBtn.getAttribute('aria-pressed'), 'true');
+
+  const fontSizeGroup = view.getByRole('group', { name: 'settings.fontSize' });
+  const smallBtn = within(fontSizeGroup).getByRole('button', { name: /settings\.fontSizeSmall/ });
+  const mediumBtn = within(fontSizeGroup).getByRole('button', { name: /settings\.fontSizeMedium/ });
+  const largeBtn = within(fontSizeGroup).getByRole('button', { name: /settings\.fontSizeLarge/ });
+
+  assert.equal(smallBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(mediumBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(largeBtn.getAttribute('aria-pressed'), 'false');
+
+  fireEvent.click(smallBtn);
+  assert.equal(smallBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(mediumBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(largeBtn.getAttribute('aria-pressed'), 'false');
 });

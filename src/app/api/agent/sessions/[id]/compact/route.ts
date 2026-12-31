@@ -3,8 +3,8 @@ import { getDb } from '@/lib/db';
 import { publicErrorMessage } from '@/lib/public-error';
 import { loadSettings } from '@/lib/settings';
 import type { Settings } from '@/types';
-import { readJsonObject } from '@/lib/request-json';
-import { agentCompactionUndoSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
+import { agentCompactionUndoSchema } from '@/lib/schemas';
 import { compactAgentSession, undoAgentCompaction } from '@/lib/agent/context';
 import { finishAgentRun, isAgentRunActive, startAgentRun } from '@/lib/agent/runs';
 import { getAgentSession } from '@/lib/agent/store';
@@ -65,15 +65,8 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
 /** 撤回最近一次压缩。原始消息一直都在，不调用模型。 */
 export async function DELETE(request: NextRequest, { params }: RouteContext) {
   const { id } = await params;
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = agentCompactionUndoSchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, agentCompactionUndoSchema);
+  if (!parsed.ok) return parsed.response;
   const db = getDb();
   if (!getAgentSession(db, id)) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });

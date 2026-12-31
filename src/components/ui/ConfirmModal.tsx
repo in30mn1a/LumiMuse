@@ -11,6 +11,8 @@ interface ConfirmModalProps {
   cancelLabel?: string;
   danger?: boolean;
   busy?: boolean;
+  /** 叠放在更高层级弹窗（如大图预览 z-[100]）之上时传入覆盖 backdrop 类 */
+  overlayClassName?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -23,6 +25,7 @@ export default function ConfirmModal({
   cancelLabel,
   danger = false,
   busy = false,
+  overlayClassName,
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
@@ -37,12 +40,13 @@ export default function ConfirmModal({
       title={title}
       ariaLabel={title || message}
       maxWidth="max-w-md"
+      overlayClassName={overlayClassName}
       dialogClassName="surface-panel w-full max-w-md rounded-2xl shadow-xl outline-none"
     >
       <p className="whitespace-pre-wrap text-sm leading-relaxed text-text-secondary">
         {message}
       </p>
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           onClick={onCancel}

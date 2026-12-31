@@ -1,3 +1,4 @@
+import { serializeAlternateGreetings } from '@/lib/alternate-greetings';
 import { prepareWrite } from '@/lib/character-portability/write';
 import type { Database } from 'better-sqlite3';
 import * as crypto from 'crypto';
@@ -344,6 +345,7 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         personality: asString(char.personality),
         scenario: asString(char.scenario),
         greeting: asString(char.greeting),
+        alternate_greetings: serializeAlternateGreetings(char.alternate_greetings),
         example_dialogue: asString(char.example_dialogue),
         system_prompt: asString(char.system_prompt),
         other_info: asString(char.other_info),

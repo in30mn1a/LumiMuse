@@ -78,10 +78,10 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   experimental: {
     // Next.js 16 的 proxy（中间件）会自动缓冲请求 body 以支持多次读取，
-    // 默认上限 10MB。导入路由需要处理大体积备份文件（合法的全量备份可能 100MB+），
-    // 这里调到与 import route 的 MAX_IMPORT_BYTES 一致（200MB）。
-    // 不调高的话，超过 10MB 的请求体会被静默截断，导致 JSON 解析失败。
-    proxyClientMaxBodySize: '200mb',
+    // 默认上限 10MB。这里设为 11MB，以容纳 /api/upload 的 10MB 文件加上 multipart 表单开销；
+    // /api/import（最高 200MB）已从 src/proxy.ts 的 matcher 排除，不经 proxy 缓冲，
+    // 由路由自身直接完成鉴权、CSRF 校验与体积限制。
+    proxyClientMaxBodySize: '11mb',
   },
   async headers() {
     return [

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import net from 'net';
 import { AUTH_COOKIE_NAME, issueAuthToken, timingSafeEqualString, TOKEN_TTL_MS, verifyAuthToken } from '@/lib/auth-token';
+import { readJsonObject } from '@/lib/request-json';
 import { bumpAuthMinIat, getAuthMinIat } from '@/lib/settings';
+
+// 登录请求体上限：4 KiB，防止未认证客户端发送超大 JSON 消耗内存。
+const MAX_AUTH_BODY_BYTES = 4 * 1024;
 
 // ====== 进程内内存级速率限制 ======
 // 同一 IP 在 RATE_LIMIT_WINDOW_MS 时间窗内最多允许 RATE_LIMIT_MAX 次失败
@@ -142,16 +146,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // 仅接受 JSON 对象；null/数组/字面量合法 JSON 但不是登录 body，须 400 而非 500。
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
+  // 仅接受不超过 4 KiB 的 JSON 对象；超大/非法/非对象请求也计入限流失败，
+  // 防止未认证客户端通过畸形或超大请求绕过限流并消耗内存。
+  const parsed = await readJsonObject(request, MAX_AUTH_BODY_BYTES);
+  if (!parsed.ok) {
+    if (ip) {
+      recordFailure(ip);
+    }
+    if (parsed.response.status === 413) {
+      return NextResponse.json({ error: '请求体过大' }, { status: 413 });
+    }
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
-  }
+  const body = parsed.data;
 
   // 常量时间比较，避免通过响应耗时差推测密码
   const submitted = typeof (body as { password?: unknown }).password === 'string'

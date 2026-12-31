@@ -4,7 +4,11 @@
  * 分批按条数（默认 500），聚类只决定批内/跨批邻接顺序，不再按字符硬切。
  */
 import { dotProduct } from '@/lib/memory-embeddings';
-import { supersedeTextSimilarity } from '@/lib/text-similarity';
+import {
+  prepareTextBigrams,
+  supersedeTextSimilarityFromPrepared,
+  type PreparedTextBigrams,
+} from '@/lib/text-similarity';
 
 /** 单次 LLM 审核最多携带的记忆条数（与 HTTP 页大小对齐）。 */
 export const MEMORY_REVIEW_BATCH_SIZE = 500;
@@ -41,7 +45,15 @@ type InternalItem = {
   content: string;
   importance: number;
   embedding: ArrayLike<number> | null;
+  preparedText?: PreparedTextBigrams;
 };
+
+function getPreparedText(item: InternalItem): PreparedTextBigrams {
+  if (!item.preparedText) {
+    item.preparedText = prepareTextBigrams(item.content);
+  }
+  return item.preparedText;
+}
 
 function stableSortItems(items: InternalItem[]): InternalItem[] {
   return [...items].sort((a, b) => {
@@ -118,7 +130,10 @@ export function buildMemoryReviewBatches(
         continue;
       }
 
-      const textScore = supersedeTextSimilarity(item.content, seed.content);
+      const textScore = supersedeTextSimilarityFromPrepared(
+        getPreparedText(item),
+        getPreparedText(seed),
+      );
       if (textScore >= textThreshold && textScore > bestScore) {
         bestScore = textScore;
         bestIndex = i;

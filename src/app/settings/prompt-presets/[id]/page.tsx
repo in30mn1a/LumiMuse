@@ -666,15 +666,18 @@ export default function PresetDetailPage({ params }: Props) {
 
     if (!beginAction(`reorder:${position}`)) return;
     const previousEntries = entries;
-    const reorderedSection = arrayMove(sectionEntries, oldIndex, newIndex).map((entry, index) => ({
-      ...entry,
-      sort_order: index * 10,
-    }));
-    const reorderedIds = reorderedSection.map(entry => entry.id);
-    const otherEntries = entries.filter(e => e.injection_position !== position);
-    const optimisticEntries = position === 0
-      ? [...reorderedSection, ...otherEntries]
-      : [...otherEntries, ...reorderedSection];
+    const reorderedIds = arrayMove(sectionEntries, oldIndex, newIndex).map(entry => entry.id);
+    // 与后端 reorderEntries 一致的原槽位语义：其他分区的 sort_order 不动，本分区占据原有槽位
+    const sortedByOrder = [...entries].sort((a, b) => a.sort_order - b.sort_order);
+    const movedIdSet = new Set(reorderedIds);
+    const slotOrders = sortedByOrder
+      .filter(entry => movedIdSet.has(entry.id))
+      .map(entry => entry.sort_order)
+      .sort((a, b) => a - b);
+    const nextSortById = new Map(reorderedIds.map((entryId, index) => [entryId, slotOrders[index]]));
+    const optimisticEntries = sortedByOrder
+      .map(entry => nextSortById.has(entry.id) ? { ...entry, sort_order: nextSortById.get(entry.id)! } : entry)
+      .sort((a, b) => a.sort_order - b.sort_order);
 
     await withScrollPreserved(async () => {
       setEntries(optimisticEntries);

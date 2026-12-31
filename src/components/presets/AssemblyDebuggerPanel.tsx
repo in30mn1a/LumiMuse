@@ -217,6 +217,9 @@ export default function AssemblyDebuggerPanel({ presetId, t }: Props) {
 
       {expanded && (
         <div id={panelId} className="mt-4 flex flex-col gap-4 border-t border-border-light pt-4">
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            {t('preset.debuggerScriptNotice')}
+          </p>
           {charactersLoaded && characters.length === 0 ? (
             <p className="text-sm text-text-muted">{t('preset.debuggerEmptyCharacters')}</p>
           ) : (

@@ -518,6 +518,7 @@ export const promptPresetPreviewSchema = z.object({
   characterId: z.string().min(1).max(64),
   conversationId: z.string().min(1).max(64).optional(),
   generationType: z.enum(['normal', 'regenerate']).optional(),
+  regenerateAssistantId: z.string().min(1).max(64).optional(),
   userName: z.string().max(MAX_NAME).optional(),
 });
 export type PromptPresetPreview = z.infer<typeof promptPresetPreviewSchema>;

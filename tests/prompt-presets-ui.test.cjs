@@ -70,7 +70,7 @@ function formatTemplate(template, values) {
   );
 }
 
-function loadUiModule(relativePath, { unwrapParams = false, translations = {} } = {}) {
+function loadUiModule(relativePath, { unwrapParams = false, translations = {}, extraMocks = {} } = {}) {
   const toastCalls = [];
   const translate = key => translations[key] ?? key;
   const showToast = (...args) => toastCalls.push(args);
@@ -79,6 +79,7 @@ function loadUiModule(relativePath, { unwrapParams = false, translations = {} } 
     : React;
 
   Module._load = function loadWithMocks(request, parent, isMain) {
+    if (Object.prototype.hasOwnProperty.call(extraMocks, request)) return extraMocks[request];
     if (request === 'react' && unwrapParams) return reactForPage;
     if (request === 'next/link') {
       return {
@@ -680,6 +681,17 @@ test('预设条目编辑器打开时聚焦容器，点遮罩不关，Esc/取消�
   // 重新打开后草稿已重置为原始值
   fireEvent.click(editButton);
   assert.equal(view.getByRole('textbox', { name: 'preset.entryName' }).value, ENTRY.name);
+
+  // 仅修改触发条件（勾选复选框）同样视为脏草稿：Esc 先弹确认、取消确认后勾选保留
+  const regenCheckbox = view.getByLabelText('preset.triggerRegenerate');
+  assert.equal(regenCheckbox.checked, false);
+  fireEvent.click(regenCheckbox);
+  assert.equal(regenCheckbox.checked, true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await view.findByRole('button', { name: 'common.discardChanges' });
+  fireEvent.click(view.getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => assert.ok(view.queryByRole('button', { name: 'common.discardChanges' }) === null));
+  assert.equal(view.getByLabelText('preset.triggerRegenerate').checked, true);
 });
 
 test('预设详情条目使用移动端友好的可访问图标操作', async () => {
@@ -1464,4 +1476,101 @@ test('组装调试器面板默认折叠，展开后加载角色与对话并展�
     conversationId: 'conv-1',
     generationType: 'regenerate',
   });
+});
+
+test('组装调试器展开后说明预览不执行 SPreset 请求脚本（中英文文案齐全）', () => {
+  const { zh, en } = require('../src/lib/i18n.ts').default;
+  assert.equal(typeof zh['preset.debuggerScriptNotice'], 'string');
+  assert.equal(typeof en['preset.debuggerScriptNotice'], 'string');
+  assert.ok(zh['preset.debuggerScriptNotice'].includes('SPreset'));
+  assert.ok(zh['preset.debuggerScriptNotice'].includes('不会执行'));
+  assert.ok(en['preset.debuggerScriptNotice'].includes('SPreset'));
+  assert.ok(en['preset.debuggerScriptNotice'].includes('does not'));
+
+  const AssemblyDebuggerPanel = require('../src/components/presets/AssemblyDebuggerPanel.tsx').default;
+  const originalFetch = global.fetch;
+  global.fetch = async () => jsonResponse([]);
+  try {
+    const viewZh = render(React.createElement(AssemblyDebuggerPanel, {
+      presetId: 'preset-a',
+      t: key => zh[key] || key,
+    }));
+    fireEvent.click(viewZh.getByRole('button', { name: zh['preset.debuggerExpand'] }));
+    assert.ok(viewZh.getByText(zh['preset.debuggerScriptNotice']));
+    viewZh.unmount();
+
+    const viewEn = render(React.createElement(AssemblyDebuggerPanel, {
+      presetId: 'preset-a',
+      t: key => en[key] || key,
+    }));
+    fireEvent.click(viewEn.getByRole('button', { name: en['preset.debuggerExpand'] }));
+    assert.ok(viewEn.getByText(en['preset.debuggerScriptNotice']));
+    viewEn.unmount();
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('聊天内注入分区拖拽排序只提交本分区顺序，且乐观更新不改动其他分区的 sort_order', async () => {
+  const originalDndCore = require('@dnd-kit/core');
+  const dragHandlers = [];
+  const dndCoreMock = {
+    ...originalDndCore,
+    DndContext: ({ children, onDragEnd }) => {
+      dragHandlers.push(onDragEnd);
+      return React.createElement('div', null, children);
+    },
+  };
+
+  let currentEntries = [
+    { ...ENTRY, id: 'r1', name: 'R1', injection_position: 0, sort_order: 0 },
+    { ...ENTRY, id: 'c1', name: 'C1', injection_position: 1, sort_order: 10 },
+    { ...ENTRY, id: 'r2', name: 'R2', injection_position: 0, sort_order: 20 },
+    { ...ENTRY, id: 'c2', name: 'C2', injection_position: 1, sort_order: 30 },
+    { ...ENTRY, id: 'r3', name: 'R3', injection_position: 0, sort_order: 40 },
+  ];
+  let reorderBody = null;
+  global.fetch = async (url, init = {}) => {
+    const requestUrl = String(url);
+    const method = init.method || 'GET';
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}` && method === 'GET') return jsonResponse(PRESET);
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries` && method === 'GET') {
+      return jsonResponse({ entries: currentEntries });
+    }
+    if (requestUrl === `/api/prompt-presets/${PRESET.id}/entries/reorder` && method === 'PUT') {
+      reorderBody = JSON.parse(init.body);
+      // 后端按槽位语义返回排序后的全量条目
+      const posMap = new Map();
+      const all = [...currentEntries].sort((a, b) => a.sort_order - b.sort_order);
+      const movedSet = new Set(reorderBody.ids);
+      const slots = all.filter(e => movedSet.has(e.id)).map(e => e.sort_order).sort((a, b) => a - b);
+      const reorderedItems = reorderBody.ids.map((id, i) => {
+        const found = currentEntries.find(e => e.id === id);
+        return { ...found, sort_order: slots[i] };
+      });
+      reorderedItems.forEach(item => posMap.set(item.id, item.sort_order));
+      currentEntries = all.map(e => posMap.has(e.id) ? { ...e, sort_order: posMap.get(e.id) } : e).sort((a, b) => a.sort_order - b.sort_order);
+      return jsonResponse({ ok: true, entries: currentEntries });
+    }
+    throw new Error(`unexpected fetch: ${method} ${requestUrl}`);
+  };
+
+  const { Component } = loadUiModule('src/app/settings/prompt-presets/[id]/page.tsx', {
+    unwrapParams: true,
+    extraMocks: { '@dnd-kit/core': dndCoreMock },
+  });
+  const view = render(React.createElement(Component, { params: { value: { id: PRESET.id } } }));
+  await view.findByText('R1');
+  assert.equal(dragHandlers.length, 2);
+
+  // 触发普通分区（第 1 个 DndContext）把 R3 拖到 R1 的位置
+  await act(async () => {
+    await dragHandlers[0]({ active: { id: 'r3' }, over: { id: 'r1' } });
+  });
+
+  assert.deepEqual(reorderBody, { ids: ['r3', 'r1', 'r2'] });
+  // 其他分区条目 sort_order 不变（c1=10, c2=30），R 分区占据 0/20/40 槽位
+  assert.deepEqual(currentEntries.map(e => [e.id, e.sort_order]), [
+    ['r3', 0], ['c1', 10], ['r1', 20], ['c2', 30], ['r2', 40],
+  ]);
 });

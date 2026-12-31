@@ -48,26 +48,31 @@ function estimateChatMessageTokens(message: ChatMessage): number {
 
 /**
  * 严格只读地加载对话历史（不触发 token 修复写库）。
+ * upperBoundSeq 对应 chat-engine.ts 重新生成的 historyUpperBound：只取 seq < upperBoundSeq 的消息与 summary。
  */
 function loadConversationMessagesReadOnly(
   db: ReturnType<typeof getDb>,
   conversationId: string,
+  upperBoundSeq?: number,
 ): Message[] {
   const chain = resolveConversationChain(db, conversationId);
   const scope = buildChainMessageScope(chain);
   const ascendingMessageOrder = ascendingMessageOrderSqlForChain(chain);
+  const upperSql = upperBoundSeq !== undefined ? 'AND seq < ?' : '';
+  const upperParams: number[] = upperBoundSeq !== undefined ? [upperBoundSeq] : [];
 
   const summarySql = `
     SELECT id, seq, metadata
     FROM messages
     WHERE ${scope.sql}
+      ${upperSql}
       AND CASE WHEN json_valid(metadata)
                THEN json_extract(metadata, '$.isSummary') = 1
                ELSE 0 END
     ORDER BY seq DESC
     LIMIT 1
   `;
-  const lastSummary = db.prepare(summarySql).get(...scope.params) as
+  const lastSummary = db.prepare(summarySql).get(...scope.params, ...upperParams) as
     | { id: string; seq: number; metadata: string }
     | undefined;
   const summaryMetadata = lastSummary ? parseMessageMetadata(lastSummary.metadata) : undefined;
@@ -75,20 +80,38 @@ function loadConversationMessagesReadOnly(
     ? new Set(summaryMetadata.summarizedIds)
     : undefined;
 
+  const historyFilterSql = lastSummary && coveredIds
+    ? `AND (
+        id = ?
+        OR (
+          COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.isSummary') END, 0) != 1
+          AND id NOT IN (SELECT value FROM json_each(?))
+        )
+      )`
+    : lastSummary
+      ? 'AND seq >= ?'
+      : '';
+
   const historySql = [
     `SELECT * FROM messages WHERE ${scope.sql}`,
-    lastSummary && !coveredIds ? 'AND seq >= ?' : '',
+    historyFilterSql,
+    upperSql,
     `ORDER BY ${ascendingMessageOrder}`,
   ].filter(Boolean).join(' ');
   const historyParams: Array<string | number> = [...scope.params];
-  if (lastSummary && !coveredIds) historyParams.push(lastSummary.seq);
+  if (lastSummary && coveredIds) {
+    historyParams.push(lastSummary.id, JSON.stringify(coveredIds));
+  } else if (lastSummary) {
+    historyParams.push(lastSummary.seq);
+  }
+  if (upperBoundSeq !== undefined) historyParams.push(upperBoundSeq);
 
   let history = serializeTypedMessages(
     db.prepare(historySql).all(...historyParams) as Message[],
   );
   if (coveredIds && lastSummary) {
     const summary = history.find(message => message.id === lastSummary.id);
-    const uncovered = history.filter(message => !message.metadata.isSummary && !coveredIds.has(message.id));
+    const uncovered = history.filter(message => message.id !== lastSummary.id && !message.metadata.isSummary && !coveredIds.has(message.id));
     history = summary ? [summary, ...uncovered] : uncovered;
   }
 
@@ -120,7 +143,7 @@ export async function POST(
     );
   }
 
-  const { characterId, conversationId, userName } = parsed.data;
+  const { characterId, conversationId, userName, regenerateAssistantId } = parsed.data;
   const generationType = parsed.data.generationType ?? 'normal';
 
   const db = getDb();
@@ -146,6 +169,28 @@ export async function POST(
     contextMessages = loadConversationMessagesReadOnly(db, conversationId);
   }
 
+  // 重新生成：与 chat-engine.ts 一致，以目标 assistant 回复的 seq 为上界（不含目标本身），截掉其后所有消息。
+  // 未显式指定 regenerateAssistantId 时默认取对话中最后一条 assistant 回复作为重新生成目标。
+  let regenerateTarget: { seq: number; created_at: string } | undefined;
+  if (generationType === 'regenerate') {
+    if (!conversationId) {
+      return NextResponse.json({ error: 'conversationId is required for regenerate preview' }, { status: 400 });
+    }
+    const chain = resolveConversationChain(db, conversationId);
+    const scope = buildChainMessageScope(chain);
+    regenerateTarget = (regenerateAssistantId
+      ? db.prepare(`SELECT seq, created_at FROM messages WHERE id = ? AND ${scope.sql} AND role = 'assistant'`)
+          .get(regenerateAssistantId, ...scope.params)
+      : db.prepare(`SELECT seq, created_at FROM messages WHERE ${scope.sql} AND role = 'assistant' ORDER BY seq DESC LIMIT 1`)
+          .get(...scope.params)) as { seq: number; created_at: string } | undefined;
+    if (regenerateAssistantId && !regenerateTarget) {
+      return NextResponse.json({ error: 'Regenerate target message not found' }, { status: 400 });
+    }
+    if (regenerateTarget) {
+      contextMessages = loadConversationMessagesReadOnly(db, conversationId, regenerateTarget.seq);
+    }
+  }
+
   const baseSettings = loadSettings();
   const characterMemoryMode = normalizeCharacterMemoryChatInjectionMode(character.memory_chat_injection_mode);
   // 严格禁用一切外部 embedding / reranker 调用，仅本地只读检索。
@@ -169,6 +214,8 @@ export async function POST(
         characterId,
         queryText,
         settings: previewSettings,
+        // 预览是只读干跑：注入空 markMemoriesUsed，禁止更新记忆的 usage_count / last_used_at
+        deps: { markMemoriesUsed: () => {} },
       });
       memoryText = workingMemoryPackage.text;
     } catch {
@@ -202,6 +249,7 @@ export async function POST(
   );
   const timeContext = resolveCurrentTimeContext(
     previewSettings.client_timezone ? { timeZone: previewSettings.client_timezone } : undefined,
+    regenerateTarget?.created_at,
   );
 
   const assembled = await assemblePresetPrompt(

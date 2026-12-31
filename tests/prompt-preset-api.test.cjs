@@ -617,7 +617,7 @@ test('entries reorder PUT atomically updates sort_order and rejects foreign or d
   assert.equal(okBody.ok, true);
   assert.deepEqual(okBody.entries.map(e => e.id), [e3.id, e1.id, e2.id]);
   assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.id), [e3.id, e1.id, e2.id]);
-  assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.sort_order), [0, 10, 20]);
+  assert.deepEqual(presetLib.listEntries(preset.id).map(e => e.sort_order), [10, 20, 30]);
 
   // Duplicate IDs rejected without changing DB
   assert.equal((await makeReq(preset.id, { ids: [e1.id, e1.id] })).status, 400);
@@ -735,4 +735,214 @@ test('preview POST runs assemblePresetPrompt read-only for character, conversati
   assert.equal((await callPreview(preset.id, { characterId: 'missing-char' })).status, 404);
   assert.equal((await callPreview(preset.id, { characterId: 'char-1', conversationId: 'missing-conv' })).status, 404);
   assert.equal((await callPreview('missing-preset', { characterId: 'char-1' })).status, 404);
+});
+
+function insertPreviewCharacterAndConversation(characterId = 'char-prev', conversationId = 'conv-prev') {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO characters (id, name, basic_info, system_prompt, personality, scenario, greeting, example_dialogue, other_info, image_tags, user_image_tags, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(characterId, 'Luna', 'Archivist.', 'Stay in character.', '', '', '', '', '', '', '', now, now);
+  db.prepare(`
+    INSERT INTO conversations (id, character_id, title, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(conversationId, characterId, 'Preview chat', now, now);
+  return now;
+}
+
+function insertPreviewMessage(id, conversationId, role, content, seq, metadata = '{}') {
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES (?, ?, ?, ?, 5, ?, ?, ?)
+  `).run(id, conversationId, role, content, new Date(Date.UTC(2026, 0, 1, 0, 0, seq)).toISOString(), seq, metadata);
+}
+
+function callPresetPreview(presetId, payload) {
+  const previewRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'preview', 'route.ts',
+  ));
+  return previewRoute.POST(
+    new NextRequest(`http://localhost/api/prompt-presets/${presetId}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+    { params: Promise.resolve({ id: presetId }) },
+  );
+}
+
+test('preview does not change memory usage_count or last_used_at when memories are retrieved', async () => {
+  const preset = presetLib.createPreset({ name: 'Read-only memory preview' });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Memory marker',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'memoryPackage',
+    enabled: true,
+    sort_order: 10,
+  });
+  insertPreviewCharacterAndConversation();
+  insertPreviewMessage('m-user', 'conv-prev', 'user', 'Do you remember blue scarves?', 1);
+
+  // full 注入与 local 检索两条路径都会选中这条高优先级记忆
+  db.prepare(`
+    INSERT INTO memories (id, character_id, category, content, importance, pinned, status, usage_count, last_used_at, created_at, updated_at)
+    VALUES ('mem-1', 'char-prev', 'preference', 'USER_LOVES_BLUE_SCARVES_MEMORY', 0.9, 1, 'active', 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+  `).run();
+
+  const snapshotBefore = db.prepare('SELECT * FROM memories ORDER BY id').all();
+
+  for (const mode of ['full', 'local']) {
+    // 通过角色 memory_chat_injection_mode 覆盖走 full / 非 full 两条检索路径
+    db.prepare('UPDATE characters SET memory_chat_injection_mode = ? WHERE id = ?').run(mode, 'char-prev');
+    const res = await callPresetPreview(preset.id, { characterId: 'char-prev', conversationId: 'conv-prev' });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const allText = body.messages.map(m => m.content).join('\n');
+    // 判别性样本：记忆必须真的出现在预览结果里，否则「计数没变」什么也证明不了
+    assert.ok(allText.includes('USER_LOVES_BLUE_SCARVES_MEMORY'), `memory should be present in ${mode} preview`);
+
+    // markMemoriesUsed 内部是微任务异步执行，排空微任务后再比对数据库
+    await new Promise(resolve => setImmediate(resolve));
+    const snapshotAfter = db.prepare('SELECT * FROM memories ORDER BY id').all();
+    assert.deepEqual(snapshotAfter, snapshotBefore, `preview must not modify memories table in ${mode} mode`);
+  }
+});
+
+test('preview regenerate truncates target reply and later messages (and later summaries) like chat-engine', async () => {
+  const preset = presetLib.createPreset({ name: 'Regenerate truncation preview' });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Chat history',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'chatHistory',
+    enabled: true,
+    sort_order: 10,
+  });
+  insertPreviewCharacterAndConversation('char-rg', 'conv-rg');
+  insertPreviewMessage('u1', 'conv-rg', 'user', 'USER_ONE_MARKER', 1);
+  insertPreviewMessage('a1', 'conv-rg', 'assistant', 'ASSISTANT_ONE_MARKER', 2);
+  insertPreviewMessage('u2', 'conv-rg', 'user', 'USER_TWO_MARKER', 3);
+  insertPreviewMessage('a2', 'conv-rg', 'assistant', 'ASSISTANT_TWO_MARKER', 4);
+  insertPreviewMessage('sum-late', 'conv-rg', 'system', 'SUMMARY_AFTER_TARGET_MARKER', 5, JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: [] }));
+
+  // normal：全部历史（含 u2、a2 与 summary）都在
+  const normalRes = await callPresetPreview(preset.id, {
+    characterId: 'char-rg',
+    conversationId: 'conv-rg',
+    generationType: 'normal',
+  });
+  assert.equal(normalRes.status, 200);
+  const normalText = (await normalRes.json()).messages.map(m => m.content).join('\n');
+  assert.ok(normalText.includes('USER_ONE_MARKER'));
+  assert.ok(normalText.includes('ASSISTANT_ONE_MARKER'));
+  assert.ok(normalText.includes('USER_TWO_MARKER'));
+  assert.ok(normalText.includes('ASSISTANT_TWO_MARKER'));
+  assert.ok(normalText.includes('SUMMARY_AFTER_TARGET_MARKER'));
+
+  // regenerate 指定目标 a1：截掉 a1 及之后所有消息（u2、a2 与目标之后的 summary 都不进上下文），且触发条件为 regenerate
+  const regenRes = await callPresetPreview(preset.id, {
+    characterId: 'char-rg',
+    conversationId: 'conv-rg',
+    generationType: 'regenerate',
+    regenerateAssistantId: 'a1',
+  });
+  assert.equal(regenRes.status, 200);
+  const regenBody = await regenRes.json();
+  const regenText = regenBody.messages.map(m => m.content).join('\n');
+  assert.ok(regenText.includes('USER_ONE_MARKER'), 'message before target reply should remain');
+  assert.ok(!regenText.includes('ASSISTANT_ONE_MARKER'), 'target assistant reply itself must be removed');
+  assert.ok(!regenText.includes('USER_TWO_MARKER'), 'messages after target reply must be removed');
+  assert.ok(!regenText.includes('ASSISTANT_TWO_MARKER'), 'later assistant reply must be removed');
+  assert.ok(!regenText.includes('SUMMARY_AFTER_TARGET_MARKER'), 'summary created after target must not leak into past context');
+
+  // 不传 regenerateAssistantId 时，默认重新生成最后一条 assistant 回复 a2
+  const regenLastRes = await callPresetPreview(preset.id, {
+    characterId: 'char-rg',
+    conversationId: 'conv-rg',
+    generationType: 'regenerate',
+  });
+  assert.equal(regenLastRes.status, 200);
+  const regenLastText = (await regenLastRes.json()).messages.map(m => m.content).join('\n');
+  assert.ok(regenLastText.includes('USER_ONE_MARKER'));
+  assert.ok(regenLastText.includes('ASSISTANT_ONE_MARKER'));
+  assert.ok(regenLastText.includes('USER_TWO_MARKER'));
+  assert.ok(!regenLastText.includes('ASSISTANT_TWO_MARKER'), 'last assistant reply should be the default regenerate target');
+});
+
+test('reorder keeps other sections relative order and slots so variable macro evaluation follows expected order', async () => {
+  const { assemblePresetPrompt } = require(path.join(root, 'src', 'lib', 'prompt-preset-assembler.ts'));
+  const { loadSettings } = require(path.join(root, 'src', 'lib', 'settings.ts'));
+  const reorderRoute = require(path.join(
+    root, 'src', 'app', 'api', 'prompt-presets', '[id]', 'entries', 'reorder', 'route.ts',
+  ));
+
+  const preset = presetLib.createPreset({ name: 'Interleaved macro preset' });
+  const character = {
+    id: 'char-macro',
+    name: 'Luna',
+    system_prompt: '',
+    basic_info: '',
+    personality: '',
+    scenario: '',
+    example_dialogue: '',
+  };
+  // R = 普通分区（injection_position=0），C = 聊天内注入分区（injection_position=1）
+  // 变量宏在组装期按全局 sort_order 依次执行；reader 放在不参与拖拽的末尾槽位统一读取累加结果
+  const r1 = presetLib.upsertEntry({ preset_id: preset.id, name: 'R1', role: 'system', content: '{{addvar::trace::R1,}}R1_BODY', injection_position: 0, sort_order: 0 });
+  const c1 = presetLib.upsertEntry({ preset_id: preset.id, name: 'C1', role: 'system', content: '{{addvar::trace::C1,}}C1_BODY', injection_position: 1, injection_depth: 1, sort_order: 10 });
+  const r2 = presetLib.upsertEntry({ preset_id: preset.id, name: 'R2', role: 'system', content: '{{addvar::trace::R2,}}R2_BODY', injection_position: 0, sort_order: 20 });
+  const c2 = presetLib.upsertEntry({ preset_id: preset.id, name: 'C2', role: 'system', content: '{{addvar::trace::C2,}}C2_BODY', injection_position: 1, injection_depth: 1, sort_order: 30 });
+  const r3 = presetLib.upsertEntry({ preset_id: preset.id, name: 'R3', role: 'system', content: '{{addvar::trace::R3,}}R3_BODY', injection_position: 0, sort_order: 40 });
+  const reader = presetLib.upsertEntry({ preset_id: preset.id, name: 'Reader', role: 'system', content: 'TRACE={{getvar::trace}}', injection_position: 0, sort_order: 100 });
+
+  const settings = { ...loadSettings(), memory_inject: false };
+
+  // 重排普通分区为 [R3, R1, R2]（前端 PUT 只传当前分区全部 id）
+  const res = await reorderRoute.PUT(
+    new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [r3.id, r1.id, r2.id] }),
+    }),
+    { params: Promise.resolve({ id: preset.id }) },
+  );
+  assert.equal(res.status, 200);
+
+  const allAfter = presetLib.listEntries(preset.id);
+  const byId = new Map(allAfter.map(e => [e.id, e]));
+
+  // 其他分区（in-chat）条目的 sort_order 完全不变，相对次序不变
+  assert.equal(byId.get(c1.id).sort_order, 10);
+  assert.equal(byId.get(c2.id).sort_order, 30);
+  assert.deepEqual(allAfter.filter(e => e.injection_position === 1).map(e => e.id), [c1.id, c2.id]);
+
+  // 全局 sort_order 槽位保持原交错结构，R 槽位内按拖拽结果排列
+  assert.deepEqual(allAfter.filter(e => e.id !== reader.id).map(e => e.id), [r3.id, c1.id, r1.id, c2.id, r2.id]);
+
+  // 变量宏按全部条目 sort_order 求值：C1、C2 的槽位不变，只有 R 在各自槽位上互换
+  const assembled = await assemblePresetPrompt(character, [], settings, '', undefined, preset, allAfter, {});
+  const text = assembled.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
+  assert.ok(text.includes('TRACE=R3,C1,R1,C2,R2,'), `unexpected macro trace in assembled prompt:\n${text}`);
+
+  // 重排 in-chat 分区自身：普通分区 sort_order 完全不动，in-chat 条目在 C 槽位内互换
+  const res2 = await reorderRoute.PUT(
+    new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [c2.id, c1.id] }),
+    }),
+    { params: Promise.resolve({ id: preset.id }) },
+  );
+  assert.equal(res2.status, 200);
+  const allAfterC = presetLib.listEntries(preset.id);
+  assert.deepEqual(allAfterC.filter(e => e.id !== reader.id).map(e => e.id), [r3.id, c2.id, r1.id, c1.id, r2.id]);
+  assert.equal(byId.get(reader.id) && presetLib.getEntry(reader.id).sort_order, 100);
+  const assembledC = await assemblePresetPrompt(character, [], settings, '', undefined, preset, allAfterC, {});
+  const textC = assembledC.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
+  assert.ok(textC.includes('TRACE=R3,C2,R1,C1,R2,'), `unexpected macro trace after in-chat reorder:\n${textC}`);
 });

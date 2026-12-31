@@ -33,6 +33,7 @@ import {
   type MessageSelection,
 } from '@/lib/message-selection';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
+import { isFullCharacter } from '@/lib/character-detail-cache';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
 import { loadCharacterImageList } from '@/lib/character-image-list-cache';
@@ -60,6 +61,9 @@ type ScopedModal =
   | null;
 
 interface Props extends ChatSessionOptions {
+  /** 角色详情加载失败时的错误说明（摘要已显示但设定未就绪） */
+  characterDetailError?: string | null;
+  onRetryCharacterDetail?: () => void;
   onOpenSidebar?: () => void;
   onOpenSearch?: () => void;
   /** 从图片管理跳到图片所在的消息（可能属于同角色的另一段对话） */
@@ -69,6 +73,8 @@ interface Props extends ChatSessionOptions {
 }
 
 export default function ChatView({
+  characterDetailError,
+  onRetryCharacterDetail,
   onOpenSidebar,
   onOpenSearch,
   onJumpToImage,
@@ -119,7 +125,7 @@ export default function ChatView({
 
   // 解析当前角色 + 当前模型命中的预设 ID，与服务端 resolveActivePreset 口径一致。
   const activePresetIdForDisplay = useMemo(() => {
-    if (!character) return null;
+    if (!isFullCharacter(character)) return null;
     const trimmedModel = currentModel.trim();
     if (trimmedModel && Array.isArray(character.model_preset_bindings)) {
       const matched = character.model_preset_bindings.find(b => b.model === trimmedModel);
@@ -332,7 +338,8 @@ export default function ChatView({
   }, [visibleMessages, serverTotalTokens, activeConvId]);
 
   const systemPromptParts = useMemo(() => {
-    if (!character) {
+    // 摘要尚未带设定字段时返回 0，详情到达后 character 引用变化会立即重算真实值
+    if (!character || !('system_prompt' in character)) {
       return { systemPrompt: 0, basicInfo: 0, personality: 0, scenario: 0, otherInfo: 0, exampleDialogue: 0 };
     }
     return {
@@ -616,6 +623,20 @@ export default function ChatView({
 
       <div className="flex min-h-0 flex-1">
         <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {characterDetailError && (
+            <div role="alert" className="mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              <span>{characterDetailError}</span>
+              {onRetryCharacterDetail && (
+                <button
+                  type="button"
+                  onClick={onRetryCharacterDetail}
+                  className="rounded-lg px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                >
+                  {t('common.retry')}
+                </button>
+              )}
+            </div>
+          )}
           {conversationLoadError && (
             <div role="alert" className="mx-3 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
               {t('chat.conversationLoadFailed')}: {conversationLoadError}

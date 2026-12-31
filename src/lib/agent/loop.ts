@@ -101,8 +101,18 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
       touchAgentSession(db, sessionId, now());
     })();
   };
-  const fail = (error: unknown, rounds: number): AgentTurnResult => {
+  const fail = (error: unknown, rounds: number, partialText = ''): AgentTurnResult => {
     structuredLog('error', 'agent.turn_failed', context.logFields(error), error);
+    if (partialText.trim()) {
+      try {
+        db.transaction(() => {
+          appendAgentMessage(db, sessionId, { role: 'assistant', content: partialText }, now());
+          touchAgentSession(db, sessionId, now());
+        })();
+      } catch {
+        // 半截正文保存失败不掩盖原始错误
+      }
+    }
     const message = publicErrorMessage(error, 'Agent 运行失败');
     writeEvent({ kind: 'error', message });
     return { status: 'error', rounds, error: message };
@@ -135,7 +145,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<AgentTurnR
         round -= 1;
         continue;
       }
-      return fail(error, round);
+      return fail(error, round, streamedText);
     }
 
     if (signal?.aborted) {

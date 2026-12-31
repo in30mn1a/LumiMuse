@@ -2,11 +2,13 @@
 
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { ArrowLeftIcon } from '@/components/ui/icons';
 import RegexScriptsManager from '@/components/regex/RegexScriptsManager';
 
 export default function GlobalRegexScriptsPage() {
   const { t } = useTranslation();
+  useDocumentTitle('regex.pageTitle');
 
   return (
     <div className="min-h-screen bg-bg">
@@ -26,7 +28,7 @@ export default function GlobalRegexScriptsPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl px-4 py-6 sm:px-6">
+      <main id="main-content" tabIndex={-1} className="mx-auto max-w-4xl px-4 py-6 sm:px-6">
         <section className="surface-panel p-5">
           <RegexScriptsManager
             scope="global"

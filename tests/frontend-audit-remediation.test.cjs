@@ -40,7 +40,7 @@ test('new chat rejects a late A response after A → B → A and leaves a newer 
   const { useNewChat } = require('../src/hooks/chat/useNewChat.ts');
   const selected = [], refreshed = [];
   const { result, rerender } = renderHook(({ id }) => useNewChat({
-    character: { id }, selectActiveConvId: id => selected.push(id),
+    character: { id, greeting: '' }, selectActiveConvId: id => selected.push(id),
     refreshConversationState: async id => refreshed.push(id), showToast() {}, t,
   }), { initialProps: { id: 'a' } });
   let old, next;

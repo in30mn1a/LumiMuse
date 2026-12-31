@@ -28,6 +28,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useTranslation } from '@/lib/i18n-context';
+import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
 import {
@@ -327,6 +328,7 @@ export default function PresetDetailPage({ params }: Props) {
   const [preset, setPreset] = useState<Pick<PromptPreset,
     'id' | 'name' | 'description' | 'story_plot_strip' | 'strip_tags' | 'import_warnings'
   > | null>(null);
+  useDocumentTitle('title.promptPresetDetail', preset?.name);
   const [newTagInput, setNewTagInput] = useState('');
   const [entries, setEntries] = useState<PresetEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -710,25 +712,27 @@ export default function PresetDetailPage({ params }: Props) {
   );
 
   if (loading) return (
-    <div className="app-shell min-h-dvh px-4 py-4" aria-busy="true">
+    <main id="main-content" tabIndex={-1} className="app-shell min-h-dvh px-4 py-4" aria-busy="true">
       <div className="surface-panel mx-auto max-w-5xl">
         <ContentState mode="loading" title={t('preset.loading')} />
       </div>
-    </div>
+    </main>
   );
   if (loadError && !preset) {
     return (
-      <div role="alert" className="m-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">
-        {t('preset.loadError')}: {loadError}
-      </div>
+      <main id="main-content" tabIndex={-1}>
+        <div role="alert" className="m-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">
+          {t('preset.loadError')}: {loadError}
+        </div>
+      </main>
     );
   }
   if (!preset) return (
-    <div className="app-shell min-h-dvh px-4 py-4">
+    <main id="main-content" tabIndex={-1} className="app-shell min-h-dvh px-4 py-4">
       <ContentState mode="empty" title={t('preset.notFound')} action={(
         <Link href="/settings/prompt-presets" className="soft-button soft-button-secondary">{t('preset.backList')}</Link>
       )} />
-    </div>
+    </main>
   );
 
   const legacyStoryPlotMode = usesLegacyStoryPlotRules(preset.strip_tags);
@@ -850,6 +854,7 @@ export default function PresetDetailPage({ params }: Props) {
           </div>
         </header>
 
+        <main id="main-content" tabIndex={-1} className="flex flex-col gap-4">
         {loadError && (
           <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">
             {t('preset.loadError')}: {loadError}
@@ -1173,6 +1178,7 @@ export default function PresetDetailPage({ params }: Props) {
           }}
           onCancel={() => setConfirmDiscardOpen(false)}
         />
+        </main>
       </div>
     </div>
   );

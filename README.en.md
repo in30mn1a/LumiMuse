@@ -311,7 +311,7 @@ The default `full` mode injects every active memory on purpose: character qualit
 
 <br/>
 
-Yes, in JSON form. Cards embedded in PNG images are not supported yet, and extension fields such as lorebooks may not be restored in full. Importing a preset produces a compatibility report.
+Yes: character cards in JSON or PNG, and prompt presets in JSON. Extension fields such as embedded lorebooks, nicknames, and group greetings are not imported yet; the import result explicitly lists the dropped fields, and preset imports produce a compatibility report.
 
 </details>
 

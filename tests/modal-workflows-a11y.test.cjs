@@ -760,7 +760,10 @@ test('Modal background inert leaves toast viewport clickable and exposed to assi
     node = node.parentElement;
   }
   fireEvent.click(toastDismiss);
-  assert.ok(within(document.body).queryByRole('alert') === null, 'toast dismiss button should still work while modal is open');
+  const remainingAlert = within(document.body).getByRole('alert');
+  assert.equal(remainingAlert.textContent, '', 'toast dismiss button should still work while modal is open');
+  assert.ok(within(remainingAlert).queryByRole('button', { name: 'common.close' }) === null, 'dismissed toast close button should be removed');
+  assert.match(remainingAlert.className, /\bsr-only\b/, 'empty persistent alert region should remain sr-only');
 });
 
 test('Modal skips an already-mounted persistent toast container marked data-modal-exempt', () => {

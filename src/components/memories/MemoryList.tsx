@@ -9,6 +9,7 @@ import { expectOkResponse, parseJsonResponse } from '@/lib/http';
 import { PlusIcon, SearchIcon, SparkIcon, TrashIcon } from '@/components/ui/icons';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import ContentState from '@/components/ui/ContentState';
+import InlineNotice from '@/components/ui/InlineNotice';
 
 interface Props {
   characterId: string | null;
@@ -390,11 +391,13 @@ export default function MemoryList({ characterId, refreshNonce = 0, onNestedModa
                   {t('memory.selectedCount').replace('{count}', String(validSelectedIds.size))}
                 </span>
               )}
-              {batchDeleteError && (
-                <span className="rounded-full border border-red-200/70 bg-red-50/90 px-3 py-1 text-red-600">
-                  {batchDeleteError}
-                </span>
-              )}
+              <InlineNotice
+                tone="error"
+                as="span"
+                className="rounded-full border border-red-200/70 bg-red-50/90 px-3 py-1 text-red-600"
+              >
+                {batchDeleteError || null}
+              </InlineNotice>
             </div>
           )}
 

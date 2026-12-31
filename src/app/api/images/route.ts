@@ -37,12 +37,24 @@ function parseTimestampMs(raw: string | null | undefined, boundary: 'start' | 'e
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
+  // 纯日期按用户本地时区的日界切分，避免东八区 0–8 点的图片被算进前一天。
   if (DATE_ONLY_PATTERN.test(trimmed)) {
-    const suffix = boundary === 'end' ? 'T23:59:59.999Z' : 'T00:00:00.000Z';
-    const ms = Date.parse(`${trimmed}${suffix}`);
-    return Number.isFinite(ms) ? ms : null;
+    const [yearStr, monthStr, dayStr] = trimmed.split('-');
+    const year = Number(yearStr);
+    const month = Number(monthStr);
+    const day = Number(dayStr);
+    const localDate = boundary === 'end'
+      ? new Date(year, month - 1, day, 23, 59, 59, 999)
+      : new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (
+      localDate.getFullYear() !== year
+      || localDate.getMonth() !== month - 1
+      || localDate.getDate() !== day
+    ) return null;
+    return localDate.getTime();
   }
 
+  // messages.created_at 存的是 UTC（ISO 字符串或 SQLite datetime('now') 的 UTC 格式）。
   const normalized = SQLITE_TIMESTAMP_PATTERN.test(trimmed)
     ? `${trimmed.replace(' ', 'T')}Z`
     : trimmed;
@@ -75,7 +87,7 @@ export async function GET(request: NextRequest) {
     INNER JOIN characters ON characters.id = conversations.character_id
     WHERE messages.role = 'assistant'
       AND messages.metadata IS NOT NULL
-      AND messages.metadata LIKE '%generatedImages%'
+      AND messages.metadata LIKE '%"generatedImages"%'
   `;
   const sqlParams: unknown[] = [];
 
@@ -176,7 +188,7 @@ export async function DELETE(request: NextRequest) {
       FROM messages
       WHERE role = 'assistant'
         AND metadata IS NOT NULL
-        AND metadata LIKE '%generatedImages%'
+        AND metadata LIKE '%"generatedImages"%'
     `).all() as Array<{ id: string; metadata: string }>;
 
     const cleanup = db.transaction(() => {

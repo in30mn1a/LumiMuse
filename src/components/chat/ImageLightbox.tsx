@@ -16,6 +16,8 @@ import {
   WandIcon,
 } from '@/components/ui/icons';
 import Modal from '@/components/ui/Modal';
+import ConfirmModal from '@/components/ui/ConfirmModal';
+import { useToast } from '@/components/ui/Toast';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 
 function isPageZoomed(): boolean {
@@ -79,12 +81,46 @@ export interface ImageLightboxProps {
   initialIndex: number;
   onClose: () => void;
   onConfirm?: (index: number) => void;
+  /**
+   * 删除当前图片。大图内统一先弹 ConfirmModal 确认后再调用；默认文案说明会移除该图在所有对话中的引用。
+   */
   onDelete?: (index: number) => void;
-  onReusePrompt?: (item: ImageLightboxItem, index: number) => void;
+  /** 自定义删除确认文案（例如聊天内大图只移除当前消息里的版本时传入对应说明） */
+  deleteConfirmBody?: string;
+  /** 外层正在删除中（如等待 DELETE 接口返回）时确认按钮显示忙碌态 */
+  deleting?: boolean;
   onJumpToMessage?: (item: ImageLightboxItem, index: number) => void;
   onSetAsAvatar?: (item: ImageLightboxItem, index: number) => void | Promise<void>;
   settingAvatar?: boolean;
   onNotify?: (message: string, type?: 'error' | 'info') => void;
+}
+
+/**
+ * 大图打开期间锁定文档滚动，防止 iOS 等触屏上背后的图库/聊天页面跟着滑动。
+ * 引用计数避免与侧栏抽屉等其它滚动锁互相覆盖，关闭后恢复原值。
+ */
+let bodyScrollLockCount = 0;
+let savedBodyStyles: { overflow: string; overscrollBehavior: string } | null = null;
+
+function acquireBodyScrollLock(): () => void {
+  const body = document.body;
+  if (bodyScrollLockCount === 0) {
+    savedBodyStyles = { overflow: body.style.overflow, overscrollBehavior: body.style.overscrollBehavior };
+    body.style.overflow = 'hidden';
+    body.style.overscrollBehavior = 'none';
+  }
+  bodyScrollLockCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
+    if (bodyScrollLockCount === 0 && savedBodyStyles) {
+      body.style.overflow = savedBodyStyles.overflow;
+      body.style.overscrollBehavior = savedBodyStyles.overscrollBehavior;
+      savedBodyStyles = null;
+    }
+  };
 }
 
 /** 共享富媒体大图查看弹窗：键盘导航、提示词检视/复制/复用、下载、跳回消息与设为头像 */
@@ -94,17 +130,21 @@ export function ImageLightbox({
   onClose,
   onConfirm,
   onDelete,
-  onReusePrompt,
+  deleteConfirmBody,
+  deleting = false,
   onJumpToMessage,
   onSetAsAvatar,
   settingAvatar = false,
   onNotify,
 }: ImageLightboxProps) {
   const { t } = useTranslation();
+  const { showToast } = useToast();
+  const notify = onNotify ?? ((message: string, type?: 'error' | 'info') => showToast(message, type));
   const [idx, setIdx] = useState(initialIndex);
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [infoExpanded, setInfoExpanded] = useState(true);
+  const [infoExpanded, setInfoExpanded] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const pageZoomed = useSyncExternalStore(subscribeToPageZoom, isPageZoomed, () => false);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressImageClickRef = useRef(false);
@@ -124,6 +164,8 @@ export function ImageLightbox({
     setCopied(false);
   }, [total]);
 
+  useEffect(() => acquireBodyScrollLock(), []);
+
   useEffect(() => {
     return () => {
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
@@ -132,6 +174,7 @@ export function ImageLightbox({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (confirmDeleteOpen) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableEventTarget(event.target)) return;
       if (event.key === 'ArrowLeft') {
@@ -148,7 +191,7 @@ export function ImageLightbox({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [goNext, goPrev, safeIdx, total]);
+  }, [confirmDeleteOpen, goNext, goPrev, safeIdx, total]);
 
   if (!img) return null;
 
@@ -159,10 +202,17 @@ export function ImageLightbox({
       setCopied(true);
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
-      onNotify?.(t('lightbox.promptCopied'), 'info');
+      notify(t('lightbox.promptCopied'), 'info');
     } catch {
-      onNotify?.(t('lightbox.copyFailed'), 'error');
+      notify(t('lightbox.copyFailed'), 'error');
     }
+  };
+
+  const handleConfirmDelete = () => {
+    if (!onDelete || deleting) return;
+    setConfirmDeleteOpen(false);
+    onDelete(safeIdx);
+    onClose();
   };
 
   const handleDownload = async () => {
@@ -184,7 +234,7 @@ export function ImageLightbox({
       document.body.removeChild(a);
       URL.revokeObjectURL(objectUrl);
     } catch {
-      onNotify?.(t('chat.imageDownloadFail'), 'error');
+      notify(t('chat.imageDownloadFail'), 'error');
     } finally {
       setDownloading(false);
     }
@@ -235,8 +285,8 @@ export function ImageLightbox({
   };
 
   const createdLabel = formatCreatedAt(img.createdAt);
-  const lightboxButton = 'flex h-10 w-10 items-center justify-center touch-manipulation rounded-xl bg-white/10 text-white/85 backdrop-blur-sm transition-colors hover:bg-white/20 hover:text-white disabled:opacity-30 disabled:hover:bg-white/10 disabled:hover:text-white/85';
-  const lightboxAccentButton = 'flex h-10 w-10 items-center justify-center touch-manipulation rounded-xl bg-accent/85 text-white backdrop-blur-sm transition-colors hover:bg-accent';
+  const lightboxButton = 'flex h-9 w-9 shrink-0 items-center justify-center touch-manipulation rounded-xl bg-white/10 text-white/85 backdrop-blur-sm transition-colors hover:bg-white/20 hover:text-white disabled:opacity-30 disabled:hover:bg-white/10 disabled:hover:text-white/85 sm:h-10 sm:w-10';
+  const lightboxAccentButton = 'flex h-9 w-9 shrink-0 items-center justify-center touch-manipulation rounded-xl bg-accent/85 text-white backdrop-blur-sm transition-colors hover:bg-accent sm:h-10 sm:w-10';
   const actionPillButton = 'inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-white/12 px-2.5 py-1.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/22 hover:text-white disabled:cursor-not-allowed disabled:opacity-50';
 
   const safeAreaToolbarStyle: React.CSSProperties = {
@@ -265,7 +315,7 @@ export function ImageLightbox({
         style={safeAreaToolbarStyle}
       >
         <div
-          className="pointer-events-auto flex max-w-full flex-wrap justify-end gap-2"
+          className="pointer-events-auto flex max-w-full flex-nowrap items-center justify-end gap-1 sm:gap-2"
           onClick={e => e.stopPropagation()}
           onPointerDown={e => e.stopPropagation()}
           onTouchStart={e => e.stopPropagation()}
@@ -282,7 +332,7 @@ export function ImageLightbox({
               >
                 ‹
               </button>
-              <span className="flex h-10 min-w-14 items-center justify-center rounded-xl bg-black/40 px-3 text-sm text-white/85 backdrop-blur-sm">
+              <span className="flex h-9 min-w-11 shrink-0 items-center justify-center rounded-xl bg-black/40 px-2 text-xs text-white/85 backdrop-blur-sm sm:h-10 sm:min-w-14 sm:px-3 sm:text-sm">
                 {safeIdx + 1} / {total}
               </span>
               <button
@@ -323,7 +373,8 @@ export function ImageLightbox({
           {onDelete && (
             <button
               type="button"
-              onClick={() => { onDelete(safeIdx); onClose(); }}
+              onClick={() => setConfirmDeleteOpen(true)}
+              disabled={deleting}
               className={lightboxButton}
               title={t('message.imageDeleteTitle')}
               aria-label={t('message.imageDeleteTitle')}
@@ -431,10 +482,10 @@ export function ImageLightbox({
                 </button>
               )}
 
-              {onReusePrompt && img.prompt && (
+              {img.prompt && (
                 <button
                   type="button"
-                  onClick={() => onReusePrompt(img, safeIdx)}
+                  onClick={() => void handleCopyPrompt()}
                   className={actionPillButton}
                 >
                   <WandIcon className="h-3.5 w-3.5" />
@@ -483,18 +534,35 @@ export function ImageLightbox({
   );
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      ariaLabel={t('message.imagePreviewTitle')}
-      padded={false}
-      viewportBound={false}
-      scrollable={false}
-      overlayClassName="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm"
-      dialogClassName="relative flex h-full w-full flex-col items-center justify-center bg-transparent outline-none"
-    >
-      {content}
-    </Modal>
+    <>
+      <Modal
+        open
+        onClose={onClose}
+        ariaLabel={t('message.imagePreviewTitle')}
+        initialFocus="dialog"
+        suspended={confirmDeleteOpen}
+        padded={false}
+        viewportBound={false}
+        scrollable={false}
+        overlayClassName="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm"
+        dialogClassName="relative flex h-full w-full flex-col items-center justify-center bg-transparent outline-none"
+      >
+        {content}
+      </Modal>
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        title={t('message.imageDeleteTitle')}
+        message={deleteConfirmBody ?? t('gallery.deleteSingleConfirmBody')}
+        confirmLabel={t('gallery.deleteConfirmAction')}
+        danger
+        busy={deleting}
+        overlayClassName="fixed inset-0 z-[140] flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-sm"
+        onCancel={() => {
+          if (!deleting) setConfirmDeleteOpen(false);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
+    </>
   );
 }
 

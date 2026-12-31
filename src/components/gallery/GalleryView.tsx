@@ -8,9 +8,9 @@ import type { GalleryImageItem } from '@/lib/generated-image-assets';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonArrayResponse, parseJsonResponse } from '@/lib/http';
-import { copyTextToClipboard } from '@/lib/clipboard';
 import { forgetImageBlobs, peekImageBlob, warmImageBlobs } from '@/lib/image-blob-cache';
 import { resetCharacterImageListCache } from '@/lib/character-image-list-cache';
+import { clearCachedMessages } from '@/lib/chat-message-cache';
 import { useToast } from '@/components/ui/Toast';
 import ContentState from '@/components/ui/ContentState';
 import ConfirmModal from '@/components/ui/ConfirmModal';
@@ -38,6 +38,18 @@ export interface GalleryApiResponse {
   pageSize: number;
   totalPages: number;
   hasMore: boolean;
+}
+
+/** 把 <input type="date"> 的 YYYY-MM-DD 按浏览器本地时区转成日界 ISO 串，避免服务器时区与用户本地不一致时错位。 */
+function localDateBoundaryIso(dateStr: string, boundary: 'start' | 'end'): string {
+  const [yearStr, monthStr, dayStr] = dateStr.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  const local = boundary === 'start'
+    ? new Date(year, month - 1, day, 0, 0, 0, 0)
+    : new Date(year, month - 1, day, 23, 59, 59, 999);
+  return local.toISOString();
 }
 
 async function fetchImagesWithConcurrency(images: GalleryImageItem[]): Promise<Array<{ blob: Blob; url: string }>> {
@@ -80,7 +92,8 @@ export default function GalleryView() {
   const [settledKey, setSettledKey] = useState('');
   const [loadError, setLoadError] = useState('');
 
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 用 Map 按 url 记录完整的已选图片：跨页翻页时保留其它页的条目，下载与删除才能覆盖全部已选
+  const [selected, setSelected] = useState<Map<string, GalleryImageItem>>(new Map());
   const [downloading, setDownloading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -130,8 +143,8 @@ export default function GalleryView() {
         params.set('pageSize', String(PAGE_SIZE));
         if (characterId) params.set('characterId', characterId);
         if (debouncedQuery) params.set('q', debouncedQuery);
-        if (fromDate) params.set('from', fromDate);
-        if (toDate) params.set('to', toDate);
+        if (fromDate) params.set('from', localDateBoundaryIso(fromDate, 'start'));
+        if (toDate) params.set('to', localDateBoundaryIso(toDate, 'end'));
 
         const data = await parseJsonResponse<GalleryApiResponse>(
           await fetch(`/api/images?${params.toString()}`),
@@ -167,13 +180,13 @@ export default function GalleryView() {
     setFromDate('');
     setToDate('');
     setPage(1);
-    setSelected(new Set());
+    setSelected(new Map());
   };
 
   const handleFilterChange = (updater: () => void) => {
     updater();
     setPage(1);
-    setSelected(new Set());
+    setSelected(new Map());
     setPreviewIndex(null);
   };
 
@@ -181,21 +194,21 @@ export default function GalleryView() {
 
   const toggleSelectAllCurrent = () => {
     setSelected(prev => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       if (allCurrentSelected) {
         for (const item of items) next.delete(item.url);
       } else {
-        for (const item of items) next.add(item.url);
+        for (const item of items) next.set(item.url, item);
       }
       return next;
     });
   };
 
-  const toggleItemSelection = (url: string) => {
+  const toggleItemSelection = (item: GalleryImageItem) => {
     setSelected(prev => {
-      const next = new Set(prev);
-      if (next.has(url)) next.delete(url);
-      else next.add(url);
+      const next = new Map(prev);
+      if (next.has(item.url)) next.delete(item.url);
+      else next.set(item.url, item);
       return next;
     });
   };
@@ -214,7 +227,7 @@ export default function GalleryView() {
 
       const deletedSet = new Set(urls);
       setSelected(prev => {
-        const next = new Set(prev);
+        const next = new Map(prev);
         for (const url of deletedSet) next.delete(url);
         return next;
       });
@@ -222,6 +235,8 @@ export default function GalleryView() {
       setDeleteConfirmOpen(false);
 
       resetCharacterImageListCache();
+      // 同步失效聊天消息缓存（内存 + IndexedDB）：返回聊天或从图库跳回对话时不会先看到已删的旧图
+      clearCachedMessages();
       try {
         await forgetImageBlobs(data.deletedUrls ?? []);
       } catch {
@@ -249,7 +264,8 @@ export default function GalleryView() {
     try {
       const { default: JSZip } = await import('jszip');
       const zip = new JSZip();
-      const selectedImages = items.filter(img => selected.has(img.url));
+      // 取全部已选条目（包含其它页已选但当前页未展示的图片），与按钮上的数量一致
+      const selectedImages = [...selected.values()];
       const blobs = await fetchImagesWithConcurrency(selectedImages);
       for (const { blob, url } of blobs) {
         const ext = url.split('.').pop()?.split('?')[0] ?? 'png';
@@ -276,14 +292,13 @@ export default function GalleryView() {
     }
   };
 
-  const navigateToSourceChat = (item: ImageLightboxItem, reusePrompt?: string) => {
+  const navigateToSourceChat = (item: ImageLightboxItem) => {
     if (!item.characterId || !item.conversationId) return;
     const payload = {
       characterId: item.characterId,
       conversationId: item.conversationId,
       messageId: item.messageId ?? null,
       imageId: item.imageId ?? null,
-      prompt: reusePrompt ?? null,
     };
     try {
       sessionStorage.setItem(GALLERY_JUMP_STORAGE_KEY, JSON.stringify(payload));
@@ -297,21 +312,6 @@ export default function GalleryView() {
     if (item.imageId) query.set('imageId', item.imageId);
     setPreviewIndex(null);
     router.push(`/?${query.toString()}`);
-  };
-
-  const handleReusePrompt = async (item: ImageLightboxItem) => {
-    if (!item.prompt) return;
-    try {
-      await copyTextToClipboard(item.prompt);
-    } catch {
-      // 复制失败时依然跳转到源对话并填入提示词
-    }
-    if (item.characterId && item.conversationId) {
-      showToast(t('gallery.promptReused'), 'info');
-      navigateToSourceChat(item, item.prompt);
-    } else {
-      showToast(t('lightbox.promptCopied'), 'info');
-    }
   };
 
   const handleSetAsAvatar = async (item: ImageLightboxItem) => {
@@ -560,7 +560,7 @@ export default function GalleryView() {
                         }`}
                         onClick={e => {
                           e.stopPropagation();
-                          toggleItemSelection(key);
+                          toggleItemSelection(img);
                         }}
                         aria-label={isSelected ? t('chat.imageUnselect') : t('chat.imageSelect')}
                         aria-pressed={isSelected}
@@ -618,10 +618,10 @@ export default function GalleryView() {
           images={lightboxItems}
           initialIndex={previewIndex}
           onClose={() => setPreviewIndex(null)}
-          onReusePrompt={item => void handleReusePrompt(item)}
           onJumpToMessage={item => navigateToSourceChat(item)}
           onSetAsAvatar={item => handleSetAsAvatar(item)}
           settingAvatar={settingAvatar}
+          deleting={deleting}
           onDelete={idx => {
             const target = lightboxItems[idx];
             if (target) void executeDelete([target.url]);
@@ -639,7 +639,7 @@ export default function GalleryView() {
         danger
         busy={deleting}
         onCancel={() => setDeleteConfirmOpen(false)}
-        onConfirm={() => void executeDelete([...selected])}
+        onConfirm={() => void executeDelete([...selected.keys()])}
       />
     </div>
   );

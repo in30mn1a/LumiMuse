@@ -32,7 +32,6 @@ interface GalleryJumpPayload {
   conversationId: string;
   messageId: string | null;
   imageId: string | null;
-  prompt: string | null;
 }
 
 function consumeGalleryJump(): GalleryJumpPayload | null {
@@ -47,7 +46,6 @@ function consumeGalleryJump(): GalleryJumpPayload | null {
           conversationId: parsed.conversationId,
           messageId: typeof parsed.messageId === 'string' ? parsed.messageId : null,
           imageId: typeof parsed.imageId === 'string' ? parsed.imageId : null,
-          prompt: typeof parsed.prompt === 'string' ? parsed.prompt : null,
         };
       }
     }
@@ -64,7 +62,6 @@ function consumeGalleryJump(): GalleryJumpPayload | null {
     conversationId,
     messageId: params.get('messageId'),
     imageId: params.get('imageId'),
-    prompt: params.get('prompt'),
   };
 }
 
@@ -98,7 +95,6 @@ export default function Home() {
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [prefillPrompt, setPrefillPrompt] = useState<{ text: string; requestId: number } | null>(null);
   // null = 全局搜索（侧栏 / Ctrl+K）；非空 = 只搜该角色（聊天页顶部搜索）
   const [searchCharacterId, setSearchCharacterId] = useState<string | null>(null);
   const selectionGenerationRef = useRef(0);
@@ -140,9 +136,6 @@ export default function Home() {
             targetRequestId: jump.messageId ? generation : null,
             searchHighlightRanges: [],
           });
-          if (jump.prompt) {
-            setPrefillPrompt({ text: jump.prompt, requestId: generation });
-          }
         })
         .catch(() => {/* 角色已删除或离线：留在首页 */});
       return;
@@ -296,10 +289,6 @@ export default function Home() {
     });
   }, []);
 
-  const handlePrefillPromptConsumed = useCallback((requestId: number) => {
-    setPrefillPrompt(current => (current?.requestId === requestId ? null : current));
-  }, []);
-
   // Ctrl+K / Cmd+K 打开全局搜索
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -418,8 +407,6 @@ export default function Home() {
             void handleConversationSelect(selectedCharacterId, conversationId, messageId, undefined, imageId);
           }}
           onSidebarChatChange={handleSidebarChatChange}
-          prefillPrompt={prefillPrompt}
-          onPrefillPromptConsumed={handlePrefillPromptConsumed}
         />
       </main>
 

@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,19 +63,18 @@ function requireWithMocks(modulePath, mocks) {
 }
 
 test.afterEach(() => cleanup());
-test.after(() => {
+test.after(async () => {
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('ImageLightbox renders full prompt, metadata, keyboard navigation, copy, reuse, jump, and set-as-avatar', async () => {
   const user = userEvent.setup({ document });
   const copiedTexts = [];
-  const reused = [];
   const jumped = [];
   const avatarTargets = [];
+  const notified = [];
   let closed = 0;
 
   const { ImageLightbox } = requireWithMocks('../src/components/chat/ImageLightbox.tsx', {
@@ -118,12 +118,15 @@ test('ImageLightbox renders full prompt, metadata, keyboard navigation, copy, re
     images,
     initialIndex: 0,
     onClose: () => { closed += 1; },
-    onReusePrompt: item => reused.push(item.prompt),
     onJumpToMessage: item => jumped.push(item.messageId),
     onSetAsAvatar: item => avatarTargets.push({ characterId: item.characterId, url: item.url }),
+    onNotify: (message, type) => notified.push({ message, type }),
   }));
 
   const dialog = within(document.body).getByRole('dialog');
+  // 信息面板默认收起，点开后再显示提示词与角色信息
+  assert.ok(within(dialog).queryByTestId('lightbox-prompt') === null);
+  await user.click(within(dialog).getByRole('button', { name: 'lightbox.showDetails' }));
   assert.equal(within(dialog).getByTestId('lightbox-prompt').textContent, images[0].prompt);
   assert.ok(within(dialog).getByText('Alice'));
   assert.ok(within(dialog).getByText('Library Afternoon'));
@@ -139,11 +142,12 @@ test('ImageLightbox renders full prompt, metadata, keyboard navigation, copy, re
   });
   assert.ok(within(dialog).getByText('Bob'));
 
-  // Reuse prompt, jump to message, set as avatar
+  // Reuse prompt (copies to clipboard and notifies), jump to message, set as avatar
   await user.click(within(dialog).getByRole('button', { name: 'lightbox.reusePrompt' }));
   await user.click(within(dialog).getByRole('button', { name: 'chat.imageJumpToMessage' }));
   await user.click(within(dialog).getByRole('button', { name: 'lightbox.setAsAvatar' }));
-  assert.deepEqual(reused, [images[1].prompt]);
+  await waitFor(() => assert.deepEqual(copiedTexts, [images[0].prompt, images[1].prompt]));
+  assert.ok(notified.some(n => n.message === 'lightbox.promptCopied'));
   assert.deepEqual(jumped, ['msg-2']);
   assert.deepEqual(avatarTargets, [{ characterId: 'char-2', url: images[1].url }]);
 
@@ -254,8 +258,9 @@ test('GalleryView filters via GET /api/images, updates avatar via PUT /api/chara
   const openBtn = await view.findByRole('button', { name: 'gallery.openImageAria' });
   await user.click(openBtn);
 
-  // Lightbox opens with full prompt and Set as avatar works
+  // Lightbox opens with details collapsed; expand to view prompt and set avatar
   const dialog = within(document.body).getByRole('dialog');
+  await user.click(within(dialog).getByRole('button', { name: 'lightbox.showDetails' }));
   assert.equal(within(dialog).getByTestId('lightbox-prompt').textContent, 'moonlit forest spirit');
   await user.click(within(dialog).getByRole('button', { name: 'lightbox.setAsAvatar' }));
 

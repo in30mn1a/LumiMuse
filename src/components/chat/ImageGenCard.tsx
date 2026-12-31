@@ -229,11 +229,7 @@ export function ImageGenCard({
           onClose={() => setLightboxIndex(null)}
           onConfirm={onSetPrimary ? (idx) => onSetPrimary(allImages[idx].id) : undefined}
           onDelete={onDelete ? (idxToDelete) => onDelete(messageId, img.id, allImages[idxToDelete].id) : undefined}
-          onReusePrompt={onRegenerate || onEditPrompt ? (item) => {
-            setLightboxIndex(null);
-            setPromptValue(item.prompt);
-            setEditingPrompt(true);
-          } : undefined}
+          deleteConfirmBody={t('message.imageDeleteVersionConfirmBody')}
         />
       )}
     </>

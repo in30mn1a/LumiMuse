@@ -18,8 +18,14 @@ import PresetSelectField from '@/components/ui/PresetSelectField';
 import ModelPresetBindingsField from '@/components/ui/ModelPresetBindingsField';
 import CharacterTaskModelsField from '@/components/ui/CharacterTaskModelsField';
 import { CharacterExportDialog } from '@/components/characters/CharacterExportDialog';
+import {
+  CharacterBackupScopeChecklist,
+  DEFAULT_CHARACTER_BACKUP_PARTS,
+  isBackupScopeEmpty,
+} from '@/components/characters/CharacterBackupScopeChecklist';
 import CharacterTokenBudgetBar from '@/components/characters/CharacterTokenBudgetBar';
 import CompiledPromptPreviewPanel from '@/components/characters/CompiledPromptPreviewPanel';
+import type { BackupParts } from '@/lib/character-portability/format';
 import { estimatePersonaTokens } from '@/lib/character-prompt-preview';
 import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
@@ -82,13 +88,9 @@ function ImportDialog({
   }) => void;
 }) {
   const { t } = useTranslation();
-  const [includeCharacter, setIncludeCharacter] = useState(true);
-  const [includeMemories, setIncludeMemories] = useState(true);
-  const [includeConversations, setIncludeConversations] = useState(true);
-  const [includeProfiles, setIncludeProfiles] = useState(true);
-  // embedding 默认关闭，与 ExportDialog 对称
-  const [includeEmbeddings, setIncludeEmbeddings] = useState(false);
-  const nothingSelected = !includeCharacter && !includeMemories && !includeConversations && !includeProfiles;
+  const [parts, setParts] = useState<BackupParts>(DEFAULT_CHARACTER_BACKUP_PARTS);
+  const { includeCharacter, includeMemories, includeConversations, includeProfiles, includeEmbeddings } = parts;
+  const nothingSelected = isBackupScopeEmpty(parts);
 
   return (
     <Modal open onClose={() => { if (!busy) onCancel(); }} title={t('import.characterTitle')} maxWidth="max-w-sm">
@@ -97,40 +99,7 @@ function ImportDialog({
         {t('import.characterMemoryRisk')}
       </p>
       <p className="mb-5 truncate rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-xs text-text-muted">{fileName}</p>
-      <fieldset disabled={busy} className="space-y-2 disabled:opacity-60">
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeCharacter} onChange={e => setIncludeCharacter(e.target.checked)} />
-          {t('export.includeCharacters')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input
-            type="checkbox"
-            checked={includeMemories}
-            onChange={e => {
-              setIncludeMemories(e.target.checked);
-              if (!e.target.checked) setIncludeEmbeddings(false);
-            }}
-          />
-          {t('export.includeMemories')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeConversations} onChange={e => setIncludeConversations(e.target.checked)} />
-          {t('export.includeConversations')}
-        </label>
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm text-text-secondary">
-          <input type="checkbox" checked={includeProfiles} onChange={e => setIncludeProfiles(e.target.checked)} />
-          {t('export.includeProfiles')}
-        </label>
-        <label className={`flex items-center gap-3 rounded-2xl border border-border-light bg-surface/70 px-4 py-3 text-sm ${includeMemories ? 'cursor-pointer text-text-secondary' : 'cursor-not-allowed opacity-50'}`}>
-          <input
-            type="checkbox"
-            checked={includeMemories && includeEmbeddings}
-            disabled={!includeMemories}
-            onChange={e => setIncludeEmbeddings(e.target.checked)}
-          />
-          {t('export.includeEmbeddings')}
-        </label>
-      </fieldset>
+      <CharacterBackupScopeChecklist value={parts} onChange={setParts} disabled={busy} />
       <div className="mt-5 flex justify-end gap-2">
         <button onClick={onCancel} disabled={busy} className="soft-button soft-button-secondary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50">{t('common.cancel')}</button>
         <button

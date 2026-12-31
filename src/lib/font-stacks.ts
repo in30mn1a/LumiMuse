@@ -7,11 +7,11 @@ export const FONT_STACKS: Record<FontStyle, string> = {
   serif: "'Noto Serif SC', 'Source Han Serif SC', 'SimSun', Georgia, serif",
 };
 
-/** 字体大小档位：通过修改 html 根 font-size 缩放 rem 体系（Tailwind text-* 等会跟随） */
+/** 字体大小档位：通过修改 html 根 font-size 相对百分比缩放 rem 体系（尊重浏览器默认字号偏好） */
 export const FONT_SIZES: Record<FontSize, string> = {
-  small: '14px',
-  medium: '16px',
-  large: '18px',
+  small: '87.5%',
+  medium: '100%',
+  large: '112.5%',
 };
 
 /** 应用字体风格到页面 */

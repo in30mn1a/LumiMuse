@@ -90,6 +90,7 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
       onClose={dateOpen ? closeCalendar : onClose}
       ariaLabel={t('search.placeholder') || t('search.dialogLabel')}
       padded={false}
+      scrollable={false}
       dialogClassName="surface-panel w-full max-w-xl overflow-hidden outline-none"
       overlayClassName="fixed inset-0 z-[70] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-sm"
     >
@@ -99,6 +100,7 @@ export default function GlobalSearch({ open, onClose, characterId = null, onConv
           <SearchIcon className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             ref={inputRef}
+            aria-label={t('search.inputLabel')}
             value={query}
             onFocus={() => setDateOpen(false)}
             onKeyDown={handleKeyDown}

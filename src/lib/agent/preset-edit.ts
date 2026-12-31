@@ -9,7 +9,7 @@ import { PRESET_ID_NONE } from '@/lib/prompt-presets';
 import { presetImportWarningsSchema, presetInjectionTriggerSchema, stripTagRulesSchema } from '@/lib/schemas';
 import { hasSpresetRuntime, parseSpresetConfig } from '@/lib/spreset/config';
 import type { PresetImportWarning, PresetMarkerKey } from '@/types';
-import { MIN_ID_PREFIX_LENGTH, resolveRequiredId, type RequiredIdResult } from './id-prefix';
+import { resolveRequiredId, type RequiredIdResult } from './id-prefix';
 import type {
   PresetEntryAfter,
   PresetEntryBefore,
@@ -41,8 +41,6 @@ export type {
   PresetSettingsBefore,
   PresetTextEdit,
 };
-
-export const MIN_PRESET_ID_PREFIX = MIN_ID_PREFIX_LENGTH;
 
 export interface PresetScriptInfo {
   path: string;

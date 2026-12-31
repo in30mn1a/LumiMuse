@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { WORK_STATUSES, WORK_TYPES, type WorkEntry, type WorkStatus, type WorkType } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -86,7 +86,7 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
     if (!pending) onClose();
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
     const aliases = parseAliases(aliasesText);
@@ -142,7 +142,7 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
       open
       onClose={close}
       title={entry ? t('works.editorEdit') : t('works.editorAdd')}
-      dialogClassName="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-surface shadow-xl outline-none dark:bg-zinc-900"
+      maxWidth="max-w-lg"
     >
       <form onSubmit={event => void handleSubmit(event)} noValidate className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">

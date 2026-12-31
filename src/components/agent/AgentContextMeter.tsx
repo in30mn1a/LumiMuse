@@ -38,9 +38,8 @@ export default function AgentContextMeter({ context, onCompact, compactDisabled 
     };
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      triggerRef.current?.focus();
-      // 还焦点会触发 onFocus，最后关闭，避免详情立即重新打开。
       setOpen(false);
+      triggerRef.current?.focus();
     };
     document.addEventListener('mousedown', handlePointer);
     document.addEventListener('touchstart', handlePointer);
@@ -59,12 +58,19 @@ export default function AgentContextMeter({ context, onCompact, compactDisabled 
   const usage = context.last_usage;
 
   return (
-    <div className="relative ml-auto shrink-0" ref={rootRef}>
+    <div
+      className="relative ml-auto shrink-0"
+      ref={rootRef}
+      onBlur={(event) => {
+        if (open && event.relatedTarget instanceof Node && !rootRef.current?.contains(event.relatedTarget)) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
-        onFocus={() => setOpen(true)}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpen(prev => !prev)}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={formatTemplate(t('agent.context.label'), { percent })}

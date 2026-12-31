@@ -201,7 +201,7 @@ export default function TokenBreakdownModal({
           <div className="rounded-lg border border-border-light bg-black/[0.02] p-3 dark:bg-white/[0.03]">
             <div className="mb-1.5 text-xs font-medium text-text-primary">{t('token.realUsageTitle')}</div>
             <p className="mb-2 text-xs text-text-muted">{t('token.realUsageHint')}</p>
-            <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="grid grid-cols-1 gap-2 text-center sm:grid-cols-3">
               <div>
                 <div className="text-xs text-text-muted">{t('token.realUsageInput')}</div>
                 <div className="tabular-nums text-sm font-medium text-text-primary">{lastRealUsage.prompt_tokens}</div>

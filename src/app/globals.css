@@ -158,9 +158,9 @@
   }
 
   /* 字体变量默认值（霞鹜文楷） — 通过 JS 动态修改 --font-sans 来切换字体；
-     根 font-size 默认 16px（medium），由 applyFontSize 动态覆盖以缩放 rem */
+     根 font-size 继承浏览器默认值（100%），由 applyFontSize 动态覆盖为相对百分比以缩放 rem */
   html {
-    font-size: 16px;
+    font-size: 100%;
     --font-sans: 'LXGW WenKai Screen', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
   }
 
@@ -212,6 +212,13 @@
   @supports (height: 100dvh) {
     body, .app-shell {
       min-height: 100dvh;
+    }
+  }
+
+  /* 不支持 dvh 的旧浏览器为 Modal 提供 100vh 高度上限兜底 */
+  @supports not (height: 100dvh) {
+    .modal-viewport-bound {
+      max-height: calc(100vh - 2rem);
     }
   }
 
@@ -313,6 +320,12 @@
 
   .soft-button-danger:hover {
     background: color-mix(in srgb, var(--color-danger) 16%, transparent);
+  }
+
+  /* WCAG 2.2 SC 2.5.8 (C42)：使用显式 CSS px 保证紧凑图标按钮在任意根字号（含 small=14px）下都不小于 24×24 CSS px */
+  .hit-target-min {
+    min-width: 24px;
+    min-height: 24px;
   }
 
   .input-rich,

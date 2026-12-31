@@ -1,6 +1,11 @@
 import { getDb } from '@/lib/db';
 import { estimateTokens } from '@/lib/token-counter';
-import { Memory, Settings } from '@/types';
+import {
+  DEFAULT_MEMORY_ENGINE_SETTINGS,
+  Memory,
+  MemoryEngineSettings,
+  Settings,
+} from '@/types';
 import { inferMemoryDefaults } from '@/lib/memory-category';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
 import { readMemoryProfile, readMemoryProfileAsOf, renderMemoryProfile, type CharacterMemoryProfile, type MemoryProfileCutoff } from '@/lib/memory-profile';
@@ -17,7 +22,6 @@ import {
   RerankResult,
 } from '@/lib/memory-reranker';
 import {
-  DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET,
   MEMORY_CONTEXT_TITLE,
   MEMORY_USAGE_PRINCIPLES,
 } from '@/lib/memory-prompt-contract';
@@ -36,32 +40,7 @@ const MEMORY_LAYERS = [
 
 type MemoryLayerId = (typeof MEMORY_LAYERS)[number]['id'];
 
-export interface MemoryEngineConfig {
-  enabled: boolean;
-  index_enabled: boolean;
-  chat_injection_mode: 'full' | 'local' | 'hybrid' | 'vector';
-  allow_memory_context_in_chat: boolean;
-  allow_external_memory_payloads: boolean;
-  retrieval_mode: 'local' | 'hybrid' | 'vector';
-  embedding_enabled: boolean;
-  embedding_api_base: string;
-  embedding_api_key: string;
-  embedding_model: string;
-  embedding_dimension: number;
-  reranker_enabled: boolean;
-  reranker_api_base: string;
-  reranker_api_key: string;
-  reranker_model: string;
-  fallback_local_enabled: boolean;
-  memory_package_token_budget: number;
-  retrieval_token_budget: number;
-  vector_top_k: number;
-  keyword_top_k: number;
-  reranker_top_k: number;
-  final_top_k: number;
-  embedding_timeout_ms: number;
-  reranker_timeout_ms: number;
-  total_retrieval_timeout_ms: number;
+export interface MemoryEngineConfig extends MemoryEngineSettings {
   profile_token_budget: number;
 }
 
@@ -152,31 +131,9 @@ function loadDefaultMemoryProfile(characterId: string, cutoff?: MemoryProfileCut
 }
 
 const DEFAULT_MEMORY_ENGINE_CONFIG: MemoryEngineConfig = {
+  ...DEFAULT_MEMORY_ENGINE_SETTINGS,
   enabled: true,
-  index_enabled: false,
-  chat_injection_mode: 'full',
-  allow_memory_context_in_chat: true,
-  allow_external_memory_payloads: true,
-  retrieval_mode: 'local',
-  embedding_enabled: false,
-  embedding_api_base: '',
-  embedding_api_key: '',
-  embedding_model: '',
   embedding_dimension: 1024,
-  reranker_enabled: false,
-  reranker_api_base: '',
-  reranker_api_key: '',
-  reranker_model: '',
-  fallback_local_enabled: true,
-  memory_package_token_budget: DEFAULT_MEMORY_PACKAGE_TOKEN_BUDGET,
-  retrieval_token_budget: 8000,
-  vector_top_k: 80,
-  keyword_top_k: 20,
-  reranker_top_k: 40,
-  final_top_k: 30,
-  embedding_timeout_ms: 1500,
-  reranker_timeout_ms: 2000,
-  total_retrieval_timeout_ms: 2500,
   profile_token_budget: 1200,
 };
 
@@ -241,7 +198,7 @@ function normalizeMemoryRecord(record: Memory): Memory {
   return normalizeMemoryRow(record);
 }
 
-function loadDefaultPriorityMemories(characterId: string): Memory[] {
+export function loadDefaultPriorityMemories(characterId: string): Memory[] {
   const db = getDb();
   const rows = db.prepare(
     `SELECT * FROM memories
@@ -277,7 +234,7 @@ function loadDefaultLegacyMemories(characterId: string): Memory[] {
   return rows.map(normalizeMemoryRecord);
 }
 
-function loadDefaultMemoriesByIds(ids: string[]): Memory[] {
+export function loadDefaultMemoriesByIds(ids: string[]): Memory[] {
   if (ids.length === 0) return [];
   const db = getDb();
   const rows = db.prepare("SELECT * FROM memories WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))")
@@ -585,14 +542,12 @@ function truncateMemoryForBudget(
  */
 class PackagePacker {
   private readonly tokenCounter: (text: string) => number;
-  private readonly profileText: string;
   private readonly lineCache = new Map<string, number>();
   private readonly openLayers = new Set<MemoryLayerId>();
   private running: number;
 
   constructor(profileText: string, tokenCounter: (text: string) => number) {
     this.tokenCounter = tokenCounter;
-    this.profileText = profileText;
     // 标题 + 原则始终存在；画像可选。段间 '\n\n' 用固定松弛覆盖。
     const skeletonParts = [MEMORY_CONTEXT_TITLE];
     if (profileText) {

@@ -311,3 +311,248 @@ test('/api/import POST enforces Content-Type CSRF (415), auth (401), and x-reque
   assert.equal(tooBigRes.status, 413);
   assert.equal(tooBigRes.headers.get('x-request-id'), 'import-req-413');
 });
+
+// ── 修复回归：BOM、跨 chunk 多字节字符、proxy 截断返回 413、鉴权不可绕过 ──
+
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function createRawStreamingRequest(url, chunks, headers = {}) {
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  return new NextRequest(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
+    body,
+    duplex: 'half',
+  });
+}
+
+function loadImportRouteWithMemoryDb(t, { mocks = {} } = {}) {
+  const Database = require('better-sqlite3');
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  require('../src/lib/db.ts').__migrateForTests(db);
+  t.after(() => db.close());
+
+  const route = requireFreshWithMocks('../src/app/api/import/route.ts', {
+    '@/lib/db': { getDb: () => db },
+    '@/lib/memory-index/worker': {
+      triggerMemoryIndexProcessing: () => false,
+      resolveMemoryIndexTarget: () => null,
+    },
+    ...mocks,
+  });
+  return { db, route };
+}
+
+test('/api/import imports UTF-8 BOM-prefixed character card delivered as one chunk', async t => {
+  delete process.env.ACCESS_PASSWORD;
+  const { db, route } = loadImportRouteWithMemoryDb(t);
+  const card = {
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: '露米',
+      description: '月光图书馆的记录员',
+      personality: '安静',
+      first_mes: '你来了。',
+      tags: ['图书'],
+    },
+  };
+  const bytes = Buffer.concat([UTF8_BOM, Buffer.from(JSON.stringify(card), 'utf8')]);
+
+  const response = await route.POST(createRawStreamingRequest('http://test.local/api/import', [bytes]));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200, JSON.stringify(payload));
+  assert.equal(payload.imported, 1);
+  const row = db.prepare('SELECT name, personality FROM characters WHERE name = ?').get('露米');
+  assert.ok(row !== undefined);
+  assert.equal(row.personality, '安静');
+});
+
+test('/api/import imports BOM-prefixed backup with multibyte characters split across chunk boundaries', async t => {
+  delete process.env.ACCESS_PASSWORD;
+  const { db, route } = loadImportRouteWithMemoryDb(t);
+  const backup = {
+    version: 4,
+    characters: [{
+      id: 'char-bom-1',
+      name: '筱澤😀',
+      personality: '温柔🌙、认真📚',
+      greeting: '欢迎回来✨',
+    }],
+  };
+  const bytes = Buffer.concat([UTF8_BOM, Buffer.from(JSON.stringify(backup), 'utf8')]);
+  // 逐字节切分，BOM 自身也被拆到 3 个 chunk，多字节汉字/emoji 也跨 chunk。
+  const byteChunks = Array.from(bytes, byte => Uint8Array.of(byte));
+
+  const response = await route.POST(createRawStreamingRequest('http://test.local/api/import', byteChunks));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200, JSON.stringify(payload));
+  assert.equal(payload.imported, 1, JSON.stringify(payload));
+  const row = db.prepare('SELECT name, personality, greeting FROM characters WHERE name = ?').get('筱澤😀');
+  assert.ok(row !== undefined);
+  assert.equal(row.name, '筱澤😀');
+  assert.equal(row.personality, '温柔🌙、认真📚');
+  assert.equal(row.greeting, '欢迎回来✨');
+});
+
+test('readJsonObject strips a UTF-8 BOM and decodes multibyte characters split across chunks', async () => {
+  const { readJsonObject } = requireFreshWithMocks('../src/lib/request-json.ts');
+  const bytes = Buffer.concat([UTF8_BOM, Buffer.from('{"title":"星野🌙"}', 'utf8')]);
+  const chunks = [
+    bytes.subarray(0, 1),
+    bytes.subarray(1, 4),
+    bytes.subarray(4, 14),
+    bytes.subarray(14),
+  ];
+
+  const result = await readJsonObject(createRawStreamingRequest('http://test.local/api/test', chunks));
+  assert.equal(result.ok, true);
+  assert.equal(result.data.title, '星野🌙');
+});
+
+test('readJsonObject returns 413 instead of 400 when proxy truncated the body below Content-Length', async () => {
+  const { readJsonObject } = requireFreshWithMocks('../src/lib/request-json.ts');
+  const declaredLength = 3 * 1024 * 1024;
+  // 模拟 Next proxy 截断：流被静默结束（内容不是完整 JSON），且实际字节数少于 Content-Length。
+  // 同时覆盖低于路由自身 maxBytes（默认 2 MiB）的截断与高于 maxBytes 但低于 Content-Length 的截断两种情况。
+  const belowRouteLimit = Buffer.from('{"prompt":"' + 'a'.repeat(1024) + '', 'utf8');
+  const belowResult = await readJsonObject(createRawStreamingRequest(
+    'http://test.local/api/works',
+    [belowRouteLimit],
+    { 'content-length': String(declaredLength) },
+  ));
+  assert.equal(belowResult.ok, false);
+  assert.equal(belowResult.response.status, 413);
+  assert.notEqual((await belowResult.response.json()).error, 'Invalid JSON body');
+
+  const nearProxyLimit = Buffer.from('{"prompt":"' + 'a'.repeat(2.5 * 1024 * 1024) + '', 'utf8');
+  const aboveRouteLimit = await readJsonObject(createRawStreamingRequest(
+    'http://test.local/api/image-gen',
+    [nearProxyLimit],
+    { 'content-length': String(declaredLength) },
+  ), 11 * 1024 * 1024);
+  assert.equal(aboveRouteLimit.ok, false);
+  assert.equal(aboveRouteLimit.response.status, 413);
+  assert.notEqual((await aboveRouteLimit.response.json()).error, 'Invalid JSON body');
+});
+
+test('readJsonObject returns 413 for chunked bodies over 11 MiB matching proxyClientMaxBodySize', async () => {
+  const { readJsonObject, PROXY_MAX_BODY_BYTES } = requireFreshWithMocks('../src/lib/request-json.ts');
+  assert.equal(PROXY_MAX_BODY_BYTES, 11 * 1024 * 1024);
+
+  const chunk = new Uint8Array(1024 * 1024).fill(97);
+  const chunks = Array.from({ length: 12 }, () => chunk); // 12 MiB
+  const result = await readJsonObject(createRawStreamingRequest(
+    'http://test.local/api/image-gen',
+    chunks,
+  ));
+
+  assert.equal(result.ok, false);
+  assert.equal(result.response.status, 413);
+});
+
+test('/api/upload (10MB file + multipart overhead) fits within the 11 MiB proxy limit', async t => {
+  const fsPromises = require('node:fs/promises');
+  const writes = [];
+  const uploadRoute = requireFreshWithMocks('../src/app/api/upload/route.ts', {
+    'fs/promises': {
+      ...fsPromises,
+      mkdir: async () => {},
+      writeFile: async (filePath, data) => { writes.push({ filePath, size: data.byteLength }); },
+    },
+  });
+  const { PROXY_MAX_BODY_BYTES } = requireFreshWithMocks('../src/lib/request-json.ts');
+
+  const boundary = '----LumiMuseBodyLimitBoundary';
+  const fileBytes = Buffer.alloc(10 * 1024 * 1024);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]).copy(fileBytes, 0);
+  const parts = [
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="purpose"\r\n\r\nattachment\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="photo.png"\r\nContent-Type: image/png\r\n\r\n`),
+    fileBytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ];
+  const bodyBuffer = Buffer.concat(parts);
+  // 11 MiB（二进制，11 * 1024 * 1024 = 11534336）大于 10 MiB（10485760）+ multipart 开销。
+  assert.ok(bodyBuffer.byteLength > 10 * 1024 * 1024);
+  assert.ok(bodyBuffer.byteLength <= PROXY_MAX_BODY_BYTES);
+
+  const response = await uploadRoute.POST(new NextRequest('http://test.local/api/upload', {
+    method: 'POST',
+    headers: {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+      'content-length': String(bodyBuffer.byteLength),
+    },
+    body: bodyBuffer,
+  }));
+
+  assert.equal(response.status, 200);
+  assert.equal(writes.length, 1);
+  t.after(() => { /* fs 已 mock，不落盘 */ });
+});
+
+test('proxy matcher exclusion only skips /api/import and never bypasses /api/import auth or CSRF', async t => {
+  const { pathToRegexp } = require('next/dist/compiled/path-to-regexp');
+  const { getMiddlewareRouteMatcher } = require('next/dist/shared/lib/router/utils/middleware-route-matcher');
+
+  const { config } = requireFreshWithMocks('../src/proxy.ts', {
+    './lib/settings': { getAuthMinIat: () => 0 },
+  });
+  const matcher = getMiddlewareRouteMatcher(config.matcher.map(source => {
+    const re = pathToRegexp(source, []);
+    return { regexp: re.source, originalSource: source };
+  }));
+
+  // Next 16 匹配器仅决定 proxy 是否执行；被排除的路径必须恰好只有 /api/import（及其尾斜杠/子路径）。
+  assert.equal(matcher('/api/import'), false);
+  assert.equal(matcher('/api/import/'), false);
+  assert.equal(matcher('/api/import-anything'), true);
+  assert.equal(matcher('/api/import/sub'), false);
+  assert.equal(matcher('/api/auth'), true);
+  assert.equal(matcher('/api/settings'), true);
+  assert.equal(matcher('/api/upload'), true);
+  assert.equal(matcher('/api/chat'), true);
+  assert.equal(matcher('/_next/image'), true);
+
+  // 目录下不存在未做防护的子路由。
+  assert.deepEqual(fs.readdirSync(path.join(root, 'src/app/api/import')), ['route.ts']);
+
+  // /api/import 在 proxy 被排除时仍自行鉴权：无 cookie 401、错误密码 cookie 401、伪造 Content-Type 415。
+  setAuthEnv();
+  delete require.cache[require.resolve(path.join(root, 'src/lib/auth-token.ts'))];
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const validToken = await issueAuthToken();
+  const { db, route } = loadImportRouteWithMemoryDb(t);
+  const body = JSON.stringify({ characters: [{ id: 'should-not-import', name: '不应导入' }] });
+
+  const noCookie = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)]));
+  assert.equal(noCookie.status, 401);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM characters').get().n, 0);
+
+  const badCookie = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)], {
+    cookie: `${AUTH_COOKIE_NAME}=invalid.token.value`,
+  }));
+  assert.equal(badCookie.status, 401);
+
+  const badContentType = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)], {
+    'content-type': 'text/plain',
+    cookie: `${AUTH_COOKIE_NAME}=${validToken}`,
+  }));
+  assert.equal(badContentType.status, 415);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM characters').get().n, 0);
+
+  // 合法 cookie + application/json 才能正常导入。
+  const authed = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)], {
+    cookie: `${AUTH_COOKIE_NAME}=${validToken}`,
+  }));
+  assert.equal(authed.status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM characters').get().n, 1);
+});

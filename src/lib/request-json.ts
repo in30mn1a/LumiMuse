@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 export const DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024; // 2 MiB
+// 与 next.config.ts 的 experimental.proxyClientMaxBodySize: '11mb' 保持一致（bytes 单位为 MiB）。
+export const PROXY_MAX_BODY_BYTES = 11 * 1024 * 1024;
 
 type JsonObject = Record<string, unknown>;
 
@@ -20,11 +22,20 @@ function normalizeMaxBytes(maxBytes: number): number {
   return Number.isFinite(maxBytes) && maxBytes >= 0 ? maxBytes : DEFAULT_MAX_JSON_BYTES;
 }
 
-function isContentLengthOverLimit(request: NextRequest, maxBytes: number): boolean {
+function getContentLength(request: NextRequest): number | null {
   const raw = request.headers?.get('content-length');
-  if (raw === null || raw === undefined || raw.trim() === '') return false;
+  if (raw === null || raw === undefined || raw.trim() === '') return null;
   const contentLength = Number(raw);
-  return Number.isFinite(contentLength) && contentLength > maxBytes;
+  return Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : null;
+}
+
+function isContentLengthOverLimit(request: NextRequest, maxBytes: number): boolean {
+  const contentLength = getContentLength(request);
+  return contentLength !== null && contentLength > maxBytes;
+}
+
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 export async function readTextWithLimit(
@@ -39,8 +50,11 @@ export async function readTextWithLimit(
   }
 
   if (request.body) {
+    const contentLength = getContentLength(request);
     const reader = request.body.getReader();
-    const chunks: Uint8Array[] = [];
+    // TextDecoder 默认去除开头的 UTF-8 BOM，并通过 stream 模式缓冲跨 chunk 的不完整多字节序列。
+    const decoder = new TextDecoder('utf-8');
+    let text = '';
     let totalBytes = 0;
 
     try {
@@ -54,15 +68,22 @@ export async function readTextWithLimit(
           await reader.cancel().catch(() => {});
           return { ok: false, reason: 'too_large' };
         }
-        chunks.push(value);
+        text += decoder.decode(value, { stream: true });
       }
+      text += decoder.decode();
     } catch {
       return { ok: false, reason: 'read_error' };
     } finally {
       reader.releaseLock();
     }
 
-    return { ok: true, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
+    // Next.js proxy 超过 proxyClientMaxBodySize 时会静默截断流（不报错，直接结束）：
+    // 此时实际收到的字节数严格少于 Content-Length。按超限处理返回 413，避免把截断 JSON 误报为 400 Invalid JSON body。
+    if (contentLength !== null && totalBytes < contentLength) {
+      return { ok: false, reason: 'too_large' };
+    }
+
+    return { ok: true, text: stripBom(text) };
   }
 
   if (typeof request.text === 'function') {
@@ -72,10 +93,11 @@ export async function readTextWithLimit(
     } catch {
       return { ok: false, reason: 'read_error' };
     }
-    if (Buffer.byteLength(raw, 'utf8') > limit) {
+    const text = stripBom(raw);
+    if (Buffer.byteLength(text, 'utf8') > limit) {
       return { ok: false, reason: 'too_large' };
     }
-    return { ok: true, text: raw };
+    return { ok: true, text };
   }
 
   return { ok: false, reason: 'read_error' };
@@ -96,7 +118,7 @@ export async function readJsonObject(
   }
 
   let body: unknown;
-  if (request.body) {
+  if (request.body || typeof request.text === 'function') {
     const rawResult = await readTextWithLimit(request, limit);
     if (!rawResult.ok) {
       if (rawResult.reason === 'too_large') {

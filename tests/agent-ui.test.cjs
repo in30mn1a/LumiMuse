@@ -1330,15 +1330,38 @@ test('the composer shows context usage and its details, without real usage when 
   const view = renderPage(`session=${SESSION.id}`);
   const meter = await view.findByRole('button', { name: '上下文占用 20%' });
   assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 仅获得焦点不应自动弹出详情面板
   await act(async () => { meter.focus(); });
-  assert.ok(view.getByRole('dialog', { name: 'agent.context.title' }), 'keyboard focus opens the details');
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 点击触发按钮可展开，再点一次可收起
   fireEvent.click(meter);
   const panel = view.getByRole('dialog', { name: 'agent.context.title' });
+  assert.equal(meter.getAttribute('aria-expanded'), 'true');
   assert.ok(within(panel).getByText('54.4k / 272k（20%）'));
   assert.ok(within(panel).getByText('超过 204k（75%）时'));
   assert.ok(within(panel).getByText('输入 51.2k · 输出 812'));
   assert.ok(within(panel).getByText('缓存命中 48k'));
+  fireEvent.click(meter);
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
+  assert.equal(meter.getAttribute('aria-expanded'), 'false');
+
+  // 焦点在组件内部移动时保持打开，移出组件后自动关闭
+  fireEvent.click(meter);
+  const openPanel = view.getByRole('dialog', { name: 'agent.context.title' });
+  const compactButton = within(openPanel).getByRole('button', { name: 'agent.context.compact' });
+  await act(async () => { compactButton.focus(); });
+  assert.ok(view.getByRole('dialog', { name: 'agent.context.title' }), 'moving focus to the compact button keeps the dialog open');
   await act(async () => { view.getByRole('textbox', { name: 'agent.inputLabel' }).focus(); });
+  assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null, 'moving focus outside the meter closes the dialog');
+
+  // Escape 关闭并把焦点交还给触发按钮
+  fireEvent.click(meter);
+  const reopenedPanel = view.getByRole('dialog', { name: 'agent.context.title' });
+  await act(async () => { within(reopenedPanel).getByRole('button', { name: 'agent.context.compact' }).focus(); });
   fireEvent.keyDown(document, { key: 'Escape' });
   assert.equal(view.queryByRole('dialog', { name: 'agent.context.title' }), null);
   assert.equal(document.activeElement, meter, 'focus returns to the meter');

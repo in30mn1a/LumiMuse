@@ -173,25 +173,6 @@ export function rejoinSensitiveTagsFromOriginalOrder(
   return parts.join(', ');
 }
 
-/**
- * @deprecated 请用 rejoinSensitiveTagsFromOriginalOrder；保留给旧测试/调用的薄包装：
- * 无原串时只能把 stripped 整段插在主体 tag 后。
- */
-export function rejoinSensitiveTagsAfterSubject(positive: string, strippedTags: string): string {
-  const strippedParts = splitTags(strippedTags);
-  if (strippedParts.length === 0) return positive;
-
-  const parts = splitTags(positive);
-  if (parts.length === 0) return strippedParts.join(', ');
-
-  const subjectIdx = parts.findIndex(isSubjectCountImageTag);
-  const insertAt = subjectIdx >= 0 ? subjectIdx + 1 : 1;
-  const clampedInsert = Math.min(insertAt, parts.length);
-
-  parts.splice(clampedInsert, 0, ...strippedParts);
-  return parts.join(', ');
-}
-
 /** 发给模型前：从 image_tags 抽出可给模型的安全串。 */
 export function prepareImageTagsForLlm(
   imageTags?: string,

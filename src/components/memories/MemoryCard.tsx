@@ -233,6 +233,7 @@ export default function MemoryCard({ memory, onUpdate, onDelete, initialEditing 
               <div className="mt-2">
                 {editing ? (
                   <textarea
+                    aria-label={t('memory.contentLabel')}
                     value={editContent}
                     onChange={e => setEditContent(e.target.value)}
                     rows={3}
@@ -260,6 +261,7 @@ export default function MemoryCard({ memory, onUpdate, onDelete, initialEditing 
                 {editing ? (
                   <div className="grid w-full gap-2 lg:grid-cols-[1fr_repeat(3,8rem)]">
                     <input
+                      aria-label={t('memory.tagsLabel')}
                       value={editTags}
                       onChange={e => setEditTags(e.target.value)}
                       placeholder={t('memory.tagsPlaceholder')}

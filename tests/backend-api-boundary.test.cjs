@@ -497,6 +497,104 @@ test('/api/conversations/[id] DELETE reports only files no longer referenced aft
   }
 });
 
+test('/api/conversations/[id] GET returns 200 for an existing conversation and 404 when missing', async t => {
+  const db = createConversationDb({ count: 1 });
+  t.after(() => db.close());
+  const route = loadRoute('../src/app/api/conversations/[id]/route.ts', db);
+
+  const okResponse = await route.GET({}, {
+    params: Promise.resolve({ id: 'conv-00' }),
+  });
+  const okPayload = await okResponse.json();
+  assert.equal(okResponse.status, 200);
+  assert.equal(okPayload.id, 'conv-00');
+  assert.equal(okPayload.character_id, 'char-a');
+  assert.equal(okPayload.title, '对话 0');
+
+  const missingResponse = await route.GET({}, {
+    params: Promise.resolve({ id: 'conv-missing' }),
+  });
+  assert.equal(missingResponse.status, 404);
+  assert.deepEqual(await missingResponse.json(), { error: 'Not found' });
+});
+
+test('/api/conversations/[id] DELETE rejects linked parent with 409 HAS_LINKED_CHILDREN and returns 404 for missing id', async t => {
+  const db = createConversationMessagesDb();
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE memory_tasks (id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL);
+  `);
+  db.prepare(`
+    INSERT INTO conversations (id, character_id, title, created_at, updated_at, parent_id, parent_seq_end)
+    VALUES
+      ('conv-child-late', 'char-a', '较晚子对话', '2026-07-11T00:05:00.000Z', '2026-07-11T00:05:00.000Z', 'conv-a', 1),
+      ('conv-child-early', 'char-a', '较早子对话', '2026-07-11T00:02:00.000Z', '2026-07-11T00:02:00.000Z', 'conv-a', 1)
+  `).run();
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES ('msg-parent', 'conv-a', 'user', '父对话消息', 3, '2026-07-11T00:01:00.000Z', 1, '{}')
+  `).run();
+  db.prepare("INSERT INTO memory_tasks VALUES (1, 'conv-a')").run();
+  const route = loadRoute('../src/app/api/conversations/[id]/route.ts', db);
+
+  const conflictResponse = await route.DELETE({}, {
+    params: Promise.resolve({ id: 'conv-a' }),
+  });
+  const conflictPayload = await conflictResponse.json();
+  assert.equal(conflictResponse.status, 409);
+  assert.equal(conflictPayload.code, 'HAS_LINKED_CHILDREN');
+  assert.equal(typeof conflictPayload.error, 'string');
+  assert.deepEqual(conflictPayload.children, [
+    { id: 'conv-child-early', title: '较早子对话' },
+    { id: 'conv-child-late', title: '较晚子对话' },
+  ]);
+  assert.ok(db.prepare('SELECT id FROM conversations WHERE id = ?').get('conv-a'));
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?').get('conv-a').count, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM memory_tasks WHERE conversation_id = ?').get('conv-a').count, 1);
+
+  const missingResponse = await route.DELETE({}, {
+    params: Promise.resolve({ id: 'conv-missing' }),
+  });
+  assert.equal(missingResponse.status, 404);
+  assert.deepEqual(await missingResponse.json(), { error: 'Not found' });
+});
+
+test('/api/conversations/[id] PUT returns 400 on invalid JSON, schema failures, and empty payloads', async t => {
+  const db = createConversationDb({ count: 1 });
+  t.after(() => db.close());
+  const route = loadRoute('../src/app/api/conversations/[id]/route.ts', db);
+  const before = db.prepare('SELECT * FROM conversations WHERE id = ?').get('conv-00');
+
+  const invalidJsonResponse = await route.PUT(
+    {
+      async json() {
+        throw new SyntaxError('Unexpected token');
+      },
+    },
+    { params: Promise.resolve({ id: 'conv-00' }) },
+  );
+  assert.equal(invalidJsonResponse.status, 400);
+  assert.deepEqual(await invalidJsonResponse.json(), { error: 'Invalid JSON body' });
+
+  const invalidSchemaResponse = await route.PUT(
+    jsonRequest({ title: 123, ignore_memory: 'yes' }),
+    { params: Promise.resolve({ id: 'conv-00' }) },
+  );
+  const invalidSchemaPayload = await invalidSchemaResponse.json();
+  assert.equal(invalidSchemaResponse.status, 400);
+  assert.equal(invalidSchemaPayload.error, 'Invalid request body');
+  assert.ok(invalidSchemaPayload.fieldErrors && Object.keys(invalidSchemaPayload.fieldErrors).length > 0);
+
+  const emptyPayloadResponse = await route.PUT(
+    jsonRequest({}),
+    { params: Promise.resolve({ id: 'conv-00' }) },
+  );
+  assert.equal(emptyPayloadResponse.status, 400);
+  assert.deepEqual(await emptyPayloadResponse.json(), { error: 'No fields to update' });
+
+  assert.deepEqual(db.prepare('SELECT * FROM conversations WHERE id = ?').get('conv-00'), before);
+});
+
 test('/api/conversations/[id]/messages POST returns 404 without inserting for a missing conversation', async () => {
   const db = createConversationMessagesDb();
   const route = loadRoute('../src/app/api/conversations/[id]/messages/route.ts', db);
@@ -741,6 +839,221 @@ test('/api/messages/[id] DELETE returns the owning conversation id for precise c
     conversation_id: 'conv-a',
     deletedUrls: [],
   });
+});
+
+test('/api/messages/[id] PUT switches valid activeVersion with token provenance and ignores out-of-range index', async t => {
+  const db = createConversationMessagesDb();
+  t.after(() => db.close());
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES ('msg-ver', 'conv-a', 'assistant', 'first reply', 999, '2026-07-11T00:00:01.000Z', 1, ?)
+  `).run(JSON.stringify({
+    activeVersion: 0,
+    versions: [
+      { content: 'first reply', token_count: 999 },
+      { content: 'second assistant version with updated text', token_count: 888 },
+    ],
+  }));
+  const route = loadRoute('../src/app/api/messages/[id]/route.ts', db);
+  const { estimateTokens } = require('../src/lib/token-counter.ts');
+
+  const switchResponse = await route.PUT(
+    jsonRequest({ activeVersion: 1 }),
+    { params: Promise.resolve({ id: 'msg-ver' }) },
+  );
+  const switchPayload = await switchResponse.json();
+  const expectedTokens = estimateTokens('second assistant version with updated text');
+
+  assert.equal(switchResponse.status, 200);
+  assert.equal(switchPayload.content, 'second assistant version with updated text');
+  assert.equal(switchPayload.token_count, expectedTokens);
+  assert.equal(switchPayload.metadata.activeVersion, 1);
+  assert.equal(switchPayload.metadata.versions[1].token_count, expectedTokens);
+  assert.equal(switchPayload.metadata.token_count_provenance.source, 'server');
+
+  const snapshotAfterValid = db.prepare('SELECT content, token_count, metadata FROM messages WHERE id = ?').get('msg-ver');
+
+  const outOfRangeResponse = await route.PUT(
+    jsonRequest({ activeVersion: 5 }),
+    { params: Promise.resolve({ id: 'msg-ver' }) },
+  );
+  assert.equal(outOfRangeResponse.status, 200);
+  assert.deepEqual(
+    db.prepare('SELECT content, token_count, metadata FROM messages WHERE id = ?').get('msg-ver'),
+    snapshotAfterValid,
+  );
+});
+
+test('/api/messages/[id] PUT rejects imageUpdateIds additions exceeding MAX_MESSAGE_GENERATED_IMAGES with 400', async t => {
+  const db = createConversationMessagesDb();
+  t.after(() => db.close());
+  const { MAX_MESSAGE_GENERATED_IMAGES } = require('../src/lib/schemas.ts');
+  const existingImages = Array.from({ length: MAX_MESSAGE_GENERATED_IMAGES }, (_, index) => ({
+    id: `img-${index}`,
+    prompt: `prompt ${index}`,
+    url: `/api/files/generated/img-${index}.png`,
+  }));
+  const initialMetadata = JSON.stringify({ generatedImages: existingImages });
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES ('msg-img-cap', 'conv-a', 'assistant', 'reply', 3, '2026-07-11T00:00:01.000Z', 1, ?)
+  `).run(initialMetadata);
+  const route = loadRoute('../src/app/api/messages/[id]/route.ts', db);
+
+  const response = await route.PUT(
+    jsonRequest({
+      imageUpdateIds: ['img-overflow'],
+      metadata: {
+        generatedImages: [
+          {
+            id: 'img-overflow',
+            prompt: 'overflow image',
+            url: '/api/files/generated/img-overflow.png',
+          },
+        ],
+      },
+    }),
+    { params: Promise.resolve({ id: 'msg-img-cap' }) },
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(
+    payload.error,
+    `A message can contain at most ${MAX_MESSAGE_GENERATED_IMAGES} generated images`,
+  );
+  assert.equal(
+    db.prepare('SELECT metadata FROM messages WHERE id = ?').get('msg-img-cap').metadata,
+    initialMetadata,
+  );
+});
+
+test('/api/messages/[id] PUT metadata merge with attachments recomputes token_count and provenance from latest content', async t => {
+  const db = createConversationMessagesDb();
+  t.after(() => db.close());
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES ('msg-meta-attach', 'conv-a', 'user', 'initial message', 9999, '2026-07-11T00:00:01.000Z', 1, '{}')
+  `).run();
+  const route = loadRoute('../src/app/api/messages/[id]/route.ts', db);
+  const { estimateTokens } = require('../src/lib/token-counter.ts');
+  const firstAttachment = {
+    type: 'text',
+    name: 'memo.txt',
+    data: 'attached text body',
+    mimeType: 'text/plain',
+  };
+
+  const combinedResponse = await route.PUT(
+    jsonRequest({
+      content: 'latest user content',
+      metadata: { attachments: [firstAttachment], tag: 'merged' },
+    }),
+    { params: Promise.resolve({ id: 'msg-meta-attach' }) },
+  );
+  const combinedPayload = await combinedResponse.json();
+  const expectedCombined = 'latest user content\n\n[附件: memo.txt]\nattached text body';
+
+  assert.equal(combinedResponse.status, 200);
+  assert.equal(combinedPayload.content, 'latest user content');
+  assert.equal(combinedPayload.token_count, estimateTokens(expectedCombined));
+  assert.deepEqual(combinedPayload.metadata.attachments, [firstAttachment]);
+  assert.equal(combinedPayload.metadata.tag, 'merged');
+  assert.equal(combinedPayload.metadata.token_count_provenance.source, 'server');
+
+  const secondAttachment = {
+    type: 'text',
+    name: 'second.txt',
+    data: 'replacement attachment text',
+    mimeType: 'text/plain',
+  };
+  const metadataOnlyResponse = await route.PUT(
+    jsonRequest({ metadata: { attachments: [secondAttachment] } }),
+    { params: Promise.resolve({ id: 'msg-meta-attach' }) },
+  );
+  const metadataOnlyPayload = await metadataOnlyResponse.json();
+  const expectedMetadataOnly = 'latest user content\n\n[附件: second.txt]\nreplacement attachment text';
+
+  assert.equal(metadataOnlyResponse.status, 200);
+  assert.equal(metadataOnlyPayload.token_count, estimateTokens(expectedMetadataOnly));
+  assert.deepEqual(metadataOnlyPayload.metadata.attachments, [secondAttachment]);
+  assert.equal(metadataOnlyPayload.metadata.token_count_provenance.source, 'server');
+});
+
+test('/api/messages/[id] DELETE removes only the active version, clamps activeVersion, and preserves sibling assets', async t => {
+  const db = createConversationMessagesDb();
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE characters (id TEXT PRIMARY KEY, avatar_url TEXT);
+    CREATE TABLE agent_messages (session_id TEXT, attachments_json TEXT);
+  `);
+  const v0Content = 'version 0 ![shared](/api/files/generated/shared.png)';
+  const v1Content = 'version 1 ![shared](/api/files/generated/shared.png) ![v1](/api/files/generated/v1-only.png)';
+  const v2Content = 'version 2 ![v2](/api/files/generated/v2-only.png)';
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+    VALUES ('msg-multi', 'conv-a', 'assistant', ?, 999, '2026-07-11T00:00:01.000Z', 1, ?)
+  `).run(
+    v2Content,
+    JSON.stringify({
+      activeVersion: 2,
+      versions: [
+        { content: v0Content, token_count: 100 },
+        { content: v1Content, token_count: 200 },
+        { content: v2Content, token_count: 300 },
+      ],
+    }),
+  );
+  const assets = createRouteAssets(t, db, ['shared.png', 'v1-only.png', 'v2-only.png']);
+  const route = loadRoute('../src/app/api/messages/[id]/route.ts', db, assets);
+  const { estimateTokens } = require('../src/lib/token-counter.ts');
+
+  const firstDelete = await route.DELETE(
+    jsonRequest({}),
+    { params: Promise.resolve({ id: 'msg-multi' }) },
+  );
+  const firstPayload = await firstDelete.json();
+
+  assert.equal(firstDelete.status, 200);
+  assert.equal(firstPayload.ok, true);
+  assert.equal(firstPayload.deleted, 'version');
+  assert.equal(firstPayload.conversation_id, 'conv-a');
+  assert.equal(firstPayload.message.content, v1Content);
+  assert.equal(firstPayload.message.token_count, estimateTokens(v1Content));
+  assert.equal(firstPayload.message.metadata.activeVersion, 1);
+  assert.equal(firstPayload.message.metadata.versions.length, 2);
+  assert.equal(firstPayload.message.metadata.versions[0].content, v0Content);
+  assert.equal(firstPayload.message.metadata.versions[1].content, v1Content);
+  assert.equal(firstPayload.message.metadata.versions[1].token_count, estimateTokens(v1Content));
+  assert.equal(firstPayload.message.metadata.token_count_provenance.source, 'server');
+  assert.deepEqual(firstPayload.deletedUrls, [
+    '/generated/v2-only.png',
+    '/api/files/generated/v2-only.png',
+  ]);
+  assert.equal(assets.exists('v2-only.png'), false);
+  assert.equal(assets.exists('v1-only.png'), true);
+  assert.equal(assets.exists('shared.png'), true);
+
+  const secondDelete = await route.DELETE(
+    jsonRequest({}),
+    { params: Promise.resolve({ id: 'msg-multi' }) },
+  );
+  const secondPayload = await secondDelete.json();
+
+  assert.equal(secondDelete.status, 200);
+  assert.equal(secondPayload.ok, true);
+  assert.equal(secondPayload.deleted, 'version');
+  assert.equal(secondPayload.message.content, v0Content);
+  assert.equal(secondPayload.message.token_count, estimateTokens(v0Content));
+  assert.equal(secondPayload.message.metadata.activeVersion, 0);
+  assert.equal(secondPayload.message.metadata.versions.length, 1);
+  assert.equal(secondPayload.message.metadata.token_count_provenance.source, 'server');
+  assert.deepEqual(secondPayload.deletedUrls, [
+    '/generated/v1-only.png',
+    '/api/files/generated/v1-only.png',
+  ]);
+  assert.equal(assets.exists('v1-only.png'), false);
+  assert.equal(assets.exists('shared.png'), true);
 });
 
 test('/api/summarize uses one ISO timestamp for the summary message and conversation updated_at', async () => {

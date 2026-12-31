@@ -362,6 +362,26 @@ function getGuardedAgent(allowLocal: boolean): Dispatcher {
   return guardedAgentStrict;
 }
 
+const CROSS_ORIGIN_CREDENTIAL_HEADERS = [
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'cookie2',
+  'x-api-key',
+  'api-key',
+  'x-goog-api-key',
+  'x-auth-token',
+  'x-amz-security-token',
+] as const;
+
+const REDIRECT_BODY_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+] as const;
+
 /**
  * 包装 fetch，做双层 SSRF 防护：
  * 1. DNS 预解析层（assertSafeUrl）：fail-fast，避免明显的内网 URL 浪费 socket
@@ -380,9 +400,24 @@ export async function safeFetch(
   const allowLocal = process.env.ALLOW_LOCAL_NETWORK === '1';
   const dispatcher = getGuardedAgent(allowLocal);
   const currentHeaders = new Headers(init?.headers);
+  let currentMethod = (init?.method ?? 'GET').toUpperCase();
+  let currentBody = init?.body;
+
+  const baseInit: NonNullable<Parameters<typeof undiciFetch>[1]> = {
+    ...(init as NonNullable<Parameters<typeof undiciFetch>[1]>),
+  };
+  delete baseInit.headers;
+  delete baseInit.method;
+  delete baseInit.body;
 
   const stripCredentialHeaders = () => {
-    for (const name of ['authorization', 'proxy-authorization', 'cookie', 'cookie2']) {
+    for (const name of CROSS_ORIGIN_CREDENTIAL_HEADERS) {
+      currentHeaders.delete(name);
+    }
+  };
+
+  const stripBodyHeaders = () => {
+    for (const name of REDIRECT_BODY_HEADERS) {
       currentHeaders.delete(name);
     }
   };
@@ -391,12 +426,21 @@ export async function safeFetch(
     // 使用 undici fetch，附带带 socket 层校验的 dispatcher
     // 类型转换：undici 与 Node lib 的 Response/RequestInit 类型不完全等价，
     // 但运行时兼容（Node 18+ 的全局 fetch 即基于 undici）
-    const response = (await undiciFetch(currentUrl.toString(), {
-      ...(init as Parameters<typeof undiciFetch>[1]),
+    const requestInit: NonNullable<Parameters<typeof undiciFetch>[1]> = {
+      ...baseInit,
+      method: currentMethod,
       headers: currentHeaders,
       redirect: 'manual',
       dispatcher,
-    })) as unknown as Response;
+    };
+    if (currentBody !== undefined && currentBody !== null) {
+      requestInit.body = currentBody as NonNullable<Parameters<typeof undiciFetch>[1]>['body'];
+    }
+
+    const response = (await undiciFetch(
+      currentUrl.toString(),
+      requestInit,
+    )) as unknown as Response;
 
     if (response.status < 300 || response.status >= 400) {
       return response;
@@ -415,9 +459,30 @@ export async function safeFetch(
     }
 
     const nextUrl = await assertSafeUrl(new URL(location, currentUrl).toString());
-    if (nextUrl.origin !== currentUrl.origin) {
+    const isCrossOrigin = nextUrl.origin !== currentUrl.origin;
+
+    if (
+      (response.status === 307 || response.status === 308)
+      && isCrossOrigin
+      && currentBody !== undefined
+      && currentBody !== null
+    ) {
+      throw new Error(`SSRF 防护拒绝: 禁止跨源 ${response.status} 重定向重放请求体`);
+    }
+
+    if (isCrossOrigin) {
       stripCredentialHeaders();
     }
+
+    if (
+      ((response.status === 301 || response.status === 302) && currentMethod === 'POST')
+      || (response.status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD')
+    ) {
+      currentMethod = 'GET';
+      currentBody = undefined;
+      stripBodyHeaders();
+    }
+
     currentUrl = nextUrl;
   }
 

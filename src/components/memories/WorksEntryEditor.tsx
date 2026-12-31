@@ -243,17 +243,18 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
           />
         </label>
 
-        <InlineNotice
-          id="works-entry-error"
-          tone="error"
-          as="p"
-          className="text-xs text-danger [overflow-wrap:anywhere]"
-        >
-          {error || null}
-        </InlineNotice>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border-light px-5 py-3">
+          {/* 提示放在固定的底栏：矮屏上焦点回到名称时，滚动区底部是看不见的 */}
+          <InlineNotice
+            id="works-entry-error"
+            tone="error"
+            as="p"
+            className="w-full text-xs text-danger [overflow-wrap:anywhere]"
+          >
+            {error || null}
+          </InlineNotice>
           {entry && onRemove && (
             <button
               type="button"

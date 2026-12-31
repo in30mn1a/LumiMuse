@@ -29,7 +29,7 @@ interface InnerProps {
 
 function RenameConvModalInner({ initialValue, onClose, onConfirm }: InnerProps) {
   const { t } = useTranslation();
-  const titleId = useId();
+  const headingId = useId();
   const [value, setValue] = useState(initialValue);
 
   const handleConfirm = () => {
@@ -41,13 +41,14 @@ function RenameConvModalInner({ initialValue, onClose, onConfirm }: InnerProps) 
     <Modal
       open
       onClose={onClose}
-      ariaLabelledBy={titleId}
+      ariaLabelledBy={headingId}
       padded={false}
       closeOnBackdrop={false}
       dialogClassName="surface-panel w-full max-w-md p-5"
     >
-      <h3 id={titleId} className="section-title text-xl">{t('chat.renameTitle')}</h3>
+      <h3 id={headingId} className="section-title text-xl">{t('chat.renameTitle')}</h3>
       <input
+        aria-labelledby={headingId}
         value={value}
         onChange={e => setValue(e.target.value)}
         placeholder={t('chat.renamePlaceholder')}

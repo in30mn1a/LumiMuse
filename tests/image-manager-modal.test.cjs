@@ -208,7 +208,7 @@ test('gallery preview is the only active dialog and Escape closes only the previ
   const galleryDialog = await waitFor(() => (
     within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' })
   ));
-  const previewTrigger = within(galleryDialog).getByRole('button', { name: 'chat.imageViewLarge' });
+  const previewTrigger = within(galleryDialog).getByRole('button', { name: /^chat\.imageViewLarge/ });
   await user.click(previewTrigger);
 
   const previewDialog = within(document.body).getByRole('dialog', { name: 'chat.imagePreviewTitle' });
@@ -249,7 +249,7 @@ test('gallery preview jumps to the image message and closes the whole gallery', 
   const view = render(element(undefined));
   const jumpButton = () => within(document.body).queryByRole('button', { name: 'chat.imageJumpToMessage' });
 
-  await user.click(within(document.body).getByRole('button', { name: 'chat.imageViewLarge' }));
+  await user.click(within(document.body).getByRole('button', { name: /^chat\.imageViewLarge/ }));
   assert.ok(jumpButton() === null, 'without a jump handler the preview must not offer the button');
 
   view.rerender(element(target => calls.push(['jump', target.conversationId, target.messageId])));
@@ -277,7 +277,7 @@ test('phone-sized previews hide their controls until the image is tapped, and re
     showToast() {},
   }));
   const body = () => within(document.body);
-  const openPreview = () => user.click(body().getByRole('button', { name: 'chat.imageViewLarge' }));
+  const openPreview = () => user.click(body().getByRole('button', { name: /^chat\.imageViewLarge/ }));
   const tapImage = () => user.click(body().getByRole('img', { name: 'chat.imagePreviewAlt' }));
   // 每个控件自身或其容器都必须带隐藏态；媒体查询前缀保证桌面不受影响
   const hiddenStates = () => ['chat.imagePreviewClose', 'chat.imageJumpToMessage'].map(name => {
@@ -342,7 +342,7 @@ test('swiping the preview image switches images without toggling the controls', 
   const controlsHidden = () => body().getByRole('button', { name: 'chat.imagePreviewClose' })
     .parentElement.className.includes(':opacity-0');
 
-  await user.click(body().getAllByRole('button', { name: 'chat.imageViewLarge' })[1]);
+  await user.click(body().getAllByRole('button', { name: /^chat\.imageViewLarge/ })[1]);
   assert.equal(shown(), 1);
 
   swipe(-80);
@@ -408,7 +408,7 @@ test('gallery preview keeps a visible loading viewport while cache warming is pe
   const galleryDialog = await waitFor(() => (
     within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' })
   ));
-  await user.click(within(galleryDialog).getByRole('button', { name: 'chat.imageViewLarge' }));
+  await user.click(within(galleryDialog).getByRole('button', { name: /^chat\.imageViewLarge/ }));
 
   const previewDialog = within(document.body).getByRole('dialog', { name: 'chat.imagePreviewTitle' });
   const loadingStatus = within(previewDialog).getByRole('status');
@@ -442,7 +442,7 @@ test('gallery preview anchors controls to a full-viewport dialog and closes on b
   const galleryDialog = await waitFor(() => (
     within(document.body).getByRole('dialog', { name: 'chat.imageManagerTitle' })
   ));
-  await user.click(within(galleryDialog).getByRole('button', { name: 'chat.imageViewLarge' }));
+  await user.click(within(galleryDialog).getByRole('button', { name: /^chat\.imageViewLarge/ }));
 
   const previewDialog = within(document.body).getByRole('dialog', { name: 'chat.imagePreviewTitle' });
   assert.ok(previewDialog.className.includes('h-full') && previewDialog.className.includes('w-full'));
@@ -483,4 +483,32 @@ test('gallery jumps directly to the last page and back', async () => {
   await user.selectOptions(picker, '1');
   assert.equal(view.container.querySelector('img').getAttribute('src'), '/image-0');
   assert.equal(view.getByText('common.prevPage').disabled, true);
+});
+
+test('gallery thumbnails expose descriptive alt text and distinguishable button names with blank-title fallback', async () => {
+  const galleryImages = [
+    { ...image, url: '/api/files/generated/one.png', conversationTitle: 'Starlight Talk' },
+    { ...image, url: '/api/files/generated/two.png', conversationTitle: 'Starlight Talk' },
+    { ...image, url: '/api/files/generated/three.png', conversationTitle: '   ' },
+  ];
+  const view = renderModal({
+    peekImageBlobUrl: url => url,
+    warmImageBlob: async url => url,
+    forgetImageBlobs() {},
+  }, { images: galleryImages });
+
+  const buttons = await waitFor(() => {
+    const matches = view.getAllByRole('button', { name: /^chat\.imageViewLarge/ });
+    assert.equal(matches.length, 3);
+    return matches;
+  });
+
+  assert.equal(buttons[0].getAttribute('aria-label'), 'chat.imageViewLarge: Starlight Talk (1/3)');
+  assert.equal(buttons[1].getAttribute('aria-label'), 'chat.imageViewLarge: Starlight Talk (2/3)');
+  assert.equal(buttons[2].getAttribute('aria-label'), 'chat.imageViewLarge: chat.imagePreviewAlt');
+
+  const imgs = view.container.querySelectorAll('img');
+  assert.equal(imgs[0].getAttribute('alt'), 'Starlight Talk');
+  assert.equal(imgs[1].getAttribute('alt'), 'Starlight Talk');
+  assert.equal(imgs[2].getAttribute('alt'), 'chat.imagePreviewAlt');
 });

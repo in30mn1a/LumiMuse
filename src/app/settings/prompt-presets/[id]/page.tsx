@@ -2,6 +2,7 @@
 
 import ContentState from '@/components/ui/ContentState';
 import FormField from '@/components/ui/FormField';
+import Modal from '@/components/ui/Modal';
 import NumberInput from '@/components/ui/NumberInput';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -608,12 +609,18 @@ export default function PresetDetailPage({ params }: Props) {
           </ul>
         </section>
 
-        {editingEntry && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl bg-surface p-6 shadow-xl">
-              <h3 className="text-lg font-semibold text-text-primary">
-                {formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name })}
-              </h3>
+        <Modal
+          open={editingEntry !== null}
+          onClose={() => {
+            if (pendingAction === null) {
+              withScrollPreserved(() => setEditingEntry(null));
+            }
+          }}
+          title={editingEntry ? formatTemplate(t('preset.editEntryTitle'), { name: editingEntry.name }) : undefined}
+          maxWidth="max-w-2xl"
+        >
+          {editingEntry && (
+            <div className="flex flex-col gap-4">
               <FormField label={t('preset.entryName')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                 <input
                   className="input-rich"
@@ -622,7 +629,7 @@ export default function PresetDetailPage({ params }: Props) {
                   disabled={pendingAction !== null}
                 />
               </FormField>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <FormField label={t('preset.entryRole')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                   <select
                     className="input-rich"
@@ -656,7 +663,7 @@ export default function PresetDetailPage({ params }: Props) {
                 </FormField>
               </div>
               {(draft.injection_position ?? 0) === 1 && (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <FormField label={t('preset.entryDepth')} labelClassName="mb-1 block text-xs font-medium text-text-secondary">
                     <NumberInput
                       className="input-rich"
@@ -684,7 +691,7 @@ export default function PresetDetailPage({ params }: Props) {
                   disabled={pendingAction !== null}
                 />
               </FormField>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <button
                   onClick={() => withScrollPreserved(() => setEditingEntry(null))}
                   className="soft-button soft-button-secondary"
@@ -701,8 +708,8 @@ export default function PresetDetailPage({ params }: Props) {
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </Modal>
       </div>
     </div>
   );

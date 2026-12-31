@@ -605,7 +605,8 @@ test('the composer switches the Agent model and reasoning effort using the Agent
 
   const readsBeforeModel = statusReads();
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  const modelDialog = view.getByRole('dialog', { name: 'input.modelSelect' });
+  fireEvent.click(await within(modelDialog).findByRole('button', { name: 'deep-model' }));
   await waitFor(() => assert.deepEqual(puts(), [{ agent_model: 'deep-model' }]));
   assert.deepEqual(calls.find(call => call.url === '/api/models').body, { provider_id: 'prov-2' }, 'the list comes from the Agent provider');
   assert.ok(view.getByRole('button', { name: 'deep-model' }));
@@ -622,7 +623,7 @@ test('a failed model switch says why and returns to the saved model', async () =
   installModelFetch(() => json({ error: 'disk full' }, 500));
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' }));
   await waitFor(() => assert.deepEqual(toasts, [{ message: 'settings.saveFailed: disk full', type: 'error' }]));
   await view.findByRole('button', { name: 'fake-model' });
   assert.equal(view.queryByRole('button', { name: 'deep-model' }), null);
@@ -632,11 +633,12 @@ test('the Agent model picker pins models to the shared list', async () => {
   const calls = installModelFetch(() => json({ ok: true }), { ...SETTINGS, pinned_models: ['deep-model'] });
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  const order = () => view.getAllByRole('option').map(option => option.textContent);
+  const rows = () => within(view.getByRole('dialog', { name: 'input.modelSelect' })).getAllByRole('listitem');
+  const order = () => rows().map(row => row.querySelector('button').textContent);
   await waitFor(() => assert.deepEqual(order(), ['deep-model', 'main-model', 'fake-model']), { timeout: 2000 });
-  const mainOption = view.getAllByRole('option')[1];
-  assert.equal(within(mainOption).getByRole('button').getAttribute('aria-pressed'), 'false');
-  fireEvent.click(within(mainOption).getByRole('button'));
+  const mainPin = rows()[1].querySelectorAll('button')[1];
+  assert.equal(mainPin.getAttribute('aria-pressed'), 'false');
+  fireEvent.click(mainPin);
 
   await waitFor(() => assert.deepEqual(
     calls.filter(call => call.url === '/api/settings' && call.method === 'PUT').map(call => call.body),
@@ -644,30 +646,30 @@ test('the Agent model picker pins models to the shared list', async () => {
   ));
   // 置顶组内部保持上游顺序，所以两个置顶的模型按上游顺序排
   assert.deepEqual(order(), ['main-model', 'deep-model', 'fake-model']);
-  assert.ok(view.getByRole('button', { name: 'fake-model' }), 'pinning does not change the selected model');
+  assert.ok(view.getByRole('button', { name: 'fake-model', expanded: true }), 'pinning does not change the selected model');
 });
 
 test('a failed pin says why and restores the saved list', async () => {
   installModelFetch(() => json({ error: 'disk full' }, 500), { ...SETTINGS, pinned_models: ['deep-model'] });
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  const order = () => view.getAllByRole('option').map(option => option.textContent);
+  const rows = () => within(view.getByRole('dialog', { name: 'input.modelSelect' })).getAllByRole('listitem');
+  const order = () => rows().map(row => row.querySelector('button').textContent);
   await waitFor(() => assert.deepEqual(order(), ['deep-model', 'main-model', 'fake-model']), { timeout: 2000 });
-  const fakeOption = view.getAllByRole('option')[2];
-  fireEvent.click(within(fakeOption).getByRole('button'));
+  fireEvent.click(rows()[2].querySelectorAll('button')[1]);
   assert.deepEqual(order(), ['fake-model', 'deep-model', 'main-model'], 'the optimistic order shows immediately');
 
   await waitFor(() => assert.deepEqual(toasts, [{ message: 'settings.saveFailed: disk full', type: 'error' }]));
   await waitFor(() => assert.deepEqual(order(), ['deep-model', 'main-model', 'fake-model']));
-  const restored = view.getAllByRole('option').find(option => option.textContent === 'fake-model');
-  assert.equal(within(restored).getByRole('button').getAttribute('aria-pressed'), 'false');
+  const restored = rows().find(row => row.querySelector('button').textContent === 'fake-model');
+  assert.equal(restored.querySelectorAll('button')[1].getAttribute('aria-pressed'), 'false');
 });
 
 test('picking the main model the Agent already follows does not pin it', async () => {
   const calls = installModelFetch(() => json({ ok: true }), { ...SETTINGS, agent_model: '' });
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'main-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'main-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'main-model' }));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   assert.equal(calls.filter(call => call.method === 'PUT').length, 0, 'an empty agent_model keeps following the main model');
   assert.ok(view.getByRole('button', { name: 'main-model' }));
@@ -729,7 +731,7 @@ function pendingModelServer(t, {
 
 async function selectAgentModel(view, current, next) {
   fireEvent.click(await view.findByRole('button', { name: current }));
-  fireEvent.click(await view.findByRole('option', { name: next }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: next }));
 }
 
 for (const entry of ['composer', 'quick prompt', 'approve and continue']) {
@@ -835,8 +837,9 @@ test('model saves: failed model choices roll back before a later pin write finis
   await selectAgentModel(view, 'fake-model', 'deep-model');
   await waitFor(() => assert.equal(server.writes.length, 1));
   fireEvent.click(view.getByRole('button', { name: 'deep-model' }));
-  fireEvent.click(within(await view.findByRole('option', { name: 'latest-model' })).getByRole('button'));
-  fireEvent.click(view.getByRole('button', { name: 'deep-model' }));
+  const latestModelBtn = await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'latest-model' });
+  fireEvent.click(latestModelBtn.parentElement.querySelectorAll('button')[1]);
+  fireEvent.click(view.getByRole('button', { name: 'deep-model', expanded: true }));
   const input = view.getByLabelText('agent.inputLabel');
   fireEvent.change(input, { target: { value: '失败后等待明确重试' } });
   fireEvent.click(view.getByRole('button', { name: 'agent.send' }));
@@ -894,9 +897,10 @@ test('model saves: a failed pin does not cancel a send using unchanged configura
   const server = pendingModelServer(t);
   const view = renderPage(`session=${SESSION.id}`);
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(within(await view.findByRole('option', { name: 'deep-model' })).getByRole('button'));
+  const deepModelBtn = await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' });
+  fireEvent.click(deepModelBtn.parentElement.querySelectorAll('button')[1]);
   await waitFor(() => assert.equal(server.writes.length, 1));
-  fireEvent.click(view.getByRole('button', { name: 'fake-model' }));
+  fireEvent.click(view.getByRole('button', { name: 'fake-model', expanded: true }));
   fireEvent.change(view.getByLabelText('agent.inputLabel'), { target: { value: '不等待置顶保存' } });
   fireEvent.click(view.getByRole('button', { name: 'agent.send' }));
   await waitFor(() => assert.equal(server.usedChoices.length, 1));
@@ -1394,7 +1398,7 @@ test('switching the composer model refreshes the session context calibration', a
   const view = renderPage(`session=${SESSION.id}`);
   await view.findByRole('button', { name: '上下文占用 60%' });
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' }));
   await view.findByRole('button', { name: '上下文占用 20%' });
   assert.equal(selected, 'deep-model');
   assert.equal(calls.filter(call => call.url === `/api/agent/sessions/${SESSION.id}`).length, 2);
@@ -1434,7 +1438,7 @@ test('switching the composer model during a turn keeps its live context until th
   const readsBefore = calls.filter(call => call.url === `/api/agent/sessions/${SESSION.id}`).length;
   const statusReadsBefore = calls.filter(call => call.url === '/api/agent/status').length;
   fireEvent.click(await view.findByRole('button', { name: 'fake-model' }));
-  fireEvent.click(await view.findByRole('option', { name: 'deep-model' }));
+  fireEvent.click(await within(view.getByRole('dialog', { name: 'input.modelSelect' })).findByRole('button', { name: 'deep-model' }));
   await waitFor(() => assert.ok(calls.filter(call => call.url === '/api/agent/status').length > statusReadsBefore));
   assert.equal(selected, 'deep-model');
   assert.equal(calls.filter(call => call.url === `/api/agent/sessions/${SESSION.id}`).length, readsBefore);

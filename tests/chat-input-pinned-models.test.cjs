@@ -94,7 +94,7 @@ function renderPicker(props = {}) {
   });
   const view = render(element());
   fireEvent.click(view.getByRole('button', { name: 'model-a' }));
-  const optionNames = () => view.getAllByRole('option').map(option => option.firstChild.textContent);
+  const optionNames = () => view.getAllByRole('listitem').map(item => item.querySelector('button').textContent);
   return { view, calls, optionNames, rerender: extra => view.rerender(element(extra)) };
 }
 
@@ -106,8 +106,8 @@ function pointerDown(element, pointerType) {
 }
 
 const starFor = (view, model) => {
-  const option = view.getAllByRole('option').find(item => item.firstChild.textContent === model);
-  return option.querySelector('button');
+  const row = view.getAllByRole('listitem').find(item => item.querySelector('button').textContent === model);
+  return row.querySelectorAll('button')[1];
 };
 
 test('置顶模型排在列表最前，星标常亮；未置顶星标默认隐藏、悬停才显示', () => {
@@ -129,7 +129,7 @@ test('鼠标点星标只切换置顶，不选中模型也不关闭列表', () =>
   fireEvent.click(star);
   assert.deepEqual(calls.toggled, ['model-b']);
   assert.deepEqual(calls.selected, []);
-  assert.ok(view.getByRole('listbox'));
+  assert.ok(view.getByRole('dialog', { name: 'input.modelSelect' }));
 });
 
 test('键盘在星标上按回车/空格不会当成选中模型', () => {
@@ -140,7 +140,7 @@ test('键盘在星标上按回车/空格不会当成选中模型', () => {
     assert.equal(event, true, `${JSON.stringify(key)} 不应被选项吞掉默认行为，让按钮自己触发 click`);
   }
   assert.deepEqual(calls.selected, []);
-  fireEvent.keyDown(view.getAllByRole('option')[1], { key: 'Enter' });
+  fireEvent.click(view.getAllByRole('listitem')[1].querySelector('button'));
   assert.deepEqual(calls.selected, ['model-b']);
 });
 
@@ -171,8 +171,8 @@ test('没有置顶回调时不渲染星标', () => {
 
 test('桌面端下拉相对触发按钮定位，宽度不能跟着按钮走', () => {
   const { view } = renderPicker();
-  const list = view.getByRole('listbox');
-  assert.match(list.parentElement.className, /\bmd:relative\b/);
-  assert.match(list.className, /\bmax-w-full\b/, '手机上相对输入框外框定位，不超出屏幕');
-  assert.match(list.className, /\bmd:max-w-none\b/);
+  const popup = view.getByRole('dialog', { name: 'input.modelSelect' });
+  assert.match(popup.parentElement.className, /\bmd:relative\b/);
+  assert.match(popup.className, /\bmax-w-full\b/, '手机上相对输入框外框定位，不超出屏幕');
+  assert.match(popup.className, /\bmd:max-w-none\b/);
 });

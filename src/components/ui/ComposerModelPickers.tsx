@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { parseJsonResponse } from '@/lib/http';
 import { ChevronDownIcon, PinIcon } from '@/components/ui/icons';
+import { usePopupList } from '@/components/ui/usePopupList';
 import { sortModelsByPinned } from '@/lib/pinned-models';
 import type { ReasoningEffort } from '@/types';
 
@@ -42,44 +43,40 @@ export function ModelPicker({
   pinnedModels = [],
   onTogglePinnedModel,
 }: ModelPickerProps) {
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelError, setModelError] = useState('');
-  const modelPickerRef = useRef<HTMLDivElement>(null);
-  // 选项 DOM 引用数组，用于方向键移动焦点
-  const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
-  // 触发按钮引用，关闭后把焦点还回去，保持键盘用户操作连续
-  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   // 触屏没有悬停：第一次点星标位置只把它显示出来，再点一次才切换置顶，避免点模型名时误触
   const [revealedPinModel, setRevealedPinModel] = useState<string | null>(null);
   const pinPointerTypeRef = useRef('');
+  const pinRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const headerId = useId();
+  const popupId = useId();
+  const listboxId = useId();
   const { t } = useTranslation();
 
+  const hasPinAction = Boolean(onTogglePinnedModel);
   const modelList = externalModelList && externalModelList.length > 0 ? externalModelList : fetchedModels;
   const displayModels = sortModelsByPinned(modelList, pinnedModels);
+  const selectedIndex = currentModel ? displayModels.indexOf(currentModel) : -1;
 
-  useEffect(() => {
-    if (!modelPickerOpen) return;
-    const handleClick = (e: MouseEvent) => {
-      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
-        setModelPickerOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, [modelPickerOpen]);
-
-  // 下拉打开后把焦点移到当前选中项（或首项），方便键盘用户立即用方向键导航。
-  // 按渲染后的 DOM 找选中项，不依赖置顶列表：切换置顶只重排，不能把焦点从星标上抢走
-  useEffect(() => {
-    if (!modelPickerOpen || modelList.length === 0) return;
-    const raf = requestAnimationFrame(() => {
-      const options = optionRefs.current;
-      (options.find((option) => option?.getAttribute('aria-selected') === 'true') ?? options[0])?.focus();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [modelPickerOpen, modelList, currentModel]);
+  const {
+    open: modelPickerOpen,
+    setOpen: setModelPickerOpen,
+    close: closeModelPicker,
+    activeIndex,
+    setActiveIndex,
+    containerRef: modelPickerRef,
+    triggerRef: modelTriggerRef,
+    popupRef,
+    itemRefs,
+    handlePopupKeyDown,
+    handleListNavigationKeyDown,
+  } = usePopupList<HTMLElement>({
+    itemCount: displayModels.length,
+    selectedIndex,
+    focusResetKey: currentModel ?? null,
+  });
 
   const handleOpenModelPicker = async () => {
     if (modelPickerOpen) {
@@ -106,12 +103,10 @@ export function ModelPicker({
 
   const handleSelectModel = (model: string) => {
     onModelChange?.(model);
-    setModelPickerOpen(false);
-    // 关闭下拉后焦点回到触发按钮，符合 listbox 模式的可访问性建议
-    modelTriggerRef.current?.focus();
+    closeModelPicker(true);
   };
 
-  const handlePinClick = (e: React.MouseEvent<HTMLButtonElement>, model: string, pinned: boolean) => {
+  const handlePinClick = (e: MouseEvent<HTMLButtonElement>, model: string, pinned: boolean) => {
     e.stopPropagation();
     const pointerType = pinPointerTypeRef.current;
     pinPointerTypeRef.current = '';
@@ -128,42 +123,49 @@ export function ModelPicker({
     }
   };
 
-  // listbox 选项键盘导航：方向键移动焦点、Enter 选中、Esc 关闭
-  const handleOptionKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, index: number, model: string) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      const next = Math.min(index + 1, displayModels.length - 1);
-      optionRefs.current[next]?.focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const prev = Math.max(index - 1, 0);
-      optionRefs.current[prev]?.focus();
-    } else if (e.key === 'Enter' || e.key === ' ') {
-      // 星标按钮上的回车/空格交给按钮自己切换置顶，不当成选中模型
-      if (e.target !== e.currentTarget) return;
+  // 无置顶按钮时走严格 listbox/option 键盘导航：方向键、Home/End、Enter/Space 选中
+  const handleListboxOptionKeyDown = (e: KeyboardEvent<HTMLDivElement>, index: number, model: string) => {
+    if (handleListNavigationKeyDown(e, index)) return;
+    if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       handleSelectModel(model);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      setModelPickerOpen(false);
-      modelTriggerRef.current?.focus();
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      optionRefs.current[0]?.focus();
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      optionRefs.current[displayModels.length - 1]?.focus();
     }
   };
+
+  // 带置顶按钮时走 dialog + 兄弟按钮列表键盘导航：上下/Home/End 切行，ArrowRight 移到同行星标
+  const handleDialogModelButtonKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (handleListNavigationKeyDown(e, index)) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      pinRefs.current[index]?.focus();
+    }
+  };
+
+  const handlePinButtonKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (handleListNavigationKeyDown(e, index)) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setActiveIndex(index);
+      itemRefs.current[index]?.focus();
+    }
+  };
+
+  const controlledId = hasPinAction
+    ? popupId
+    : displayModels.length > 0
+      ? listboxId
+      : undefined;
 
   return (
     <div className="min-w-0 md:relative" ref={modelPickerRef}>
       <button
+        type="button"
         ref={modelTriggerRef}
         onClick={handleOpenModelPicker}
         className={PICKER_TRIGGER}
-        aria-haspopup="listbox"
+        aria-haspopup={hasPinAction ? 'dialog' : 'listbox'}
         aria-expanded={modelPickerOpen}
+        aria-controls={modelPickerOpen ? controlledId : undefined}
       >
         <span className="min-w-0 max-w-[12rem] truncate">{currentModel || t('settings.modelPlaceholder')}</span>
         <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -171,62 +173,112 @@ export function ModelPicker({
 
       {modelPickerOpen && (
         <div
-          role="listbox"
+          id={popupId}
+          ref={popupRef}
+          role={hasPinAction ? 'dialog' : undefined}
+          aria-modal={hasPinAction ? 'false' : undefined}
+          aria-labelledby={hasPinAction ? headerId : undefined}
           tabIndex={-1}
-          aria-label={t('input.modelSelect')}
-          aria-activedescendant={currentModel ? `model-option-${currentModel}` : undefined}
-          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
+          onKeyDown={handlePopupKeyDown}
+          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl outline-none md:mb-1 md:max-h-60 dark:bg-[rgba(25,20,37,0.95)]"
         >
-          <div className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
-            {modelLoading ? t('common.loading') : t('input.modelSelect')}
+          <div
+            id={headerId}
+            className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted"
+          >
+            {t('input.modelSelect')}
           </div>
-          {modelList.length === 0 && !modelLoading && (
-            <div className="px-3 py-2 text-xs text-text-muted">{modelError || t('input.noModels')}</div>
+          {modelLoading && (
+            <div role="status" className="px-3 py-2 text-xs text-text-muted">
+              {t('common.loading')}
+            </div>
           )}
-          {displayModels.map((model, index) => {
-            const isSelected = model === currentModel;
-            const isPinned = pinnedModels.includes(model);
-            return (
-              // role="option" + aria-selected：屏幕阅读器会朗读"选项 X，已选中"
-              // tabIndex=0 让方向键导航时能 focus 到具体选项
-              <div
-                key={model}
-                id={`model-option-${model}`}
-                ref={(el) => {
-                  optionRefs.current[index] = el;
-                }}
-                role="option"
-                aria-selected={isSelected}
-                tabIndex={0}
-                onClick={() => handleSelectModel(model)}
-                onKeyDown={(e) => handleOptionKeyDown(e, index, model)}
-                className={`group flex w-full cursor-pointer items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
-                  isSelected
-                    ? 'bg-accent/10 text-accent-dark font-medium'
-                    : 'text-text-secondary hover:bg-accent/5'
-                }`}
-              >
-                <span className="min-w-0 flex-1 truncate">{model}</span>
-                {onTogglePinnedModel && (
-                  <button
-                    type="button"
-                    onPointerDown={(e) => { pinPointerTypeRef.current = e.pointerType; }}
-                    onClick={(e) => handlePinClick(e, model, isPinned)}
-                    aria-pressed={isPinned}
-                    aria-label={formatTemplate(t(isPinned ? 'input.unpinModel' : 'input.pinModel'), { model })}
-                    title={formatTemplate(t(isPinned ? 'input.unpinModel' : 'input.pinModel'), { model })}
-                    className={`-my-1.5 -mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-accent/50 ${
-                      isPinned
-                        ? 'text-accent-dark'
-                        : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`
+          {modelList.length === 0 && !modelLoading && (
+            <div role="status" className="px-3 py-2 text-xs text-text-muted">
+              {modelError || t('input.noModels')}
+            </div>
+          )}
+          {displayModels.length > 0 && hasPinAction && (
+            <ul aria-labelledby={headerId}>
+              {displayModels.map((model, index) => {
+                const isSelected = model === currentModel;
+                const isPinned = pinnedModels.includes(model);
+                const pinLabel = formatTemplate(t(isPinned ? 'input.unpinModel' : 'input.pinModel'), { model });
+                return (
+                  <li
+                    key={model}
+                    className={`group flex w-full items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors focus-within:bg-accent/10 ${
+                      isSelected
+                        ? 'bg-accent/10 text-accent-dark font-medium'
+                        : 'text-text-secondary hover:bg-accent/5'
                     }`}
                   >
-                    <PinIcon className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        itemRefs.current[index] = el;
+                      }}
+                      aria-pressed={isSelected}
+                      tabIndex={index === activeIndex ? 0 : -1}
+                      onClick={() => handleSelectModel(model)}
+                      onFocus={() => setActiveIndex(index)}
+                      onKeyDown={(e) => handleDialogModelButtonKeyDown(e, index)}
+                      className="min-w-0 flex-1 cursor-pointer truncate text-left outline-none"
+                    >
+                      {model}
+                    </button>
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        pinRefs.current[index] = el;
+                      }}
+                      onPointerDown={(e) => { pinPointerTypeRef.current = e.pointerType; }}
+                      onClick={(e) => handlePinClick(e, model, isPinned)}
+                      onKeyDown={(e) => handlePinButtonKeyDown(e, index)}
+                      aria-pressed={isPinned}
+                      aria-label={pinLabel}
+                      title={pinLabel}
+                      className={`-my-1.5 -mr-2 flex h-7 w-8 shrink-0 items-center justify-center rounded-md outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-accent/50 ${
+                        isPinned
+                          ? 'text-accent-dark'
+                          : `text-text-muted hover:text-accent-dark ${revealedPinModel === model ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`
+                      }`}
+                    >
+                      <PinIcon className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {displayModels.length > 0 && !hasPinAction && (
+            <div id={listboxId} role="listbox" aria-labelledby={headerId}>
+              {displayModels.map((model, index) => {
+                const isSelected = model === currentModel;
+                return (
+                  <div
+                    key={model}
+                    ref={(el) => {
+                      itemRefs.current[index] = el;
+                    }}
+                    role="option"
+                    aria-selected={isSelected}
+                    tabIndex={index === activeIndex ? 0 : -1}
+                    onClick={() => handleSelectModel(model)}
+                    onFocus={() => setActiveIndex(index)}
+                    onKeyDown={(e) => handleListboxOptionKeyDown(e, index, model)}
+                    className={`flex w-full cursor-pointer items-center gap-1 px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
+                      isSelected
+                        ? 'bg-accent/10 text-accent-dark font-medium'
+                        : 'text-text-secondary hover:bg-accent/5'
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{model}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -240,61 +292,48 @@ interface ReasoningEffortPickerProps {
 
 /** 输入框里的思考强度下拉（聊天页与 Agent 页共用）。default 表示不发送 reasoning_effort 字段。 */
 export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoningEffortChange }: ReasoningEffortPickerProps) {
-  const [effortPickerOpen, setEffortPickerOpen] = useState(false);
-  const effortPickerRef = useRef<HTMLDivElement>(null);
-  const effortTriggerRef = useRef<HTMLButtonElement>(null);
-  const effortOptionRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const headerId = useId();
+  const listboxId = useId();
   const { t } = useTranslation();
   const effortLabel = reasoningEffort === 'default' ? t('input.reasoningEffortDefault') : reasoningEffort;
+  const selectedIndex = REASONING_EFFORT_OPTIONS.indexOf(reasoningEffort);
 
-  useEffect(() => {
-    if (!effortPickerOpen) return;
-    const handleClick = (e: MouseEvent) => {
-      if (effortPickerRef.current && !effortPickerRef.current.contains(e.target as Node)) {
-        setEffortPickerOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, [effortPickerOpen]);
-
-  // 下拉打开后把焦点移到当前选中项，方便键盘用户立即用方向键导航
-  useEffect(() => {
-    if (!effortPickerOpen) return;
-    const raf = requestAnimationFrame(() => {
-      const selectedIdx = REASONING_EFFORT_OPTIONS.indexOf(reasoningEffort);
-      effortOptionRefs.current[selectedIdx >= 0 ? selectedIdx : 0]?.focus();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [effortPickerOpen, reasoningEffort]);
+  const {
+    open: effortPickerOpen,
+    setOpen: setEffortPickerOpen,
+    close: closeEffortPicker,
+    activeIndex,
+    setActiveIndex,
+    containerRef: effortPickerRef,
+    triggerRef: effortTriggerRef,
+    popupRef,
+    itemRefs: effortOptionRefs,
+    handlePopupKeyDown,
+    handleListNavigationKeyDown,
+  } = usePopupList<HTMLDivElement>({
+    itemCount: REASONING_EFFORT_OPTIONS.length,
+    selectedIndex,
+    focusResetKey: reasoningEffort,
+  });
 
   const handleSelectEffort = (effort: ReasoningEffort) => {
     onReasoningEffortChange?.(effort);
-    setEffortPickerOpen(false);
-    effortTriggerRef.current?.focus();
+    closeEffortPicker(true);
   };
 
-  // 思考强度选项键盘导航：方向键移动焦点、Enter 选中、Esc 关闭
-  const handleEffortOptionKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, index: number, effort: ReasoningEffort) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      effortOptionRefs.current[Math.min(index + 1, REASONING_EFFORT_OPTIONS.length - 1)]?.focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      effortOptionRefs.current[Math.max(index - 1, 0)]?.focus();
-    } else if (e.key === 'Enter' || e.key === ' ') {
+  // 思考强度选项键盘导航：方向键、Home/End 移动焦点、Enter/Space 选中、Esc 由外层容器处理
+  const handleEffortOptionKeyDown = (e: KeyboardEvent<HTMLDivElement>, index: number, effort: ReasoningEffort) => {
+    if (handleListNavigationKeyDown(e, index)) return;
+    if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       handleSelectEffort(effort);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      setEffortPickerOpen(false);
-      effortTriggerRef.current?.focus();
     }
   };
 
   return (
     <div className="shrink-0 md:relative" ref={effortPickerRef}>
       <button
+        type="button"
         ref={effortTriggerRef}
         onClick={() => setEffortPickerOpen(open => !open)}
         className={PICKER_TRIGGER}
@@ -303,6 +342,7 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
         aria-label={`${t('input.reasoningEffort')}: ${effortLabel}`}
         aria-haspopup="listbox"
         aria-expanded={effortPickerOpen}
+        aria-controls={effortPickerOpen ? listboxId : undefined}
       >
         <span className="truncate">{effortLabel}</span>
         <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -310,39 +350,43 @@ export function ReasoningEffortPicker({ reasoningEffort = 'default', onReasoning
 
       {effortPickerOpen && (
         <div
-          role="listbox"
+          ref={popupRef}
           tabIndex={-1}
-          aria-label={t('input.reasoningEffort')}
-          aria-activedescendant={`effort-option-${reasoningEffort}`}
-          className="absolute bottom-full right-0 z-50 mb-1.5 w-44 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl md:left-0 md:right-auto md:mb-1 dark:bg-[rgba(25,20,37,0.95)]"
+          onKeyDown={handlePopupKeyDown}
+          className="absolute bottom-full right-0 z-50 mb-1.5 w-44 max-w-full md:max-w-none max-h-[40dvh] overflow-y-auto rounded-xl border border-border-light bg-surface/95 py-1 shadow-lg backdrop-blur-xl outline-none md:left-0 md:right-auto md:mb-1 dark:bg-[rgba(25,20,37,0.95)]"
         >
-          <div className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
+          <div
+            id={headerId}
+            className="border-b border-border-light px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted"
+          >
             {t('input.reasoningEffort')}
           </div>
-          {REASONING_EFFORT_OPTIONS.map((effort, index) => {
-            const isSelected = effort === reasoningEffort;
-            return (
-              <div
-                key={effort}
-                id={`effort-option-${effort}`}
-                ref={(el) => {
-                  effortOptionRefs.current[index] = el;
-                }}
-                role="option"
-                aria-selected={isSelected}
-                tabIndex={0}
-                onClick={() => handleSelectEffort(effort)}
-                onKeyDown={(e) => handleEffortOptionKeyDown(e, index, effort)}
-                className={`w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
-                  isSelected
-                    ? 'bg-accent/10 text-accent-dark font-medium'
-                    : 'text-text-secondary hover:bg-accent/5'
-                }`}
-              >
-                {effort === 'default' ? t('input.reasoningEffortDefault') : effort}
-              </div>
-            );
-          })}
+          <div id={listboxId} role="listbox" aria-labelledby={headerId}>
+            {REASONING_EFFORT_OPTIONS.map((effort, index) => {
+              const isSelected = effort === reasoningEffort;
+              return (
+                <div
+                  key={effort}
+                  ref={(el) => {
+                    effortOptionRefs.current[index] = el;
+                  }}
+                  role="option"
+                  aria-selected={isSelected}
+                  tabIndex={index === activeIndex ? 0 : -1}
+                  onClick={() => handleSelectEffort(effort)}
+                  onFocus={() => setActiveIndex(index)}
+                  onKeyDown={(e) => handleEffortOptionKeyDown(e, index, effort)}
+                  className={`w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors outline-none focus:bg-accent/10 ${
+                    isSelected
+                      ? 'bg-accent/10 text-accent-dark font-medium'
+                      : 'text-text-secondary hover:bg-accent/5'
+                  }`}
+                >
+                  {effort === 'default' ? t('input.reasoningEffortDefault') : effort}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

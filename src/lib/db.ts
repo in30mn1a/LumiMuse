@@ -625,6 +625,11 @@ function migrate(db: Database.Database): void {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_seq ON messages(conversation_id, seq)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_seq ON messages(conversation_id, created_at, seq)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)`);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_messages_generated_images
+        ON messages(conversation_id, role, created_at DESC, seq DESC)
+        WHERE role = 'assistant' AND metadata LIKE '%"generatedImages"%'
+    `);
   });
   migrateMessageSeq();
 

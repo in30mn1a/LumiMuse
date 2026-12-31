@@ -14,6 +14,7 @@ import { loadWorksCatalogText } from '@/lib/works-catalog';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
 import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
+import { getSummaryCoverageIds } from '@/lib/summary-context-tokens';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestions } from '@/lib/reply-suggestions';
 import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
@@ -261,18 +262,30 @@ export async function runChat(
   const lastSummary = (historyUpperBound
     ? db.prepare(summarySql).get(...scope.params, historyUpperBound.seq)
     : db.prepare(summarySql).get(...scope.params)) as { id: string; seq: number; metadata: string } | undefined;
-  const summaryMetadata = lastSummary ? parseMessageMetadata(lastSummary.metadata) : undefined;
-  const coveredIds = summaryMetadata?.summaryCoverageVersion === 1 && Array.isArray(summaryMetadata.summarizedIds)
-    ? new Set(summaryMetadata.summarizedIds)
-    : undefined;
+  const coveredIds = lastSummary ? getSummaryCoverageIds(lastSummary.metadata) : undefined;
+  const historyFilterSql = lastSummary && coveredIds
+    ? `AND (
+        id = ?
+        OR (
+          COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.isSummary') END, 0) != 1
+          AND id NOT IN (SELECT value FROM json_each(?))
+        )
+      )`
+    : lastSummary
+      ? 'AND seq >= ?'
+      : '';
   const historySql = [
     `SELECT * FROM messages WHERE ${scope.sql}`,
-    lastSummary && !coveredIds ? 'AND seq >= ?' : '',
+    historyFilterSql,
     historyUpperSql,
     `ORDER BY ${ascendingMessageOrder}`,
   ].filter(Boolean).join(' ');
   const historyParams: Array<string | number> = [...scope.params];
-  if (lastSummary && !coveredIds) historyParams.push(lastSummary.seq);
+  if (lastSummary && coveredIds) {
+    historyParams.push(lastSummary.id, JSON.stringify(coveredIds));
+  } else if (lastSummary) {
+    historyParams.push(lastSummary.seq);
+  }
   if (historyUpperBound) historyParams.push(historyUpperBound.seq);
   let history = serializeTypedMessages(
     db.prepare(historySql).all(...historyParams) as Message[]
@@ -280,19 +293,31 @@ export async function runChat(
   if (coveredIds && lastSummary) {
     // 总结在等待期间可能被尾插；按实际覆盖ID保留并发消息，且把总结放在未覆盖历史之前。
     const summary = history.find(message => message.id === lastSummary.id);
-    const uncovered = history.filter(message => !message.metadata.isSummary && !coveredIds.has(message.id));
+    const uncovered = history.filter(message => message.id !== lastSummary.id && !message.metadata.isSummary);
     history = summary ? [summary, ...uncovered] : uncovered;
   }
-  const repairTokenCount = db.prepare(
-    'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
-  );
+  const tokenRepairs: Array<{ id: string; tokenCount: number; metadataJson: string }> = [];
   const storedContextMessages = history.map(message => {
     const resolved = resolveMessageTokenCount(message);
     if (resolved.reused) return message;
     const metadata = metadataWithTokenCountProvenance(message.metadata, resolved.provenance);
-    repairTokenCount.run(resolved.tokenCount, JSON.stringify(metadata), message.id);
+    tokenRepairs.push({
+      id: message.id,
+      tokenCount: resolved.tokenCount,
+      metadataJson: JSON.stringify(metadata),
+    });
     return { ...message, token_count: resolved.tokenCount, metadata };
   });
+  if (tokenRepairs.length > 0) {
+    const repairTokenCount = db.prepare(
+      'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
+    );
+    db.transaction(() => {
+      for (const repair of tokenRepairs) {
+        repairTokenCount.run(repair.tokenCount, repair.metadataJson, repair.id);
+      }
+    })();
+  }
   // 只改内存里送去组装 prompt 的副本，必须在上面的 token 修复写库之后，base64 不得进 DB。
   const inlineAttachments = inlinePromptAttachments;
   let contextMessages = inlineAttachments

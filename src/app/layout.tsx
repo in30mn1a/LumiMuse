@@ -4,6 +4,7 @@ import { ThemeProvider } from '@/lib/theme-provider';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import { ToastProvider } from '@/components/ui/Toast';
 import SettingsBootstrapToast from '@/components/ui/SettingsBootstrapToast';
+import SkipLink from '@/components/ui/SkipLink';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -43,9 +44,9 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  // 内联脚本：在 React 挂载前同步读取 localStorage 决定是否加 dark class，避免首屏闪烁（FOUC）。
+  // 内联脚本：在 React 挂载前同步读取 localStorage 决定主题与语言，避免首屏闪烁（FOUC）与初始 lang 偏差。
   // 必须用 try/catch 包住——隐私模式或部分浏览器禁用 storage 时访问会抛错，导致整页脚本崩溃。
-  const themeInitScript = `(function(){try{var t=localStorage.getItem('lumimuse_theme');var d=t==='dark'||(t==='auto'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d){document.documentElement.classList.add('dark');}}catch(e){}})();`;
+  const themeInitScript = `(function(){try{var t=localStorage.getItem('lumimuse_theme');var d=t==='dark'||(t==='auto'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d){document.documentElement.classList.add('dark');}var l=localStorage.getItem('lumimuse_lang');if(l==='zh'||l==='en'){document.documentElement.lang=l;}}catch(e){}})();`;
 
   return (
     <html lang="zh" suppressHydrationWarning>
@@ -95,6 +96,7 @@ export default function RootLayout({
       <body className="antialiased">
         <ThemeProvider>
           <I18nProvider>
+            <SkipLink />
             <ToastProvider>
               <SettingsBootstrapToast />
               <ErrorBoundary>{children}</ErrorBoundary>

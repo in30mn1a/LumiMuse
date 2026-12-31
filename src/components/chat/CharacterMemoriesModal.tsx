@@ -31,6 +31,7 @@ export default function CharacterMemoriesModal({ characterId, characterName, onC
       ariaLabel={title}
       suspended={nestedModalOpen}
       padded={false}
+      scrollable={false}
       // MemoryList 的筛选栏按视口 lg 断点横排，弹窗需与记忆管理页在 lg 最窄时的宽度相当，否则搜索框被挤成 0 宽
       dialogClassName="surface-panel flex w-full max-w-5xl flex-col overflow-hidden outline-none"
     >

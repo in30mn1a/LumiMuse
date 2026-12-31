@@ -3,7 +3,8 @@ import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
 import { Message, MessageAttachment } from '@/types';
 import { serializeTypedMessages } from '@/lib/messages';
-import { messageBatchDeleteSchema, messageCreateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { messageBatchDeleteSchema, messageCreateSchema } from '@/lib/schemas';
+import { LARGE_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { collectMessageLocalAssetUrls, deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 import { createMessageTokenCount, metadataWithTokenCountProvenance } from '@/lib/message-token-provenance';
 import {
@@ -135,19 +136,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = messageCreateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  // 消息写入可能携带内联附件或较长正文（schema 允许 20MB 附件字段），放宽到 11 MiB。
+  const parsed = await parseJsonBody(request, messageCreateSchema, { maxBytes: LARGE_JSON_MAX_BYTES });
+  if (!parsed.ok) return parsed.response;
   const { conversation_id, role, content, metadata } = parsed.data;
 
   const db = getDb();
@@ -183,19 +174,8 @@ export async function POST(request: NextRequest) {
  * 与单条删除一致，不自动 invalidate 这些消息支撑的记忆。
  */
 export async function DELETE(request: NextRequest) {
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = messageBatchDeleteSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, messageBatchDeleteSchema);
+  if (!parsed.ok) return parsed.response;
   const { conversation_id } = parsed.data;
   const ids = [...new Set(parsed.data.ids)];
 

@@ -1,16 +1,21 @@
 'use client';
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { prepareAttachmentPayload } from '@/lib/attachment-payload';
 import { behaviorPillLabel } from '@/hooks/chat/useBehaviorPill';
 import { useComposerAttachments } from '@/hooks/useComposerAttachments';
-import { SendIcon, StopIcon } from '@/components/ui/icons';
+import { SendIcon, StopIcon, XIcon } from '@/components/ui/icons';
 import { AttachmentButton, AttachmentChips, WebSearchButton } from '@/components/ui/ComposerActions';
 import { ModelPicker, ReasoningEffortPicker } from '@/components/ui/ComposerModelPickers';
+import InlineNotice from '@/components/ui/InlineNotice';
 import type { MessageAttachment as AttachmentItem } from '@/types';
 import type { BehaviorPill, ReasoningEffort } from '@/types';
+
+export interface ChatInputHandle {
+  insertDraft: (text: string) => void;
+}
 
 interface Props {
   onSend: (content: string, attachments?: AttachmentItem[]) => void;
@@ -44,15 +49,7 @@ function PillIcon({ className }: { className?: string }) {
   );
 }
 
-function XIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={className} aria-hidden="true">
-      <path d="M18 6L6 18M6 6l12 12" />
-    </svg>
-  );
-}
-
-export default function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill }: Props) {
+const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({ onSend, onStop, disabled, isGenerating, currentModel, onModelChange, modelList: externalModelList, pinnedModels = [], onTogglePinnedModel, reasoningEffort = 'default', onReasoningEffortChange, webSearchEnabled = false, onWebSearchChange, armedPill, onOpenPills, onRemovePill }, ref) {
   const [text, setText] = useState('');
   const { attachments, attachError, uploading, handleFileChange, cancelUploads, removeAttachment, clearAttachments } = useComposerAttachments();
   const composingRef = useRef(false);
@@ -61,6 +58,25 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
   // 触屏设备（手机/平板）上回车键当换行用，发送只走发送按钮
   const [enterInsertsNewline, setEnterInsertsNewline] = useState(false);
   const { t } = useTranslation();
+
+  const focusEndOnNextTextRef = useRef(false);
+
+  useImperativeHandle(ref, () => ({
+    insertDraft(draft: string) {
+      // 不丢已有草稿：输入框为空就填入，已有文字就用换行接在后面，焦点放到末尾。
+      // 函数式更新保证连续点击两条建议时，第二次拿到的是第一次追加后的草稿。
+      focusEndOnNextTextRef.current = true;
+      setText(prev => (prev.trim() ? `${prev}\n${draft}` : draft));
+    },
+  }), []);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !focusEndOnNextTextRef.current) return;
+    focusEndOnNextTextRef.current = false;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [text]);
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -122,7 +138,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
                   title={t('pill.remove')}
                   aria-label={formatTemplate(t('pill.removeLabel'), { name: pillLabel })}
                 >
-                  <XIcon className="h-3 w-3" />
+                  <XIcon className="h-3 w-3 stroke-2" />
                 </button>
               </div>
             )}
@@ -130,9 +146,9 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
           </div>
         )}
 
-        {attachError && (
-          <p className="mb-2 text-xs text-red-500">{attachError}</p>
-        )}
+        <InlineNotice tone="error" as="p" className="mb-2 text-xs text-red-500">
+          {attachError || null}
+        </InlineNotice>
 
         {/* 外框圆角 = 内边距 + 按钮半径（手机 0.375 + 1.125 = 1.5rem、桌面 0.5 + 1.25 = 1.75rem），转角同心；工具行控件同高并居中对齐 */}
         <div className="relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 rounded-[1.5rem] border border-border-light bg-surface p-1.5 shadow-[var(--shadow-soft)] focus-within:border-accent/40 md:rounded-[1.75rem] md:p-2">
@@ -140,6 +156,7 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
           <div className="col-span-3 min-w-0 px-1.5 pt-0.5 md:px-2 md:pt-1">
             <textarea
               ref={textareaRef}
+              aria-label={t('input.messageLabel')}
               value={text}
               onChange={e => setText(e.target.value)}
               onCompositionStart={() => { composingRef.current = true; }}
@@ -219,4 +236,6 @@ export default function ChatInput({ onSend, onStop, disabled, isGenerating, curr
       </div>
     </div>
   );
-}
+});
+
+export default ChatInput;

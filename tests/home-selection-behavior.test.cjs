@@ -614,6 +614,23 @@ test('the drawer layout stays on the home screen instead of reopening the last c
   }, { desktop: false });
 });
 
+for (const desktop of [true, false]) {
+  test(`returning from the character editor ${desktop ? 'never locks the desktop page behind a hidden drawer' : 'reopens the character drawer on narrow screens'}`, async () => {
+    await withLastChatStorage(async () => {
+      sessionStorage.setItem('lumimuse_open_sidebar', '1');
+      const { Home } = loadHome();
+      const view = render(React.createElement(Home));
+      await act(async () => {
+        await new Promise(resolveFrame => requestAnimationFrame(() => setTimeout(resolveFrame, 0)));
+      });
+      const locked = view.container.hasAttribute('inert') || view.container.querySelector('[inert]') !== null;
+      assert.equal(document.querySelectorAll('[role="dialog"]').length, desktop ? 0 : 1);
+      assert.equal(locked, !desktop);
+      assert.equal(sessionStorage.getItem('lumimuse_open_sidebar'), null);
+    }, { desktop });
+  });
+}
+
 test('a missing or malformed last chat leaves the home screen empty without fetching', async () => {
   await withLastChatStorage(async fetchHarness => {
     window.localStorage.setItem('lumimuse_last_chat', '{"characterId":42}');

@@ -131,7 +131,10 @@ export default function Home() {
     if (sessionStorage.getItem('lumimuse_open_sidebar') !== '1') return;
     sessionStorage.removeItem('lumimuse_open_sidebar');
     window.history.replaceState(null, '', window.location.pathname);
-    requestAnimationFrame(() => setSidebarOpen(true));
+    requestAnimationFrame(() => {
+      // 桌面侧栏常驻，抽屉被 CSS 隐藏；此时打开它只会让 Modal 把整页设成 inert，页面点不动
+      if (!isDesktopLayout()) setSidebarOpen(true);
+    });
   }, []);
 
   const applyLoadedDetail = useCallback((full: Character) => {

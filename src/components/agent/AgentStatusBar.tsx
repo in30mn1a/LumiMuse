@@ -70,7 +70,7 @@ export default function AgentStatusBar({ refreshKey }: Props) {
     );
   }
   if (!status) {
-    return <div className="h-11 border-b border-border-light" aria-busy="true" aria-label={t('common.loading')} />;
+    return <div className="h-11 border-b border-border-light" role="status" aria-busy="true" aria-label={t('common.loading')} />;
   }
 
   const counts: Array<{ key: CountKey; label: string; count: number }> = [

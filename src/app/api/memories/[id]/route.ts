@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { Memory } from '@/types';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
-import { memoryUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
+import { memoryUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody, readJsonObject } from '@/lib/request-json';
 import { applyMemoryUpdate } from '@/lib/memory-mutations';
 import { loadMemorySources } from '../memory-route-helpers';
 
@@ -55,19 +56,8 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  let raw: unknown;
-  try {
-    raw = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-  const parsed = memoryUpdateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, memoryUpdateSchema);
+  if (!parsed.ok) return parsed.response;
   const body = parsed.data;
   const db = getDb();
   // 先校验归属：若请求方声明了 character_id，必须匹配 DB 中的归属
@@ -104,14 +94,8 @@ export async function DELETE(
 
   let body: Record<string, unknown> | null = null;
   if (!request.nextUrl.searchParams.get('character_id')) {
-    try {
-      const raw = await request.json();
-      body = raw && typeof raw === 'object' && !Array.isArray(raw)
-        ? raw as Record<string, unknown>
-        : null;
-    } catch {
-      body = null;
-    }
+    const parsed = await readJsonObject(request);
+    body = parsed.ok ? parsed.data : null;
   }
 
   const claimed = pickClaimedCharacterId(request, body);

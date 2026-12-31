@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type SubmitEvent } from 'react';
 import { WORK_STATUSES, WORK_TYPES, type WorkEntry, type WorkStatus, type WorkType } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -8,6 +8,7 @@ import { formatTemplate } from '@/lib/i18n';
 // 超长、无效名称接口也会拒绝，这里只是用同一套规则提前拦住。
 import { isUsableWorkTitle, WORK_FIELD_LIMITS } from '@/lib/works-catalog-text';
 import Modal from '@/components/ui/Modal';
+import InlineNotice from '@/components/ui/InlineNotice';
 
 /** 状态的说法随类型变化：电影、剧集是看过/在看/想看，书是读过…，游戏是玩过… */
 const STATUS_WORDING: Record<WorkType, 'watch' | 'read' | 'play'> = {
@@ -81,12 +82,15 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
   const [note, setNote] = useState(entry?.note ?? '');
   const [pending, setPending] = useState<'save' | 'remove' | null>(null);
   const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState<'title' | 'aliases' | 'form' | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const aliasesInputRef = useRef<HTMLTextAreaElement>(null);
 
   const close = () => {
     if (!pending) onClose();
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
     const aliases = parseAliases(aliasesText);
@@ -102,14 +106,20 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
     // 「《》」「?!」这类去掉书名号和标点后什么都不剩的名称，接口同样不收
     if (!isUsableWorkTitle(values.title)) {
       setError(t('works.titleRequired'));
+      setErrorField('title');
+      titleInputRef.current?.focus();
       return;
     }
     if (aliases.length > WORK_FIELD_LIMITS.aliases) {
       setError(formatTemplate(t('works.tooManyAliases'), { max: WORK_FIELD_LIMITS.aliases }));
+      setErrorField('aliases');
+      aliasesInputRef.current?.focus();
       return;
     }
     if (aliases.some(alias => charCount(alias) > WORK_FIELD_LIMITS.alias)) {
       setError(formatTemplate(t('works.aliasTooLong'), { max: WORK_FIELD_LIMITS.alias }));
+      setErrorField('aliases');
+      aliasesInputRef.current?.focus();
       return;
     }
     // 没改任何字段就不写库：写入会刷新 updated_at，让基于旧快照的 Agent 提案无谓过期
@@ -119,9 +129,11 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
     }
     setPending('save');
     setError('');
+    setErrorField(null);
     const failure = await onSave(values);
     if (failure !== null) {
       setError(failure);
+      setErrorField('form');
       setPending(null);
     }
   };
@@ -130,9 +142,11 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
     if (pending || !onRemove) return;
     setPending('remove');
     setError('');
+    setErrorField(null);
     const failure = await onRemove();
     if (failure !== null) {
       setError(failure);
+      setErrorField('form');
       setPending(null);
     }
   };
@@ -142,9 +156,13 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
       open
       onClose={close}
       title={entry ? t('works.editorEdit') : t('works.editorAdd')}
-      dialogClassName="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-surface shadow-xl outline-none dark:bg-zinc-900"
+      maxWidth="max-w-lg"
+      padded={false}
+      scrollable={false}
+      dialogClassName="surface-panel flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl shadow-xl outline-none"
     >
-      <form onSubmit={event => void handleSubmit(event)} noValidate className="space-y-3">
+      <form onSubmit={event => void handleSubmit(event)} noValidate className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs text-text-muted">
             <span className="mb-1 block">{t('works.field.type')}</span>
@@ -167,10 +185,13 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
         <label className="block text-xs text-text-muted">
           <span className="mb-1 block">{t('works.field.title')}</span>
           <input
+            ref={titleInputRef}
             value={title}
             onChange={event => setTitle(event.target.value)}
             maxLength={WORK_FIELD_LIMITS.title}
             required
+            aria-invalid={errorField === 'title' ? true : undefined}
+            aria-describedby={errorField === 'title' ? 'works-entry-error' : undefined}
             className="input-rich"
           />
         </label>
@@ -178,10 +199,13 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
         <label className="block text-xs text-text-muted">
           <span className="mb-1 block">{t('works.field.aliases')}</span>
           <textarea
+            ref={aliasesInputRef}
             value={aliasesText}
             onChange={event => setAliasesText(event.target.value)}
             rows={2}
             placeholder={formatTemplate(t('works.field.aliasesHint'), { max: WORK_FIELD_LIMITS.aliases })}
+            aria-invalid={errorField === 'aliases' ? true : undefined}
+            aria-describedby={errorField === 'aliases' ? 'works-entry-error' : undefined}
             className="textarea-rich min-h-[4.5rem]"
           />
         </label>
@@ -219,9 +243,18 @@ export default function WorksEntryEditor({ entry, onClose, onSave, onRemove }: P
           />
         </label>
 
-        {error && <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">{error}</p>}
+        </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border-light px-5 py-3">
+          {/* 提示放在固定的底栏：矮屏上焦点回到名称时，滚动区底部是看不见的 */}
+          <InlineNotice
+            id="works-entry-error"
+            tone="error"
+            as="p"
+            className="w-full text-xs text-danger [overflow-wrap:anywhere]"
+          >
+            {error || null}
+          </InlineNotice>
           {entry && onRemove && (
             <button
               type="button"

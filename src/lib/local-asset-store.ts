@@ -87,9 +87,136 @@ function* referencedUrls(db: Database) {
   yield* agentAttachmentUrls(db);
 }
 
+const MAX_SQL_NEEDLES = 4;
+
 function assetIdentity(url: string) {
   const asset = resolveLocalAssetUrl(url);
   return asset && `${asset.dir}/${asset.filename}`;
+}
+
+function extractFilterNeedles(identities: Iterable<string>): string[] {
+  const list = [...identities];
+  const leaves = new Set<string>();
+  const collectDirNeedles = () => {
+    // 退化为目录前缀 token（generated/avatars/attachments 均为 ASCII 固定目录名，不会被 JSON 转义），保持每张表仅执行一次查询。
+    const dirs = new Set<string>();
+    for (const id of list) {
+      const firstSlash = id.indexOf('/');
+      if (firstSlash > 0) dirs.add(id.slice(0, firstSlash));
+    }
+    return [...dirs];
+  };
+  for (const identity of list) {
+    const slash = identity.lastIndexOf('/');
+    const leaf = slash === -1 ? identity : identity.slice(slash + 1);
+    // 非 ASCII 或引号等字符在 JSON 中可能被转义为 \uXXXX 或 \"，按叶子文件名筛会漏判引用，退化为按目录名筛。
+    if (leaf && !/^[A-Za-z0-9._-]+$/.test(leaf)) return collectDirNeedles();
+    if (leaf) leaves.add(leaf);
+    if (leaves.size > MAX_SQL_NEEDLES) {
+      return collectDirNeedles();
+    }
+  }
+  return [...leaves];
+}
+
+function queryCandidateCharacters(db: Database, needles: string[]): Iterable<{ avatar_url: string | null }> {
+  if (needles.length === 1) {
+    return db.prepare(`
+      SELECT avatar_url FROM characters
+      WHERE avatar_url IS NOT NULL AND instr(avatar_url, ?) > 0
+    `).iterate(needles[0]) as Iterable<{ avatar_url: string | null }>;
+  }
+  const placeholders = needles.map(() => '(?)').join(', ');
+  return db.prepare(`
+    SELECT avatar_url FROM characters
+    WHERE avatar_url IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM (VALUES ${placeholders}) AS needles
+        WHERE instr(characters.avatar_url, needles.column1) > 0
+      )
+  `).iterate(...needles) as Iterable<{ avatar_url: string | null }>;
+}
+
+function queryCandidateMessages(db: Database, needles: string[]): Iterable<MessageRow> {
+  if (needles.length === 1) {
+    return db.prepare(`
+      SELECT metadata, content FROM messages
+      WHERE instr(metadata, ?) > 0 OR instr(content, ?) > 0
+    `).iterate(needles[0], needles[0]) as Iterable<MessageRow>;
+  }
+  const placeholders = needles.map(() => '(?)').join(', ');
+  return db.prepare(`
+    SELECT metadata, content FROM messages
+    WHERE EXISTS (
+      SELECT 1 FROM (VALUES ${placeholders}) AS needles
+      WHERE instr(messages.metadata, needles.column1) > 0
+         OR instr(messages.content, needles.column1) > 0
+    )
+  `).iterate(...needles) as Iterable<MessageRow>;
+}
+
+function queryCandidateAgentMessages(db: Database, needles: string[]): Iterable<{ attachments_json: string }> {
+  if (needles.length === 1) {
+    return db.prepare(`
+      SELECT attachments_json FROM agent_messages
+      WHERE attachments_json IS NOT NULL AND instr(attachments_json, ?) > 0
+    `).iterate(needles[0]) as Iterable<{ attachments_json: string }>;
+  }
+  const placeholders = needles.map(() => '(?)').join(', ');
+  return db.prepare(`
+    SELECT attachments_json FROM agent_messages
+    WHERE attachments_json IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM (VALUES ${placeholders}) AS needles
+        WHERE instr(agent_messages.attachments_json, needles.column1) > 0
+      )
+  `).iterate(...needles) as Iterable<{ attachments_json: string }>;
+}
+
+/** 先在 SQLite 按叶文件名用 instr 预筛候选行，再用 JS 域解析器精确校验，避免全表 JSON/正则扫描。 */
+function findReferencedIdentities(db: Database, targetIdentities: Iterable<string>): Set<string> {
+  const remaining = new Set<string>(targetIdentities);
+  const found = new Set<string>();
+  if (remaining.size === 0) return found;
+
+  const markReferenced = (url: string) => {
+    const identity = assetIdentity(url);
+    if (identity && remaining.delete(identity)) found.add(identity);
+    return remaining.size === 0;
+  };
+
+  const characterNeedles = extractFilterNeedles(remaining);
+  if (characterNeedles.length === 0) return found;
+  for (const { avatar_url } of queryCandidateCharacters(db, characterNeedles)) {
+    if (avatar_url && markReferenced(avatar_url)) return found;
+  }
+
+  const messageNeedles = extractFilterNeedles(remaining);
+  if (messageNeedles.length === 0) return found;
+  for (const message of queryCandidateMessages(db, messageNeedles)) {
+    for (const url of collectMessageLocalAssetUrls(message)) {
+      if (markReferenced(url)) return found;
+    }
+    // 兼容非标准字段和损坏的历史 JSON，仅在仍有未命中候选时回退到原文扫描。
+    const raw = typeof message.metadata === 'string' ? message.metadata : JSON.stringify(message.metadata);
+    if (raw) {
+      for (const url of collectLocalAssetUrlsFromContent(raw)) {
+        if (markReferenced(url)) return found;
+      }
+    }
+  }
+
+  const agentNeedles = extractFilterNeedles(remaining);
+  if (agentNeedles.length === 0) return found;
+  for (const row of queryCandidateAgentMessages(db, agentNeedles)) {
+    for (const attachment of parseStoredAttachments(row.attachments_json)) {
+      if (attachment.type === 'image' && attachment.url && markReferenced(attachment.url)) {
+        return found;
+      }
+    }
+  }
+
+  return found;
 }
 
 function* referencedIdentities(db: Database) {
@@ -107,23 +234,22 @@ export function filterUnreferencedLocalAssetUrls(db: Database, candidates: Itera
   }
   if (remaining.size === 0) return [];
 
-  for (const identity of referencedIdentities(db)) {
-    remaining.delete(identity);
-    if (remaining.size === 0) break;
-  }
+  const referenced = findReferencedIdentities(db, remaining.keys());
+  for (const identity of referenced) remaining.delete(identity);
   return [...remaining.values()];
 }
 
-// 单写入连接下，异步文件检查期间若有写入，在发起 unlink 前同步刷新引用。
+// 单写入连接下，异步文件检查期间若有写入，在发起 unlink 前同步刷新目标候选的引用状态。
 // 没有写入时只读 SQLite 连接计数器，不按文件重复扫描数据库。
-function watchNewReferences(db: Database) {
+function watchNewReferences(db: Database, targetIdentities: Iterable<string> | (() => Iterable<string>)) {
   const changes = db.prepare('SELECT total_changes()').pluck();
   let previous = changes.get();
   let refreshed: Set<string> | undefined;
   return (identity: string) => {
     const current = changes.get();
     if (current !== previous) {
-      refreshed = new Set(referencedIdentities(db));
+      const targets = typeof targetIdentities === 'function' ? targetIdentities() : targetIdentities;
+      refreshed = findReferencedIdentities(db, targets);
       previous = current;
     }
     return refreshed?.has(identity) ?? false;
@@ -134,7 +260,8 @@ function watchNewReferences(db: Database) {
 export async function deleteUnreferencedLocalAssets(db: Database, candidates: Iterable<string>, publicRoot?: string) {
   const orphans = filterUnreferencedLocalAssetUrls(db, candidates);
   if (!orphans.length) return [];
-  return deleteLocalAssetUrls(orphans, publicRoot, watchNewReferences(db));
+  const orphanIdentities = orphans.map(url => assetIdentity(url)).filter((id): id is string => Boolean(id));
+  return deleteLocalAssetUrls(orphans, publicRoot, watchNewReferences(db, orphanIdentities));
 }
 
 // 上传或生图写盘后，消息可能尚未落库。宽限期只用于全盘维护。
@@ -190,8 +317,10 @@ export async function previewMaintenance(db: Database, publicRoot = getPublicRoo
 export async function cleanMaintenance(db: Database, publicRoot = getPublicRoot(), nowMs = Date.now()) {
   // 必须先清理数据库，已删除的孤儿消息不再保护文件。
   const dbDeleted = cleanOrphans(db);
-  const isReferenced = watchNewReferences(db);
+  let orphanIdentities: string[] = [];
+  const isReferenced = watchNewReferences(db, () => orphanIdentities);
   const scans = await scanOrphanFiles(db, publicRoot, nowMs);
+  orphanIdentities = LOCAL_ASSET_DIRS.flatMap(dir => scans[dir].orphans.map(filename => `${dir}/${filename}`));
   const fileResults = {} as Record<LocalAssetDir, { deleted: number; errors: number }>;
   const deletedUrls: string[] = [];
   for (const dir of LOCAL_ASSET_DIRS) {

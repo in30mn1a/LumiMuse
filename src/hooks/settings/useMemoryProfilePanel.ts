@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { HttpResponseError, expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import type { ToastType } from '@/components/ui/Toast';
 import type { CharacterMemoryProfile } from '@/lib/memory-profile';
@@ -36,7 +36,7 @@ interface MemoryProfileActionResponse {
 
 interface UseMemoryProfilePanelOptions {
   characterId: string;
-  memoryManagementCharacterIdRef: MutableRefObject<string>;
+  memoryManagementCharacterIdRef: RefObject<string>;
   t: (key: string) => string;
   showToast: (message: string, type?: ToastType) => void;
 }

@@ -4,30 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const allowedDirectJsonRoutes = [
-  'src/app/api/auth/route.ts',
-  'src/app/api/characters/[id]/route.ts',
-  'src/app/api/characters/route.ts',
-  'src/app/api/chat/route.ts',
-  'src/app/api/conversations/[id]/messages/route.ts',
-  'src/app/api/conversations/[id]/route.ts',
-  'src/app/api/conversations/route.ts',
-  'src/app/api/image-gen/prompt/route.ts',
-  'src/app/api/memories/[id]/route.ts',
-  'src/app/api/memories/route.ts',
-  'src/app/api/memory-archive/route.ts',
-  'src/app/api/memory-profile/route.ts',
-  'src/app/api/messages/[id]/route.ts',
-  'src/app/api/messages/route.ts',
-  'src/app/api/prompt-presets/[id]/entries/[entryId]/route.ts',
-  'src/app/api/prompt-presets/[id]/entries/route.ts',
-  'src/app/api/prompt-presets/[id]/route.ts',
-  'src/app/api/prompt-presets/import/route.ts',
-  'src/app/api/prompt-presets/route.ts',
-  'src/app/api/providers/route.ts',
-  'src/app/api/settings/route.ts',
-  'src/app/api/summarize/route.ts',
-];
+const allowedDirectJsonRoutes = [];
 
 function collectRouteFiles(directory) {
   const files = [];

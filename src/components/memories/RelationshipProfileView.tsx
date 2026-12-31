@@ -5,6 +5,7 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useToast } from '@/components/ui/Toast';
 import { useMemoryProfilePanel } from '@/hooks/settings/useMemoryProfilePanel';
 import ContentState from '@/components/ui/ContentState';
+import FormField from '@/components/ui/FormField';
 import { PencilIcon, RefreshIcon, SparkIcon } from '@/components/ui/icons';
 import MemoryProfileVersionDiff from './MemoryProfileVersionDiff';
 
@@ -136,13 +137,12 @@ export default function RelationshipProfileView({ characterId }: Props) {
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
                   {EDIT_FIELDS.map(field => (
-                    <div
+                    <FormField
                       key={field.key}
-                      className={field.key === 'open_threads' || field.key === 'pinned_summary' ? 'md:col-span-2' : ''}
+                      label={t(field.labelKey)}
+                      className={field.key === 'open_threads' || field.key === 'pinned_summary' ? 'md:col-span-2' : undefined}
+                      labelClassName="mb-1 block text-xs font-medium text-text-primary"
                     >
-                      <label className="mb-1 block text-xs font-medium text-text-primary">
-                        {t(field.labelKey)}
-                      </label>
                       {'singleLine' in field && field.singleLine ? (
                         <input
                           value={profilePanel.editingProfileDraft[field.key] ?? ''}
@@ -157,7 +157,7 @@ export default function RelationshipProfileView({ characterId }: Props) {
                           className="textarea-rich w-full resize-y text-xs"
                         />
                       )}
-                    </div>
+                    </FormField>
                   ))}
                 </div>
               </div>

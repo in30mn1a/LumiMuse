@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -75,9 +76,8 @@ function loadModule(modulePath) {
 }
 
 test.afterEach(() => cleanup());
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('error toast uses alert semantics and a focusable 44px dismiss button', () => {
@@ -85,24 +85,70 @@ test('error toast uses alert semantics and a focusable 44px dismiss button', () 
 
   function Controls() {
     const { showToast } = useToast();
-    return React.createElement('button', {
-      type: 'button',
-      onClick: () => showToast('network failed', 'error'),
-    }, 'show error');
+    return React.createElement('div', null,
+      React.createElement('button', {
+        type: 'button',
+        onClick: () => showToast('saved settings', 'info'),
+      }, 'show info'),
+      React.createElement('button', {
+        type: 'button',
+        onClick: () => showToast('copied link', 'success'),
+      }, 'show success'),
+      React.createElement('button', {
+        type: 'button',
+        onClick: () => showToast('network failed', 'error'),
+      }, 'show error'),
+    );
   }
 
   const view = render(React.createElement(ToastProvider, null, React.createElement(Controls)));
+
+  // ToastViewport stays mounted even when empty, exposing persistent polite and assertive live regions.
+  const statusRegion = within(document.body).getByRole('status');
+  const alertRegion = within(document.body).getByRole('alert');
+  assert.equal(statusRegion.getAttribute('aria-live'), 'polite');
+  assert.equal(statusRegion.getAttribute('aria-atomic'), 'false');
+  assert.equal(statusRegion.textContent, '');
+  assert.match(statusRegion.className, /\bsr-only\b/);
+  assert.equal(alertRegion.getAttribute('aria-live'), 'assertive');
+  assert.equal(alertRegion.getAttribute('aria-atomic'), 'false');
+  assert.equal(alertRegion.textContent, '');
+  assert.match(alertRegion.className, /\bsr-only\b/);
+
+  const infoButton = within(view.container).getByRole('button', { name: 'show info' });
+  const successButton = within(view.container).getByRole('button', { name: 'show success' });
+  const errorButton = within(view.container).getByRole('button', { name: 'show error' });
+
   const originalSetTimeout = global.setTimeout;
   global.setTimeout = () => 0;
   try {
-    fireEvent.click(within(view.container).getByRole('button', { name: 'show error' }));
+    infoButton.focus();
+    fireEvent.click(infoButton);
+    assert.ok(document.activeElement === infoButton, 'info toast must not move focus');
+    assert.equal(statusRegion.textContent.includes('saved settings'), true);
+    assert.equal(statusRegion.querySelectorAll('[role], [aria-live]').length, 0, 'cards must not duplicate live region attributes');
+
+    fireEvent.click(successButton);
+    assert.equal(statusRegion.textContent.includes('copied link'), true);
+
+    // 容器 aria-atomic="false" 避免新提示重读旧提示；单条消息自身保持 atomic 以完整播报
+    const messageSpans = statusRegion.querySelectorAll('span[aria-atomic="true"]');
+    const messageTexts = Array.from(messageSpans).map(node => node.textContent);
+    assert.ok(messageTexts.includes('saved settings'), `单条提示应完整播报，实际消息节点：${JSON.stringify(messageTexts)}`);
+    assert.ok(messageTexts.includes('copied link'), `单条提示应完整播报，实际消息节点：${JSON.stringify(messageTexts)}`);
+
+    errorButton.focus();
+    fireEvent.click(errorButton);
+    assert.ok(document.activeElement === errorButton, 'error toast must not move focus');
+    const errorSpans = alertRegion.querySelectorAll('span[aria-atomic="true"]');
+    assert.ok(Array.from(errorSpans).some(node => node.textContent === 'network failed'), '单条错误提示应保持完整播报');
   } finally {
     global.setTimeout = originalSetTimeout;
   }
 
-  const alert = within(document.body).getByRole('alert');
-  assert.equal(alert.textContent.includes('network failed'), true);
-  const dismiss = within(alert).getByRole('button', { name: 'common.close' });
+  assert.equal(alertRegion.textContent.includes('network failed'), true);
+  assert.equal(alertRegion.querySelectorAll('[role], [aria-live]').length, 0, 'error cards must not duplicate live region attributes');
+  const dismiss = within(alertRegion).getByRole('button', { name: 'common.close' });
   assert.equal(dismiss.tagName, 'BUTTON');
   assert.match(dismiss.className, /min-h-11/);
   assert.match(dismiss.className, /min-w-11/);
@@ -110,7 +156,11 @@ test('error toast uses alert semantics and a focusable 44px dismiss button', () 
   dismiss.focus();
   assert.ok(document.activeElement === dismiss, 'the dismiss button should hold focus');
   fireEvent.click(dismiss);
-  assert.equal(within(document.body).queryByRole('alert'), null);
+  // Persistent alert container remains mounted in the DOM, now empty and visually hidden via sr-only.
+  const remainingAlert = within(document.body).getByRole('alert');
+  assert.equal(remainingAlert.textContent, '');
+  assert.equal(within(remainingAlert).queryByRole('button', { name: 'common.close' }), null);
+  assert.match(remainingAlert.className, /\bsr-only\b/);
 });
 
 test('chat generation and memory extraction expose concise polite live status', () => {
@@ -199,7 +249,7 @@ test('explicit mobile chat icon controls expose 44px touch targets', () => {
     assert.match(button.className, /min-w-11/, `${name} needs a 44px minimum width`);
   }
   // 标题按钮是整行文字控件（min-w-0 以便截断），只约束高度
-  assert.match(within(header).getByRole('button', { name: 'chat.switchConversation' }).className, /min-h-11/);
+  assert.match(within(header).getByRole('button', { name: /chat\.switchConversation/ }).className, /min-h-11/);
 });
 
 test('the duplicate menu item blocks linked snapshots while the conversation is streaming', () => {

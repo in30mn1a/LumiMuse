@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import Link from 'next/link';
 import { formatTemplate } from '@/lib/i18n';
+import FormField from '@/components/ui/FormField';
 import { RefreshIcon, TrashIcon } from '@/components/ui/icons';
 import MemoryProfileVersionDiff from '@/components/memories/MemoryProfileVersionDiff';
+import InlineNotice from '@/components/ui/InlineNotice';
 import type { UseMemoryManagementCharactersResult } from '@/hooks/settings/useMemoryManagementCharacters';
 import type { UseMemoryProfilePanelResult } from '@/hooks/settings/useMemoryProfilePanel';
 
@@ -33,25 +34,31 @@ export function MemoryProfilePanel({
         <h3 className="text-sm font-medium text-text-primary">{t('settings.memoryProfileTitle')}</h3>
         <p className="mt-1 text-xs text-text-muted">{t('settings.memoryProfileHint')}</p>
       </div>
-      <div className="mb-3">
-        <label className="mb-1.5 block text-sm font-medium text-text-secondary">
-          {t('settings.memoryManagementCharacter')}
-        </label>
-        <select
-          value={memoryManagementCharacterId}
-          onChange={e => onCharacterChange(e.target.value)}
-          disabled={management.memoryManagementLoading}
-          className="select-rich"
-        >
-          <option value="">{t('settings.memoryManagementChooseCharacter')}</option>
-          {management.memoryManagementCharacters.map(character => (
-            <option key={character.id} value={character.id}>{character.name || character.id}</option>
-          ))}
-        </select>
-        {management.memoryManagementError && (
-          <p className="mt-2 text-xs text-red-500">{t('common.loadFailed')}: {management.memoryManagementError}</p>
+      <FormField
+        className="mb-3"
+        label={t('settings.memoryManagementCharacter')}
+        labelClassName="mb-1.5 block text-sm font-medium text-text-secondary"
+      >
+        {controlProps => (
+          <>
+            <select
+              {...controlProps}
+              value={memoryManagementCharacterId}
+              onChange={e => onCharacterChange(e.target.value)}
+              disabled={management.memoryManagementLoading}
+              className="select-rich"
+            >
+              <option value="">{t('settings.memoryManagementChooseCharacter')}</option>
+              {management.memoryManagementCharacters.map(character => (
+                <option key={character.id} value={character.id}>{character.name || character.id}</option>
+              ))}
+            </select>
+            <InlineNotice tone="error" as="p" className="mt-2 text-xs text-red-500">
+              {management.memoryManagementError ? `${t('common.loadFailed')}: ${management.memoryManagementError}` : null}
+            </InlineNotice>
+          </>
         )}
-      </div>
+      </FormField>
       <div className="grid gap-3 md:grid-cols-[1fr_auto]">
         <button
           type="button"
@@ -75,9 +82,9 @@ export function MemoryProfilePanel({
           {t('settings.memoryProfileInitFromMemories')}
         </button>
       </div>
-      {profile.memoryProfileError && (
-        <p className="mt-3 text-xs text-red-500">{profile.memoryProfileError}</p>
-      )}
+      <InlineNotice tone="error" as="p" className="mt-3 text-xs text-red-500">
+        {profile.memoryProfileError || null}
+      </InlineNotice>
       {memoryProfile && !profile.editingProfile && (
         <div className="mt-3 space-y-3">
           <div className="grid gap-3 md:grid-cols-3">
@@ -157,12 +164,12 @@ export function MemoryProfilePanel({
                 {showVersionDiff ? t('profileView.hideDiff') : t('profileView.showDiff')}
               </button>
             )}
-            <Link
+            <a
               href="/memories?view=profile"
               className="soft-button soft-button-secondary text-xs"
             >
               {t('profileView.openInMemories')}
-            </Link>
+            </a>
           </div>
 
           {showVersionDiff && (
@@ -211,8 +218,12 @@ export function MemoryProfilePanel({
               { key: 'pinned_summary', label: t('settings.memoryProfileFieldPinned') },
               { key: 'open_threads', label: t('settings.memoryProfileFieldThreads'), rows: 3 },
             ].map(({ key, label, rows, singleLine }) => (
-              <div key={key} className={key === 'open_threads' || key === 'pinned_summary' ? 'md:col-span-2' : ''}>
-                <label className="mb-1 block font-medium text-text-primary">{label}</label>
+              <FormField
+                key={key}
+                label={label}
+                className={key === 'open_threads' || key === 'pinned_summary' ? 'md:col-span-2' : undefined}
+                labelClassName="mb-1 block font-medium text-text-primary"
+              >
                 {singleLine ? (
                   <input
                     value={editingProfileDraft[key] ?? ''}
@@ -227,7 +238,7 @@ export function MemoryProfilePanel({
                     className="textarea-rich w-full resize-none rounded-lg border border-border-light bg-surface/80 px-2 py-1.5 text-xs"
                   />
                 )}
-              </div>
+              </FormField>
             ))}
           </div>
         </div>

@@ -107,9 +107,10 @@ test('existing characters keep suggestions off after migration and new character
     method: 'POST', body: JSON.stringify({ name: 'Other', reply_suggestions_enabled: true }),
   }))).json();
   __migrateForTests(db);
-  const rows = await (await create.GET()).json();
-  assert.equal(rows.find(row => row.id === character.id).reply_suggestions_enabled, false);
-  assert.equal(rows.find(row => row.id === other.id).reply_suggestions_enabled, true);
+  const existingDetail = await (await fetch('/api/characters/' + character.id)).json();
+  const otherDetail = await (await fetch('/api/characters/' + other.id)).json();
+  assert.equal(existingDetail.reply_suggestions_enabled, false);
+  assert.equal(otherDetail.reply_suggestions_enabled, true);
 });
 test('reply suggestions are opt-in per character and survive editing and partial updates', async () => {
   assert.equal(character.reply_suggestions_enabled, false);
@@ -400,12 +401,14 @@ test('discard rejects a late imported form while preserving the completed import
     return json({ ok: true, characterDraft: { name: 'Late imported name' }, memoriesImported: 1 });
   };
   fireEvent.change(view.getByPlaceholderText('editor.namePlaceholder'), { target: { value: 'Draft' } });
-  fireEvent.change(view.container.querySelector('input[accept=".json,application/json"]'), {
+  fireEvent.change(view.container.querySelector('input[accept*="json"]'), {
     target: { files: [new File(['{}'], 'character.json', { type: 'application/json' })] },
   });
   fireEvent.click(view.getByRole('button', { name: 'import.apply' }));
   fireEvent.click(view.getByRole('button', { name: 'common.cancel' }));
-  fireEvent.click(view.getByRole('button', { name: 'common.discardChanges' }));
+  // The busy import modal marks background document.body siblings aria-hidden/inert;
+  // query with hidden: true to still exercise the late-import vs discard race guard.
+  fireEvent.click(view.getByRole('button', { name: 'common.discardChanges', hidden: true }));
   fireEvent.click(view.getByRole('button', { name: 'common.confirm' }));
   await act(async () => { release(); });
   assert.equal(view.getByPlaceholderText('editor.namePlaceholder').value, 'New Character');

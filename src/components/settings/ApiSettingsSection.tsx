@@ -1,6 +1,7 @@
 'use client';
 
 import type { Settings } from '@/types';
+import InlineNotice from '@/components/ui/InlineNotice';
 
 interface ApiSettingsSectionProps {
   settings: Settings;
@@ -89,7 +90,9 @@ export function ApiSettingsSection({
               {modelLoading ? t('common.loading') : t('settings.fetchModels')}
             </button>
           </div>
-          {modelError && <p className="mt-2 text-xs text-red-500">{modelError}</p>}
+          <InlineNotice tone="error" as="p" className="mt-2 text-xs text-red-500">
+            {modelError || null}
+          </InlineNotice>
         </div>
       </div>
     </section>

@@ -38,6 +38,8 @@ const PUBLIC_PATHS = ['/login', '/api/auth', '/api/health', '/manifest.json'];
 // （/api/upload 已做：MIME + 扩展名 + 魔术字节三重校验）。
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MULTIPART_ALLOWED_PATHS = new Set(['/api/upload']);
+// PNG 角色卡直传只允许 image/png；HTML form 无法发送 image/png，天然免疫跨站 form CSRF。
+const PNG_ALLOWED_PATHS = new Set(['/api/import']);
 
 function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): NextResponse | null {
   if (!pathname.startsWith('/api/')) return null;
@@ -47,9 +49,11 @@ function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): Ne
   // Content-Type 可能带 charset / boundary 参数，比对前缀即可
   const isJson = contentType.startsWith('application/json');
   const isMultipart = contentType.startsWith('multipart/form-data');
+  const isPng = contentType.startsWith('image/png');
 
   if (isJson) return null;
   if (isMultipart && MULTIPART_ALLOWED_PATHS.has(pathname)) return null;
+  if (isPng && PNG_ALLOWED_PATHS.has(pathname)) return null;
 
   return NextResponse.json(
     { error: '请求 Content-Type 不被允许' },
@@ -146,9 +150,11 @@ export const config = {
      * 匹配所有路径，除了：
      * - _next/static（静态文件）
      * - favicon.ico
+     * - api/import（最高 200MB 的大体积备份导入；排除在 proxy 外以避免 11MB proxy body 缓冲截断，
+     *   由 src/app/api/import/route.ts 自行执行鉴权、CSRF Content-Type 校验与 x-request-id 处理）
      * 注意：_next/image（图片优化端点）必须留在 matcher 内——
      * 它可经 `?url=` 读取 public 下的用户文件，若排除在 matcher 外会绕过鉴权。
      */
-    '/((?!_next/static|favicon.ico).*)',
+    '/((?!_next/static|favicon.ico|api/import(?:/|$)).*)',
   ],
 };

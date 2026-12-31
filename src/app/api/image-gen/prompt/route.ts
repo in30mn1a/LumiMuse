@@ -3,7 +3,8 @@ import { getDb } from '@/lib/db';
 import { Message } from '@/types';
 import { prepareBackgroundTask } from '@/lib/background-llm';
 import { loadSettings } from '@/lib/settings';
-import { formatZodFieldErrors, imagePromptBodySchema } from '@/lib/schemas';
+import { imagePromptBodySchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import { BackgroundLlmTimeoutError } from '@/lib/background-llm-deadline';
 import { structuredLog } from '@/lib/structured-log';
 import { publicErrorMessage } from '@/lib/public-error';
@@ -18,20 +19,8 @@ import { prepareStandaloneImagePrompt, type ImagePromptCharacter } from '@/lib/s
  * 返回: { prompt: string; negative_prompt: string }
  */
 export async function POST(request: NextRequest) {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  const parsed = imagePromptBodySchema.safeParse(rawBody);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 }
-    );
-  }
+  const parsed = await parseJsonBody(request, imagePromptBodySchema);
+  if (!parsed.ok) return parsed.response;
 
   const { conversation_id, message_id, user_hint } = parsed.data;
 

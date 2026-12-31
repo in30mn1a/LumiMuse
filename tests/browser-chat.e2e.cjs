@@ -69,16 +69,18 @@ async function checkHistory(page) {
 async function checkCounts(page) {
   for (const [before, action, after] of [[2, '标记已提取 (1)', 1], [1, '重置选中 (1)', 2]]) {
     await button(page, before + ' 条待提取').click();
-    await button(page, /分页记录 62/).click();
+    await page.getByRole('checkbox', { name: /分页记录 62/ }).click();
     await button(page, action).click();
     await expect(button(page, after + ' 条待提取')).toBeVisible();
   }
 }
 
 async function checkReplyLayout(page, turn) {
-  const replies = page.getByRole('group', { name: '快捷回复' }).getByRole('button');
-  await expect(replies).toHaveText([`好呀 ${turn}`, `继续说说 ${turn}`, `换个话题吧，我想聊聊周末要不要一起去海边看日落 ${turn}`]);
-  const boxes = await replies.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  const group = page.getByRole('group', { name: '快捷回复' });
+  const insertButtons = group.locator('button[title="填入输入框编辑"]');
+  await expect(insertButtons).toHaveText([`好呀 ${turn}`, `继续说说 ${turn}`, `换个话题吧，我想聊聊周末要不要一起去海边看日落 ${turn}`]);
+  const chips = group.locator('> div');
+  const boxes = await chips.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
   for (const [i, box] of boxes.entries()) {
     if (i) assert.ok(box.top > boxes[i - 1].bottom);
     assert.ok(Math.abs(box.right - boxes[0].right) < 1);
@@ -123,8 +125,13 @@ async function checkQuickReplies(page) {
   await button(page, '发送').tap();
   const replies = page.getByRole('group', { name: '快捷回复' });
   await checkReplyLayout(page, 3);
+  // 点击建议正文填入输入框但不直接发送
+  await button(replies, '好呀 3').tap();
+  await expect(input).toHaveValue('好呀 3');
+  await expect(row(page, '好呀 3')).toHaveCount(0);
+  // 改写草稿后点击另一条的直接发送图标，发送该建议且保留输入框草稿
   await input.fill('还没写完的草稿');
-  await button(replies, '继续说说 3').tap();
+  await button(replies, '直接发送：继续说说 3').tap();
   await expect(row(page, '继续说说 3')).toHaveCount(1);
   await expect(input).toHaveValue('还没写完的草稿');
   await expect(button(replies, '继续说说 4')).toBeInViewport();
@@ -170,7 +177,7 @@ async function checkMobile(page) {
 }
 
 async function checkGallery(page) {
-  await button(page, '打开大图').tap();
+  await button(page, /^打开大图/).tap();
   const modal = page.getByRole('dialog', { name: '图片预览' });
   const image = modal.locator('img');
   await expect(image).toHaveJSProperty('naturalWidth', 240);

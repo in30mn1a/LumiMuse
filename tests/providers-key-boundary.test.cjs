@@ -47,6 +47,7 @@ function requireFreshWithMocks(modulePath, mocks) {
       '../src/lib/settings.ts',
       '../src/lib/schemas.ts',
       '../src/lib/constants.ts',
+      '../src/lib/request-json.ts',
     ];
     for (const resetPath of modulesToReset) {
       const resolved = require.resolve(resetPath);
@@ -74,9 +75,9 @@ function jsonResponseMock() {
   };
 }
 
-function jsonRequest(body) {
+function jsonRequest(body, url = 'http://test.local/api/providers') {
   return {
-    nextUrl: new URL('http://test.local/api/providers'),
+    nextUrl: new URL(url),
     cookies: { get: () => undefined },
     async json() {
       return body;
@@ -154,6 +155,13 @@ function insertProvider(db, fields = {}) {
 
 function loadRoute(db) {
   return requireFreshWithMocks('../src/app/api/providers/route.ts', {
+    'next/server': jsonResponseMock(),
+    '@/lib/db': { getDb: () => db },
+  });
+}
+
+function loadActivateRoute(db) {
+  return requireFreshWithMocks('../src/app/api/providers/activate/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
   });
@@ -288,5 +296,229 @@ test('/api/providers refuses synchronization when another provider became active
     assert.equal(response.status, 409);
     assert.equal(db.prepare('SELECT api_key FROM api_providers WHERE id = ?').get(existing.id).api_key, 'old-provider-key');
     assert.equal(getSetting(db, 'api_key'), 'other-provider-key');
+  } finally { db.close(); }
+});
+
+test('/api/providers/activate rejects invalid UUID values with 400 and leaves settings unchanged', async () => {
+  const db = createProviderDb();
+  try {
+    upsertSetting(db, 'active_provider_id', '11111111-1111-4111-8111-111111111111');
+    upsertSetting(db, 'api_key', 'existing-settings-key');
+    const activateRoute = loadActivateRoute(db);
+
+    for (const body of [{}, { id: 123 }, { id: 'not-a-uuid' }]) {
+      const response = await activateRoute.POST(
+        jsonRequest(body, 'http://test.local/api/providers/activate'),
+      );
+      assert.equal(response.status, 400);
+    }
+
+    assert.equal(getSetting(db, 'active_provider_id'), '11111111-1111-4111-8111-111111111111');
+    assert.equal(getSetting(db, 'api_key'), 'existing-settings-key');
+  } finally { db.close(); }
+});
+
+test('/api/providers/activate returns 404 for unknown valid UUID and leaves settings unchanged', async () => {
+  const db = createProviderDb();
+  try {
+    const existing = insertProvider(db);
+    upsertSetting(db, 'active_provider_id', existing.id);
+    upsertSetting(db, 'api_key', 'existing-settings-key');
+    const activateRoute = loadActivateRoute(db);
+
+    const response = await activateRoute.POST(
+      jsonRequest(
+        { id: '99999999-9999-4999-8999-999999999999' },
+        'http://test.local/api/providers/activate',
+      ),
+    );
+
+    assert.equal(response.status, 404);
+    assert.equal(getSetting(db, 'active_provider_id'), existing.id);
+    assert.equal(getSetting(db, 'api_key'), 'existing-settings-key');
+  } finally { db.close(); }
+});
+
+test('/api/providers/activate updates all eight settings keys in a transaction', async () => {
+  const db = createProviderDb();
+  try {
+    const provider = insertProvider(db, {
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Activated Provider',
+      api_base: 'https://activated.example/v1',
+      api_key: 'activated-provider-key',
+      model: 'activated-model',
+      temperature: 0.4,
+      max_tokens: 4096,
+      context_window: 32768,
+      json_mode: 1,
+    });
+    upsertSetting(db, 'active_provider_id', '11111111-1111-4111-8111-111111111111');
+    upsertSetting(db, 'api_base', 'https://stale.example/v1');
+    upsertSetting(db, 'api_key', 'stale-key');
+    upsertSetting(db, 'model', 'stale-model');
+    upsertSetting(db, 'temperature', 1.2);
+    upsertSetting(db, 'max_tokens', 512);
+    upsertSetting(db, 'context_window', 4096);
+    upsertSetting(db, 'json_mode', 0);
+
+    const activateRoute = loadActivateRoute(db);
+    const response = await activateRoute.POST(
+      jsonRequest({ id: provider.id }, 'http://test.local/api/providers/activate'),
+    );
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.equal(getSetting(db, 'active_provider_id'), provider.id);
+    assert.equal(getSetting(db, 'api_base'), provider.api_base);
+    assert.equal(getSetting(db, 'api_key'), provider.api_key);
+    assert.equal(getSetting(db, 'model'), provider.model);
+    assert.equal(getSetting(db, 'temperature'), provider.temperature);
+    assert.equal(getSetting(db, 'max_tokens'), provider.max_tokens);
+    assert.equal(getSetting(db, 'context_window'), provider.context_window);
+    assert.equal(getSetting(db, 'json_mode'), 1);
+  } finally { db.close(); }
+});
+
+test('/api/providers/activate overwrites prior settings api_key when provider api_key is empty', async () => {
+  const db = createProviderDb();
+  try {
+    const provider = insertProvider(db, {
+      id: '44444444-4444-4444-8444-444444444444',
+      api_base: 'https://keyless.example/v1',
+      api_key: '',
+      json_mode: 0,
+    });
+    upsertSetting(db, 'active_provider_id', '11111111-1111-4111-8111-111111111111');
+    upsertSetting(db, 'api_key', 'prior-secret-key');
+    upsertSetting(db, 'json_mode', 1);
+
+    const activateRoute = loadActivateRoute(db);
+    const response = await activateRoute.POST(
+      jsonRequest({ id: provider.id }, 'http://test.local/api/providers/activate'),
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(getSetting(db, 'active_provider_id'), provider.id);
+    assert.equal(getSetting(db, 'api_base'), provider.api_base);
+    assert.equal(getSetting(db, 'api_key'), '');
+    assert.notEqual(getSetting(db, 'api_key'), 'prior-secret-key');
+    assert.equal(getSetting(db, 'json_mode'), 0);
+  } finally { db.close(); }
+});
+
+test('/api/providers POST with save_as_current writes all active provider fields to settings', async () => {
+  const db = createProviderDb();
+  try {
+    upsertSetting(db, 'api_base', 'https://old.example/v1');
+    upsertSetting(db, 'api_key', 'old-settings-key');
+    const route = loadRoute(db);
+
+    const response = await route.POST(jsonRequest({
+      name: 'Current Provider',
+      api_base: 'https://current.example/v1',
+      api_key: 'current-provider-key',
+      model: 'current-model',
+      temperature: 0.6,
+      max_tokens: 3072,
+      context_window: 65536,
+      json_mode: true,
+      save_as_current: true,
+    }));
+    const payload = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(getSetting(db, 'active_provider_id'), payload.id);
+    assert.equal(getSetting(db, 'api_base'), 'https://current.example/v1');
+    assert.equal(getSetting(db, 'api_key'), 'current-provider-key');
+    assert.equal(getSetting(db, 'model'), 'current-model');
+    assert.equal(getSetting(db, 'temperature'), 0.6);
+    assert.equal(getSetting(db, 'max_tokens'), 3072);
+    assert.equal(getSetting(db, 'context_window'), 65536);
+    assert.equal(getSetting(db, 'json_mode'), 1);
+  } finally { db.close(); }
+});
+
+test('/api/providers POST with save_as_current clears settings api_key when api_base changes with masked key', async () => {
+  const db = createProviderDb();
+  try {
+    upsertSetting(db, 'api_base', 'https://old-provider.example/v1');
+    upsertSetting(db, 'api_key', 'old-settings-key');
+    upsertSetting(db, 'json_mode', 1);
+    const route = loadRoute(db);
+
+    const response = await route.POST(jsonRequest({
+      name: 'Switched Provider',
+      api_base: 'https://new-provider.example/v1',
+      api_key: API_KEY_MASK,
+      model: 'switched-model',
+      json_mode: false,
+      save_as_current: true,
+    }));
+    const payload = await response.json();
+    const provider = db.prepare('SELECT api_key, json_mode FROM api_providers WHERE id = ?').get(payload.id);
+
+    assert.equal(response.status, 200);
+    assert.equal(provider.api_key, '');
+    assert.equal(provider.json_mode, 0);
+    assert.equal(getSetting(db, 'active_provider_id'), payload.id);
+    assert.equal(getSetting(db, 'api_base'), 'https://new-provider.example/v1');
+    assert.equal(getSetting(db, 'api_key'), '');
+    assert.notEqual(getSetting(db, 'api_key'), 'old-settings-key');
+    assert.equal(getSetting(db, 'json_mode'), 0);
+  } finally { db.close(); }
+});
+
+test('/api/providers DELETE rejects missing or invalid id parameters with 400', async () => {
+  const db = createProviderDb();
+  try {
+    const existing = insertProvider(db);
+    upsertSetting(db, 'active_provider_id', existing.id);
+    const route = loadRoute(db);
+
+    for (const url of [
+      'http://test.local/api/providers',
+      'http://test.local/api/providers?id=',
+      'http://test.local/api/providers?id=not-a-uuid',
+    ]) {
+      const response = await route.DELETE(jsonRequest(undefined, url));
+      assert.equal(response.status, 400);
+    }
+
+    assert.ok(db.prepare('SELECT id FROM api_providers WHERE id = ?').get(existing.id));
+    assert.equal(getSetting(db, 'active_provider_id'), existing.id);
+  } finally { db.close(); }
+});
+
+test('/api/providers DELETE removes provider row and resets active_provider_id only when deleting active provider', async () => {
+  const db = createProviderDb();
+  try {
+    const active = insertProvider(db, {
+      id: '55555555-5555-4555-8555-555555555555',
+      name: 'Active Provider',
+    });
+    const inactive = insertProvider(db, {
+      id: '66666666-6666-4666-8666-666666666666',
+      name: 'Inactive Provider',
+    });
+    upsertSetting(db, 'active_provider_id', active.id);
+    const route = loadRoute(db);
+
+    const inactiveResponse = await route.DELETE(
+      jsonRequest(undefined, `http://test.local/api/providers?id=${inactive.id}`),
+    );
+    assert.equal(inactiveResponse.status, 200);
+    assert.deepEqual(await inactiveResponse.json(), { ok: true });
+    assert.equal(db.prepare('SELECT id FROM api_providers WHERE id = ?').get(inactive.id), undefined);
+    assert.ok(db.prepare('SELECT id FROM api_providers WHERE id = ?').get(active.id));
+    assert.equal(getSetting(db, 'active_provider_id'), active.id);
+
+    const activeResponse = await route.DELETE(
+      jsonRequest(undefined, `http://test.local/api/providers?id=${active.id}`),
+    );
+    assert.equal(activeResponse.status, 200);
+    assert.deepEqual(await activeResponse.json(), { ok: true });
+    assert.equal(db.prepare('SELECT id FROM api_providers WHERE id = ?').get(active.id), undefined);
+    assert.equal(getSetting(db, 'active_provider_id'), '');
   } finally { db.close(); }
 });

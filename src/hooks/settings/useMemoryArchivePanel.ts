@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useRef, useState, type RefObject } from 'react';
 import { HttpResponseError, expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
 import type { ToastType } from '@/components/ui/Toast';
 
@@ -48,7 +48,7 @@ function parseMemoryArchiveBatchDetail(response: Response, data: unknown): Memor
 
 interface UseMemoryArchivePanelOptions {
   characterId: string;
-  memoryManagementCharacterIdRef: MutableRefObject<string>;
+  memoryManagementCharacterIdRef: RefObject<string>;
   loadMemoryIndexStatus: () => Promise<void> | void;
   t: (key: string) => string;
   showToast: (message: string, type?: ToastType) => void;

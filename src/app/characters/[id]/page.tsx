@@ -4,8 +4,10 @@ import { useState, useEffect, use, useMemo, useRef, type ChangeEvent } from 'rea
 import { Character, Settings } from '@/types';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
+import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, CameraIcon } from '@/components/ui/icons';
+import FormField from '@/components/ui/FormField';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 import TagChipInput from '@/components/ui/TagChipInput';
@@ -794,15 +796,14 @@ export default function CharacterEditor({ params }: Props) {
               />
             </div>
 
-            <div className="min-w-0 flex-1">
-              <label className={FIELD_LABEL}>{t('editor.name')}</label>
+            <FormField label={t('editor.name')} className="min-w-0 flex-1" labelClassName={FIELD_LABEL}>
               <input
                 value={character.name}
                 onChange={e => update('name', e.target.value)}
                 className="input-rich"
                 placeholder={t('editor.namePlaceholder')}
               />
-            </div>
+            </FormField>
           </div>
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -1010,28 +1011,34 @@ export default function CharacterEditor({ params }: Props) {
         </section>
 
         <section role="tabpanel" id="editor-panel-image" aria-labelledby="editor-tab-image" hidden={tab !== 'image'} className={PANEL}>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.imageTags')}</label>
-            <p className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.imageTagsHint')}</p>
+          <FormField
+            label={t('editor.imageTags')}
+            hint={t('editor.imageTagsHint')}
+            labelClassName={FIELD_LABEL}
+          >
             <TagChipInput
               key={`image-tags-${tagResetRevision}`}
+              rawLabel={formatTemplate(t('editor.rawTagInputFor'), { label: t('editor.imageTags') })}
               value={character.image_tags || ''}
               onChange={val => update('image_tags', val)}
               onDraftChange={value => setTagDrafts(prev => ({ ...prev, image_tags: value }))}
               placeholder="1girl, silver hair, short hair, orange eyes, slender..."
             />
-          </div>
-          <div>
-            <label className={FIELD_LABEL}>{t('editor.userImageTags')}</label>
-            <p className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.userImageTagsHint')}</p>
+          </FormField>
+          <FormField
+            label={t('editor.userImageTags')}
+            hint={t('editor.userImageTagsHint')}
+            labelClassName={FIELD_LABEL}
+          >
             <TagChipInput
               key={`user-image-tags-${tagResetRevision}`}
+              rawLabel={formatTemplate(t('editor.rawTagInputFor'), { label: t('editor.userImageTags') })}
               value={character.user_image_tags || ''}
               onChange={val => update('user_image_tags', val)}
               onDraftChange={value => setTagDrafts(prev => ({ ...prev, user_image_tags: value }))}
               placeholder="1boy, black hair, brown eyes, glasses..."
             />
-          </div>
+          </FormField>
           <div>
             <label htmlFor="editor-image-prompt-other-requirements" className={FIELD_LABEL}>{t('editor.imagePromptOtherRequirements')}</label>
             <p id="editor-image-prompt-other-requirements-hint" className="mb-2 text-xs leading-relaxed text-text-muted">{t('editor.imagePromptOtherRequirementsHint')}</p>

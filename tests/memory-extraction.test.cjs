@@ -925,7 +925,7 @@ test('extractMemories 为推理模型把 max_tokens 抬到安全下限', async (
   assert.equal(capturedMaxTokens, 16384);
 });
 
-test('memory-queue 标记已提取时保留 LLM 窗口内用户新增的 metadata 字段', async () => {
+test('memory-queue 标记已提取时保留 LLM 窗口内用户新增的 metadata 字段', async t => {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE memory_tasks (
@@ -989,17 +989,28 @@ test('memory-queue 标记已提取时保留 LLM 窗口内用户新增的 metadat
       },
     });
 
-    // 轮询任务完成
+    // 轮询任务完成（带 5000ms 上限，并在退出时清理定时器）
+    const pollTimeoutMs = 5000;
+    const deadline = Date.now() + pollTimeoutMs;
     const timer = setInterval(() => {
-      const task = db.prepare('SELECT status FROM memory_tasks WHERE id = 1').get();
-      if (task && task.status === 'done') {
+      try {
+        const task = db.prepare('SELECT status FROM memory_tasks WHERE id = 1').get();
+        if (task && task.status === 'done') {
+          clearInterval(timer);
+          resolve();
+        } else if (task && task.status === 'failed') {
+          clearInterval(timer);
+          reject(new Error('task failed'));
+        } else if (Date.now() >= deadline) {
+          clearInterval(timer);
+          reject(new Error(`memory task did not finish within ${pollTimeoutMs}ms (status=${task ? task.status : 'missing'})`));
+        }
+      } catch (err) {
         clearInterval(timer);
-        resolve();
-      } else if (task && task.status === 'failed') {
-        clearInterval(timer);
-        reject(new Error('task failed'));
+        reject(err);
       }
     }, 20);
+    t.after(() => clearInterval(timer));
 
     queue.enqueueExtraction('char-a', 'conv-meta', [
       { id: 'msg-user-meta' },

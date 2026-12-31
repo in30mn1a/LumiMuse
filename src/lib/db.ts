@@ -537,6 +537,13 @@ function migrate(db: Database.Database): void {
     }
   })();
 
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memories_character_status_priority
+      ON memories(character_id, status, COALESCE(pinned, 0) DESC, COALESCE(importance, 0) DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_character_status_created
+      ON memories(character_id, status, created_at);
+  `);
+
   const backfillMarker = db.prepare('SELECT value FROM settings WHERE key = ?')
     .get(MEMORY_DEFAULTS_BACKFILL_KEY) as { value: string } | undefined;
   const backfillPending = backfillMarker?.value === '0';
@@ -606,6 +613,11 @@ function migrate(db: Database.Database): void {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_seq ON messages(conversation_id, seq)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_seq ON messages(conversation_id, created_at, seq)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)`);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_messages_generated_images
+        ON messages(conversation_id, role, created_at DESC, seq DESC)
+        WHERE role = 'assistant' AND metadata LIKE '%"generatedImages"%'
+    `);
   });
   migrateMessageSeq();
 

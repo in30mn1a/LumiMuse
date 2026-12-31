@@ -60,6 +60,8 @@ export default function AgentSettingsDrawer({ open, onClose, onModelSaved, chara
       onClose={onClose}
       ariaLabel={t('agent.settings.title')}
       padded={false}
+      viewportBound={false}
+      scrollable={false}
       overlayClassName="fixed inset-0 z-30 bg-black/35 animate-fadeIn"
       dialogClassName="fixed right-0 top-0 z-40 flex h-full w-[min(34rem,100vw)] flex-col bg-surface pt-[env(safe-area-inset-top)] outline-none"
     >

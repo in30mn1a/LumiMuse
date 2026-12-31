@@ -9,17 +9,68 @@ const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
 const ALLOWED_MIME_PREFIXES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const MAX_AVATAR_UPLOAD_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+// 预留少量 multipart 边界与表单头开销，避免合法的 10MB 附件被请求体总上限误杀
+const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+const MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES;
+
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super('Request body exceeds maximum allowed size');
+  }
+}
+
+async function readBoundedBody(body: ReadableStream<Uint8Array>, maxBytes: number) {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RequestBodyTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
 
 export async function POST(req: NextRequest) {
   const contentLength = Number(req.headers.get('content-length') || '0');
-  if (contentLength > MAX_UPLOAD_BYTES) {
+  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
     return NextResponse.json({ error: '文件过大（最大 10MB）' }, { status: 413 });
+  }
+
+  const contentType = req.headers.get('content-type');
+  if (!contentType || !req.body) {
+    return NextResponse.json({ error: '无效的 multipart 表单数据' }, { status: 400 });
   }
 
   let formData: FormData;
   try {
-    formData = await req.formData();
-  } catch {
+    const boundedBody = await readBoundedBody(req.body, MAX_REQUEST_BODY_BYTES);
+    formData = await new Response(boundedBody, {
+      headers: { 'content-type': contentType },
+    }).formData();
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件过大（最大 10MB）' }, { status: 413 });
+    }
     return NextResponse.json({ error: '无效的 multipart 表单数据' }, { status: 400 });
   }
   const file = formData.get('avatar') as File | null;

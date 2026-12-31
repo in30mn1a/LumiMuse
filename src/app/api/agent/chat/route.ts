@@ -2,12 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import {
   agentChatRequestSchema,
-  formatZodFieldErrors,
   MAX_TOTAL_TEXT_ATTACHMENT_CHARS,
   validateChatAttachmentTotals,
 } from '@/lib/schemas';
 import { publicErrorMessage } from '@/lib/public-error';
-import { readJsonObject } from '@/lib/request-json';
+import { parseJsonBody } from '@/lib/request-json';
 import { runAgentTurn } from '@/lib/agent/loop';
 import { finishAgentRun, startAgentRun } from '@/lib/agent/runs';
 import { getAgentSession } from '@/lib/agent/store';
@@ -25,15 +24,8 @@ const WEB_SEARCH_UNAVAILABLE_NOTE = '联网搜索没有启用，或当前搜索�
  * 这一轮在服务端跑完并入库，页面靠会话详情的 running 轮询接回结果；只有 stop 接口能中止它。
  */
 export async function POST(request: NextRequest) {
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = agentChatRequestSchema.safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(request, agentChatRequestSchema);
+  if (!parsed.ok) return parsed.response;
   const { session_id: sessionId, content, attachments, web_search: webSearch } = parsed.data;
   // 图片只带地址，超限的只可能是文本
   const attachmentLimitError = validateChatAttachmentTotals(attachments);

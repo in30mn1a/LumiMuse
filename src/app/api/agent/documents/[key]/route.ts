@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getDb } from '@/lib/db';
-import { agentDocumentUpdateSchema, formatZodFieldErrors } from '@/lib/schemas';
-import { readJsonObject } from '@/lib/request-json';
+import { agentDocumentUpdateSchema } from '@/lib/schemas';
+import { parseJsonBody } from '@/lib/request-json';
 import {
   isAgentDocumentKey,
   listAgentDocumentVersions,
@@ -39,15 +39,11 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
 export async function PUT(request: NextRequest, { params }: RouteContext) {
   const { key } = await params;
   if (!isAgentDocumentKey(key)) return NextResponse.json({ error: 'Document not found' }, { status: 404 });
-  const body = await readJsonObject(request);
-  if (!body.ok) return body.response;
-  const parsed = (key === 'memory' ? memoryDocumentUpdateSchema : agentDocumentUpdateSchema).safeParse(body.data);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
-      { status: 400 },
-    );
-  }
+  const parsed = await parseJsonBody(
+    request,
+    key === 'memory' ? memoryDocumentUpdateSchema : agentDocumentUpdateSchema,
+  );
+  if (!parsed.ok) return parsed.response;
   const db = getDb();
   const now = new Date().toISOString();
   // 编辑器读取后可能发生 Agent 自动追加；同步核对与保存之间没有异步让出。

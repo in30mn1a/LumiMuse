@@ -133,7 +133,7 @@ const mocks = {
     __esModule: true,
     default: props => {
       latestList = props;
-      return props.streamingBubble || null;
+      return null;
     },
   },
   './ChatModals': {
@@ -473,12 +473,12 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
   act(() => {
     streamA.push('event: search\ndata: {"status":"searching"}\n\n');
   });
-  await waitFor(() => assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, 'chat.webSearching'));
+  await waitFor(() => assert.equal(latestList.webSearching, true));
 
   act(() => { sidebarChat.onSelectConversation('conv-b'); });
   await waitFor(() => assert.equal(sidebarChat.activeConversationId, 'conv-b'));
   assert.equal(latestInput.isGenerating, false);
-  assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, undefined);
+  assert.equal(latestList.webSearching, false);
 
   act(() => { sendB = latestInput.onSend('hello b'); });
   assert.deepEqual(sends.map(s => s.id), ['conv-a', 'conv-b']);
@@ -488,13 +488,13 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
     streamB.push('event: chunk\ndata: {"text":"reply b"}\n\n');
     streamB.push('event: usage\ndata: {"prompt_tokens":202,"completion_tokens":2}\n\n');
   });
-  await waitFor(() => assert.equal(latestList.streamingText, 'reply b'));
+  await waitFor(() => assert.equal(chatRuntimeStore.getStreamingText(latestList.activeConvId), 'reply b'));
   act(() => {
     streamA.push('event: chunk\ndata: {"text":"late a"}\n\n');
     streamA.push('event: usage\ndata: {"prompt_tokens":101,"completion_tokens":1}\n\n');
   });
   await waitFor(() => assert.equal(chatRuntimeStore.getConvSnapshot('conv-a').streamingText, 'late a'));
-  assert.equal(latestList.streamingText, 'reply b');
+  assert.equal(chatRuntimeStore.getStreamingText(latestList.activeConvId), 'reply b');
   assert.equal(latestHeader.status.props.tokenCount, 202);
   assert.deepEqual(messageGets, ['conv-a', 'conv-b']);
 
@@ -505,9 +505,9 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
   // 模拟 B 在切回 A 后才结束，不能清空 A 的流式气泡。
   await act(async () => { streamB.close(); await sendB; });
   assert.equal(latestInput.isGenerating, true);
-  assert.equal(latestList.streamingText, 'late a');
+  assert.equal(chatRuntimeStore.getStreamingText(latestList.activeConvId), 'late a');
   assert.equal(latestHeader.status.props.tokenCount, 101);
-  assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, 'chat.webSearching');
+  assert.equal(latestList.webSearching, true);
 
   act(() => {
     streamA.push('event: chunk\ndata: {"text":"reply a"}\n\n');
@@ -515,8 +515,8 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
   });
   await act(async () => { await sendA; });
   assert.equal(latestInput.isGenerating, false);
-  assert.equal(latestList.streamingText, '');
-  assert.equal(latestList.streamingBubble.props.children.props.loadingLabel, undefined);
+  assert.equal(chatRuntimeStore.getStreamingText(latestList.activeConvId), '');
+  assert.equal(latestList.webSearching, false);
   assert.equal(latestHeader.status.props.tokenCount, 101);
 });
 

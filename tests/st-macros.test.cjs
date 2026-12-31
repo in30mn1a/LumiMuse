@@ -235,11 +235,11 @@ test('被注释或仅赋值未输出的 lastUserMessage 不标记为实际注入
 
 test('未知及无效宏保留原文，不执行其中嵌套指令，并报告兼容警告', () => {
   const state = createStMacroState();
-  const source = '{{random::A::B}}{{custom::{{setvar::x::bad}}}}{{getvar}}{{setvar::unfinished';
+  const source = '{{unknown::A::B}}{{custom::{{setvar::x::bad}}}}{{getvar}}{{setvar::unfinished';
   assert.equal(processStMacrosOnce(source, state, ''), source);
   assert.equal(state.variables.size, 0);
-  assert.deepEqual(findUnsupportedStMacros(source), ['random', 'custom', 'getvar', 'setvar']);
-  assert.deepEqual(findUnsupportedStMacros('{{// {{plugin::bad}}}}{{setvar::x::{{pick::A::B}}}}{{USER}}{{getvar::x}}'), ['pick']);
+  assert.deepEqual(findUnsupportedStMacros(source), ['unknown', 'custom', 'getvar', 'setvar']);
+  assert.deepEqual(findUnsupportedStMacros('{{// {{plugin::bad}}}}{{setvar::x::{{mystery::A::B}}}}{{USER}}{{getvar::x}}'), ['mystery']);
 });
 
 test('未闭合的 {{ 原文保留，其后的宏仍正常解析', () => {
@@ -248,5 +248,5 @@ test('未闭合的 {{ 原文保留，其后的宏仍正常解析', () => {
     'typo {{user} then Bob and Alice');
   assert.equal(renderStMacros('stray {{ brace {{setvar::x::1}}{{getvar::x}}', createStMacroState(), context).content,
     'stray {{ brace 1');
-  assert.deepEqual(findUnsupportedStMacros('typo {{user} then {{random::a::b}}'), ['user', 'random']);
+  assert.deepEqual(findUnsupportedStMacros('typo {{user} then {{unknownmacro::a::b}}'), ['user', 'unknownmacro']);
 });

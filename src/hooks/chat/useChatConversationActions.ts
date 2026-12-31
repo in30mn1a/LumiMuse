@@ -223,6 +223,7 @@ export function useChatConversationActions({
     targetCharacterId: string,
     targetConvId: string,
     mode: DuplicateMode,
+    upToMessageId?: string,
   ) => {
     if (!targetConvId || chatRuntimeStore.isStreaming(targetConvId)) return;
     if (chatRuntimeStore.getCharFlags(targetCharacterId).duplicating) return;
@@ -234,7 +235,7 @@ export function useChatConversationActions({
       const res = await fetch(`/api/conversations/${targetConvId}/duplicate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify(upToMessageId ? { mode, upToMessageId } : { mode }),
       });
       if (!res.ok) {
         const err = await res.json() as { error?: string };
@@ -248,7 +249,7 @@ export function useChatConversationActions({
           && getNavigationGeneration?.() === navigationAtStart
         ));
       }
-      showToast(t('chat.duplicateSuccess'), 'info');
+      showToast(t(upToMessageId ? 'chat.branchSuccess' : 'chat.duplicateSuccess'), 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('chat.duplicateError'));
     } finally {

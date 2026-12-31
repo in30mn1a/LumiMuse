@@ -4,8 +4,6 @@ import type Database from 'better-sqlite3';
 export type AgentDocumentKey = 'agents' | 'memory';
 export type AgentDocumentSource = 'user' | 'agent';
 
-export const AGENT_DOCUMENT_KEYS: readonly AgentDocumentKey[] = ['agents', 'memory'];
-
 export interface AgentDocument {
   key: AgentDocumentKey;
   content: string;

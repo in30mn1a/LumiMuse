@@ -268,7 +268,11 @@ function normalizeVersionRow(row: MemoryProfileVersionRow): MemoryProfileVersion
 
 function normalizePatchPayload(
   value: unknown,
-  options: { preserveEmpty: boolean; fields?: readonly MemoryProfilePatchField[] },
+  options: {
+    preserveEmpty: boolean;
+    preserveEmptyOpenThreads?: boolean;
+    fields?: readonly MemoryProfilePatchField[];
+  },
 ): MemoryProfilePatch {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 
@@ -281,10 +285,16 @@ function normalizePatchPayload(
     const raw = record[field];
 
     if (field === 'open_threads') {
-      const threads = Array.isArray(raw)
-        ? raw.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(Boolean)
-        : [];
-      if (threads.length > 0 || (options.preserveEmpty && Array.isArray(raw))) {
+      if (!Array.isArray(raw)) continue;
+      const threads = raw
+        .filter((item): item is string => typeof item === 'string')
+        .map(item => item.trim())
+        .filter(Boolean);
+      if (
+        threads.length > 0
+        || options.preserveEmpty
+        || (options.preserveEmptyOpenThreads && raw.length === 0)
+      ) {
         patch.open_threads = [...new Set(threads)];
       }
       continue;
@@ -303,7 +313,11 @@ function normalizeStoredPatch(value: unknown): MemoryProfilePatch {
 }
 
 function normalizeGeneratedPatch(value: unknown): MemoryProfilePatch {
-  return normalizePatchPayload(value, { preserveEmpty: false, fields: PROFILE_CONTENT_FIELDS });
+  return normalizePatchPayload(value, {
+    preserveEmpty: false,
+    preserveEmptyOpenThreads: true,
+    fields: PROFILE_CONTENT_FIELDS,
+  });
 }
 
 function hasPatchChanges(patch: MemoryProfilePatch): boolean {
@@ -409,7 +423,7 @@ export function parseMemoryProfilePatchResponse(response: string): MemoryProfile
   }
 }
 
-function buildMemoryProfilePatchPrompt(
+export function buildMemoryProfilePatchPrompt(
   task: MemoryProfileUpdateTask,
   currentProfile: CharacterMemoryProfile,
   sourceText: string,
@@ -420,6 +434,7 @@ function buildMemoryProfilePatchPrompt(
     '只能输出 JSON 对象，不要解释。',
     '允许字段：relationship_state, recent_story_state, emotional_baseline, open_threads, user_profile_summary, pinned_summary。',
     '字段含义：recent_story_state 是最近正在发生的故事/阶段状态；open_threads 是仍需继续跟进的近期话题或未完成事项。',
+    'open_threads 更新规则：如果当前待跟进话题没有变化，请省略 open_threads 字段；如果部分话题已解决或结束，只返回仍需跟进的剩余项；如果所有待跟进话题都已解决或结束，请明确返回 "open_threads": [] 以清空。',
     '如果没有值得进入长期角色画像的信息，输出 {"patch":{}}。',
     '不要编造用户没有表达过的事实。旧画像与新信号冲突时，只更新能被新信号支持的字段。',
     '人称要求：统一使用角色第一人称视角撰写各字段内容——角色自称「我」，称呼用户为「你」（不要用「用户」「他」「她」「TA」指代用户；第三方人物与引号内原话照旧），即使当前画像或旧记忆里仍有旧称呼，更新字段时也统一改用「我」和「你」。',

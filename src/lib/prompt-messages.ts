@@ -44,6 +44,13 @@ const MIN_PINNED_SUMMARY_TOKENS = 16;
 
 export const PINNED_SUMMARY_PREFIX = '[对话总结]\n';
 
+export interface HistoryMessageMetadata {
+  /** 联网资料块（非宏内容，宏摘除正文后需保留）。 */
+  webSearchBlock: string;
+  /** 不可读图片附件说明（非宏内容，宏摘除正文后需保留）。 */
+  unreadableImageNotes: string[];
+}
+
 /**
  * 将最新一条有效总结从滑动窗口历史中分离出来，确保它不参与倒序裁剪，
  * 也不会被渲染为普通对话轮次。
@@ -162,12 +169,13 @@ export async function buildHistoryMessages(
   settings: Settings,
   timeContext: ChatTimeContext | undefined,
   systemBaseTokens: number,
-): Promise<{ history: ChatMessage[]; usedTokens: number }> {
+): Promise<{ history: ChatMessage[]; usedTokens: number; metadata: Map<ChatMessage, HistoryMessageMetadata> }> {
   let usedTokens = systemBaseTokens;
   // 预留 AI 回复的 token 空间，避免 prompt 填满整个 context_window
   const availableBudget = Math.max(0, settings.context_window - settings.max_tokens);
 
   const history: ChatMessage[] = [];
+  const metadata = new Map<ChatMessage, HistoryMessageMetadata>();
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     const meta = message.metadata;
@@ -193,12 +201,12 @@ export async function buildHistoryMessages(
       textContent = `[${timestamp}] ${message.content}`;
     }
 
-    // 联网资料必须排在正文和文本附件之后：预设的 {{lastUserMessage}} 宏按「正文+附件」
-    // 这段连续文本从历史里摘掉原消息，中间插进别的内容会匹配不上，用户输入就会出现两遍。
+    // 联网资料排在正文和文本附件之后，并通过结构化元数据记录，供预设宏安全剥离正文与时间戳。
     const webSearchSuffix = webSearchBlock ? `\n\n${webSearchBlock}` : '';
 
     // 附件处理：只有用户消息才可能有附件
     const attachments = meta.attachments;
+    const unreadableImageNotes: string[] = [];
     if (message.role === 'user' && attachments && attachments.length > 0) {
       let hasImage = false;
       let combinedText = buildMessageTokenCountContent(textContent, message.role, attachments) + webSearchSuffix;
@@ -221,7 +229,9 @@ export async function buildHistoryMessages(
             if (imageForModel.url) {
               parts.push({ type: 'image_url', image_url: { url: imageForModel.url, detail: 'auto' } });
             } else {
-              combinedText += `\n\n[图片附件: ${att.name}] ${imageForModel.note || '无法读取。'}`;
+              const note = `[图片附件: ${att.name}] ${imageForModel.note || '无法读取。'}`;
+              unreadableImageNotes.push(note);
+              combinedText += `\n\n${note}`;
             }
           }
         }
@@ -245,10 +255,15 @@ export async function buildHistoryMessages(
       continue; // 跳过空消息
     }
 
-    history.unshift({ role: message.role as 'user' | 'assistant', content });
+    const chatMessage: ChatMessage = { role: message.role as 'user' | 'assistant', content };
+    history.unshift(chatMessage);
+    metadata.set(chatMessage, {
+      webSearchBlock,
+      unreadableImageNotes,
+    });
   }
 
-  return { history, usedTokens };
+  return { history, usedTokens, metadata };
 }
 
 /** 系统指令、尾部文本及其预算来自同一份内容，保证药丸在生图要求之前。 */
@@ -323,15 +338,22 @@ export function finishPrompt(
 ): ChatMessage[] {
   const merged = mergeConsecutiveRoles(messages);
   if (layout.kind === 'standard') attachText(merged, layout.tailBlock, 'before');
-  if (behaviorPillText && layout.kind === 'preset' && layout.lastUserIsStale) {
-    merged.push({ role: 'user', content: behaviorPillText });
-  } else {
-    attachText(merged, behaviorPillText, 'after');
+  if (layout.kind === 'preset' && layout.lastUserIsStale) {
+    // 原话被 {{lastUserMessage}} 移走，剩余的最后一条 user 属于更早的历史（或已被整条摘掉）。
+    // 药丸、生图指令和回复提醒都属于本轮：不污染旧 user，也不静默丢弃，需要承载体时新建本轮 user。
+    if (behaviorPillText || userImage) {
+      merged.push({
+        role: 'user',
+        content: [behaviorPillText, replyReminder, userImage].filter(Boolean).join('\n\n'),
+      });
+    } else if (!merged.some(message => message.role === 'user')) {
+      // 首轮唯一的 user 被宏搬进 system 且没有本轮指令可挂时，补一条最小 user，避免请求一条 user 都没有。
+      merged.push({ role: 'user', content: '（请根据最新输入回应。）' });
+    }
+    return merged;
   }
-  // 原话被预设移到 system 时不能把提醒挂在旧消息上，仍保留系统指令。
-  if (layout.kind === 'standard' || !layout.lastUserIsStale || behaviorPillText) {
-    attachText(merged, replyReminder, layout.kind === 'preset' ? 'preset-image' : 'after');
-  }
+  attachText(merged, behaviorPillText, 'after');
+  attachText(merged, replyReminder, layout.kind === 'preset' ? 'preset-image' : 'after');
   attachText(merged, userImage, layout.kind === 'preset' ? 'preset-image' : 'after');
   return merged;
 }

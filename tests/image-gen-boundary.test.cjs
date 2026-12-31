@@ -182,6 +182,23 @@ async function withCapturedConsoleError(callback) {
   }
 }
 
+// 小于 ComfyUI 2s 的轮询间隔，确保「等待不响应取消」的回归会在超时内暴露。
+const SAFETY_TIMEOUT_MS = 1000;
+
+async function raceWithTimeout(promise, sentinel, timeoutMs = SAFETY_TIMEOUT_MS) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(sentinel), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function rejectWhenAborted(signal, label) {
   if (!signal) {
     return Promise.reject(new Error(`${label} signal missing`));
@@ -978,7 +995,7 @@ for (const engine of ['custom', 'comfyui']) {
       });
       try {
         const pending = withSilencedConsoleError(() => harness.post({ prompt: 'cat' }, client.signal));
-        const response = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve(null), 500))]);
+        const response = await raceWithTimeout(pending, null);
         assert.ok(response, '下载必须在总截止时间内结束');
         assert.equal(response.status, 500);
         assert.match((await response.json()).error, /出图超时/);
@@ -1008,10 +1025,10 @@ test('/api/image-gen aborts a stalled NovelAI response body at the configured de
     },
   });
 
-  const result = await withSilencedConsoleError(() => Promise.race([
+  const result = await withSilencedConsoleError(() => raceWithTimeout(
     harness.post({ prompt: 'cat' }),
-    new Promise(resolve => setTimeout(() => resolve('still-reading'), 250)),
-  ]));
+    'still-reading',
+  ));
 
   assert.notEqual(result, 'still-reading');
   const body = await result.json();
@@ -1084,10 +1101,7 @@ test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline 
   const routePromise = withSilencedConsoleError(
     () => harness.post({ prompt: 'cat' }),
   );
-  const result = await Promise.race([
-    routePromise,
-    new Promise(resolve => setTimeout(() => resolve('still-waiting'), 250)),
-  ]);
+  const result = await raceWithTimeout(routePromise, 'still-waiting');
 
   assert.notEqual(result, 'still-waiting');
   const body = await result.json();
@@ -1098,11 +1112,13 @@ test('/api/image-gen aborts the ComfyUI wait stage when the configured deadline 
 
 test('/api/image-gen aborts the ComfyUI wait stage immediately when the client disconnects', async t => {
   const clientController = new AbortController();
+  let abortTimer;
+  t.after(() => clearTimeout(abortTimer));
   const harness = createImageGenHarness(t, {
     imageGenSettings: comfySettings({ generate_timeout_ms: 5000 }),
     safeFetchImpl: async url => {
       if (url === 'https://comfy.example/prompt') {
-        setTimeout(() => clientController.abort(), 25);
+        abortTimer = setTimeout(() => clientController.abort(), 25);
         return new Response(JSON.stringify({ prompt_id: 'prompt-client-abort' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -1116,10 +1132,7 @@ test('/api/image-gen aborts the ComfyUI wait stage immediately when the client d
     { prompt: 'cat' },
     clientController.signal,
   ));
-  const result = await Promise.race([
-    routePromise,
-    new Promise(resolve => setTimeout(() => resolve('still-waiting'), 250)),
-  ]);
+  const result = await raceWithTimeout(routePromise, 'still-waiting');
 
   assert.notEqual(result, 'still-waiting');
   const body = await result.json();
@@ -1222,4 +1235,175 @@ test('image generation timeout settings describe the full pipeline for every eng
   assert.match(translations, /'settings\.imageGenTimeoutHint': '所有生图引擎/);
   assert.match(translations, /'settings\.imageGenTimeoutHint': 'Maximum total wait for all image generation engines/);
   assert.match(types, /适用于所有生图引擎/);
+});
+
+for (const scenario of [
+  {
+    name: 'SD WebUI',
+    settings: sdSettings(),
+    label: 'SD WebUI',
+    makeFetch: streamFactory => async url => {
+      assert.equal(url, 'https://sd.example/sdapi/v1/txt2img');
+      return streamFactory();
+    },
+  },
+  {
+    name: 'ComfyUI /prompt',
+    settings: comfySettings(),
+    label: 'ComfyUI',
+    makeFetch: streamFactory => async url => {
+      assert.equal(url, 'https://comfy.example/prompt');
+      return streamFactory();
+    },
+  },
+  {
+    name: 'ComfyUI /history',
+    settings: comfySettings(),
+    label: 'ComfyUI',
+    delay: immediatePoll,
+    makeFetch: streamFactory => async url => {
+      if (url === 'https://comfy.example/prompt') {
+        return Response.json({ prompt_id: 'prompt-oversized' });
+      }
+      assert.equal(url, 'https://comfy.example/history/prompt-oversized');
+      return streamFactory();
+    },
+  },
+  {
+    name: 'Custom API',
+    settings: customSettings(),
+    label: '自定义 API',
+    makeFetch: streamFactory => async url => {
+      assert.equal(url, 'https://images.example/v1/images');
+      return streamFactory();
+    },
+  },
+]) {
+  test(`/api/image-gen rejects and cancels ${scenario.name} JSON responses with oversized Content-Length`, async t => {
+    const { MAX_JSON_RESPONSE_SIZE } = require('../src/lib/image-generation/client.ts');
+    let cancelled = false;
+    let pulled = false;
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: scenario.settings,
+      delay: scenario.delay,
+      safeFetchImpl: scenario.makeFetch(() => new Response(new ReadableStream({
+        pull() { pulled = true; },
+        cancel() { cancelled = true; },
+      }, { highWaterMark: 0 }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(MAX_JSON_RESPONSE_SIZE + 1),
+        },
+      })),
+    });
+
+    const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+    const body = await response.json();
+
+    assert.equal(response.status, 500);
+    assert.match(body.error, new RegExp(`${scenario.label} 响应过大:.*超过上限 ${MAX_JSON_RESPONSE_SIZE}`));
+    assert.equal(cancelled, true);
+    assert.equal(pulled, false);
+    harness.assertNoOutput();
+  });
+
+  test(`/api/image-gen cancels chunked ${scenario.name} JSON responses exceeding MAX_JSON_RESPONSE_SIZE`, async t => {
+    const { MAX_JSON_RESPONSE_SIZE } = require('../src/lib/image-generation/client.ts');
+    const chunk = new Uint8Array(10 * 1024 * 1024);
+    chunk.fill(0x41); // 'A'
+    const secretPrefix = Buffer.from('{"secret":"private-json-fragment","pad":"');
+    let cancelled = false;
+    let stream;
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: scenario.settings,
+      delay: scenario.delay,
+      safeFetchImpl: scenario.makeFetch(() => {
+        stream = streamResponse(
+          [secretPrefix, chunk, chunk, chunk, chunk, chunk, chunk],
+          {
+            contentType: 'application/json',
+            onCancel: () => { cancelled = true; },
+          },
+        );
+        return stream.response;
+      }),
+    });
+
+    const { result: response, calls } = await withCapturedConsoleError(() => harness.post({ prompt: 'cat' }));
+    const body = await response.json();
+    const observableOutput = `${JSON.stringify(body)}\n${calls.join('\n')}`;
+
+    assert.equal(response.status, 500);
+    assert.match(body.error, new RegExp(`${scenario.label} 响应过大:.*超过上限 ${MAX_JSON_RESPONSE_SIZE}`));
+    assert.doesNotMatch(observableOutput, /private-json-fragment/);
+    assert.equal(cancelled, true);
+    assert.ok(stream.getPulls() < 7);
+    harness.assertNoOutput();
+  });
+}
+
+test('/api/image-gen handles invalid and negative Content-Length headers safely on JSON responses', async t => {
+  const { MAX_JSON_RESPONSE_SIZE } = require('../src/lib/image-generation/client.ts');
+  for (const contentLength of ['not-a-number', '-1']) {
+    const harness = createImageGenHarness(t, {
+      imageGenSettings: sdSettings(),
+      safeFetchImpl: async () => new Response(JSON.stringify({ images: [pngBytes().toString('base64')] }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': contentLength,
+        },
+      }),
+    });
+    const response = await harness.post({ prompt: 'cat' });
+    assert.equal(response.status, 200);
+    harness.assertSavedPng((await response.json()).url);
+  }
+
+  const chunk = new Uint8Array(10 * 1024 * 1024);
+  let cancelled = false;
+  const stream = streamResponse(
+    [chunk, chunk, chunk, chunk, chunk],
+    {
+      contentType: 'application/json',
+      contentLength: '-5',
+      onCancel: () => { cancelled = true; },
+    },
+  );
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: sdSettings(),
+    safeFetchImpl: async () => stream.response,
+  });
+  const response = await withSilencedConsoleError(() => harness.post({ prompt: 'cat' }));
+  const body = await response.json();
+
+  assert.equal(response.status, 500);
+  assert.match(body.error, new RegExp(`SD WebUI 响应过大:.*超过上限 ${MAX_JSON_RESPONSE_SIZE}`));
+  assert.equal(cancelled, true);
+  assert.ok(stream.getPulls() < 6);
+  harness.assertNoOutput();
+});
+
+test('/api/image-gen accepts a valid base64 PNG near MAX_IMAGE_SIZE in a JSON response', async t => {
+  const { MAX_IMAGE_SIZE } = require('../src/lib/image-generation/client.ts');
+  const nearLimitPng = Buffer.alloc(MAX_IMAGE_SIZE - 1024, 0x00);
+  pngBytes().copy(nearLimitPng, 0);
+  const payload = JSON.stringify({ images: [nearLimitPng.toString('base64')], info: 'ok' });
+
+  const harness = createImageGenHarness(t, {
+    imageGenSettings: sdSettings(),
+    safeFetchImpl: async () => new Response(payload, {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(payload)),
+      },
+    }),
+  });
+
+  const response = await harness.post({ prompt: 'cat' });
+  assert.equal(response.status, 200);
+  const { url } = await response.json();
+  assert.match(url, /^\/api\/files\/generated\/[0-9a-f-]+\.png$/);
 });

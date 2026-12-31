@@ -605,6 +605,12 @@ test('7. Lightbox info panel is collapsed by default and toolbar stays on one li
   assert.ok(toolbarInner.classList.contains('flex-nowrap'), `toolbar must use flex-nowrap, classes: ${toolbarInner.className}`);
   assert.ok(!toolbarInner.classList.contains('flex-wrap'), `toolbar must not use flex-wrap, classes: ${toolbarInner.className}`);
 
+  // 320 宽或大字号时按钮要能收窄，否则最左边的按钮会被挤出屏幕
+  for (const button of toolbarInner.querySelectorAll('button')) assert.ok(!button.classList.contains('shrink-0'));
+  // 提示条要盖在大图和它的确认弹窗之上
+  const layers = file => [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/z-\[(\d+)\]/g)].map(m => Number(m[1]));
+  assert.ok(Math.max(...layers('src/components/ui/Toast.tsx')) > Math.max(...layers(LIGHTBOX_MODULE)));
+
   // 点击展开信息面板后再点关闭
   await user.click(infoToggle);
   assert.ok(within(dialog).getByTestId('lightbox-prompt'));

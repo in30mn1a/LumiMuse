@@ -113,7 +113,7 @@ function ToastViewport({
   return createPortal(
     <div
       data-modal-exempt="true"
-      className="pointer-events-none fixed bottom-6 left-1/2 z-[100] flex -translate-x-1/2 flex-col items-center gap-2"
+      className="pointer-events-none fixed bottom-6 left-1/2 z-[150] flex -translate-x-1/2 flex-col items-center gap-2"
     >
       <div
         role="status"

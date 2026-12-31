@@ -553,9 +553,9 @@ export default function GalleryView() {
                         />
                       </button>
 
-                      {/* 多选勾选框：写法与聊天图片管理一致，触屏常显且可点范围足够大 */}
+                      {/* 多选勾选框：样式与聊天图片管理一致，触屏常显，可点范围 40×40 */}
                       <IconButton
-                        className={`focus-ring-photo absolute left-1.5 top-1.5 z-10 rounded-full transition-opacity ${
+                        className={`focus-ring-photo absolute left-0 top-0 z-10 h-10 w-10 rounded-full transition-opacity ${
                           isSelected ? 'opacity-100' : 'hover-reveal focus-visible:opacity-100'
                         }`}
                         onClick={e => {

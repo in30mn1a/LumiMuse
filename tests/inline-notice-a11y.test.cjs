@@ -209,7 +209,8 @@ test('WorksEntryEditor sets aria-invalid, aria-describedby, and moves focus to i
   const titleError = within(dialog).getByRole('alert');
   assert.equal(titleError.id, 'works-entry-error');
   // 提示在固定底栏里，不在滚动区内：矮屏上焦点回到名称时也看得见
-  assert.ok(titleError.closest('.overflow-y-auto') === null);
+  const scrollArea = dialog.querySelector('form .overflow-y-auto');
+  assert.ok(scrollArea && !scrollArea.contains(titleError));
   assert.equal(titleInput.getAttribute('aria-invalid'), 'true');
   assert.equal(titleInput.getAttribute('aria-describedby'), 'works-entry-error');
   assert.equal(aliasesInput.getAttribute('aria-invalid'), null);

@@ -284,8 +284,9 @@ export function ImageLightbox({
   };
 
   const createdLabel = formatCreatedAt(img.createdAt);
-  const lightboxButton = 'flex h-9 w-9 shrink-0 items-center justify-center touch-manipulation rounded-xl bg-white/10 text-white/85 backdrop-blur-sm transition-colors hover:bg-white/20 hover:text-white disabled:opacity-30 disabled:hover:bg-white/10 disabled:hover:text-white/85 sm:h-10 sm:w-10';
-  const lightboxAccentButton = 'flex h-9 w-9 shrink-0 items-center justify-center touch-manipulation rounded-xl bg-accent/85 text-white backdrop-blur-sm transition-colors hover:bg-accent sm:h-10 sm:w-10';
+  // 窄屏或大字号时按钮按比例收窄，保证整排都在屏幕内
+  const lightboxButton = 'flex h-9 w-9 min-w-0 shrink items-center justify-center touch-manipulation rounded-xl bg-white/10 text-white/85 backdrop-blur-sm transition-colors hover:bg-white/20 hover:text-white disabled:opacity-30 disabled:hover:bg-white/10 disabled:hover:text-white/85 sm:h-10 sm:w-10';
+  const lightboxAccentButton = 'flex h-9 w-9 min-w-0 shrink items-center justify-center touch-manipulation rounded-xl bg-accent/85 text-white backdrop-blur-sm transition-colors hover:bg-accent sm:h-10 sm:w-10';
   const actionPillButton = 'inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-white/12 px-2.5 py-1.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/22 hover:text-white disabled:cursor-not-allowed disabled:opacity-50';
 
   const safeAreaToolbarStyle: React.CSSProperties = {

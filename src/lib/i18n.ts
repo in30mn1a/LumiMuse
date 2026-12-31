@@ -645,6 +645,8 @@ const translations: Record<Lang, Record<string, string>> = {
     'message.batchDeleteFailed': '批量删除消息失败',
     'message.regenerate': '重新生成',
     'message.regenerateFromHere': '重新回答',
+    'message.branchFromHere': '从此处分支',
+    'message.saveAndRegenerate': '保存并重新回答',
     'message.you': '你',
     'message.prevVersion': '上一个版本',
     'message.nextVersion': '下一个版本',
@@ -666,6 +668,12 @@ const translations: Record<Lang, Record<string, string>> = {
     'chat.duplicateModeFull': '全量复制',
     'chat.duplicateModeFullDesc': '把全部消息完整复制一份，两个对话此后互不影响。适合要拿副本做分支尝试的情况。',
     'chat.duplicateLinkedNote': '注意：仅索引的副本依赖原对话，原对话将无法被删除。',
+    'chat.branchModalTitle': '从此处创建分支',
+    'chat.branchModeLinked': '仅索引分支（推荐）',
+    'chat.branchModeLinkedDesc': '不重复入库，只引用截至这条消息的历史。历史消息与原对话共享：编辑、删除或切换版本会同步影响两边。',
+    'chat.branchModeFull': '全量复制分支',
+    'chat.branchModeFullDesc': '把截至这条消息的对话完整复制一份，两个分支此后互不影响。',
+    'chat.branchSuccess': '已创建分支对话',
     'chat.deleteBlockedByChildren': '这段对话被 {count} 个索引副本引用，删除会让它们丢失历史。请先删除那些副本。',
 
     // toast 文案：以下用于 ChatView 内部的轻提示，统一走 i18n
@@ -890,6 +898,7 @@ const translations: Record<Lang, Record<string, string>> = {
     'message.editPromptTitle': '编辑提示词',
     'message.regenerateTitle': '重新生成',
     'message.editKeyHint': 'Ctrl+Enter 保存 · Esc 取消',
+    'message.editKeyHintUser': 'Ctrl+Enter 保存 · Ctrl+Shift+Enter 保存并重新回答 · Esc 取消',
     'message.removeAttachment': '移除附件 {name}',
     'message.removeAttachmentShort': '移除 {name}',
 
@@ -1982,6 +1991,8 @@ const translations: Record<Lang, Record<string, string>> = {
     'message.batchDeleteFailed': 'Failed to delete messages',
     'message.regenerate': 'Regenerate',
     'message.regenerateFromHere': 'Regenerate from here',
+    'message.branchFromHere': 'Branch from here',
+    'message.saveAndRegenerate': 'Save & Regenerate',
     'message.you': 'You',
     'message.prevVersion': 'Previous version',
     'message.nextVersion': 'Next version',
@@ -2003,6 +2014,12 @@ const translations: Record<Lang, Record<string, string>> = {
     'chat.duplicateModeFull': 'Full copy',
     'chat.duplicateModeFullDesc': 'Copies every message, after which the two chats are fully independent. Use this when the copy is for branching experiments.',
     'chat.duplicateLinkedNote': 'Note: a reference-only copy depends on this conversation, which then cannot be deleted.',
+    'chat.branchModalTitle': 'Branch from this message',
+    'chat.branchModeLinked': 'Linked branch (recommended)',
+    'chat.branchModeLinkedDesc': 'References history up to this message without copying it. Earlier messages stay shared with the original: editing, deleting, or switching versions affects both chats.',
+    'chat.branchModeFull': 'Full copy branch',
+    'chat.branchModeFullDesc': 'Copies messages up to this point into an independent conversation so both branches evolve separately.',
+    'chat.branchSuccess': 'Branched into a new conversation',
     'chat.deleteBlockedByChildren': 'This conversation is referenced by {count} linked copies; deleting it would strip their history. Delete those copies first.',
 
     // toast strings (i18n for ChatView toasts)
@@ -2227,6 +2244,7 @@ const translations: Record<Lang, Record<string, string>> = {
     'message.editPromptTitle': 'Edit prompt',
     'message.regenerateTitle': 'Regenerate',
     'message.editKeyHint': 'Ctrl+Enter to save · Esc to cancel',
+    'message.editKeyHintUser': 'Ctrl+Enter to save · Ctrl+Shift+Enter to save & regenerate · Esc to cancel',
     'message.removeAttachment': 'Remove attachment {name}',
     'message.removeAttachmentShort': 'Remove {name}',
 

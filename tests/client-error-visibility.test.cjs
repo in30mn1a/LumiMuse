@@ -187,7 +187,7 @@ test('global message search surfaces non-abort failures instead of empty results
   );
 
   assert.match(searchUi, /error,/);
-  assert.match(searchUi, /role="alert"/);
+  assert.match(searchUi, /role="alert"|<InlineNotice[^>]*tone="error"/);
   assert.match(searchUi, /\$\{t\('common\.loadFailed'\)\}: \$\{error\}/);
   assert.match(searchUi, /!loading && !error && query && results\.length === 0/);
 });

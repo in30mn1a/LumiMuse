@@ -18,10 +18,6 @@ export function normalizeMemoryCategory(value: string): MemoryCategory {
   return '话题历史';
 }
 
-export function isMemoryCategory(value: string): value is MemoryCategory {
-  return CATEGORY_PATTERNS.some(([, category]) => category === value);
-}
-
 export function inferMemoryDefaults(categoryValue: string): Pick<Memory, 'memory_kind' | 'importance' | 'emotional_weight'> {
   const category = normalizeMemoryCategory(categoryValue);
   switch (category) {

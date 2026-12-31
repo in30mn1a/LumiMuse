@@ -179,15 +179,6 @@ export function CameraIcon(props: IconProps) {
   );
 }
 
-export function LinkIcon(props: IconProps) {
-  return (
-    <BaseIcon {...props}>
-      <path d="M10 13a5 5 0 0 1 0-7l1.5-1.5a5 5 0 1 1 7 7L17 13" />
-      <path d="M14 11a5 5 0 0 1 0 7L12.5 19.5a5 5 0 1 1-7-7L7 11" />
-    </BaseIcon>
-  );
-}
-
 export function CopyIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -271,6 +262,18 @@ export function DuplicateIcon(props: IconProps) {
   );
 }
 
+export function BranchIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <path d="M6 8.5v7" />
+      <path d="M18 8.5a6 6 0 0 1-6 6H6" />
+    </BaseIcon>
+  );
+}
+
 export function ListIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -290,23 +293,6 @@ export function ImageIcon(props: IconProps) {
       <rect x="3" y="3" width="18" height="18" rx="2" />
       <circle cx="8.5" cy="8.5" r="1.5" />
       <path d="M21 15l-5-5L5 21" />
-    </BaseIcon>
-  );
-}
-
-export function WandIcon(props: IconProps) {
-  return (
-    <BaseIcon {...props}>
-      <path d="M15 4V2" />
-      <path d="M15 16v-2" />
-      <path d="M8 9h2" />
-      <path d="M20 9h2" />
-      <path d="M17.8 11.8L19 13" />
-      <path d="M15 9h.01" />
-      <path d="M17.8 6.2L19 5" />
-      <path d="M11 6.2L9.7 5" />
-      <path d="M11 11.8L9.7 13" />
-      <path d="M2 22l10-10" />
     </BaseIcon>
   );
 }

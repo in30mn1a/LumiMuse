@@ -57,7 +57,11 @@ interface Props {
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   onLoadOlder: () => void;
   onEdit: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
+  onEditAndRegenerate?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete: (id: string) => void;
+  onBranchFromHere?: (id: string) => void;
+  branchDisabled?: boolean;
+  regenerateDisabled?: boolean;
   onRegenerate: (id: string) => void;
   onRegenerateFromHere: (id: string) => void;
   onSwitchVersion: (id: string, versionIndex: number) => void;
@@ -218,7 +222,11 @@ function ChatMessageList(
     scrollContainerRef,
     onLoadOlder,
     onEdit,
+    onEditAndRegenerate,
     onDelete,
+    onBranchFromHere,
+    branchDisabled = false,
+    regenerateDisabled = false,
     onRegenerate,
     onRegenerateFromHere,
     onSwitchVersion,
@@ -503,7 +511,11 @@ function ChatMessageList(
                         versionInfo={versionInfoByMessageId.get(message.id) ?? getVersionInfo(message)}
                         highlightRanges={searchHighlight?.messageId === message.id ? searchHighlight.ranges : null}
                         onEdit={onEdit}
+                        onEditAndRegenerate={onEditAndRegenerate}
                         onDelete={onDelete}
+                        onBranchFromHere={onBranchFromHere}
+                        branchDisabled={branchDisabled}
+                        regenerateDisabled={regenerateDisabled}
                         onRegenerate={onRegenerate}
                         onRegenerateFromHere={onRegenerateFromHere}
                         onSwitchVersion={onSwitchVersion}

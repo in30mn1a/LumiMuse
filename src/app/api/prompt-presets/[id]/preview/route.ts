@@ -6,8 +6,8 @@ import { loadSettings } from '@/lib/settings';
 import { estimateTokens } from '@/lib/token-counter';
 import { readJsonObject } from '@/lib/request-json';
 import { formatZodFieldErrors, promptPresetPreviewSchema } from '@/lib/schemas';
-import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
 import { resolveMessageTokenCount } from '@/lib/message-token-provenance';
+import { loadSummaryAwareHistory } from '@/lib/conversation-history';
 import {
   ascendingMessageOrderSqlForChain,
   buildChainMessageScope,
@@ -59,62 +59,12 @@ function loadConversationMessagesReadOnly(
   const chain = resolveConversationChain(db, conversationId);
   const scope = buildChainMessageScope(chain);
   const ascendingMessageOrder = ascendingMessageOrderSqlForChain(chain);
-  const upperSql = upperBoundSeq !== undefined ? 'AND seq < ?' : '';
-  const upperParams: number[] = upperBoundSeq !== undefined ? [upperBoundSeq] : [];
-
-  const summarySql = `
-    SELECT id, seq, metadata
-    FROM messages
-    WHERE ${scope.sql}
-      ${upperSql}
-      AND CASE WHEN json_valid(metadata)
-               THEN json_extract(metadata, '$.isSummary') = 1
-               ELSE 0 END
-    ORDER BY seq DESC
-    LIMIT 1
-  `;
-  const lastSummary = db.prepare(summarySql).get(...scope.params, ...upperParams) as
-    | { id: string; seq: number; metadata: string }
-    | undefined;
-  const summaryMetadata = lastSummary ? parseMessageMetadata(lastSummary.metadata) : undefined;
-  const coveredIds = summaryMetadata?.summaryCoverageVersion === 1 && Array.isArray(summaryMetadata.summarizedIds)
-    ? new Set(summaryMetadata.summarizedIds)
-    : undefined;
-
-  const historyFilterSql = lastSummary && coveredIds
-    ? `AND (
-        id = ?
-        OR (
-          COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.isSummary') END, 0) != 1
-          AND id NOT IN (SELECT value FROM json_each(?))
-        )
-      )`
-    : lastSummary
-      ? 'AND seq >= ?'
-      : '';
-
-  const historySql = [
-    `SELECT * FROM messages WHERE ${scope.sql}`,
-    historyFilterSql,
-    upperSql,
-    `ORDER BY ${ascendingMessageOrder}`,
-  ].filter(Boolean).join(' ');
-  const historyParams: Array<string | number> = [...scope.params];
-  if (lastSummary && coveredIds) {
-    historyParams.push(lastSummary.id, JSON.stringify(coveredIds));
-  } else if (lastSummary) {
-    historyParams.push(lastSummary.seq);
-  }
-  if (upperBoundSeq !== undefined) historyParams.push(upperBoundSeq);
-
-  let history = serializeTypedMessages(
-    db.prepare(historySql).all(...historyParams) as Message[],
+  const history = loadSummaryAwareHistory(
+    db,
+    scope,
+    ascendingMessageOrder,
+    upperBoundSeq !== undefined ? { seq: upperBoundSeq, inclusive: false } : undefined,
   );
-  if (coveredIds && lastSummary) {
-    const summary = history.find(message => message.id === lastSummary.id);
-    const uncovered = history.filter(message => message.id !== lastSummary.id && !message.metadata.isSummary && !coveredIds.has(message.id));
-    history = summary ? [summary, ...uncovered] : uncovered;
-  }
 
   return history.map(message => {
     const resolved = resolveMessageTokenCount(message);

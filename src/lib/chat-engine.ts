@@ -13,8 +13,8 @@ import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/me
 import { loadWorksCatalogText } from '@/lib/works-catalog';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
-import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
-import { getSummaryCoverageIds } from '@/lib/summary-context-tokens';
+import { parseMessageMetadata } from '@/lib/messages';
+import { loadSummaryAwareHistory } from '@/lib/conversation-history';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestionParseStatus, type ReplySuggestions } from '@/lib/reply-suggestions';
 import type { ChatMessage } from '@/lib/api-client';
@@ -268,62 +268,7 @@ async function prepareChatContext(
     : insertAfterUserMessage
       ? { seq: insertAfterUserMessage.seq, inclusive: true as const }
       : undefined;
-  const historyUpperSql = historyUpperBound
-    ? (historyUpperBound.inclusive ? 'AND seq <= ?' : 'AND seq < ?')
-    : '';
-  const summaryUpperSql = historyUpperBound
-    ? (historyUpperBound.inclusive ? 'AND seq <= ?' : 'AND seq < ?')
-    : '';
-
-  // 正常聊天定位全局最后一条 summary；分支生成则只取锚点之前的 summary，且不把锚点之后的消息送入上下文。
-  const summarySql = `
-    SELECT id, seq, metadata
-    FROM messages
-    WHERE ${scope.sql}
-      ${summaryUpperSql}
-      AND CASE WHEN json_valid(metadata)
-               THEN json_extract(metadata, '$.isSummary') = 1
-               ELSE 0 END
-    ORDER BY seq DESC
-    LIMIT 1
-  `;
-  const lastSummary = (historyUpperBound
-    ? db.prepare(summarySql).get(...scope.params, historyUpperBound.seq)
-    : db.prepare(summarySql).get(...scope.params)) as { id: string; seq: number; metadata: string } | undefined;
-  const coveredIds = lastSummary ? getSummaryCoverageIds(lastSummary.metadata) : undefined;
-  const historyFilterSql = lastSummary && coveredIds
-    ? `AND (
-        id = ?
-        OR (
-          COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.isSummary') END, 0) != 1
-          AND id NOT IN (SELECT value FROM json_each(?))
-        )
-      )`
-    : lastSummary
-      ? 'AND seq >= ?'
-      : '';
-  const historySql = [
-    `SELECT * FROM messages WHERE ${scope.sql}`,
-    historyFilterSql,
-    historyUpperSql,
-    `ORDER BY ${ascendingMessageOrder}`,
-  ].filter(Boolean).join(' ');
-  const historyParams: Array<string | number> = [...scope.params];
-  if (lastSummary && coveredIds) {
-    historyParams.push(lastSummary.id, JSON.stringify(coveredIds));
-  } else if (lastSummary) {
-    historyParams.push(lastSummary.seq);
-  }
-  if (historyUpperBound) historyParams.push(historyUpperBound.seq);
-  let history = serializeTypedMessages(
-    db.prepare(historySql).all(...historyParams) as Message[]
-  );
-  if (coveredIds && lastSummary) {
-    // 总结在等待期间可能被尾插；按实际覆盖ID保留并发消息，且把总结放在未覆盖历史之前。
-    const summary = history.find(message => message.id === lastSummary.id);
-    const uncovered = history.filter(message => message.id !== lastSummary.id && !message.metadata.isSummary);
-    history = summary ? [summary, ...uncovered] : uncovered;
-  }
+  const history = loadSummaryAwareHistory(db, scope, ascendingMessageOrder, historyUpperBound);
   const tokenRepairs: Array<{ id: string; tokenCount: number; metadataJson: string }> = [];
   const storedContextMessages = history.map(message => {
     const resolved = resolveMessageTokenCount(message);

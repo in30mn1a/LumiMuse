@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
+import { fetchPromptPresetsCached } from '@/lib/client-fetch-cache';
 
 /** 与服务端 PRESET_ID_NONE 对齐；客户端组件避免导入含 db 的 prompt-presets 模块。 */
 const PRESET_ID_NONE = '__none__';
@@ -35,9 +36,10 @@ export default function PresetSelectField({ value, onChange, refreshKey = 0 }: P
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch('/api/prompt-presets', { signal: controller.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const data = await fetchPromptPresetsCached<{ presets?: PresetSummary[] }>({
+          signal: controller.signal,
+          bypassCache: refreshKey > 0,
+        });
         if (!cancelled) setPresets(Array.isArray(data.presets) ? data.presets : []);
       } catch (err) {
         if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { fetchSettingsCached } from "@/lib/client-fetch-cache";
 import { applyFontSize, applyFontStyle } from "@/lib/font-stacks";
 import { notifySettingsBootstrapFailed } from "@/lib/settings-bootstrap-events";
 import { FontSize, FontStyle } from "@/types";
@@ -21,11 +22,7 @@ function writeThemeStorage(theme: string | undefined) {
 }
 
 async function fetchThemeSettings(signal?: AbortSignal): Promise<{ theme?: unknown; font_style?: unknown; font_size?: unknown }> {
-  const response = await fetch("/api/settings", { signal });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  return await response.json() as { theme?: unknown; font_style?: unknown; font_size?: unknown };
+  return await fetchSettingsCached<{ theme?: unknown; font_style?: unknown; font_size?: unknown }>({ signal });
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {

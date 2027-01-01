@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { Lang, t } from './i18n';
 import { DEFAULT_SETTINGS } from '@/types';
+import { fetchSettingsCached } from '@/lib/client-fetch-cache';
 import { notifySettingsBootstrapFailed } from '@/lib/settings-bootstrap-events';
 
 interface I18nContextValue {
@@ -41,11 +42,7 @@ export function writeLangStorage(lang: Lang): void {
 }
 
 async function fetchLanguageSetting(signal?: AbortSignal): Promise<Lang | null> {
-  const response = await fetch('/api/settings', { signal });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const settings = await response.json() as { language?: unknown };
+  const settings = await fetchSettingsCached<{ language?: unknown }>({ signal });
   if (settings.language === 'zh' || settings.language === 'en') {
     return settings.language;
   }

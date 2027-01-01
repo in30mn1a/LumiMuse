@@ -228,7 +228,7 @@ test('architecture contract: settings and auth initialization stay isolated from
   );
 
   assert.match(settingsLoadBlock, /useCallback\(\(\) => \{/);
-  assert.match(settingsLoadBlock, /fetch\('\/api\/settings'\)/);
+  assert.match(settingsLoadBlock, /fetchSettingsCached<Partial<SettingsWithMemoryEngine>>\(\)/);
   assert.match(source, /useSettingsAuth\(\{/);
   assert.match(authHook, /fetch\('\/api\/auth'\)/);
   assert.doesNotMatch(

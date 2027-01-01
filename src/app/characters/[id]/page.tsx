@@ -26,6 +26,7 @@ import {
 import type { BackupParts } from '@/lib/character-portability/format';
 import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { invalidatePromptPresetsCache } from '@/lib/client-fetch-cache';
 import { clearCharacterContext } from '@/lib/character-context-cache';
 import { getCharacterListCache, setCharacterListCache } from '@/lib/character-list-cache';
 import { forgetImageBlobs } from '@/lib/image-blob-cache';
@@ -151,6 +152,11 @@ export default function CharacterEditor({ params }: Props) {
   const [dirty, setDirty] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'discard' | 'reset' | 'delete' | 'duplicate' | null>(null);
   const [tab, setTab] = useState<EditorTab>('identity');
+  const [hasVisitedModelsTab, setHasVisitedModelsTab] = useState(false);
+  const selectTab = (nextTab: EditorTab) => {
+    if (nextTab === 'models') setHasVisitedModelsTab(true);
+    setTab(nextTab);
+  };
   const hasUnsavedChanges = dirty || Boolean(tagDrafts.image_tags || tagDrafts.user_image_tags);
 
   useEffect(() => {
@@ -464,6 +470,7 @@ export default function CharacterEditor({ params }: Props) {
         characterRef.current = next;
         setCharacter(next);
       }
+      invalidatePromptPresetsCache();
       setPresetRefreshKey(value => value + 1);
 
       // 拼接导入成功提示，包含记忆/对话/画像/向量索引的数量
@@ -650,7 +657,7 @@ export default function CharacterEditor({ params }: Props) {
               id={`editor-tab-${item.id}`}
               aria-selected={tab === item.id}
               aria-controls={`editor-panel-${item.id}`}
-              onClick={() => setTab(item.id)}
+              onClick={() => selectTab(item.id)}
               className={`min-h-11 shrink-0 border-b-2 px-3 text-sm transition-colors ${
                 tab === item.id
                   ? 'border-accent font-medium text-accent-dark'
@@ -939,20 +946,22 @@ export default function CharacterEditor({ params }: Props) {
         </section>
 
         <section role="tabpanel" id="editor-panel-models" aria-labelledby="editor-tab-models" hidden={tab !== 'models'} className={PANEL}>
-          <CharacterTaskModelsField
-            value={{
-              background_provider_id: character.background_provider_id ?? '',
-              background_model: character.background_model ?? '',
-              image_prompt_model: character.image_prompt_model ?? '',
-              background_reasoning_by_model: character.background_reasoning_by_model ?? {},
-              image_prompt_reasoning_by_model: character.image_prompt_reasoning_by_model ?? {},
-            }}
-            refreshKey={presetRefreshKey}
-            onChange={(next) => {
-              setDirty(true);
-              setCharacter({ ...character, ...next });
-            }}
-          />
+          {(tab === 'models' || hasVisitedModelsTab) && (
+            <CharacterTaskModelsField
+              value={{
+                background_provider_id: character.background_provider_id ?? '',
+                background_model: character.background_model ?? '',
+                image_prompt_model: character.image_prompt_model ?? '',
+                background_reasoning_by_model: character.background_reasoning_by_model ?? {},
+                image_prompt_reasoning_by_model: character.image_prompt_reasoning_by_model ?? {},
+              }}
+              refreshKey={presetRefreshKey}
+              onChange={(next) => {
+                setDirty(true);
+                setCharacter({ ...character, ...next });
+              }}
+            />
+          )}
         </section>
 
         <section role="tabpanel" id="editor-panel-image" aria-labelledby="editor-tab-image" hidden={tab !== 'image'} className={PANEL}>

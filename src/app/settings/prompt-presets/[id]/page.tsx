@@ -7,6 +7,7 @@ import Modal from '@/components/ui/Modal';
 import NumberInput from '@/components/ui/NumberInput';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { invalidatePromptPresetsCache } from '@/lib/client-fetch-cache';
 import Link from 'next/link';
 import { use } from 'react';
 import {
@@ -382,6 +383,7 @@ export default function PresetDetailPage({ params }: Props) {
         body: JSON.stringify({ story_plot_strip: next }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      invalidatePromptPresetsCache();
       setPreset(current => current?.id === preset.id ? { ...current, story_plot_strip: next } : current);
       showToast(t('preset.storyPlotToggleSuccess'), 'success');
     } catch (err) {
@@ -416,6 +418,7 @@ export default function PresetDetailPage({ params }: Props) {
         }
         throw new Error(detail);
       }
+      invalidatePromptPresetsCache();
       setPreset(current => current?.id === preset.id ? { ...current, strip_tags: nextTags } : current);
       showToast(t('preset.stripTagsUpdateSuccess'), 'success');
       return true;
@@ -612,6 +615,7 @@ export default function PresetDetailPage({ params }: Props) {
           headers: { 'Content-Type': 'application/json' },
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        invalidatePromptPresetsCache();
         await load();
       } catch (err) {
         showToast(`${t('preset.deleteEntryError')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -636,6 +640,7 @@ export default function PresetDetailPage({ params }: Props) {
           }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        invalidatePromptPresetsCache();
         await load();
       } catch (err) {
         showToast(`${t('preset.addEntryError')}: ${err instanceof Error ? err.message : String(err)}`, 'error');

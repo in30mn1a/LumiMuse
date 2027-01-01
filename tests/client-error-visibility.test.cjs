@@ -27,9 +27,12 @@ function firstResponseValidationIndex(block) {
 
 test('chat settings and auto-image settings surface failed requests to users', () => {
   const source = readProjectFile('src/components/chat/ChatView.tsx');
-  const initialSettingsEffect = sliceBetween(source, "fetch('/api/settings', { signal: controller.signal })", '  }, [showToast, t]);');
-  assert.match(initialSettingsEffect, /parseJsonResponse<Partial<Settings>>/);
-  assert.match(initialSettingsEffect, /showToast\(`\$\{t\('settings.loadFailed'\)\}: \$\{[^}]+\}`, 'error'\)/);
+  const initialSettingsEffect = sliceBetween(source, 'fetchSettingsCached<Partial<Settings>>({ signal: controller.signal })', '  }, [showToast]);');
+  assert.match(initialSettingsEffect, /showToast\(`\$\{tRef\.current\('settings.loadFailed'\)\}: \$\{[^}]+\}`, 'error'\)/);
+
+  const fetchCache = readProjectFile('src/lib/client-fetch-cache.ts');
+  assert.match(fetchCache, /parseJsonResponse<T>\(response\)/);
+  assert.match(fetchCache, /readJsonPayload<T>\(await fetch\('\/api\/settings', \{ signal \}\)\)/);
 
   const imageHook = readProjectFile('src/hooks/chat/useChatImageGeneration.ts');
   const autoImageBlock = sliceBetween(imageHook, 'const maybeAutoGenerateImageFromMessages = useCallback', '  const handleDeleteImage');
@@ -146,9 +149,8 @@ test('maintenance preview and cleanup failures show inline errors and do not rep
 
 test('settings page initial /api/settings failure has a visible error path', () => {
   const source = readProjectFile('src/app/settings/page.tsx');
-  const loadEffect = sliceBetween(source, "fetch('/api/settings')", '  const loadMemoryPanelState');
+  const loadEffect = sliceBetween(source, 'fetchSettingsCached<Partial<SettingsWithMemoryEngine>>()', '  const loadMemoryPanelState');
 
-  assert.match(loadEffect, /parseJsonResponse<Partial<SettingsWithMemoryEngine>>/);
   assert.match(loadEffect, /showToast\(`\$\{tRef\.current\('settings.loadFailed'\)\}: \$\{getErrorMessage\(err\)\}`, 'error'\)/);
 });
 

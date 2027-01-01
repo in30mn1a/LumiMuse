@@ -4,6 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { parseJsonResponse } from '@/lib/http';
 import {
+  fetchDefaultModelsCached,
+  fetchSettingsCached,
+  invalidateDefaultModelsCache,
+} from '@/lib/client-fetch-cache';
+import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
   resolveReasoningEffortForModel,
@@ -197,6 +202,12 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
   }, [flushPrompt]);
 
   const loadModels = useCallback(async (refresh: boolean, selectedProviderId: string) => {
+    if (!refresh && !selectedProviderId) {
+      return fetchDefaultModelsCached<{ models?: string[]; error?: string }>();
+    }
+    if (refresh && !selectedProviderId) {
+      invalidateDefaultModelsCache();
+    }
     const body: Record<string, unknown> = { refresh };
     if (selectedProviderId) body.provider_id = selectedProviderId;
     return parseJsonResponse<{ models?: string[]; error?: string }>(await fetch('/api/models', {
@@ -210,7 +221,7 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
   useEffect(() => {
     let cancelled = false;
     void Promise.allSettled([
-      fetch('/api/settings').then(res => parseJsonResponse<{ model?: string }>(res)),
+      fetchSettingsCached<{ model?: string }>(),
       fetch('/api/providers').then(res => parseJsonResponse<{ providers?: ProviderOption[] }>(res)),
     ]).then(([settingsResult, providerResult]) => {
       if (cancelled) return;

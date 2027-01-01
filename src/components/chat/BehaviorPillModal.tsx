@@ -5,6 +5,7 @@ import type { BehaviorPill, Settings } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { invalidateSettingsCache } from '@/lib/client-fetch-cache';
 import { behaviorPillLabel, syncEditedPill } from '@/hooks/chat/useBehaviorPill';
 import Modal from '@/components/ui/Modal';
 import ConfirmModal from '@/components/ui/ConfirmModal';
@@ -107,6 +108,7 @@ export default function BehaviorPillModal({ armed, lastUsed, onArm, onClose }: P
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ behavior_pills: next }),
         }));
+        invalidateSettingsCache();
         confirmedRef.current = next;
         setPills(next);
       });

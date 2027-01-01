@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
+import { getErrorMessage } from '@/lib/http';
+import { fetchDefaultModelsCached, fetchPromptPresetsCached } from '@/lib/client-fetch-cache';
 import type { CharacterModelPresetBinding } from '@/types';
 import { PlusIcon, TrashIcon, XIcon } from '@/components/ui/icons';
 
@@ -162,26 +164,32 @@ export default function ModelPresetBindingsField({ value, onChange, refreshKey =
       setError(null);
       setModelError(null);
       try {
-        const [presetRes, modelRes] = await Promise.all([
-          fetch('/api/prompt-presets', { signal: controller.signal }),
-          fetch('/api/models', { signal: controller.signal }),
+        const bypassCache = refreshKey > 0;
+        const [presetData, modelResult] = await Promise.all([
+          fetchPromptPresetsCached<{ presets?: PresetSummary[] }>({
+            signal: controller.signal,
+            bypassCache,
+          }),
+          fetchDefaultModelsCached<{ models?: unknown[]; error?: string | null }>({
+            signal: controller.signal,
+            bypassCache,
+          })
+            .then(data => ({ ok: true as const, data }))
+            .catch(err => ({ ok: false as const, error: err })),
         ]);
-        if (!presetRes.ok) throw new Error(`HTTP ${presetRes.status}`);
-        const presetData = await presetRes.json() as { presets?: PresetSummary[] };
         // 模型列表拉取失败不阻塞预设选择：已保存的模型标签与预设切换仍可用。
         let modelList: string[] = [];
         let modelFailure: string | null = null;
-        try {
-          const modelData = await modelRes.json() as { models?: unknown[]; error?: string };
-          if (Array.isArray(modelData.models)) {
-            modelList = modelData.models
+        if (modelResult.ok) {
+          if (Array.isArray(modelResult.data.models)) {
+            modelList = modelResult.data.models
               .filter(model => typeof model === 'string')
               .map(model => model.trim())
               .filter(Boolean);
           }
-          if (modelData.error) modelFailure = modelData.error;
-        } catch {
-          modelFailure = `HTTP ${modelRes.status}`;
+          if (modelResult.data.error) modelFailure = modelResult.data.error;
+        } else if (!(controller.signal.aborted || (modelResult.error instanceof Error && modelResult.error.name === 'AbortError'))) {
+          modelFailure = getErrorMessage(modelResult.error);
         }
         if (!cancelled) {
           setPresets(Array.isArray(presetData.presets) ? presetData.presets : []);

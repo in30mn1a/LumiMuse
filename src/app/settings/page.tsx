@@ -15,6 +15,11 @@ import { writeThemeStorage } from '@/lib/theme-provider';
 import { writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { API_KEY_MASK } from '@/lib/constants';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import {
+  fetchSettingsCached,
+  invalidateDefaultModelsCache,
+  invalidateSettingsCache,
+} from '@/lib/client-fetch-cache';
 import { formatTemplate } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n-context';
@@ -376,6 +381,8 @@ export default function SettingsPage() {
         const saved = await parseJsonResponse<Partial<SettingsWithMemoryEngine> & {
           memory_index_backfill?: { queued?: number; processing_started?: boolean; reason?: string | null };
         }>(response);
+        invalidateSettingsCache();
+        invalidateDefaultModelsCache();
         const normalized = { ...saved };
         delete normalized.memory_index_backfill;
         const persisted = mergeSettingsWithMemoryEngine({ ...snapshot, ...normalized });
@@ -463,8 +470,7 @@ export default function SettingsPage() {
   };
 
   const loadInitialSettingsAndAuth = useCallback(() => {
-    void fetch('/api/settings')
-      .then(r => parseJsonResponse<Partial<SettingsWithMemoryEngine>>(r))
+    void fetchSettingsCached<Partial<SettingsWithMemoryEngine>>()
       .then(s => {
         const merged = mergeSettingsWithMemoryEngine(s);
         applyServerSettings(merged);
@@ -576,7 +582,7 @@ export default function SettingsPage() {
               <h2 className="text-base font-semibold text-text-primary">{t(activeTab === 'memory' ? MEMORY_PAGES.find(panel => panel.key === memoryPage)!.label : SETTINGS_TABS.find(tab => tab.key === activeTab)!.label)}</h2>
             </div>
             {settingsLoading && <p role="status" className="flex items-center gap-2 text-sm text-text-secondary"><span className="spinner-sm" aria-hidden="true" />{t('common.loading')}</p>}
-            {settingsError && <div role="alert" className="space-y-2 text-sm text-danger"><p>{t('settings.loadFailed')}: {settingsError}</p><button type="button" onClick={() => { setSettingsLoading(true); setSettingsError(null); loadInitialSettingsAndAuth(); }} className="soft-button soft-button-secondary">{t('common.retry')}</button></div>}
+            {settingsError && <div role="alert" className="space-y-2 text-sm text-danger"><p>{t('settings.loadFailed')}: {settingsError}</p><button type="button" onClick={() => { setSettingsLoading(true); setSettingsError(null); invalidateSettingsCache(); loadInitialSettingsAndAuth(); }} className="soft-button soft-button-secondary">{t('common.retry')}</button></div>}
             <fieldset disabled={settingsLoading || Boolean(settingsError)} className="min-w-0 space-y-4">
             <div hidden={activeTab !== 'api'} className="space-y-4">
             {/* 切换导航只重置菜单；供应商编辑内容仍由上层 hook 保留。 */}

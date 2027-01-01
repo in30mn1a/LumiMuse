@@ -34,6 +34,7 @@ import {
 } from '@/lib/message-selection';
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { fetchSettingsCached, invalidateSettingsCache } from '@/lib/client-fetch-cache';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
 import { loadCharacterImageList } from '@/lib/character-image-list-cache';
 import { MenuIcon } from '@/components/ui/icons';
@@ -82,6 +83,8 @@ export default function ChatView({
 }: Props) {
   const { character } = sessionOptions;
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  useEffect(() => { tRef.current = t; }, [t]);
   const { showToast } = useToast();
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [renderMarkdown, setRenderMarkdown] = useState(readRenderMarkdownCache);
@@ -381,6 +384,7 @@ export default function ChatView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }));
+        invalidateSettingsCache();
         writes.confirmed = {
           model: body.model ?? writes.confirmed.model,
           effort: body.reasoning_effort,
@@ -413,6 +417,7 @@ export default function ChatView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pinned_models: next }),
         }));
+        invalidateSettingsCache();
         writes.confirmed = next;
       } catch (err) {
         writes.failed = true;
@@ -427,8 +432,7 @@ export default function ChatView({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/settings', { signal: controller.signal })
-      .then(r => parseJsonResponse<Partial<Settings>>(r))
+    fetchSettingsCached<Partial<Settings>>({ signal: controller.signal })
       .then(s => {
         if (controller.signal.aborted) return;
         setShowTimestamps(s.show_timestamps ?? true);
@@ -452,7 +456,10 @@ export default function ChatView({
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ reasoning_effort: effort }),
-            }).then(() => undefined).catch(() => {}));
+            }).then(res => {
+              if (res.ok) invalidateSettingsCache();
+              return undefined;
+            }).catch(() => {}));
           }
         }
         const pinned = sanitizePinnedModels(s.pinned_models);
@@ -467,10 +474,10 @@ export default function ChatView({
       })
       .catch(err => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        showToast(`${t('settings.loadFailed')}: ${getErrorMessage(err)}`, 'error');
+        showToast(`${tRef.current('settings.loadFailed')}: ${getErrorMessage(err)}`, 'error');
       });
     return () => controller.abort();
-  }, [showToast, t]);
+  }, [showToast]);
 
   const openScopedConvModal = useCallback((kind: 'delete-conv' | 'duplicate-conv' | 'reset-extraction') => {
     if (!characterId || !activeConvId) return;

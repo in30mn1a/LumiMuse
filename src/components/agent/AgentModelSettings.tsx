@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { fetchSettingsCached, invalidateSettingsCache } from '@/lib/client-fetch-cache';
 import { useToast } from '@/components/ui/Toast';
 import InlineNotice from '@/components/ui/InlineNotice';
 import type { ReasoningEffort } from '@/types';
@@ -76,10 +77,10 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
     const savedAtLoad = stateRef.current.saved;
     setLoadError(null);
     try {
-      const settings = await parseJsonResponse<Omit<AgentModelValue, 'agent_context_window'> & {
+      const settings = await fetchSettingsCached<Omit<AgentModelValue, 'agent_context_window'> & {
         model?: string;
         agent_context_window?: number;
-      }>(await fetch('/api/settings'));
+      }>();
       const current: AgentModelValue = {
         agent_provider_id: settings.agent_provider_id ?? '',
         agent_model: settings.agent_model ?? '',
@@ -182,6 +183,7 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...value, agent_model: value.agent_model.trim(), agent_context_window: contextWindow }),
       }));
+      invalidateSettingsCache();
       const next = { ...value, agent_model: value.agent_model.trim(), agent_context_window: String(contextWindow) };
       onStateChange(prev => ({
         saved: next,

@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ApiProvider, Settings } from '@/types';
 import { expectOkResponse, getErrorMessage, parseJsonResponse } from '@/lib/http';
+import {
+  fetchSettingsCached,
+  invalidateDefaultModelsCache,
+  invalidateSettingsCache,
+} from '@/lib/client-fetch-cache';
 
 interface UseSettingsProvidersOptions<TSettings extends Settings> {
   settings: TSettings;
@@ -84,7 +89,9 @@ export function useSettingsProviders<TSettings extends Settings>({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
         }));
-        const next = await parseJsonResponse<Partial<TSettings>>(await fetch('/api/settings'));
+        invalidateSettingsCache();
+        invalidateDefaultModelsCache();
+        const next = await fetchSettingsCached<Partial<TSettings>>({ bypassCache: true });
         if (sequence !== activationSequence.current) return;
         setSettings(mergeSettings(next));
         setActiveProviderId(id);
@@ -107,6 +114,8 @@ export function useSettingsProviders<TSettings extends Settings>({
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
         }));
+        invalidateSettingsCache();
+        invalidateDefaultModelsCache();
         if (id === activeProviderId) setSettings(previous => ({ ...previous, active_provider_id: '' }));
         await loadProviders();
       });
@@ -124,7 +133,9 @@ export function useSettingsProviders<TSettings extends Settings>({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...editingProvider, save_as_current: true }),
         }));
-        const next = await parseJsonResponse<Partial<TSettings>>(await fetch('/api/settings'));
+        invalidateSettingsCache();
+        invalidateDefaultModelsCache();
+        const next = await fetchSettingsCached<Partial<TSettings>>({ bypassCache: true });
         setSettings(mergeSettings(next));
         setEditingProvider(null);
         resetModels();
@@ -143,6 +154,8 @@ export function useSettingsProviders<TSettings extends Settings>({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, sync_from_settings: true }),
     }));
+    invalidateSettingsCache();
+    invalidateDefaultModelsCache();
     await loadProviders();
   }, [loadProviders]);
 
@@ -167,7 +180,9 @@ export function useSettingsProviders<TSettings extends Settings>({
             save_as_current: true,
           }),
         }));
-        const next = await parseJsonResponse<Partial<TSettings>>(await fetch('/api/settings'));
+        invalidateSettingsCache();
+        invalidateDefaultModelsCache();
+        const next = await fetchSettingsCached<Partial<TSettings>>({ bypassCache: true });
         setSettings(mergeSettings(next));
         await loadProviders();
       });

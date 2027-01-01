@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
+import { invalidatePromptPresetsCache } from '@/lib/client-fetch-cache';
 import { useToast } from '@/components/ui/Toast';
 import { ArrowLeftIcon, SparkIcon, TrashIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
@@ -103,6 +104,7 @@ export default function PromptPresetsPage() {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || `HTTP ${res.status}`);
       }
+      invalidatePromptPresetsCache();
       setNewName('');
       showToast(t('preset.createSuccess'), 'success');
       await load();
@@ -123,6 +125,7 @@ export default function PromptPresetsPage() {
         headers: { 'Content-Type': 'application/json' },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      invalidatePromptPresetsCache();
       // 删掉的正是刚导入的预设时，报告里的「管理」会指向不存在的页面
       setImportReport(current => current?.preset_id === preset.id ? null : current);
       showToast(t('preset.deleteSuccess'), 'success');
@@ -153,6 +156,7 @@ export default function PromptPresetsPage() {
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
+      invalidatePromptPresetsCache();
       const report: PresetImportReport = data;
       setImportReport(report);
       showToast(

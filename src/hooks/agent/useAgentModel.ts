@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { fetchSettingsCached, invalidateSettingsCache } from '@/lib/client-fetch-cache';
 import { sanitizePinnedModels, togglePinnedModel as togglePinnedInList } from '@/lib/pinned-models';
 import { useToast } from '@/components/ui/Toast';
 import type { ReasoningEffort, Settings } from '@/types';
@@ -88,8 +89,7 @@ export function useAgentModel(refreshKey: number, onSaved?: () => void): AgentMo
     // 读取开始时有写入未落库、或读取期间又有写入时，读到的可能是旧值，不能覆盖界面上的选择
     const writesSettled = writes.pending === 0;
     const revisionAtLoad = writes.revision;
-    fetch('/api/settings')
-      .then(response => parseJsonResponse<Partial<Settings>>(response))
+    fetchSettingsCached<Partial<Settings>>({ bypassCache: refreshKey > 0 })
       .then(settings => {
         if (cancelled) return;
         setProviderId(settings.agent_provider_id?.trim() ?? '');
@@ -127,6 +127,7 @@ export function useAgentModel(refreshKey: number, onSaved?: () => void): AgentMo
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }));
+        invalidateSettingsCache();
         if ('pinned_models' in body) {
           writes.confirmedPinned = body.pinned_models;
         } else {

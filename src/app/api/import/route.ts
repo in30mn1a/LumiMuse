@@ -3,6 +3,7 @@ import * as crypto from 'crypto';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { getDb } from '@/lib/db';
+import { validateSameOrigin } from '@/lib/csrf';
 import { requireAuth } from '@/lib/route-auth';
 import { importBackup } from '@/lib/character-portability/import';
 import {
@@ -162,7 +163,12 @@ export async function POST(request: NextRequest) {
   const requestId = resolveRequestId(request);
   const respond = (response: NextResponse) => attachRequestId(response, requestId);
 
-  // 与 src/proxy.ts 保持一致：仅在启用访问密码时执行 CSRF 校验，且先于鉴权返回 415。
+  // 与 src/proxy.ts 保持一致：仅在启用访问密码时执行 CSRF 校验，且先于鉴权返回 403 / 415。
+  const originBlock = validateSameOrigin(request);
+  if (originBlock) {
+    return respond(originBlock);
+  }
+
   if (process.env.ACCESS_PASSWORD && !isAllowedImportContentType(request)) {
     return respond(NextResponse.json({ error: '请求 Content-Type 不被允许' }, { status: 415 }));
   }

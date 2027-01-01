@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AUTH_COOKIE_NAME, verifyAuthToken } from './lib/auth-token';
+import { MUTATING_METHODS, validateSameOrigin } from './lib/csrf';
 import { getAuthMinIat } from './lib/settings';
 
 const REQUEST_ID_HEADER = 'x-request-id';
@@ -30,13 +31,8 @@ function attachRequestId(response: NextResponse, requestId: string): NextRespons
 const PUBLIC_PATHS = ['/login', '/api/auth', '/api/health', '/manifest.json'];
 
 // ── M3 CSRF 防御 ──────────────────────────────────────────────
-// 对所有写方法（POST/PUT/PATCH/DELETE）强制要求 application/json，
-// HTML form 提交无法设置该 Content-Type，从而天然挡住跨站 form 攻击。
-//
-// 上传接口例外：multipart/form-data 是文件上传必须的，需要白名单放行。
-// 注意：跨站 form 也能发 multipart，所以白名单路径自身必须有其他防御
-// （/api/upload 已做：MIME + 扩展名 + 魔术字节三重校验）。
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+// 对所有写方法（POST/PUT/PATCH/DELETE）先校验同源（Sec-Fetch-Site / Origin / Referer），
+// 挡住跨站与同站子域（same-site）表单提交；再强制要求允许的 Content-Type 作为纵深防御。
 const MULTIPART_ALLOWED_PATHS = new Set(['/api/upload']);
 // PNG 角色卡直传只允许 image/png；HTML form 无法发送 image/png，天然免疫跨站 form CSRF。
 const PNG_ALLOWED_PATHS = new Set(['/api/import']);
@@ -44,6 +40,9 @@ const PNG_ALLOWED_PATHS = new Set(['/api/import']);
 function isWriteRequestBlockedByCsrf(request: NextRequest, pathname: string): NextResponse | null {
   if (!pathname.startsWith('/api/')) return null;
   if (!MUTATING_METHODS.has(request.method)) return null;
+
+  const originBlock = validateSameOrigin(request);
+  if (originBlock) return originBlock;
 
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
   // Content-Type 可能带 charset / boundary 参数，比对前缀即可

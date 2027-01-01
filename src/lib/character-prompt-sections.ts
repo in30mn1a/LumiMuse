@@ -1,18 +1,8 @@
 import { createStMacroState, DEFAULT_USER_NAME, renderStMacros, resolveUserName, type StMacroContext } from '@/lib/st-macros';
 
-const SPEAKER_MACRO_RE = /\{\{(user|char)\}\}/gi;
 const EXAMPLE_START_LINE_RE = /^\s*<START>\s*$/i;
 
 export const OTHER_INFO_SECTION_TITLE = '## 其他补充信息';
-
-export function substituteSpeakerMacros(raw: string, charName: string, userName = '用户'): string {
-  const speakerChar = charName.trim() || '角色';
-  const speakerUser = userName.trim() || '用户';
-  return raw.replace(
-    SPEAKER_MACRO_RE,
-    (_, name: string) => (name.toLowerCase() === 'char' ? speakerChar : speakerUser),
-  );
-}
 
 export interface RenderExampleDialogueOptions {
   userName?: string;

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { isReservedPromptModelKey, MAX_TASK_MODEL_NAME } from '@/lib/background-system-prompt';
@@ -12,6 +13,7 @@ import {
   TASK_PROMPT_KINDS,
   type TaskPromptKind,
 } from '@/lib/task-model-prompts';
+import { formatAmbiguousIdError, resolveIdPrefix } from '@/lib/agent/id-prefix';
 import { defineReadTool } from './types';
 import { runReadTool } from './shared';
 
@@ -239,6 +241,102 @@ export const readTaskModelPromptTool = defineReadTool({
       matches,
       truncated,
       affected_characters: affectedCharacters,
+    };
+  }),
+});
+
+export const listCachedModelsTool = defineReadTool({
+  name: 'list_cached_models',
+  description: '读取指定供应商（或留空读当前主聊天接口）在本地已缓存的可用模型名列表，不联网刷新，缓存过期也照常返回并附 cached_at。provider_id 支持至少 8 位唯一前缀。绝不返回接口地址或密钥。',
+  schema: z.object({
+    provider_id: z.string().optional().describe('供应商 ID（支持至少 8 位唯一前缀）；留空或省略时查当前主聊天接口'),
+  }),
+  execute: (args, ctx) => runReadTool(ctx, () => {
+    const rawProviderId = (args.provider_id ?? '').trim();
+    let providerId: string | null = null;
+    let providerName: string | null = '主聊天接口';
+    let apiBase = '';
+    let apiKey = '';
+
+    if (rawProviderId) {
+      const resolved = resolveIdPrefix(ctx.db, { kind: 'api_providers' }, rawProviderId);
+      if (resolved.status === 'ambiguous') {
+        return { ok: false, error: `${formatAmbiguousIdError('供应商 ID', resolved)}；请先调用 list_providers 确认` };
+      }
+      if (resolved.status === 'not_found') {
+        return { ok: false, error: `供应商不存在或前缀过短：${rawProviderId}（前缀须至少 8 位且唯一）；请先调用 list_providers 查看可用供应商` };
+      }
+      providerId = resolved.id;
+      const provider = ctx.db.prepare('SELECT id, name, api_base, api_key FROM api_providers WHERE id = ?')
+        .get(providerId) as { id: string; name: string; api_base: string; api_key: string } | undefined;
+      if (!provider) {
+        return { ok: false, error: `供应商不存在：${providerId}；请先调用 list_providers 查看可用供应商` };
+      }
+      providerName = provider.name;
+      apiBase = provider.api_base || '';
+      apiKey = provider.api_key || '';
+    } else {
+      const settings = loadSettings(ctx.db);
+      apiBase = settings.api_base || '';
+      apiKey = settings.api_key || '';
+    }
+
+    const base = { provider_id: providerId, provider_name: providerName };
+    if (!apiBase || !apiKey) {
+      return {
+        ok: true,
+        ...base,
+        cached: false,
+        cached_at: null,
+        models: [],
+        total: 0,
+        note: '该接口尚未配置完整的地址或密钥，暂无本地模型缓存',
+      };
+    }
+
+    // 缓存键与 /api/models 完全一致：api_base + sha256(api_key)；不按 TTL 丢弃，旧缓存也如实给出
+    const keyHash = createHash('sha256').update(apiKey).digest('hex');
+    const row = ctx.db.prepare('SELECT models, cached_at FROM model_cache WHERE api_base = ? AND key_hash = ?')
+      .get(apiBase, keyHash) as { models: string; cached_at: string } | undefined;
+
+    let models: string[] = [];
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.models) as unknown;
+        if (Array.isArray(parsed)) models = parsed.filter((item): item is string => typeof item === 'string');
+      } catch {
+        return {
+          ok: true,
+          ...base,
+          cached: false,
+          cached_at: row.cached_at,
+          models: [],
+          total: 0,
+          note: '本地模型缓存内容损坏，无法解析；可在设置页手动刷新模型列表',
+        };
+      }
+    }
+
+    if (!row) {
+      return {
+        ok: true,
+        ...base,
+        cached: false,
+        cached_at: null,
+        models: [],
+        total: 0,
+        note: '本地暂无该接口的模型列表缓存（本工具不联网拉取）；如需最新列表请在设置页拉取',
+      };
+    }
+
+    return {
+      ok: true,
+      ...base,
+      cached: true,
+      cached_at: row.cached_at,
+      models,
+      total: models.length,
+      note: '来自本地缓存，未联网刷新；时效请看 cached_at',
     };
   }),
 });

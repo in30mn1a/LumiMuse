@@ -200,7 +200,9 @@ test('EXPLAIN QUERY PLAN for character-filtered proposal query uses partial expr
       WHERE COALESCE(
         json_extract(before_json, '$.character_creation.id'),
         json_extract(before_json, '$.character.id'),
-        json_extract(before_json, '$.character_task_models.id')
+        json_extract(before_json, '$.character_task_models.id'),
+        json_extract(before_json, '$.character_config.id'),
+        json_extract(before_json, '$.conversation.character_id')
       ) = ?
     )
     ORDER BY id DESC LIMIT ? OFFSET ?

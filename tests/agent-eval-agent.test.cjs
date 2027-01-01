@@ -58,10 +58,12 @@ test('Agent evaluation drives the actual loop and tools, normalizes proposals an
   // 消息修改工具定义及提示又增加数百 token；作品片单的读工具、提案工具、skill 目录与提示再增加约 1,950 token；
   // 预设工具（3 读 1 提案，含条目增删与结构属性）与提示再增加约 2,950 token；
   // 角色卡批量修改的 items 参数与说明再增加约 700 token；
-  // 任务模型读工具（list_providers、read_task_model_prompt）与提案工具（create_task_model_proposal）及提示再增加约 3,250 token，
-  // 为输入保留 31,200 token；下面的断言继续验证旧结果折叠和来源重读。
+  // 任务模型读工具（list_providers、read_task_model_prompt）与提案工具（create_task_model_proposal）及提示再增加约 3,250 token；
+  // 只读观测扩展（list_cached_models、get_app_settings、preview_preset、list_generated_images 及既有工具说明扩充）再增加约 2,200 token，
+  // 批次 2 新增 3 个写工具（create_preset、create_character_config_proposal、create_conversation_proposal）与预设 info/备用开场白扩充，
+  // 为输入保留 40,000 token（实测稳定区间约 37,000–44,000 均满足 oversized:false 且 folded:true）；下面的断言继续验证旧结果折叠和来源重读。
   const result = await runAgent(sample, model.complete, {
-    retryDelaysMs: [], contextWindow: REASONING_SAFE_MAX_TOKENS + 31_200,
+    retryDelaysMs: [], contextWindow: REASONING_SAFE_MAX_TOKENS + 40_000,
   });
   assert.equal(result.incomplete, false);
   assert.equal(result.memory_unchanged, true);

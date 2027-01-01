@@ -1286,14 +1286,18 @@ function migrate(db: Database.Database): void {
       COALESCE(
         json_extract(before_json, '$.character_creation.id'),
         json_extract(before_json, '$.character.id'),
-        json_extract(before_json, '$.character_task_models.id')
+        json_extract(before_json, '$.character_task_models.id'),
+        json_extract(before_json, '$.character_config.id'),
+        json_extract(before_json, '$.conversation.character_id')
       ),
       proposal_id
     )
     WHERE COALESCE(
       json_extract(before_json, '$.character_creation.id'),
       json_extract(before_json, '$.character.id'),
-      json_extract(before_json, '$.character_task_models.id')
+      json_extract(before_json, '$.character_task_models.id'),
+      json_extract(before_json, '$.character_config.id'),
+      json_extract(before_json, '$.conversation.character_id')
     ) IS NOT NULL;
     -- 每次批准、撤销对每条受影响的记忆各记一条；memory_id 不设外键，记忆删除后历史仍在
     CREATE TABLE IF NOT EXISTS memory_revisions (

@@ -265,6 +265,7 @@ Migrations record their progress in SQLite's `user_version`. Before downgrading 
 
 - Characters, chats, memories and images are stored on your machine. The app never sends them to any server controlled by the author.
 - The only outbound requests go to the model, embedding and image endpoints you configure yourself.
+- The Content-Security-Policy restricts `img-src` to `'self' data: blob:` and Markdown images are never auto-loaded from third-party hosts; remote HTTPS avatar URLs from legacy imported character cards will stop loading unless those assets are saved locally.
 - API keys are masked before they are returned to the browser.
 - For a public deployment, set an access password, use HTTPS and back up regularly.
 

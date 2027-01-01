@@ -3,8 +3,6 @@ import * as zlib from 'zlib';
 /** PNG 8 字节标准文件签名 */
 export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const CARD_KEYWORDS = new Set(['ccv3', 'chara']);
-
 /**
  * 单个压缩文本块解压后的字节上限：32 MiB。
  * 角色卡 JSON（含长设定与备选开场白）通常几十 KB 到几 MB；32 MiB 足够宽松，

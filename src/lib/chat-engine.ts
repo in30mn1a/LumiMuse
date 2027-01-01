@@ -673,7 +673,6 @@ export async function runChat(
 
   const {
     prompt,
-    scope,
     requestSuggestions,
     lastMemoryInjection,
     lastWorksCatalogInjection,

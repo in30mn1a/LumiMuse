@@ -1954,7 +1954,7 @@ test('示例包装与 other_info 注入不让 ChatSquash 分块比 master 更碎
     const assembled = await assembler.assemblePresetPrompt(
       character, messages, presetSettings({ show_timestamps: false }), '', undefined, preset, entries,
     );
-    const squashed = applyChatSquash(assembled, squash, '用户');
+    const squashed = await applyChatSquash(assembled, squash, '用户');
     assert.deepEqual(squashed.map(m => m.role), item.masterRoles, `${item.label}：squash 后 role 序列必须与 master 一致`);
     item.checkBoundaries(squashed);
   }

@@ -48,11 +48,11 @@ function defaultParameters(): Record<string, unknown> {
  * 求值失败的绑定直接跳过（当作没有这个工具），并保持其余工具可用——
  * 一个坏掉的插件不该让整轮聊天不可用。
  */
-export function loadTools(
+export async function loadTools(
   bindings: SpresetToolBinding[],
   isEntryEnabled: (entryId: string) => boolean,
   scope?: SandboxScope,
-): LoadedTool[] {
+): Promise<LoadedTool[]> {
   const tools: LoadedTool[] = [];
   const seen = new Set<string>();
 
@@ -61,7 +61,7 @@ export function loadTools(
     if (!isEntryEnabled(binding.entryId)) continue;
     if (seen.has(binding.name)) continue;
 
-    const raw = evaluateFactory<RawToolDefinition>(binding.code, { timeoutMs: ACTION_TIMEOUT_MS, scope });
+    const raw = await evaluateFactory<RawToolDefinition>(binding.code, { timeoutMs: ACTION_TIMEOUT_MS, scope });
     if (!raw || typeof raw !== 'object') continue;
 
     const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : binding.name;

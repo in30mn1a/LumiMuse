@@ -86,10 +86,22 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   await initializeSandbox();
   const { createPresetRuntime, restoreDroppedImages, runPresetChat } = await import('@/lib/spreset/runtime');
   if (input.signal?.aborted) return null;
-  const runtime = createPresetRuntime(preset, entries, { userName, charName: character.name });
+  const runtime = await createPresetRuntime(preset, entries, {
+    userName,
+    charName: character.name,
+    signal: input.signal,
+  });
   if (!runtime) return { ...strip, messages: replyInstruction ? await assemble(true, '') : assembled, runPlugin: null };
   try {
-    const result = runtime.buildRequest(assembled, settings);
+    if (input.signal?.aborted) {
+      runtime.dispose();
+      return null;
+    }
+    const result = await runtime.buildRequest(assembled, settings);
+    if (input.signal?.aborted) {
+      runtime.dispose();
+      return null;
+    }
     let request = result.request;
     if (result.error) {
       // 只在请求脚本失败时按无脚本语义重装；不再压缩，保留原工具、采样参数及图片。

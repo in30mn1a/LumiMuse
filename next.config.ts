@@ -70,6 +70,16 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   // Docker 部署时使用 standalone 模式，生成最小化的独立运行包
   output: "standalone",
+  // QuickJS 在独立 worker_threads 脚本中通过 require('quickjs-emscripten') 加载，
+  // 需保持为外部依赖并显式纳入 standalone 文件追踪。
+  serverExternalPackages: ["quickjs-emscripten"],
+  outputFileTracingIncludes: {
+    "/*": [
+      "./node_modules/quickjs-emscripten/**/*",
+      "./node_modules/quickjs-emscripten-core/**/*",
+      "./node_modules/@jitl/quickjs-wasmfile-release-sync/**/*",
+    ],
+  },
   // 数据库和用户媒体由运行时创建或挂载，不随服务端代码打包。
   outputFileTracingExcludes: {
     "/*": ["./data/**/*", "./public/generated/**/*", "./public/avatars/**/*", "./public/attachments/**/*"],

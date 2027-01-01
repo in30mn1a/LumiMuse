@@ -9,16 +9,16 @@ import { evaluateFunction, SandboxOptions } from '@/lib/spreset/sandbox';
 import type { ModelToolCall } from '@/lib/spreset/tools';
 
 export interface ToolCallFormatter {
-  (calls: ModelToolCall[], defaultText: string): string;
+  (calls: ModelToolCall[], defaultText: string): Promise<string>;
   dispose(): void;
 }
 
 export interface OutputPreprocessor {
-  (buffer: string, final: boolean, state: Record<string, unknown>): {
+  (buffer: string, final: boolean, state: Record<string, unknown>): Promise<{
     output: string;
     hold: string;
     state: Record<string, unknown>;
-  };
+  }>;
   dispose(): void;
 }
 
@@ -49,17 +49,17 @@ export function defaultToolCallText(calls: ModelToolCall[]): string {
  * 脚本签名是 `({ calls, defaultText }) => string`；求值失败返回 null，由调用方退回默认拼接，
  * 保证「插件坏了也有正文」。
  */
-export function createToolCallFormatter(
+export async function createToolCallFormatter(
   script: string | undefined,
   options: SandboxOptions = {},
-): ToolCallFormatter | null {
+): Promise<ToolCallFormatter | null> {
   if (!script || !script.trim()) return null;
-  const fn = evaluateFunction<{ calls: ModelToolCall[]; defaultText: string }, unknown>(script, options);
+  const fn = await evaluateFunction<{ calls: ModelToolCall[]; defaultText: string }, unknown>(script, options);
   if (!fn) return null;
 
-  const format = (calls: ModelToolCall[], defaultText: string): string => {
+  const format = async (calls: ModelToolCall[], defaultText: string): Promise<string> => {
     try {
-      const result = fn({ calls, defaultText });
+      const result = await fn({ calls, defaultText });
       return typeof result === 'string' ? result : defaultText;
     } catch {
       return defaultText;
@@ -75,20 +75,20 @@ export function createToolCallFormatter(
  * 返回的 `output` 是本次可放行的可见文本，`hold` 是继续暂存的尾巴。
  * 脚本报错时退化为直通（output=buffer），不让一轮回复因为过滤器崩掉而丢内容。
  */
-export function createOutputPreprocessor(
+export async function createOutputPreprocessor(
   script: string | undefined,
   options: SandboxOptions = {},
-): OutputPreprocessor | null {
+): Promise<OutputPreprocessor | null> {
   if (!script || !script.trim()) return null;
-  const fn = evaluateFunction<
+  const fn = await evaluateFunction<
     { buffer: string; final: boolean; state: Record<string, unknown> },
     unknown
   >(script, options);
   if (!fn) return null;
 
-  const filter = (buffer: string, final: boolean, state: Record<string, unknown>) => {
+  const filter = async (buffer: string, final: boolean, state: Record<string, unknown>) => {
     try {
-      const result = fn({ buffer, final, state }) as {
+      const result = await fn({ buffer, final, state }) as {
         output?: unknown;
         hold?: unknown;
         state?: unknown;

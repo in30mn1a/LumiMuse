@@ -293,7 +293,7 @@ test('SPreset applyChatSquash 展开全部四个前后缀中的 {{user}} 与 {{c
     { role: 'user', content: '原文里的 {{user}} 与 {{char}}' },
     { role: 'assistant', content: '回复里的 {{char}} 与 {{user}}' },
   ];
-  const squashed = applyChatSquash(messages, squash, '星野', { charName: '露米' });
+  const squashed = await applyChatSquash(messages, squash, '星野', { charName: '露米' });
   assert.equal(squashed.length, 1);
   assert.equal(
     squashed[0].content,
@@ -301,7 +301,7 @@ test('SPreset applyChatSquash 展开全部四个前后缀中的 {{user}} 与 {{c
   );
 
   // 通过 createPresetRuntime 端到端验证
-  const runtime = createPresetRuntime(
+  const runtime = await createPresetRuntime(
     {
       extensions: {
         SPreset: {
@@ -322,7 +322,7 @@ test('SPreset applyChatSquash 展开全部四个前后缀中的 {{user}} 与 {{c
   );
   assert.ok(runtime);
   try {
-    const built = runtime.buildRequest(messages, DEFAULT_SETTINGS);
+    const built = await runtime.buildRequest(messages, DEFAULT_SETTINGS);
     assert.equal(built.error, undefined);
     assert.equal(
       built.request.messages[0].content,

@@ -44,6 +44,12 @@ async function prepareStandaloneAssets(root = process.cwd(), logger = console) {
   await assertDirectory(publicDir, 'public');
 
   await copyDirectory(staticDir, path.join(standaloneDir, '.next', 'static'));
+  const sandboxWorkerSource = path.join(root, 'src', 'lib', 'spreset', 'sandbox-worker.cjs');
+  const sandboxWorkerTarget = path.join(standaloneDir, '.next', 'spreset', 'sandbox-worker.cjs');
+  if (await fs.stat(sandboxWorkerSource).then(stat => stat.isFile()).catch(() => false)) {
+    await fs.mkdir(path.dirname(sandboxWorkerTarget), { recursive: true });
+    await fs.copyFile(sandboxWorkerSource, sandboxWorkerTarget);
+  }
   await copyDirectory(
     publicDir,
     path.join(standaloneDir, 'public'),

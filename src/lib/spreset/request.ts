@@ -49,12 +49,12 @@ function expandSquashMacros(template: string, userName: string, charName?: strin
  *     标记换成 JSON 片段，供后面的 FinalRequestProcessing 拼装）；
  *   - `conditional_enabled` 时，只有正文里出现 conditionalTag 才压。
  */
-export function applyChatSquash(
+export async function applyChatSquash(
   messages: ChatMessage[],
   squash: SpresetChatSquash,
   userName: string,
   options: ChatSquashOptions = {},
-): ChatMessage[] {
+): Promise<ChatMessage[]> {
   if (!squash.enabled) return messages;
 
   if (squash.conditionalEnabled) {
@@ -64,7 +64,7 @@ export function applyChatSquash(
   }
 
   const postScript = squash.postScriptEnabled
-    ? evaluateFunction<string, string>(squash.postScript, options)
+    ? await evaluateFunction<string, string>(squash.postScript, options)
     : null;
 
   const userPrefix = expandSquashMacros(squash.userPrefix, userName, options.charName);
@@ -75,7 +75,7 @@ export function applyChatSquash(
   const out: ChatMessage[] = [];
   let buffer: string[] = [];
 
-  const flush = (): void => {
+  const flush = async (): Promise<void> => {
     if (buffer.length === 0) return;
     const joined = squash.enableSeparator
       ? buffer.join(squash.separator)
@@ -83,7 +83,7 @@ export function applyChatSquash(
     let text = joined;
     if (postScript) {
       try {
-        const rewritten = postScript(joined);
+        const rewritten = await postScript(joined);
         if (typeof rewritten === 'string') text = rewritten;
       } catch {
         // 脚本抛错时退回未改写文本：压扁本身比脚本正确性更重要
@@ -99,7 +99,7 @@ export function applyChatSquash(
   try {
     for (const message of messages) {
       if (message.role === 'system') {
-        flush();
+        await flush();
         out.push(message);
         continue;
       }
@@ -108,7 +108,7 @@ export function applyChatSquash(
         ? `${userPrefix}${text}${userSuffix}`
         : `${charPrefix}${text}${charSuffix}`);
     }
-    flush();
+    await flush();
     return out;
   } finally {
     postScript?.dispose();
@@ -129,19 +129,19 @@ export interface FinalRequestResult {
  *
  * 脚本报错不抛给用户：退回到未改写的请求体，聊天照常继续（失败不阻塞原则）。
  */
-export function runFinalRequestProcessor(
+export async function runFinalRequestProcessor(
   script: string,
   request: Record<string, unknown>,
   options: SandboxOptions = {},
-): FinalRequestResult {
-  const fn = evaluateFunction<{ request: Record<string, unknown> }, unknown>(script, options);
+): Promise<FinalRequestResult> {
+  const fn = await evaluateFunction<{ request: Record<string, unknown> }, unknown>(script, options);
   if (!fn) return { request, error: '脚本无法求值' };
 
   try {
     let result: unknown;
     try {
-      const copy = JSON.parse(JSON.stringify(request)) as Record<string, unknown>;
-      result = fn({ request: copy });
+      // postMessage 结构化克隆与工作线程内 JSON 往返已经隔离了原请求对象，无需在主线程重复深拷贝。
+      result = await fn({ request });
     } catch (error) {
       return { request, error: error instanceof Error ? error.message : String(error) };
     }
@@ -152,12 +152,7 @@ export function runFinalRequestProcessor(
 
     const next = { ...(result as Record<string, unknown>) };
     for (const key of INTERNAL_BODY_KEYS) delete next[key];
-
-    try {
-      return { request: JSON.parse(JSON.stringify(next)) as Record<string, unknown> };
-    } catch {
-      return { request, error: '脚本返回的请求体无法序列化' };
-    }
+    return { request: next };
   } finally {
     fn.dispose();
   }

@@ -91,15 +91,15 @@ test.beforeEach(async () => {
     [runtimeLib, 'createPresetRuntime'],
   ]) {
     const create = module[key];
-    module[key] = (...args) => {
-      const value = create(...args);
+    module[key] = async (...args) => {
+      const value = await create(...args);
       if (value) resources.push(value);
       return value;
     };
   }
   const loadTools = tools.loadTools;
-  tools.loadTools = (...args) => {
-    const loaded = loadTools(...args);
+  tools.loadTools = async (...args) => {
+    const loaded = await loadTools(...args);
     resources.push(...loaded);
     return loaded;
   };
@@ -116,17 +116,17 @@ test.afterEach(() => {
 
 // ---------- 沙箱 ----------
 
-test('表达式脚本：结尾分号不影响求值，拿不到 require/process', () => {
-  const fn = sandbox.evaluateFunction('(x) => x.value + 1;');
+test('表达式脚本：结尾分号不影响求值，拿不到 require/process', async () => {
+  const fn = await sandbox.evaluateFunction('(x) => x.value + 1;');
   assert.equal(typeof fn, 'function');
-  assert.equal(fn({ value: 41 }), 42);
+  assert.equal(await fn({ value: 41 }), 42);
 
-  const probe = sandbox.evaluateFunction('() => [typeof require, typeof process, typeof fetch].join(",")');
-  assert.equal(probe({}), 'undefined,undefined,undefined');
+  const probe = await sandbox.evaluateFunction('() => [typeof require, typeof process, typeof fetch].join(",")');
+  assert.equal(await probe({}), 'undefined,undefined,undefined');
 });
 
 test('工厂脚本：return 出的工具定义可执行 action', async () => {
-  const tool = sandbox.evaluateFactory(`
+  const tool = await sandbox.evaluateFactory(`
     return {
       name: 'demo_tool',
       description: 'demo',
@@ -138,9 +138,9 @@ test('工厂脚本：return 出的工具定义可执行 action', async () => {
   assert.equal(await tool.action({ q: 'hi' }), '{"echoed":"hi"}');
 });
 
-test('语法错误的脚本返回 null，不抛给调用方', () => {
-  assert.equal(sandbox.evaluateFunction('({ request }) => { this is not js'), null);
-  assert.equal(sandbox.evaluateFactory('return {{{'), null);
+test('语法错误的脚本返回 null，不抛给调用方', async () => {
+  assert.equal(await sandbox.evaluateFunction('({ request }) => { this is not js'), null);
+  assert.equal(await sandbox.evaluateFactory('return {{{'), null);
 });
 
 // ---------- 配置解析 ----------
@@ -181,7 +181,7 @@ test('没有插件配置或全部关闭时返回 null', () => {
 
 // ---------- ChatSquash ----------
 
-test('ChatSquash：套角色前缀/分隔符，system 原位保留，后置脚本可改写', () => {
+test('ChatSquash：套角色前缀/分隔符，system 原位保留，后置脚本可改写', async () => {
   const squash = {
     enabled: true,
     conditionalEnabled: false,
@@ -203,14 +203,14 @@ test('ChatSquash：套角色前缀/分隔符，system 原位保留，后置脚�
     { role: 'assistant', content: 'A1' },
     { role: 'user', content: 'U1' },
   ];
-  const squashed = requestLib.applyChatSquash(messages, squash, '主人');
+  const squashed = await requestLib.applyChatSquash(messages, squash, '主人');
   assert.equal(squashed.length, 2);
   assert.equal(squashed[0].role, 'system');
   assert.equal(squashed[0].content, 'SYS');
   assert.equal(squashed[1].content, '|角色|A1<|sep|>|主人|U1');
 });
 
-test('ChatSquash 条件模式：正文没有条件标记时原样返回', () => {
+test('ChatSquash 条件模式：正文没有条件标记时原样返回', async () => {
   const squash = {
     enabled: true,
     conditionalEnabled: true,
@@ -221,12 +221,12 @@ test('ChatSquash 条件模式：正文没有条件标记时原样返回', () => 
     postScriptEnabled: false, postScript: '',
   };
   const messages = [{ role: 'user', content: 'no marker' }];
-  assert.equal(requestLib.applyChatSquash(messages, squash, '用户'), messages);
+  assert.equal(await requestLib.applyChatSquash(messages, squash, '用户'), messages);
 });
 
 // ---------- FinalRequestProcessing ----------
 
-test('FinalRequestProcessing：脚本返回的请求体生效，内部字段不外发', () => {
+test('FinalRequestProcessing：脚本返回的请求体生效，内部字段不外发', async () => {
   const script = `({ request }) => {
     request.messages = [{ role: 'user', content: 'rewritten' }];
     request.tools = [{ type: 'function', function: { name: 't' } }];
@@ -234,28 +234,28 @@ test('FinalRequestProcessing：脚本返回的请求体生效，内部字段不�
     request.custom_include_body = 'reasoning_effort: high';
     return request;
   };`;
-  const result = requestLib.runFinalRequestProcessor(script, { model: 'm', messages: [] });
+  const result = await requestLib.runFinalRequestProcessor(script, { model: 'm', messages: [] });
   assert.equal(result.error, undefined);
   assert.deepEqual(result.request.messages, [{ role: 'user', content: 'rewritten' }]);
   assert.equal(result.request.tool_choice, 'required');
   assert.equal(Object.hasOwn(result.request, 'custom_include_body'), false, '内部字段不应外发');
 });
 
-test('FinalRequestProcessing 报错时退回原请求体（不阻塞聊天）', () => {
+test('FinalRequestProcessing 报错时退回原请求体（不阻塞聊天）', async () => {
   const original = { model: 'm', messages: [{ role: 'user', content: 'x' }] };
-  const result = requestLib.runFinalRequestProcessor(`({ request }) => { throw new Error('boom'); }`, original);
+  const result = await requestLib.runFinalRequestProcessor(`({ request }) => { throw new Error('boom'); }`, original);
   assert.match(result.error, /boom/);
   assert.equal(result.request, original);
 });
 
-test('FinalRequestProcessing 原地修改嵌套字段后报错，不污染回退请求', () => {
+test('FinalRequestProcessing 原地修改嵌套字段后报错，不污染回退请求', async () => {
   const original = {
     model: 'm',
     messages: [{ role: 'user', content: 'original' }],
     tools: [{ type: 'function', function: { name: 'original_tool' } }],
   };
   const snapshot = JSON.parse(JSON.stringify(original));
-  const result = requestLib.runFinalRequestProcessor(`({ request }) => {
+  const result = await requestLib.runFinalRequestProcessor(`({ request }) => {
     request.messages[0].content = 'mutated';
     request.tools[0].function.name = 'mutated_tool';
     request.tool_choice = 'required';
@@ -268,33 +268,33 @@ test('FinalRequestProcessing 原地修改嵌套字段后报错，不污染回退
 
 // ---------- toolCallFormatter ----------
 
-test('toolCallFormatter：按预设脚本把参数还原成标签分区', () => {
+test('toolCallFormatter：按预设脚本把参数还原成标签分区', async () => {
   const script = `({ calls }) => calls.map(call => {
     const args = JSON.parse(call.arguments);
     return '<game>\\n' + args.game + '\\n</game>';
   }).join('');`;
-  const formatter = outputLib.createToolCallFormatter(script);
-  const text = formatter([{ id: '1', name: 'reply', arguments: JSON.stringify({ game: '正文' }) }], '');
+  const formatter = await outputLib.createToolCallFormatter(script);
+  const text = await formatter([{ id: '1', name: 'reply', arguments: JSON.stringify({ game: '正文' }) }], '');
   assert.equal(text, '<game>\n正文\n</game>');
 });
 
-test('toolCallFormatter 抛错时退回默认拼接', () => {
-  const formatter = outputLib.createToolCallFormatter(`({ calls }) => { throw new Error('x'); }`);
+test('toolCallFormatter 抛错时退回默认拼接', async () => {
+  const formatter = await outputLib.createToolCallFormatter(`({ calls }) => { throw new Error('x'); }`);
   const fallback = outputLib.defaultToolCallText([{ id: '1', name: 'r', arguments: '{"content":"hi"}' }]);
-  assert.equal(formatter([], fallback), fallback);
+  assert.equal(await formatter([], fallback), fallback);
   assert.equal(fallback, 'hi');
 });
 
 // ---------- 工具绑定 ----------
 
-test('工具绑定：条目禁用 / 绑定无效 / 代码报错都被跳过，其余照常可用', () => {
+test('工具绑定：条目禁用 / 绑定无效 / 代码报错都被跳过，其余照常可用', async () => {
   const bindings = [
     { entryId: 'a', name: 'good', code: 'return { name: "good", description: "d", parameters: { type: "object", properties: {} }, action: async () => "ok" }', enabled: true, valid: true },
     { entryId: 'b', name: 'disabled_entry', code: 'return { name: "disabled_entry" }', enabled: true, valid: true },
     { entryId: 'c', name: 'bad_code', code: 'return {{{', enabled: true, valid: true },
     { entryId: 'd', name: 'invalid', code: 'return { name: "invalid" }', enabled: true, valid: false },
   ];
-  const loaded = tools.loadTools(bindings, id => id !== 'b');
+  const loaded = await tools.loadTools(bindings, id => id !== 'b');
   assert.deepEqual(loaded.map(tool => tool.name), ['good']);
   assert.deepEqual(loaded[0].definition.function.name, 'good');
 });
@@ -338,7 +338,7 @@ function makeRuntime(overrides = {}) {
 }
 
 test('运行时：回复工具的参数即正文，直接结束且不再请求第二轮', async () => {
-  const runtime = makeRuntime();
+  const runtime = await makeRuntime();
   assert.ok(runtime);
 
   const settings = { ...DEFAULT_SETTINGS, streaming: true, model: 'm', max_tokens: 100 };
@@ -348,7 +348,7 @@ test('运行时：回复工具的参数即正文，直接结束且不再请求�
 
   await runtimeLib.runPresetChat({
     runtime,
-    request: runtime.buildRequest([{ role: 'user', content: '原始输入' }], settings).request,
+    request: (await runtime.buildRequest([{ role: 'user', content: '原始输入' }], settings)).request,
     settings,
     callbacks: { onChunk: t => chunks.push(t), onDone: t => { done = t; }, onError: e => { throw e; } },
     complete: async () => {
@@ -363,7 +363,7 @@ test('运行时：回复工具的参数即正文，直接结束且不再请求�
 });
 
 test('运行时：合成工具先执行回灌，下一轮才拿到正文', async () => {
-  const runtime = makeRuntime();
+  const runtime = await makeRuntime();
   const settings = { ...DEFAULT_SETTINGS, streaming: true, model: 'm', max_tokens: 100 };
   let done = null;
   let rounds = 0;
@@ -371,7 +371,7 @@ test('运行时：合成工具先执行回灌，下一轮才拿到正文', async
 
   await runtimeLib.runPresetChat({
     runtime,
-    request: runtime.buildRequest([{ role: 'user', content: '原始输入' }], settings).request,
+    request: (await runtime.buildRequest([{ role: 'user', content: '原始输入' }], settings)).request,
     settings,
     callbacks: { onChunk: () => {}, onDone: t => { done = t; }, onError: e => { throw e; } },
     complete: async (settingsArg, body) => {
@@ -394,13 +394,13 @@ test('运行时：合成工具先执行回灌，下一轮才拿到正文', async
 });
 
 test('运行时：模型只吐空内容时报错而不是写入空回复', async () => {
-  const runtime = makeRuntime();
+  const runtime = await makeRuntime();
   const settings = { ...DEFAULT_SETTINGS, streaming: true, model: 'm', max_tokens: 100 };
   let error = null;
 
   await runtimeLib.runPresetChat({
     runtime,
-    request: runtime.buildRequest([{ role: 'user', content: 'x' }], settings).request,
+    request: (await runtime.buildRequest([{ role: 'user', content: 'x' }], settings)).request,
     settings,
     callbacks: { onChunk: () => {}, onDone: () => {}, onError: e => { error = e; } },
     complete: async () => ({ text: '', toolCalls: [] }),
@@ -421,7 +421,7 @@ for (const mode of ['consume_disabled', 'formatter_absent']) {
         script: '({ defaultText }) => "SHOULD_NOT_CONSUME:" + defaultText',
       },
     };
-    const runtime = makeRuntime({
+    const runtime = await makeRuntime({
       FinalRequestProcessing: { enabled: false },
       OutputPreprocessing: output,
       ToolBindings: {
@@ -438,7 +438,7 @@ for (const mode of ['consume_disabled', 'formatter_absent']) {
     let secondRequest;
     await runtimeLib.runPresetChat({
       runtime,
-      request: runtime.buildRequest([{ role: 'user', content: 'find' }], DEFAULT_SETTINGS).request,
+      request: (await runtime.buildRequest([{ role: 'user', content: 'find' }], DEFAULT_SETTINGS)).request,
       settings: DEFAULT_SETTINGS,
       callbacks: { onChunk: () => {}, onDone: t => { done = t; }, onError: e => { throw e; } },
       complete: async (settings, body, options) => {
@@ -459,7 +459,7 @@ for (const mode of ['consume_disabled', 'formatter_absent']) {
 }
 
 test('运行时：输出过滤为空时不回退原文落库', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     OutputPreprocessing: {
       enabled: true,
       script: '() => ({ output: "", hold: "", state: {} })',
@@ -469,7 +469,7 @@ test('运行时：输出过滤为空时不回退原文落库', async () => {
   let done = null;
   let error;
   await runtimeLib.runPresetChat({
-    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
+    runtime, request: (await runtime.buildRequest([], DEFAULT_SETTINGS)).request, settings: DEFAULT_SETTINGS,
     callbacks: { onChunk: t => chunks.push(t), onDone: t => { done = t; }, onError: e => { error = e; } },
     complete: async (settings, body, options) => {
       options.onText('SECRET');
@@ -482,7 +482,7 @@ test('运行时：输出过滤为空时不回退原文落库', async () => {
 });
 
 test('运行时：连接异常只保存已过滤的可见正文', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     OutputPreprocessing: {
       enabled: true,
       script: '({ buffer }) => ({ output: buffer.replace("SECRET", ""), hold: "", state: {} })',
@@ -492,7 +492,7 @@ test('运行时：连接异常只保存已过滤的可见正文', async () => {
   let partial = null;
   let error;
   await runtimeLib.runPresetChat({
-    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
+    runtime, request: (await runtime.buildRequest([], DEFAULT_SETTINGS)).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       onChunk: t => chunks.push(t), onDone: () => { assert.fail('异常不应触发成功保存'); },
       onPartial: t => { partial = t; }, onError: e => { error = e; },
@@ -510,7 +510,7 @@ test('运行时：连接异常只保存已过滤的可见正文', async () => {
 async function runWith(runtime, complete, callbacks = {}) {
   const seen = { chunks: [], done: [], partial: [], errors: [] };
   await runtimeLib.runPresetChat({
-    runtime, request: runtime.buildRequest([{ role: 'user', content: 'x' }], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
+    runtime, request: (await runtime.buildRequest([{ role: 'user', content: 'x' }], DEFAULT_SETTINGS)).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       onChunk: t => seen.chunks.push(t),
       onDone: t => { seen.done.push(t); },
@@ -533,7 +533,7 @@ function streamText(...pieces) {
 }
 
 test('运行时：最终调用改写已放行文本时，保存最终结果而不是停在旧前缀', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     ...NO_REQUEST_REWRITE,
     OutputPreprocessing: {
       enabled: true,
@@ -546,7 +546,7 @@ test('运行时：最终调用改写已放行文本时，保存最终结果而�
 });
 
 test('运行时：过滤结果接不上已放行前缀时，后续正文不会丢', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     ...NO_REQUEST_REWRITE,
     OutputPreprocessing: {
       enabled: true,
@@ -559,7 +559,7 @@ test('运行时：过滤结果接不上已放行前缀时，后续正文不会�
 });
 
 test('运行时：异常时保存最新一次过滤结果', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     ...NO_REQUEST_REWRITE,
     OutputPreprocessing: {
       enabled: true,
@@ -576,7 +576,7 @@ test('运行时：异常时保存最新一次过滤结果', async () => {
 });
 
 test('运行时：最终结果比已放行文本短时如实保存', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     ...NO_REQUEST_REWRITE,
     OutputPreprocessing: {
       enabled: true,
@@ -592,7 +592,7 @@ test('运行时：formatter 无法求值时回复工具仍是回复通道，不�
   const warn = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));
   try {
-    const runtime = makeRuntime({
+    const runtime = await makeRuntime({
       ...NO_REQUEST_REWRITE,
       OutputPreprocessing: {
         enabled: true,
@@ -614,7 +614,7 @@ test('运行时：formatter 无法求值时回复工具仍是回复通道，不�
 });
 
 test('运行时：工具回灌保留思考字段与工具调用的 extra_content', async () => {
-  const runtime = makeRuntime(NO_REQUEST_REWRITE);
+  const runtime = await makeRuntime(NO_REQUEST_REWRITE);
   let second;
   let rounds = 0;
   await runWith(runtime, async (settings, body, options) => {
@@ -637,7 +637,7 @@ test('运行时：工具回灌保留思考字段与工具调用的 extra_content
 });
 
 test('运行时：没有思考字段时回灌形态不变', async () => {
-  const runtime = makeRuntime(NO_REQUEST_REWRITE);
+  const runtime = await makeRuntime(NO_REQUEST_REWRITE);
   let second;
   let rounds = 0;
   await runWith(runtime, async (settings, body, options) => {
@@ -653,7 +653,7 @@ test('运行时：没有思考字段时回灌形态不变', async () => {
 });
 
 test('运行时：保存失败只报告一次，不会再触发第二次保存', async () => {
-  const runtime = makeRuntime(NO_REQUEST_REWRITE);
+  const runtime = await makeRuntime(NO_REQUEST_REWRITE);
   let saves = 0;
   const errors = [];
   await assert.rejects(runWith(runtime, streamText('reply'), {
@@ -665,14 +665,14 @@ test('运行时：保存失败只报告一次，不会再触发第二次保存',
   assert.deepEqual(errors, []);
 });
 
-test('运行时：请求脚本失败时向组装层返回失败原因与原始参数', () => {
-  const runtime = runtimeLib.createPresetRuntime({
+test('运行时：请求脚本失败时向组装层返回失败原因与原始参数', async () => {
+  const runtime = await runtimeLib.createPresetRuntime({
     extensions: { SPreset: {
       ChatSquash: { enabled: true },
       FinalRequestProcessing: { enabled: true, script: '() => { throw new Error("boom"); }' },
     } },
   }, []);
-  const result = runtime.buildRequest([{ role: 'system', content: '<<<|catgodml|raw>>>' }], DEFAULT_SETTINGS);
+  const result = await runtime.buildRequest([{ role: 'system', content: '<<<|catgodml|raw>>>' }], DEFAULT_SETTINGS);
   assert.match(result.error, /boom/);
   assert.equal(result.request.stream, DEFAULT_SETTINGS.streaming !== false);
   runtime.dispose();
@@ -689,8 +689,8 @@ function countImage(request) {
 }
 
 test('运行时：ChatSquash 压扁后图片补回 user 消息', async () => {
-  const runtime = makeRuntime({ ...NO_REQUEST_REWRITE, ChatSquash: { enabled: true } });
-  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const runtime = await makeRuntime({ ...NO_REQUEST_REWRITE, ChatSquash: { enabled: true } });
+  const { request } = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.equal(countImage(request), 1);
   const carrier = request.messages.find(message => Array.isArray(message.content));
   assert.equal(carrier.role, 'user');
@@ -699,8 +699,8 @@ test('运行时：ChatSquash 压扁后图片补回 user 消息', async () => {
 });
 
 test('运行时：请求脚本换掉 messages 时图片补到最后一条 user', async () => {
-  const runtime = makeRuntime();
-  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const runtime = await makeRuntime();
+  const { request } = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.deepEqual(request.messages, [{
     role: 'user',
     content: [{ type: 'text', text: 'go' }, { type: 'image_url', image_url: { url: IMAGE_URL } }],
@@ -709,13 +709,13 @@ test('运行时：请求脚本换掉 messages 时图片补到最后一条 user',
 });
 
 test('运行时：脚本结果没有 user 时为图片新增一条 user', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     FinalRequestProcessing: {
       enabled: true,
       script: '({ request }) => ({ ...request, messages: [{ role: "system", content: "ONLY" }] })',
     },
   });
-  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const { request } = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.equal(request.messages[0].content, 'ONLY');
   assert.equal(request.messages.at(-1).role, 'user');
   assert.equal(countImage(request), 1);
@@ -723,8 +723,8 @@ test('运行时：脚本结果没有 user 时为图片新增一条 user', async 
 });
 
 test('运行时：图片仍在请求里时不重复追加', async () => {
-  const runtime = makeRuntime(NO_REQUEST_REWRITE);
-  const { request } = runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
+  const runtime = await makeRuntime(NO_REQUEST_REWRITE);
+  const { request } = await runtime.buildRequest(IMAGE_MESSAGES, DEFAULT_SETTINGS);
   assert.deepEqual(request.messages, IMAGE_MESSAGES);
   runtime.dispose();
 });
@@ -736,7 +736,7 @@ async function sendWithSuggestions(messages, staleUser) {
   const original = structuredClone(request);
   let sent;
   await runtimeLib.runPresetChat({
-    runtime: makeRuntime(), request, settings: DEFAULT_SETTINGS, replyInstruction, staleUser,
+    runtime: await makeRuntime(), request, settings: DEFAULT_SETTINGS, replyInstruction, staleUser,
     callbacks: { onChunk() {}, onDone() {}, onError(error) { throw error; } },
     async complete(_settings, body, { onText }) {
       sent = body;
@@ -804,7 +804,7 @@ test('运行时：只有合并的上下文时也传递建议要求，不凭空�
 });
 
 test('运行时：超时的过滤器每轮只阻塞一次', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     ...NO_REQUEST_REWRITE,
     OutputPreprocessing: {
       enabled: true,
@@ -828,7 +828,7 @@ test('导入运行时预设时不再提示「不执行脚本」，普通预设�
 });
 
 test('运行时：取消后不消费截断工具参数，只保存已过滤正文', async () => {
-  const runtime = makeRuntime({
+  const runtime = await makeRuntime({
     OutputPreprocessing: {
       enabled: true, consumeToolCalls: true,
       script: '({ buffer }) => ({ output: buffer.replace("SECRET", ""), hold: "", state: {} })',
@@ -845,7 +845,7 @@ test('运行时：取消后不消费截断工具参数，只保存已过滤正�
   runtime.executeTool = async () => { executed += 1; return 'unexpected'; };
   const chunks = [];
   await runtimeLib.runPresetChat({
-    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
+    runtime, request: (await runtime.buildRequest([], DEFAULT_SETTINGS)).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       signal: controller.signal, onChunk: t => chunks.push(t), onDone: t => { done = t; },
       onError: e => { throw e; },
@@ -865,13 +865,13 @@ test('运行时：取消后不消费截断工具参数，只保存已过滤正�
 });
 
 test('运行时：工具动作期间取消，不执行剩余工具也不发下一轮', async () => {
-  const runtime = makeRuntime({ OutputPreprocessing: { enabled: false } });
+  const runtime = await makeRuntime({ OutputPreprocessing: { enabled: false } });
   const controller = new AbortController();
   let executed = 0;
   let rounds = 0;
   runtime.executeTool = async () => { executed += 1; controller.abort(); return 'result'; };
   await runtimeLib.runPresetChat({
-    runtime, request: runtime.buildRequest([], DEFAULT_SETTINGS).request, settings: DEFAULT_SETTINGS,
+    runtime, request: (await runtime.buildRequest([], DEFAULT_SETTINGS)).request, settings: DEFAULT_SETTINGS,
     callbacks: {
       signal: controller.signal, onChunk: () => {}, onDone: () => { assert.fail('不应保存空回复'); },
       onError: e => { throw e; },
@@ -903,10 +903,10 @@ function pluginInput() {
 
 test('组装：请求构建失败仍报告错误并释放脚本资源', async t => {
   const { assembleChatPrompt } = require('../src/lib/chat-prompt.ts');
-  const runtime = makeRuntime();
+  const runtime = await makeRuntime();
   const dispose = t.mock.method(runtime, 'dispose');
-  t.mock.method(runtimeLib, 'createPresetRuntime', () => runtime);
-  runtime.buildRequest = () => { throw new Error('build failed'); };
+  t.mock.method(runtimeLib, 'createPresetRuntime', async () => runtime);
+  runtime.buildRequest = async () => { throw new Error('build failed'); };
   await assert.rejects(assembleChatPrompt(pluginInput()), /build failed/);
   assert.equal(dispose.mock.callCount(), 1);
 });
@@ -920,7 +920,7 @@ test('组装：预先取消不构建请求，也不分配脚本资源', async t 
 });
 
 test('运行时：组装后取消不请求模型且释放脚本资源', async t => {
-  const runtime = makeRuntime();
+  const runtime = await makeRuntime();
   const dispose = t.mock.method(runtime, 'dispose');
   await runtimeLib.runPresetChat({
     runtime, request: {}, settings: DEFAULT_SETTINGS,
@@ -930,8 +930,8 @@ test('运行时：组装后取消不请求模型且释放脚本资源', async t 
   assert.equal(dispose.mock.callCount(), 1);
 });
 
-test('没有插件配置的预设不创建运行时', () => {
-  assert.equal(runtimeLib.createPresetRuntime({ extensions: {} }, []), null);
+test('没有插件配置的预设不创建运行时', async () => {
+  assert.equal(await runtimeLib.createPresetRuntime({ extensions: {} }, []), null);
 });
 
 // ---------- 导入期持久化 ----------
@@ -1007,7 +1007,7 @@ test('LumiMuse 原生格式可往返携带 extensions', () => {
 });
 
 test('运行时：开启 strip_tags 且脚本检测容器标签时，送入 FinalRequestProcessing 前自动还原已剥离的 assistant 历史', async () => {
-  const runtime = runtimeLib.createPresetRuntime(
+  const runtime = await runtimeLib.createPresetRuntime(
     {
       story_plot_strip: true,
       strip_tags: ['game', '#think_nya'],
@@ -1031,7 +1031,7 @@ test('运行时：开启 strip_tags 且脚本检测容器标签时，送入 Fina
     [],
   );
   assert.ok(runtime);
-  const { request } = runtime.buildRequest([
+  const { request } = await runtime.buildRequest([
     { role: 'system', content: 'SYS' },
     { role: 'assistant', content: '纯文本历史回复' },
     { role: 'user', content: '下一句' },
@@ -1045,7 +1045,7 @@ test('运行时：开启 strip_tags 且脚本检测容器标签时，送入 Fina
   runtime.dispose();
 
   // 脚本未检测该标签时，历史原样透传不擅自包裹
-  const plainRuntime = runtimeLib.createPresetRuntime(
+  const plainRuntime = await runtimeLib.createPresetRuntime(
     {
       story_plot_strip: true,
       strip_tags: ['game', '#think_nya'],
@@ -1057,9 +1057,32 @@ test('运行时：开启 strip_tags 且脚本检测容器标签时，送入 Fina
     },
     [],
   );
-  const { request: plainRequest } = plainRuntime.buildRequest([
+  const { request: plainRequest } = await plainRuntime.buildRequest([
     { role: 'assistant', content: '原样保持' },
   ], DEFAULT_SETTINGS);
   assert.equal(plainRequest.messages[0].content, '原样保持');
   plainRuntime.dispose();
+});
+
+test('运行时：高频 SSE 分片下 OutputPump 合并中间过滤并保持有序前缀与最终对齐', async () => {
+  const runtime = await makeRuntime({
+    ...NO_REQUEST_REWRITE,
+    OutputPreprocessing: {
+      enabled: true,
+      script: `({ buffer, final, state }) => {
+        const calls = (state.calls || 0) + 1;
+        return {
+          output: final ? buffer + '[END]' : buffer,
+          hold: '',
+          state: { calls },
+        };
+      }`,
+    },
+  });
+  const pieces = Array.from({ length: 100 }, (_, i) => `chunk${i};`);
+  const expected = pieces.join('');
+  const seen = await runWith(runtime, streamText(...pieces));
+  assert.equal(seen.chunks.join(''), `${expected}[END]`);
+  assert.deepEqual(seen.done, [`${expected}[END]`]);
+  assert.deepEqual(seen.errors, []);
 });

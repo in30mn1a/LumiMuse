@@ -49,9 +49,9 @@ export interface PresetRuntime {
   config: SpresetConfig;
   /** 仅明确启用工具消费与格式化时，绑定工具才作为回复通道。 */
   replyToolNames: Set<string>;
-  buildRequest(messages: ChatMessage[], settings: Settings): FinalRequestResult;
+  buildRequest(messages: ChatMessage[], settings: Settings): Promise<FinalRequestResult>;
   executeTool(call: ChatToolCall): Promise<string>;
-  formatReply(calls: ChatToolCall[]): string;
+  formatReply(calls: ChatToolCall[]): Promise<string>;
   /** 输出过滤器；没有配置时返回 null。 */
   outputFilter: OutputPreprocessor | null;
   dispose(): void;
@@ -104,28 +104,35 @@ function restoreStrippedAssistantTag(messages: ChatMessage[], tag: string): Chat
  * 由预设的 `extensions` 构造运行时。没有插件配置 / 配置全部关闭时返回 null，
  * 调用方继续走普通聊天路径。
  */
-export function createPresetRuntime(
+export async function createPresetRuntime(
   preset: Pick<PromptPreset, 'extensions'> & Partial<Pick<PromptPreset, 'story_plot_strip' | 'strip_tags'>>,
   entries: readonly PresetEntry[],
   options: {
     userName?: string;
     charName?: string;
+    signal?: AbortSignal;
   } = {},
-): PresetRuntime | null {
+): Promise<PresetRuntime | null> {
   const config = parseSpresetConfig(preset.extensions);
   if (!config || !hasSpresetRuntime(config)) return null;
 
   const requestContainerTag = detectRequestContainerTag(preset, config.finalRequest?.script);
-  const scope = createSandboxScope();
+  const scope = createSandboxScope({ signal: options.signal });
   try {
     const enabledEntryIds = new Set(entries.filter(entry => entry.enabled).map(entry => entry.id));
-    const tools: LoadedTool[] = loadTools(config.tools, entryId => enabledEntryIds.has(entryId), scope);
+    const tools: LoadedTool[] = await loadTools(config.tools, entryId => enabledEntryIds.has(entryId), scope);
 
-    const formatter: ToolCallFormatter | null = createToolCallFormatter(config.output?.formatter?.script, { scope });
+    const formatter: ToolCallFormatter | null = await createToolCallFormatter(config.output?.formatter?.script, {
+      scope,
+      signal: options.signal,
+    });
     if (config.output?.formatter && !formatter) {
       console.warn('[spreset] toolCallFormatter 无法求值，回复工具回退到默认拼接');
     }
-    const outputFilter = createOutputPreprocessor(config.output?.script, { scope });
+    const outputFilter = await createOutputPreprocessor(config.output?.script, {
+      scope,
+      signal: options.signal,
+    });
     // 按配置而非编译结果判断：脚本坏了也还是回复通道，formatReply 会用默认拼接。
     const toolNames = new Set(config.output?.consumeToolCalls && config.output.formatter ? tools.map(tool => tool.name) : []);
     const userName = resolveUserName(options.userName);
@@ -137,12 +144,12 @@ export function createPresetRuntime(
       outputFilter,
       dispose: () => scope.dispose(),
 
-      buildRequest(messages, settings) {
+      async buildRequest(messages, settings) {
         const prepared = requestContainerTag
           ? restoreStrippedAssistantTag(messages, requestContainerTag)
           : messages;
         const squashed = config.chatSquash
-          ? applyChatSquash(prepared, config.chatSquash, userName, { scope, charName })
+          ? await applyChatSquash(prepared, config.chatSquash, userName, { scope, charName, signal: options.signal })
           : prepared;
 
         const body = buildChatRequestBody(settings, settings.streaming !== false);
@@ -152,7 +159,7 @@ export function createPresetRuntime(
         }
 
         const result = config.finalRequest
-          ? runFinalRequestProcessor(config.finalRequest.script, body, { scope })
+          ? await runFinalRequestProcessor(config.finalRequest.script, body, { scope, signal: options.signal })
           : { request: body };
         if (result.error) return result;
         return { request: restoreDroppedImages(result.request, messages) };
@@ -178,7 +185,7 @@ export function createPresetRuntime(
         }
       },
 
-      formatReply(calls: ChatToolCall[]): string {
+      async formatReply(calls: ChatToolCall[]): Promise<string> {
         const asModelCalls: ModelToolCall[] = calls.map(call => ({
           id: call.id,
           name: call.name,
@@ -303,11 +310,15 @@ class OutputPump {
   private emitted = '';
   private latest = '';
   private state: Record<string, unknown> = {};
+  private dirty = false;
+  private closed = false;
+  private running: Promise<void> | null = null;
+  private onChunk: ((text: string) => void) | null = null;
 
   constructor(private readonly filter: OutputPreprocessor | null) {}
 
-  private apply(filter: OutputPreprocessor, final: boolean): string {
-    const result = filter(this.buffer, final, this.state);
+  private async apply(filter: OutputPreprocessor, snapshot: string, final: boolean): Promise<string> {
+    const result = await filter(snapshot, final, this.state);
     this.state = result.state;
     this.latest = result.output;
     if (result.output.length > this.emitted.length && result.output.startsWith(this.emitted)) {
@@ -318,18 +329,54 @@ class OutputPump {
     return '';
   }
 
-  push(delta: string, onChunk: (text: string) => void): void {
-    this.buffer += delta;
-    if (!this.filter) this.latest = this.buffer;
-    const visible = this.filter ? this.apply(this.filter, false) : delta;
-    if (visible) onChunk(visible);
+  private async drain(): Promise<void> {
+    const filter = this.filter;
+    if (!filter) return;
+    try {
+      while (this.dirty && !this.closed) {
+        this.dirty = false;
+        const snapshot = this.buffer;
+        const addition = await this.apply(filter, snapshot, false);
+        if (addition) this.onChunk?.(addition);
+      }
+    } finally {
+      this.running = null;
+    }
   }
 
-  finish(onChunk: (text: string) => void): string {
-    if (this.filter) {
-      const addition = this.apply(this.filter, true);
-      if (addition) onChunk(addition);
+  push(delta: string, onChunk: (text: string) => void): void {
+    if (!delta) return;
+    this.buffer += delta;
+    if (!this.filter) {
+      this.latest = this.buffer;
+      this.emitted = this.buffer;
+      onChunk(delta);
+      return;
     }
+    this.onChunk = onChunk;
+    this.dirty = true;
+    if (!this.running && !this.closed) {
+      this.running = this.drain();
+    }
+  }
+
+  async flush(): Promise<string> {
+    if (!this.filter) return this.latest;
+    if (this.running) await this.running;
+    if (this.dirty && !this.closed) {
+      this.running = this.drain();
+      await this.running;
+    }
+    return this.latest;
+  }
+
+  async finish(onChunk: (text: string) => void): Promise<string> {
+    if (!this.filter) return this.latest;
+    this.onChunk = onChunk;
+    this.closed = true;
+    if (this.running) await this.running;
+    const addition = await this.apply(this.filter, this.buffer, true);
+    if (addition) onChunk(addition);
     return this.latest;
   }
 
@@ -400,7 +447,7 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
         params.onRawReply?.(result.text);
         if (replyCalls.length > 0) {
           for (const call of replyCalls) params.onRawReply?.(call.arguments);
-          const formatted = runtime.formatReply(replyCalls);
+          const formatted = await runtime.formatReply(replyCalls);
           if (formatted.trim()) {
             emitText(`${hasText ? '\n' : ''}${formatted}`);
             break;
@@ -433,14 +480,14 @@ export async function runPresetChat(params: RunPresetChatParams): Promise<void> 
         break;
       }
 
-      finalText = callbacks.signal?.aborted ? pump.visibleText() : pump.finish(callbacks.onChunk);
+      finalText = callbacks.signal?.aborted ? await pump.flush() : await pump.finish(callbacks.onChunk);
       if (!finalText.trim()) {
         if (callbacks.signal?.aborted) return;
         callbacks.onError(new Error('API 未返回有效正文（可能仅返回了工具调用）'));
         return;
       }
     } catch (error) {
-      const visible = pump.visibleText();
+      const visible = await pump.flush();
       if (visible) {
         try {
           if (callbacks.signal?.aborted) await callbacks.onDone(visible);

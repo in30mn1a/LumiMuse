@@ -111,10 +111,10 @@ async function assertRuntimeRequest(preset, entries) {
   const { createPresetRuntime } = require('../src/lib/spreset/runtime.ts');
   const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
   await initializeSandbox();
-  const runtime = createPresetRuntime(preset, entries);
+  const runtime = await createPresetRuntime(preset, entries);
   assert.ok(runtime);
   try {
-    const { request } = runtime.buildRequest([{ role: 'user', content: 'Test input.' }], DEFAULT_SETTINGS);
+    const { request } = await runtime.buildRequest([{ role: 'user', content: 'Test input.' }], DEFAULT_SETTINGS);
     assert.deepEqual(request.tools.map(tool => tool.function.name), ['reply']);
   } finally {
     runtime.dispose();

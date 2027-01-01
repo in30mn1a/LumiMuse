@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { monitorEventLoopDelay } = require('node:perf_hooks');
 const ts = require('typescript');
 const Module = require('node:module');
 
@@ -33,31 +34,31 @@ function release(value) {
   sandbox.disposeSandboxValue?.(value);
 }
 
-test('console constructor cannot reach host process', () => {
-  const fn = sandbox.evaluateFunction(`() => console.log.constructor('return typeof process')()`);
+test('console constructor cannot reach host process', async () => {
+  const fn = await sandbox.evaluateFunction(`() => console.log.constructor('return typeof process')()`);
   try {
-    assert.equal(fn({}), 'undefined');
+    assert.equal(await fn({}), 'undefined');
   } finally {
     release(fn);
   }
 });
 
-test('argument constructor stays in the isolated interpreter', () => {
-  const fn = sandbox.evaluateFunction(`arg => {
+test('argument constructor stays in the isolated interpreter', async () => {
+  const fn = await sandbox.evaluateFunction(`arg => {
     arg.messages.length = 0;
     return arg.constructor.constructor('return typeof process')();
   }`);
   const input = { messages: [{ role: 'user', content: 'preserve' }] };
   try {
-    assert.equal(fn(input), 'undefined');
+    assert.equal(await fn(input), 'undefined');
     assert.equal(input.messages.length, 1);
   } finally {
     release(fn);
   }
 });
 
-test('factory evaluation cannot escape through console methods', () => {
-  const value = sandbox.evaluateFactory(`return {
+test('factory evaluation cannot escape through console methods', async () => {
+  const value = await sandbox.evaluateFactory(`return {
     name: console.warn.constructor('return [typeof process, typeof require, typeof fetch].join(",")')(),
   };`);
   try {
@@ -67,21 +68,21 @@ test('factory evaluation cannot escape through console methods', () => {
   }
 });
 
-test('actual synchronous function execution observes its timeout', () => {
-  const fn = sandbox.evaluateFunction(`() => {
+test('actual synchronous function execution observes its timeout', async () => {
+  const fn = await sandbox.evaluateFunction(`() => {
     const start = Date.now();
     while (Date.now() - start < 400) {}
     return 'late';
   }`, { timeoutMs: 100 });
   try {
-    assert.throws(() => fn({}), /超时|interrupt/i);
+    await assert.rejects(() => fn({}), /超时|interrupt/i);
   } finally {
     release(fn);
   }
 });
 
-test('result serialization is executed within the same timeout', () => {
-  const fn = sandbox.evaluateFunction(`() => ({
+test('result serialization is executed within the same timeout', async () => {
+  const fn = await sandbox.evaluateFunction(`() => ({
     toJSON() {
       const start = Date.now();
       while (Date.now() - start < 400) {}
@@ -89,14 +90,14 @@ test('result serialization is executed within the same timeout', () => {
     },
   })`, { timeoutMs: 100 });
   try {
-    assert.throws(() => fn({}), /超时|interrupt/i);
+    await assert.rejects(() => fn({}), /超时|interrupt/i);
   } finally {
     release(fn);
   }
 });
 
 test('async factory action jobs observe their timeout', async () => {
-  const value = sandbox.evaluateFactory(`return {
+  const value = await sandbox.evaluateFactory(`return {
     action: async () => {
       await Promise.resolve();
       const start = Date.now();
@@ -112,7 +113,7 @@ test('async factory action jobs observe their timeout', async () => {
 });
 
 test('factory action preserves its closure and modern JavaScript methods', async () => {
-  const value = sandbox.evaluateFactory(`
+  const value = await sandbox.evaluateFactory(`
     let count = 0;
     return {
       name: 'closure',
@@ -131,23 +132,23 @@ test('factory action preserves its closure and modern JavaScript methods', async
   }
 });
 
-test('result getters and error coercion are also interruptible', () => {
+test('result getters and error coercion are also interruptible', async () => {
   const scripts = [
     `() => ({ get data() { const t = Date.now(); while (Date.now() - t < 400) {} return 'late'; } })`,
     `() => { throw { toString() { const t = Date.now(); while (Date.now() - t < 400) {} return 'late'; } }; }`,
   ];
   for (const source of scripts) {
-    const fn = sandbox.evaluateFunction(source, { timeoutMs: 100 });
+    const fn = await sandbox.evaluateFunction(source, { timeoutMs: 100 });
     try {
-      assert.throws(() => fn({}), /超时|interrupt/i);
+      await assert.rejects(() => fn({}), /超时|interrupt/i);
     } finally {
       release(fn);
     }
   }
 });
 
-test('factory evaluation itself is interruptible', () => {
-  const value = sandbox.evaluateFactory(`
+test('factory evaluation itself is interruptible', async () => {
+  const value = await sandbox.evaluateFactory(`
     const t = Date.now();
     while (Date.now() - t < 400) {}
     return { name: 'late' };
@@ -156,7 +157,7 @@ test('factory evaluation itself is interruptible', () => {
 });
 
 test('self-replenishing async jobs cannot evade the action deadline', async () => {
-  const value = sandbox.evaluateFactory(`return {
+  const value = await sandbox.evaluateFactory(`return {
     action: async () => {
       const t = Date.now();
       while (Date.now() - t < 400) await Promise.resolve();
@@ -172,52 +173,52 @@ test('self-replenishing async jobs cannot evade the action deadline', async () =
 
 test('scope and value disposal are idempotent and release persistent closures', async () => {
   const scope = sandbox.createSandboxScope();
-  const first = sandbox.evaluateFunction('arg => arg', { scope });
-  const second = sandbox.evaluateFactory('return { action: arg => arg };', { scope });
+  const first = await sandbox.evaluateFunction('arg => arg', { scope });
+  const second = await sandbox.evaluateFactory('return { action: arg => arg };', { scope });
   first.dispose();
   first.dispose();
   assert.deepEqual(await second.action({ ok: true }), { ok: true });
   scope.dispose();
   scope.dispose();
   release(second);
-  assert.throws(() => first({}), /已释放/);
-  assert.throws(() => second.action({}), /已释放/);
-  assert.equal(sandbox.evaluateFunction('arg => arg', { scope }), null);
+  await assert.rejects(() => first({}), /已释放/);
+  await assert.rejects(() => second.action({}), /已释放/);
+  assert.equal(await sandbox.evaluateFunction('arg => arg', { scope }), null);
 });
 
 const RECURSE = '() => { const f = () => f() + 1; return f(); }';
 
-function assertHealthy() {
-  const healthy = sandbox.evaluateFunction('({ value }) => value + 1');
+async function assertHealthy() {
+  const healthy = await sandbox.evaluateFunction('({ value }) => value + 1');
   assert.ok(healthy, '健康脚本应能求值');
   try {
-    assert.equal(healthy({ value: 41 }), 42);
+    assert.equal(await healthy({ value: 41 }), 42);
   } finally {
     release(healthy);
   }
 }
 
-test('runaway recursion is an ordinary script error and never poisons the interpreter', () => {
+test('runaway recursion is an ordinary script error and never poisons the interpreter', async () => {
   for (let round = 0; round < 30; round += 1) {
-    const fn = sandbox.evaluateFunction(RECURSE);
+    const fn = await sandbox.evaluateFunction(RECURSE);
     assert.ok(fn);
-    assert.throws(() => fn({}), error => !/Aborted|Assertion/.test(error.message));
+    await assert.rejects(() => fn({}), error => !/Aborted|Assertion/.test(error.message));
     release(fn);
   }
-  assertHealthy();
+  await assertHealthy();
 });
 
-test('deeply nested JSON cannot overflow the host stack', () => {
+test('deeply nested JSON cannot overflow the host stack', async () => {
   for (const depth of [5000, 20000, 200000]) {
-    const fn = sandbox.evaluateFunction(`() => {
+    const fn = await sandbox.evaluateFunction(`() => {
       const text = '['.repeat(${depth}) + ']'.repeat(${depth});
       try { JSON.parse(text); return 'parsed'; } catch (error) { return 'rejected'; }
     }`);
     assert.ok(fn);
-    assert.ok(['parsed', 'rejected'].includes(fn({})));
+    assert.ok(['parsed', 'rejected'].includes(await fn({})));
     release(fn);
   }
-  assertHealthy();
+  await assertHealthy();
 });
 
 test('a call made near host stack exhaustion stays contained and the next init recovers', async () => {
@@ -226,53 +227,53 @@ test('a call made near host stack exhaustion stays contained and the next init r
   try { measure(); } catch { /* 量出当前可用的宿主栈深度 */ }
   const descend = (remaining, action) => (remaining <= 0 ? action() : descend(remaining - 1, action));
   for (const ratio of [0.99, 0.97, 0.93, 0.85, 0.7, 0.5]) {
-    const fn = sandbox.evaluateFunction(RECURSE);
+    const fn = await sandbox.evaluateFunction(RECURSE);
     assert.ok(fn);
     try {
-      descend(Math.floor(limit * ratio), () => fn({}));
+      await descend(Math.floor(limit * ratio), () => fn({}));
     } catch (error) {
       assert.ok(error instanceof Error);
       assert.doesNotMatch(error.message, /Aborted|Assertion/);
     }
     release(fn);
     await sandbox.initializeSandbox();
-    assertHealthy();
+    await assertHealthy();
   }
 });
 
-test('a fault in one context leaves its scope disposable', () => {
+test('a fault in one context leaves its scope disposable', async () => {
   const scope = sandbox.createSandboxScope();
-  const first = sandbox.evaluateFunction(RECURSE, { scope });
-  const second = sandbox.evaluateFunction('arg => arg', { scope });
-  assert.throws(() => first({}));
+  const first = await sandbox.evaluateFunction(RECURSE, { scope });
+  const second = await sandbox.evaluateFunction('arg => arg', { scope });
+  await assert.rejects(() => first({}));
   scope.dispose();
-  assert.throws(() => second({}), /已释放/);
+  await assert.rejects(() => second({}), /已释放/);
 });
 
-test('runaway allocation fails as a script error instead of exhausting the process', () => {
+test('runaway allocation fails as a script error instead of exhausting the process', async () => {
   for (const source of [
     '() => { const all = []; while (true) all.push(new Array(1000000).fill(0)); }',
     '() => { let text = "x".repeat(1048576); const all = []; while (true) { text += "y"; all.push(text); } }',
   ]) {
-    const fn = sandbox.evaluateFunction(source, { timeoutMs: 60000 });
+    const fn = await sandbox.evaluateFunction(source, { timeoutMs: 60000 });
     assert.ok(fn);
     const before = process.memoryUsage().rss;
-    assert.throws(() => fn({}), error => !/超时|Aborted|Assertion|故障/.test(error.message));
+    await assert.rejects(() => fn({}), error => !/超时|Aborted|Assertion|故障/.test(error.message));
     assert.ok(process.memoryUsage().rss - before < 1024 * 1024 * 1024, '内存不应涨到解释器的 2GB 极限');
     release(fn);
   }
-  assertHealthy();
+  await assertHealthy();
 });
 
-test('the memory limit grows with the input so long histories are never rejected', () => {
-  const fn = sandbox.evaluateFunction(`({ text }) => {
+test('the memory limit grows with the input so long histories are never rejected', async () => {
+  const fn = await sandbox.evaluateFunction(`({ text }) => {
     const copies = [];
     for (let i = 0; i < 20; i += 1) copies.push(text + i);
     return copies.length;
   }`, { timeoutMs: 60000 });
   assert.ok(fn);
   try {
-    assert.equal(fn({ text: 'x'.repeat(16 * 1024 * 1024) }), 20);
+    assert.equal(await fn({ text: 'x'.repeat(16 * 1024 * 1024) }), 20);
   } finally {
     release(fn);
   }
@@ -280,12 +281,12 @@ test('the memory limit grows with the input so long histories are never rejected
 
 test('a timed-out script is not executed again', async () => {
   const spin = `const t = Date.now(); while (Date.now() - t < 400) {}`;
-  const fn = sandbox.evaluateFunction(`() => { ${spin} return 'late'; }`, { timeoutMs: 100 });
-  const value = sandbox.evaluateFactory(`return { action: () => { ${spin} return 'late'; } };`, { timeoutMs: 100 });
+  const fn = await sandbox.evaluateFunction(`() => { ${spin} return 'late'; }`, { timeoutMs: 100 });
+  const value = await sandbox.evaluateFactory(`return { action: () => { ${spin} return 'late'; } };`, { timeoutMs: 100 });
   try {
-    assert.throws(() => fn({}), /超时/);
+    await assert.rejects(() => fn({}), /超时/);
     let start = Date.now();
-    assert.throws(() => fn({}), /超时/);
+    await assert.rejects(() => fn({}), /超时/);
     assert.ok(Date.now() - start < 50, '超时后的调用应立即失败');
     await assert.rejects(async () => value.action({}), /超时/);
     start = Date.now();
@@ -295,30 +296,30 @@ test('a timed-out script is not executed again', async () => {
     release(fn);
     release(value);
   }
-  assertHealthy();
+  await assertHealthy();
 });
 
-test('one timed-out script does not prevent a separate request from executing', () => {
-  const broken = sandbox.evaluateFunction(`() => {
+test('one timed-out script does not prevent a separate request from executing', async () => {
+  const broken = await sandbox.evaluateFunction(`() => {
     const t = Date.now();
     while (Date.now() - t < 400) {}
     return 'late';
   }`, { timeoutMs: 100 });
   try {
-    assert.throws(() => broken({}), /超时|interrupt/i);
+    await assert.rejects(() => broken({}), /超时|interrupt/i);
   } finally {
     release(broken);
   }
-  const healthy = sandbox.evaluateFunction('({ value }) => value + 1');
+  const healthy = await sandbox.evaluateFunction('({ value }) => value + 1');
   try {
-    assert.equal(healthy({ value: 41 }), 42);
+    assert.equal(await healthy({ value: 41 }), 42);
   } finally {
     release(healthy);
   }
 });
 
-test('browser window globals alias isolated globalThis without leaking host APIs', () => {
-  const fn = sandbox.evaluateFunction(`() => {
+test('browser window globals alias isolated globalThis without leaking host APIs', async () => {
+  const fn = await sandbox.evaluateFunction(`() => {
     let cur = window;
     let steps = 0;
     for (let i = 0; i < 8; i += 1) {
@@ -338,7 +339,7 @@ test('browser window globals alias isolated globalThis without leaking host APIs
   }`);
   assert.ok(fn);
   try {
-    assert.deepEqual(fn({}), {
+    assert.deepEqual(await fn({}), {
       sameGlobal: true,
       steps: 1,
       probe: 'ok',
@@ -347,4 +348,56 @@ test('browser window globals alias isolated globalThis without leaking host APIs
   } finally {
     release(fn);
   }
+});
+
+test('runaway script runs off the main thread without stalling the event loop or concurrent requests', async () => {
+  const histogram = monitorEventLoopDelay({ resolution: 1 });
+  histogram.enable();
+  let ticks = 0;
+  const interval = setInterval(() => { ticks += 1; }, 10);
+
+  const runaway = await sandbox.evaluateFunction('() => { while (true) {} }', { timeoutMs: 400 });
+  const fast = await sandbox.evaluateFunction('({ n }) => n * 2');
+  assert.ok(runaway);
+  assert.ok(fast);
+
+  try {
+    const runawayPromise = assert.rejects(() => runaway({}), /超时/);
+    // 在 runaway 占用一个工作线程的同时，另一个健康脚本应立即在其它工作线程完成
+    const fastStart = Date.now();
+    const fastResult = await fast({ n: 21 });
+    assert.equal(fastResult, 42);
+    assert.ok(Date.now() - fastStart < 300, '并发请求不应被失控脚本阻塞');
+    await runawayPromise;
+  } finally {
+    clearInterval(interval);
+    histogram.disable();
+    release(runaway);
+    release(fast);
+  }
+
+  const p99Ms = histogram.percentile(99) / 1e6;
+  assert.ok(ticks >= 10, `主线程定时器应持续推进，实际仅触发 ${ticks} 次`);
+  assert.ok(p99Ms < 20, `主线程事件循环延迟过高: p99=${p99Ms.toFixed(2)}ms`);
+});
+
+test('unexpected worker termination recovers cleanly and does not poison subsequent turns', async () => {
+  const pool = globalThis[Symbol.for('lumimuse.spreset.sandboxPool')];
+  assert.ok(pool, '应存在已初始化的工作线程池');
+  const scope = sandbox.createSandboxScope();
+  const fn = await sandbox.evaluateFunction('() => { while (true) {} }', { scope, timeoutMs: 5000 });
+  assert.ok(fn);
+
+  const pending = fn({});
+  // 等待消息发出后主动终止对应工作线程，模拟宿主机超时宽限期终止或 WASM 崩溃
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const activeSlot = pool.slots.find(slot => slot.inFlight !== null);
+  assert.ok(activeSlot && activeSlot.worker, '应有一个正在执行的工作线程');
+  await activeSlot.worker.terminate();
+
+  await assert.rejects(() => pending, /退出|故障|超时/);
+  scope.dispose();
+
+  // 后续请求应在新替换的工作线程上正常执行
+  await assertHealthy();
 });

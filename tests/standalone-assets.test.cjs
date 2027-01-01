@@ -96,3 +96,16 @@ test('prepareStandaloneAssets strips workspace files that file tracing copied in
   assert.equal(fs.readFileSync(path.join(root, 'data', 'lumimuse.db'), 'utf8'), 'real database');
   assert.ok(logs.some((line) => /Removed traced workspace files.*data/.test(line)));
 });
+
+test('prepareStandaloneAssets copies sandbox-worker.cjs into .next/spreset without adding top-level entries', async (t) => {
+  const { root, write, standalone } = makeBuildOutput(t);
+  write('src/lib/spreset/sandbox-worker.cjs', 'module.exports = "worker";');
+
+  await prepareStandaloneAssets(root, { log: () => {} });
+
+  assert.equal(
+    fs.readFileSync(standalone('.next', 'spreset', 'sandbox-worker.cjs'), 'utf8'),
+    'module.exports = "worker";',
+  );
+  assert.equal(fs.existsSync(standalone('src')), false);
+});

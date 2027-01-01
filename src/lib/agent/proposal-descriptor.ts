@@ -5,7 +5,7 @@
  * 所有读取/校验/标注/批准/撤销/卡片渲染都通过 classifyProposalItem() 获得强类型判别联合，
  * 避免在多处散落 `'key' in before` 探测或对 `after: unknown` 做强制类型断言。
  */
-import type { MemoryCategory, MemoryKind, PresetMarkerKey, ReasoningEffort, WorkEntry, WorkStatus, WorkType } from '@/types';
+import type { CharacterModelPresetBinding, MemoryCategory, MemoryKind, MemoryChatInjectionMode, PresetMarkerKey, ReasoningEffort, WorkEntry, WorkStatus, WorkType } from '@/types';
 import type { MemoryBusinessSnapshot } from '@/lib/memory-mutations';
 import type { CharacterStoredTaskModelFields } from '@/lib/character-task-models';
 import type { TaskPromptKind } from '@/lib/task-model-prompts';
@@ -24,13 +24,13 @@ export type ProposalItemOp = (typeof PROPOSAL_ITEM_OPS)[number];
 
 export type ProposalItemState = 'pending' | 'applied' | 'rejected' | 'stale' | 'failed' | 'undone' | 'reported';
 export type ProposalStatus = 'pending' | 'decided';
-export type ProposalTarget = 'memory' | 'character' | 'message' | 'works' | 'preset' | 'task_model';
+export type ProposalTarget = 'memory' | 'character' | 'message' | 'works' | 'preset' | 'task_model' | 'character_config' | 'conversation';
 
 /** 没有原文依据时 evidence.note 以这句开头，后面可以写原因；卡片会醒目标出。 */
 export const NO_EVIDENCE_NOTE = '无原文依据';
 export const MAX_PROPOSAL_ITEMS = 50;
 
-/** 生成提案卡片的 7 个 Agent 写工具名（服务端工具与前端消息列表共用，避免漏加工具）。 */
+/** 生成提案卡片的 Agent 写工具名（服务端工具与前端消息列表共用，避免漏加工具）。 */
 export const PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_memory_proposal',
   'create_character_proposal',
@@ -39,15 +39,22 @@ export const PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_works_proposal',
   'create_preset_proposal',
   'create_task_model_proposal',
+  'create_preset',
+  'create_character_config_proposal',
+  'create_conversation_proposal',
 ]);
 
-/** 角色卡文本字段单一真源；运行配置与头像继续由角色编辑器管理。 */
+/** 角色卡文本字段单一真源；运行配置、分组与头像继续由 create_character_config_proposal / 角色编辑器管理。 */
 export const CHARACTER_CARD_FIELDS = [
   'name', 'basic_info', 'personality', 'scenario', 'greeting', 'example_dialogue',
   'system_prompt', 'other_info', 'image_tags', 'user_image_tags', 'image_prompt_other_requirements',
 ] as const;
-export type CharacterCardField = (typeof CHARACTER_CARD_FIELDS)[number];
-export type CharacterCardSnapshot = Record<CharacterCardField, string>;
+export const ALTERNATE_GREETINGS_FIELD = 'alternate_greetings' as const;
+export type CharacterCardField = (typeof CHARACTER_CARD_FIELDS)[number] | typeof ALTERNATE_GREETINGS_FIELD;
+/** alternate_greetings 可选：兼容备用开场白上线前已落库的旧版角色卡快照。 */
+export type CharacterCardSnapshot = Record<(typeof CHARACTER_CARD_FIELDS)[number], string> & {
+  alternate_greetings?: string[];
+};
 export type ProposalCharacterFields = Partial<CharacterCardSnapshot>;
 export type CreatedCharacterSnapshot = Record<string, string | number | null>;
 
@@ -217,6 +224,34 @@ export interface PresetScriptBefore {
   content: string;
 }
 
+export interface PresetInfoBefore {
+  preset_id: string;
+  preset_name: string;
+  name: string;
+  description: string;
+}
+
+export interface PresetInfoAfter {
+  name?: string;
+  description?: string;
+}
+
+export interface PresetCreationInfo {
+  name: string;
+  description: string;
+  story_plot_strip: boolean;
+  strip_tags: string[];
+}
+
+export interface PresetCreationBefore {
+  id: string;
+}
+
+/** create_preset 的 after_json：完整初始设定（批准后 result.preset_creation 额外带上落库后的条目快照）。 */
+export interface PresetCreationAfter extends PresetCreationInfo {
+  entries: PresetEntryCreateAfter[];
+}
+
 export interface PresetEntryCreateAfter {
   name: string;
   role: 'system' | 'user' | 'assistant';
@@ -289,6 +324,70 @@ export interface TaskModelPromptAfter {
   edits?: PresetTextEdit[];
 }
 
+/** 角色运行与预设绑定配置的 4 项快照；active_preset_id 原样保留 DB 存储值（不 trim、不把 null 改成 '__none__'）。 */
+export interface CharacterConfigSnapshot {
+  active_preset_id: string | null;
+  model_preset_bindings: CharacterModelPresetBinding[];
+  memory_chat_injection_mode: MemoryChatInjectionMode;
+  reply_suggestions_enabled: boolean;
+}
+
+export interface CharacterConfigBefore {
+  id: string;
+  name: string;
+  snapshot: CharacterConfigSnapshot;
+  preset_names: Record<string, string>;
+}
+
+export type CharacterConfigAfter = Partial<CharacterConfigSnapshot>;
+
+export interface CharacterGroupRenameBefore {
+  id: string;
+  name: string;
+}
+
+export interface CharacterGroupRenameAfter {
+  name: string;
+}
+
+export type CharacterLayoutSnapshotEntry =
+  | { type: 'character'; id: string }
+  | { type: 'group'; id: string; name: string; members: string[] };
+
+export type CharacterGroupLayoutAction =
+  | { kind: 'move_to_group'; count: number; group_name: string }
+  | { kind: 'create_group'; count: number; group_name: string }
+  | { kind: 'move_to_top'; count: number };
+
+export interface CharacterGroupLayoutBefore {
+  layout: CharacterLayoutSnapshotEntry[];
+  /** 布局中全部角色的 ID → 名称映射，供前后布局预览友好展示 */
+  character_names: Record<string, string>;
+  /** 本次移动的角色 ID 列表 */
+  moved_character_ids?: string[];
+  /** 结构化操作描述，前端按界面语言 i18n 渲染 */
+  action?: CharacterGroupLayoutAction;
+  /** 向后兼容：旧提案保存的中文摘要 */
+  summary_action?: string;
+}
+
+export interface CharacterGroupLayoutAfter {
+  layout: CharacterLayoutSnapshotEntry[];
+}
+
+export interface ConversationBefore {
+  id: string;
+  character_id: string;
+  character_name: string;
+  title: string;
+  ignore_memory: boolean;
+}
+
+export interface ConversationAfter {
+  title?: string;
+  ignore_memory?: boolean;
+}
+
 /** before_json 的形状：记忆 create 为 null。 */
 export type ProposalBefore =
   | { memories: ProposalMemoryTarget[] }
@@ -304,7 +403,13 @@ export type ProposalBefore =
   | { preset_entry_deletion: PresetEntryDeletionBefore }
   | { preset_settings: PresetSettingsBefore }
   | { preset_script: PresetScriptBefore }
+  | { preset_info: PresetInfoBefore }
+  | { preset_creation: PresetCreationBefore }
   | { task_model_prompt: TaskModelPromptBefore }
+  | { character_config: CharacterConfigBefore }
+  | { character_group_rename: CharacterGroupRenameBefore }
+  | { character_group_layout: CharacterGroupLayoutBefore }
+  | { conversation: ConversationBefore }
   | null;
 
 export interface CreatedProposalItem {
@@ -410,6 +515,12 @@ export type ProposalItemDescriptor =
   | { kind: 'preset_script_update'; target: 'preset'; op: 'update'; before: PresetScriptBefore; after: PresetScriptAfter }
   | { kind: 'character_task_models_update'; target: 'task_model'; op: 'update'; before: CharacterTaskModelsBefore; after: CharacterTaskModelsAfter }
   | { kind: 'task_model_prompt_update'; target: 'task_model'; op: 'update'; before: TaskModelPromptBefore; after: TaskModelPromptAfter }
+  | { kind: 'preset_info_update'; target: 'preset'; op: 'update'; before: PresetInfoBefore; after: PresetInfoAfter }
+  | { kind: 'preset_create'; target: 'preset'; op: 'create'; id: string; after: PresetCreationAfter }
+  | { kind: 'character_config_update'; target: 'character_config'; op: 'update'; before: CharacterConfigBefore; after: CharacterConfigAfter }
+  | { kind: 'character_group_rename'; target: 'character_config'; op: 'update'; before: CharacterGroupRenameBefore; after: CharacterGroupRenameAfter }
+  | { kind: 'character_group_layout'; target: 'character_config'; op: 'update'; before: CharacterGroupLayoutBefore; after: CharacterGroupLayoutAfter }
+  | { kind: 'conversation_update'; target: 'conversation'; op: 'update'; before: ConversationBefore; after: ConversationAfter }
   | { kind: 'invalid'; target: ProposalTarget | 'unknown'; op: ProposalItemOp; reason: string };
 
 export function candidateTaskSucceeded(task: ProposalCandidateTask | null): boolean {
@@ -476,6 +587,81 @@ export function classifyProposalItem(
     return { kind: 'invalid', target: 'unknown', op, reason: '未知的提案目标快照' };
   }
 
+  if ('preset_creation' in before) {
+    if (op !== 'create' || !isPlainObject(before.preset_creation) || typeof before.preset_creation.id !== 'string') {
+      return { kind: 'invalid', target: 'preset', op, reason: '预设新建提案格式不正确' };
+    }
+    const rec = asRecord(after);
+    const afterValue: PresetCreationAfter = {
+      name: typeof rec.name === 'string' ? rec.name : '',
+      description: typeof rec.description === 'string' ? rec.description : '',
+      story_plot_strip: typeof rec.story_plot_strip === 'boolean' ? rec.story_plot_strip : false,
+      strip_tags: Array.isArray(rec.strip_tags) ? rec.strip_tags as string[] : [],
+      entries: Array.isArray(rec.entries) ? rec.entries as PresetEntryCreateAfter[] : [],
+    };
+    return { kind: 'preset_create', target: 'preset', op: 'create', id: before.preset_creation.id, after: afterValue };
+  }
+  if ('preset_info' in before) {
+    if (op !== 'update' || !isPlainObject(before.preset_info)) {
+      return { kind: 'invalid', target: 'preset', op, reason: `${op} 不能用于预设基本信息修改` };
+    }
+    return {
+      kind: 'preset_info_update',
+      target: 'preset',
+      op: 'update',
+      before: before.preset_info,
+      after: asRecord(after) as PresetInfoAfter,
+    };
+  }
+  if ('character_config' in before) {
+    if (op !== 'update' || !isPlainObject(before.character_config) || !isPlainObject(before.character_config.snapshot)) {
+      return { kind: 'invalid', target: 'character_config', op, reason: '角色运行配置提案格式不正确' };
+    }
+    return {
+      kind: 'character_config_update',
+      target: 'character_config',
+      op: 'update',
+      before: before.character_config,
+      after: asRecord(after) as CharacterConfigAfter,
+    };
+  }
+  if ('character_group_rename' in before) {
+    if (op !== 'update' || !isPlainObject(before.character_group_rename)) {
+      return { kind: 'invalid', target: 'character_config', op, reason: `${op} 不能用于分组重命名` };
+    }
+    return {
+      kind: 'character_group_rename',
+      target: 'character_config',
+      op: 'update',
+      before: before.character_group_rename,
+      after: after === undefined ? { name: '' } : asRecord(after) as unknown as CharacterGroupRenameAfter,
+    };
+  }
+  if ('character_group_layout' in before) {
+    if (op !== 'update' || !isPlainObject(before.character_group_layout) || !Array.isArray(before.character_group_layout.layout)) {
+      return { kind: 'invalid', target: 'character_config', op, reason: '分组布局提案格式不正确' };
+    }
+    const rec = asRecord(after);
+    return {
+      kind: 'character_group_layout',
+      target: 'character_config',
+      op: 'update',
+      before: before.character_group_layout,
+      after: { layout: Array.isArray(rec.layout) ? rec.layout as CharacterLayoutSnapshotEntry[] : [] },
+    };
+  }
+  if ('conversation' in before) {
+    if (op !== 'update' || !isPlainObject(before.conversation)) {
+      return { kind: 'invalid', target: 'conversation', op, reason: `${op} 不能用于对话属性修改` };
+    }
+    return {
+      kind: 'conversation_update',
+      target: 'conversation',
+      op: 'update',
+      before: before.conversation,
+      after: asRecord(after) as ConversationAfter,
+    };
+  }
   if ('preset_entry_creation' in before) {
     if (op !== 'create' || !isPlainObject(before.preset_entry_creation)) {
       return { kind: 'invalid', target: 'preset', op, reason: '预设条目新建提案格式不正确' };
@@ -710,6 +896,12 @@ export function proposalOpLabelKey(descriptor: ProposalItemDescriptor): string {
     case 'preset_script_update':   return 'agent.proposal.op.presetScriptUpdate';
     case 'character_task_models_update': return 'agent.proposal.op.taskModelCharacterUpdate';
     case 'task_model_prompt_update':     return 'agent.proposal.op.taskModelPromptUpdate';
+    case 'preset_info_update':     return 'agent.proposal.op.presetInfoUpdate';
+    case 'preset_create':          return 'agent.proposal.op.presetCreate';
+    case 'character_config_update': return 'agent.proposal.op.characterConfigUpdate';
+    case 'character_group_rename': return 'agent.proposal.op.characterGroupRename';
+    case 'character_group_layout': return 'agent.proposal.op.characterGroupLayout';
+    case 'conversation_update':    return 'agent.proposal.op.conversationUpdate';
     case 'memory_create':
     case 'memory_update':
     case 'memory_retire':

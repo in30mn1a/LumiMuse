@@ -478,18 +478,31 @@ test('parseToolArguments rejects invalid arguments and applies defaults', () => 
   assert.deepEqual(defaults.args, { character_id: 'c', query: '甜点', status: 'active', limit: 20, offset: 0 });
 });
 
-test('list_characters pages with counts; get_character returns task config without keys', async t => {
-  const { ctx } = createFixture(t);
+test('list_characters pages with counts and groups; get_character returns task config without keys', async t => {
+  const { ctx, db } = createFixture(t);
   const first = await callOk('list_characters', { limit: 1 }, ctx);
   assert.deepEqual(first.characters.map(item => item.id), ['char-a']);
   assert.equal(first.characters[0].active_memory_count, 5);
   assert.equal(first.characters[0].conversation_count, 3);
+  assert.deepEqual(first.groups, [
+    { id: 'group-1', name: '主角团', sort_order: 0, member_ids: ['char-a'] },
+  ]);
   assert.equal(first.has_more, true);
   assert.equal(first.next_offset, 1);
   const second = await callOk('list_characters', { limit: 1, offset: 1 }, ctx);
   assert.deepEqual(second.characters.map(item => item.id), ['char-b']);
   assert.equal(second.has_more, false);
   assert.equal(second.next_offset, null);
+  assert.deepEqual(second.groups, first.groups, '分页不影响附带的全量非空分组列表');
+
+  // 把 char-b 也放进 group-1 后 member_ids 按组内 sort_order 排列
+  db.pragma('query_only = OFF');
+  db.prepare("UPDATE characters SET group_id = 'group-1', sort_order = 5 WHERE id = 'char-b'").run();
+  db.pragma('query_only = ON');
+  const withBoth = await callOk('list_characters', { limit: 1 }, ctx);
+  assert.deepEqual(withBoth.groups, [
+    { id: 'group-1', name: '主角团', sort_order: 0, member_ids: ['char-a', 'char-b'] },
+  ]);
 
   const character = await callOk('get_character', { character_id: 'char-a' }, ctx);
   assert.equal(character.character.name, 'Aster');

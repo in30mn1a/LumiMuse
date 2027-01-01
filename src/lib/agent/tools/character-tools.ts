@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
+import { listCharacterGroups } from '@/lib/character-group-store';
 import { QUERYABLE_TABLES } from '@/lib/agent/table-query';
 import { TASK_MODEL_PROMPT_SETTING_KEY, type TaskPromptKind } from '@/lib/task-model-prompts';
 import { defineReadTool } from './types';
@@ -57,7 +58,7 @@ function readGroupName(db: Database.Database, groupId: unknown): string | null {
 
 export const listCharactersTool = defineReadTool({
   name: 'list_characters',
-  description: '列出角色：ID、名称、所属分组（group_id / group_name）、活跃记忆数、对话数。按侧边栏顺序分页。',
+  description: '列出角色：ID、名称、所属分组（group_id / group_name）、活跃记忆数、对话数；并附带非空侧边栏分组列表 groups（含 id、name、sort_order、member_ids）。按侧边栏顺序分页。',
   schema: z.object({ ...pagingShape }),
   execute: (args, ctx) => runReadTool(ctx, () => {
     const hasGroups = hasTable(ctx.db, 'character_groups');
@@ -77,7 +78,15 @@ export const listCharactersTool = defineReadTool({
       LIMIT ? OFFSET ?
     `).all(args.limit + 1, args.offset) as Record<string, unknown>[];
     const page = pageFromOverfetch(rows, args.limit, args.offset);
-    return { ok: true, characters: page.items, has_more: page.has_more, next_offset: page.next_offset };
+    const groups = listCharacterGroups(ctx.db).map(group => ({
+      id: group.id,
+      name: group.name,
+      sort_order: group.sort_order,
+      member_ids: (ctx.db.prepare(
+        'SELECT id FROM characters WHERE group_id = ? ORDER BY sort_order ASC, id ASC',
+      ).all(group.id) as Array<{ id: string }>).map(member => member.id),
+    }));
+    return { ok: true, characters: page.items, groups, has_more: page.has_more, next_offset: page.next_offset };
   }),
 });
 

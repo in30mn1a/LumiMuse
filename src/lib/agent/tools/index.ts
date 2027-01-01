@@ -19,8 +19,9 @@ import {
   searchMemoriesTool,
 } from './memory-tools';
 import {
-  createCharacterProposalTool, createCharacterTool, createMemoryProposalTool, createMessageProposalTool,
-  createPresetProposalTool, createTaskModelProposalTool, createWorksProposalTool,
+  createCharacterConfigProposalTool, createCharacterProposalTool, createCharacterTool,
+  createConversationProposalTool, createMemoryProposalTool, createMessageProposalTool,
+  createPresetProposalTool, createPresetTool, createTaskModelProposalTool, createWorksProposalTool,
 } from './proposal-tools';
 import { getPresetTool, listPresetsTool, previewPresetTool, readPresetTextTool } from './preset-tools';
 import { listCachedModelsTool, listProvidersTool, readTaskModelPromptTool } from './task-model-tools';
@@ -66,10 +67,12 @@ export const AGENT_READ_TOOLS: AgentReadTool[] = [
   listGeneratedImagesTool,
 ];
 
-/** 角色卡、记忆、聊天消息、作品片单、预设与任务模型/全局模型提示词经提案、由主人批准后修改；其余工具只写 Agent 笔记与计划。 */
+/** 角色卡/运行配置/分组、对话属性、记忆、聊天消息、作品片单、预设与任务模型/提示词均经提案批准后修改；其余工具只写 Agent 笔记与计划。 */
 export const AGENT_WRITE_TOOLS: AgentWriteTool[] = [
   createMemoryProposalTool, createCharacterProposalTool, createCharacterTool, createMessageProposalTool,
-  createWorksProposalTool, createPresetProposalTool, createTaskModelProposalTool, rememberTool, updateTaskPlanTool,
+  createWorksProposalTool, createPresetProposalTool, createTaskModelProposalTool,
+  createPresetTool, createCharacterConfigProposalTool, createConversationProposalTool,
+  rememberTool, updateTaskPlanTool,
 ];
 
 /** 交给 Agent 循环的完整工具表（不含由主人按轮打开的联网工具，见 agentToolsFor）。 */

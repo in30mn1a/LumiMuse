@@ -432,9 +432,9 @@ test('folding preserves failed writes, long errors and short successes verbatim'
     ],
   });
   const notes = [];
-  // 输入长度随内置提示词长度校准（稳定区间约 7000–7230）：超过阈值触发折叠，又足够小以免硬超限吃掉长错误。
+  // 输入长度随内置提示词长度校准（稳定区间约 6820–7050）：超过阈值触发折叠，又足够小以免硬超限吃掉长错误。
   const result = await runAgentTurn({
-    db, sessionId, userContent: filler('input', 7150), tools: [rememberTool, failure, lookup],
+    db, sessionId, userContent: filler('input', 6970), tools: [rememberTool, failure, lookup],
     settings: SMALL, complete, now, events: { onNote: note => notes.push(note) },
   });
   assert.equal(result.status, 'done');

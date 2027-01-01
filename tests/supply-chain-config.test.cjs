@@ -138,3 +138,55 @@ test('Compose bounds container log growth with local rotation settings', () => {
   assert.match(compose, /max-size:\s*["']10m["']/);
   assert.match(compose, /max-file:\s*["']3["']/);
 });
+
+test('CI uses read-only permissions, disables persisted checkout credentials, and audits production dependencies', () => {
+  const ci = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const topLevel = ci.slice(0, ci.indexOf('\njobs:'));
+
+  assert.match(topLevel, /^permissions:\s*\n\s+contents:\s*read\s*$/m);
+
+  for (const jobName of ['verify', 'verify-windows', 'docker-smoke']) {
+    const job = extractWorkflowJob(ci, jobName);
+    assert.notEqual(job, '', `expected ${jobName} job in ci.yml`);
+    assert.match(
+      job,
+      /uses:\s*actions\/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\s*\n\s+persist-credentials:\s*false\b/,
+      `${jobName} checkout must set persist-credentials: false`,
+    );
+  }
+
+  const verifyJob = extractWorkflowJob(ci, 'verify');
+  assert.match(verifyJob, /run:\s*npm audit --omit=dev --audit-level=high\b/);
+});
+
+test('Deploy splits build-and-push from production-gated server deploy with least-privilege permissions', () => {
+  const deploy = fs.readFileSync(path.join(root, '.github', 'workflows', 'deploy.yml'), 'utf8');
+  const topLevel = deploy.slice(0, deploy.indexOf('\njobs:'));
+  const buildJob = extractWorkflowJob(deploy, 'build-and-push');
+  const deployJob = extractWorkflowJob(deploy, 'deploy');
+
+  assert.match(topLevel, /^permissions:\s*\{\}\s*$/m);
+  assert.match(topLevel, /group:\s*deploy-lumimuse\b/);
+  assert.match(topLevel, /cancel-in-progress:\s*false\b/);
+
+  const actionReferences = [...deploy.matchAll(/^\s*uses:\s*([^\s@]+)@([^\s#]+).*$/gm)];
+  assert.ok(actionReferences.length >= 1, 'expected deploy workflow to use pinned actions');
+  for (const [, action, reference] of actionReferences) {
+    assert.match(reference, /^[0-9a-f]{40}$/, `${action} must use a full commit SHA`);
+  }
+
+  assert.notEqual(buildJob, '', 'expected a build-and-push job in deploy.yml');
+  assert.match(buildJob, /if:\s*github\.event\.workflow_run\.conclusion == 'success' && github\.event\.workflow_run\.event == 'push'/);
+  assert.match(buildJob, /permissions:\s*\n\s+contents:\s*read\s*\n\s+packages:\s*write\b/);
+  assert.match(buildJob, /persist-credentials:\s*false\b/);
+  assert.match(buildJob, /docker push\b/);
+
+  assert.notEqual(deployJob, '', 'expected a deploy job in deploy.yml');
+  assert.match(deployJob, /needs:\s*build-and-push\b/);
+  assert.match(deployJob, /environment:\s*production\b/);
+  assert.match(deployJob, /permissions:\s*\n\s+packages:\s*read\b/);
+  assert.doesNotMatch(deployJob, /packages:\s*write\b/);
+  assert.doesNotMatch(deployJob, /actions\/checkout/);
+  assert.match(deployJob, /if:\s*always\(\)/);
+  assert.match(deployJob, /rm -f ~\/\.ssh\/deploy_key/);
+});

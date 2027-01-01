@@ -17,7 +17,11 @@ import {
 } from 'quickjs-emscripten';
 
 const DEFAULT_TIMEOUT_MS = 2000;
+const DEFAULT_SCOPE_BUDGET_MS = 4000;
 const TIMEOUT_MESSAGE = '预设脚本执行超时';
+const MAX_ERROR_MESSAGE_CHARS = 4096;
+const MAX_SERIALIZED_BYTES = 8 * 1024 * 1024;
+const SERIALIZED_TOO_LARGE_MESSAGE = '预设脚本返回值超出大小限制';
 /**
  * 实测上限：256KB 时解析约 2 万层 JSON 仍会先耗尽 V8 栈，128KB 时干净报错，
  * 且可递归约 700 层、解析 5000 层 JSON。
@@ -25,13 +29,13 @@ const TIMEOUT_MESSAGE = '预设脚本执行超时';
 const MAX_STACK_BYTES = 128 * 1024;
 /**
  * WASM 内存上限随输入增长（真实预设处理聊天历史约占 24 字节/字符），
- * 否则固定上限等于给聊天历史长度加了 cap。超限只让脚本失败并走既有回退。
+ * 同时限制总上限防止单个脚本撑爆宿主机内存。超限只让脚本失败并走既有回退。
  */
-const BASE_MEMORY_CEILING_BYTES = 256 * 1024 * 1024;
+const BASE_MEMORY_CEILING_BYTES = 128 * 1024 * 1024;
 const MEMORY_BYTES_PER_INPUT_CHAR = 32;
-const MAX_MEMORY_CEILING_BYTES = 2 ** 31 - 1;
+const MAX_MEMORY_CEILING_BYTES = 512 * 1024 * 1024;
 /** WASM 线性内存只增不减；高水位超过此值时换新模块归还内存。 */
-const RECYCLE_WASM_BYTES = 512 * 1024 * 1024;
+const RECYCLE_WASM_BYTES = 256 * 1024 * 1024;
 const WASM_PAGE_BYTES = 65536;
 
 let quickJS: QuickJSWASMModule | undefined;
@@ -74,12 +78,22 @@ function memoryCeilingFor(inputLength: number): number {
   return Math.min(MAX_MEMORY_CEILING_BYTES, Math.max(BASE_MEMORY_CEILING_BYTES, inputLength * MEMORY_BYTES_PER_INPUT_CHAR));
 }
 
+function normalizePositiveMs(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, value);
+}
+
 export interface SandboxScope {
   dispose(): void;
 }
 
+export interface SandboxScopeOptions {
+  budgetMs?: number;
+}
+
 export interface SandboxOptions {
   timeoutMs?: number;
+  budgetMs?: number;
   scope?: SandboxScope;
   /** 兼容旧调用签名；隔离环境中的 console 始终静默，不注入宿主回调。 */
   onConsole?: (level: 'log' | 'warn' | 'error', args: unknown[]) => void;
@@ -87,22 +101,33 @@ export interface SandboxOptions {
 
 export type SandboxFunction<TArg, TResult> = ((arg: TArg) => TResult) & { dispose(): void };
 
-const scopes = new WeakMap<SandboxScope, Set<ScriptContext>>();
+interface ScopeState {
+  contexts: Set<ScriptContext>;
+  remainingBudgetMs: number;
+  expired: boolean;
+}
+
+const scopes = new WeakMap<SandboxScope, ScopeState>();
 const owners = new WeakMap<object, ScriptContext>();
 
-export function createSandboxScope(): SandboxScope {
-  const contexts = new Set<ScriptContext>();
+export function createSandboxScope(options: SandboxScopeOptions = {}): SandboxScope {
+  const budgetMs = normalizePositiveMs(options.budgetMs, DEFAULT_SCOPE_BUDGET_MS);
+  const state: ScopeState = {
+    contexts: new Set<ScriptContext>(),
+    remainingBudgetMs: budgetMs,
+    expired: budgetMs <= 0,
+  };
   let disposed = false;
   const scope: SandboxScope = {
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const context of contexts) context.dispose();
-      contexts.clear();
+      for (const context of state.contexts) context.dispose();
+      state.contexts.clear();
       scopes.delete(scope);
     },
   };
-  scopes.set(scope, contexts);
+  scopes.set(scope, state);
   return scope;
 }
 
@@ -117,7 +142,8 @@ class ScriptContext {
   private readonly context: QuickJSContext;
   private readonly handles: QuickJSHandle[] = [];
   private readonly timeoutMs: number;
-  private readonly scopeContexts?: Set<ScriptContext>;
+  private readonly scopeState?: ScopeState;
+  private remainingBudgetMs: number;
   private deadline = 0;
   private disposed = false;
   private faulted = false;
@@ -130,15 +156,21 @@ class ScriptContext {
 
   constructor(options: SandboxOptions) {
     if (!quickJS) throw new Error('预设脚本解释器尚未初始化');
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.timeoutMs = normalizePositiveMs(options.timeoutMs, DEFAULT_TIMEOUT_MS);
+    this.remainingBudgetMs = normalizePositiveMs(options.budgetMs, this.timeoutMs);
+    if (this.remainingBudgetMs <= 0) this.expired = true;
     if (options.scope) {
-      this.scopeContexts = scopes.get(options.scope);
-      if (!this.scopeContexts) throw new Error('预设脚本作用域已释放');
+      this.scopeState = scopes.get(options.scope);
+      if (!this.scopeState) throw new Error('预设脚本作用域已释放');
+      if (this.scopeState.expired || this.scopeState.remainingBudgetMs <= 0) {
+        this.scopeState.expired = true;
+        throw new Error(TIMEOUT_MESSAGE);
+      }
     }
     this.runtime = quickJS.newRuntime();
     this.runtime.setMaxStackSize(MAX_STACK_BYTES);
     this.context = this.runtime.newContext();
-    this.runtime.setInterruptHandler(() => Date.now() >= this.deadline);
+    this.runtime.setInterruptHandler(() => performance.now() >= this.deadline);
     try {
       this.run(() => {
         const helpers = this.keep(this.unwrap(this.context.evalCode(`(() => {
@@ -146,6 +178,43 @@ class ScriptContext {
           const stringify = JSON.stringify;
           const keys = Object.keys;
           const toString = String;
+          const slice = Function.prototype.call.bind(String.prototype.slice);
+          const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+          const filter = Function.prototype.call.bind(Array.prototype.filter);
+          const RangeErrorCtor = RangeError;
+          const maxErrorChars = ${MAX_ERROR_MESSAGE_CHARS};
+          const maxSerializedBytes = ${MAX_SERIALIZED_BYTES};
+          const tooLargeMessage = ${JSON.stringify(SERIALIZED_TOO_LARGE_MESSAGE)};
+          const utf8ByteLength = text => {
+            let bytes = 0;
+            for (let i = 0; i < text.length; i += 1) {
+              const code = charCodeAt(text, i);
+              if (code <= 0x7f) bytes += 1;
+              else if (code <= 0x7ff) bytes += 2;
+              else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+                const next = charCodeAt(text, i + 1);
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                  bytes += 4;
+                  i += 1;
+                } else {
+                  bytes += 3;
+                }
+              } else {
+                bytes += 3;
+              }
+            }
+            return bytes;
+          };
+          const checkSerialized = encoded => {
+            if (encoded === undefined) return undefined;
+            if (encoded.length > maxSerializedBytes) {
+              throw new RangeErrorCtor(tooLargeMessage);
+            }
+            if (encoded.length * 3 > maxSerializedBytes && utf8ByteLength(encoded) > maxSerializedBytes) {
+              throw new RangeErrorCtor(tooLargeMessage);
+            }
+            return encoded;
+          };
           globalThis.console = { log() {}, warn() {}, error() {} };
           // SPreset 脚本源自浏览器环境，常直接访问 window / top / parent；
           // 用 getter 返回隔离沙箱自身的 globalThis（无宿主对象），避免直接赋值形成
@@ -160,10 +229,13 @@ class ScriptContext {
           }
           return {
             invoke: (fn, json) => fn(json === undefined ? undefined : parse(json)),
-            serialize: value => stringify(value),
-            functionNames: value => stringify(keys(value).filter(key => typeof value[key] === 'function')),
+            serialize: value => checkSerialized(stringify(value)),
+            functionNames: value => checkSerialized(stringify(filter(keys(value), key => typeof value[key] === 'function'))),
             property: (value, key) => value[key],
-            describe: error => toString(error),
+            describe: error => {
+              const text = toString(error);
+              return text.length > maxErrorChars ? slice(text, 0, maxErrorChars) : text;
+            },
           };
         })()`, 'preset-bridge.js')));
         this.invoke = this.keep(this.context.getProp(helpers, 'invoke'));
@@ -172,7 +244,7 @@ class ScriptContext {
         this.property = this.keep(this.context.getProp(helpers, 'property'));
         this.describe = this.keep(this.context.getProp(helpers, 'describe'));
       });
-      this.scopeContexts?.add(this);
+      this.scopeState?.contexts.add(this);
     } catch (error) {
       this.dispose();
       throw error;
@@ -182,7 +254,7 @@ class ScriptContext {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.scopeContexts?.delete(this);
+    this.scopeState?.contexts.delete(this);
     // 故障后释放会再次触发断言；这份内存随被替换的模块一起回收。
     if (this.faulted) return;
     try {
@@ -203,9 +275,22 @@ class ScriptContext {
   private run<T>(operation: () => T): T {
     if (this.disposed) throw new Error('预设脚本作用域已释放');
     if (this.faulted) throw new Error('预设脚本解释器已故障');
-    // 超时一次即失效：过滤器逐 chunk 调用，否则每个 chunk 都会阻塞事件循环一个完整期限。
-    if (this.expired) throw new Error(TIMEOUT_MESSAGE);
-    this.deadline = Date.now() + this.timeoutMs;
+    // 超时一次或累计预算耗尽即失效：过滤器逐 chunk 调用，避免每个 chunk 都阻塞事件循环。
+    if (this.expired || this.remainingBudgetMs <= 0) {
+      this.expired = true;
+      throw new Error(TIMEOUT_MESSAGE);
+    }
+    if (this.scopeState && (this.scopeState.expired || this.scopeState.remainingBudgetMs <= 0)) {
+      this.scopeState.expired = true;
+      this.expired = true;
+      throw new Error(TIMEOUT_MESSAGE);
+    }
+    const remaining = this.scopeState
+      ? Math.min(this.remainingBudgetMs, this.scopeState.remainingBudgetMs)
+      : this.remainingBudgetMs;
+    const callBudgetMs = Math.min(this.timeoutMs, remaining);
+    const startedAt = performance.now();
+    this.deadline = startedAt + callBudgetMs;
     memoryCeiling = BASE_MEMORY_CEILING_BYTES;
     try {
       return operation();
@@ -216,6 +301,14 @@ class ScriptContext {
       }
       if (error instanceof Error && error.message === TIMEOUT_MESSAGE) this.expired = true;
       throw error;
+    } finally {
+      const elapsedMs = Math.max(0, performance.now() - startedAt);
+      this.remainingBudgetMs = Math.max(0, this.remainingBudgetMs - elapsedMs);
+      if (this.remainingBudgetMs <= 0) this.expired = true;
+      if (this.scopeState) {
+        this.scopeState.remainingBudgetMs = Math.max(0, this.scopeState.remainingBudgetMs - elapsedMs);
+        if (this.scopeState.remainingBudgetMs <= 0) this.scopeState.expired = true;
+      }
     }
   }
 
@@ -223,7 +316,7 @@ class ScriptContext {
     if (result.error) {
       let message = '预设脚本执行失败';
       try {
-        if (Date.now() >= this.deadline) message = TIMEOUT_MESSAGE;
+        if (performance.now() >= this.deadline) message = TIMEOUT_MESSAGE;
         else if (this.describe) {
           const description = this.context.callFunction(this.describe, this.context.undefined, result.error);
           if (description.error) description.error.dispose();
@@ -232,7 +325,7 @@ class ScriptContext {
             finally { description.value.dispose(); }
           }
         }
-        if (Date.now() >= this.deadline) message = TIMEOUT_MESSAGE;
+        if (performance.now() >= this.deadline) message = TIMEOUT_MESSAGE;
       } finally {
         result.error.dispose();
       }
@@ -255,7 +348,7 @@ class ScriptContext {
 
   private settle(value: QuickJSHandle): QuickJSHandle {
     while (true) {
-      if (Date.now() >= this.deadline) throw new Error(TIMEOUT_MESSAGE);
+      if (performance.now() >= this.deadline) throw new Error(TIMEOUT_MESSAGE);
       const state = this.context.getPromiseState(value);
       if (state.type === 'fulfilled') return state.notAPromise ? value.dup() : state.value;
       if (state.type === 'rejected') return this.unwrap({ error: state.error });

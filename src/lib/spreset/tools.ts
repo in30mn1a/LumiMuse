@@ -36,7 +36,7 @@ interface RawToolDefinition {
 }
 
 /** 工具 action 超时：脚本是本地预设代码，卡死不该拖住整个聊天请求。 */
-const ACTION_TIMEOUT_MS = 10_000;
+const ACTION_TIMEOUT_MS = 2_000;
 
 function defaultParameters(): Record<string, unknown> {
   return { type: 'object', properties: {}, required: [] };

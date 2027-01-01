@@ -348,3 +348,144 @@ test('browser window globals alias isolated globalThis without leaking host APIs
     release(fn);
   }
 });
+
+test('cumulative per-context CPU budget expires across repeated calls', () => {
+  const fn = sandbox.evaluateFunction(`() => {
+    const start = Date.now();
+    while (Date.now() - start < 45) {}
+    return 'ok';
+  }`, { timeoutMs: 200, budgetMs: 110 });
+  assert.ok(fn);
+  try {
+    let calls = 0;
+    let timedOut = false;
+    for (let i = 0; i < 6; i += 1) {
+      try {
+        assert.equal(fn({}), 'ok');
+        calls += 1;
+      } catch (error) {
+        assert.match(error.message, /超时/);
+        timedOut = true;
+        break;
+      }
+    }
+    assert.ok(calls >= 1 && calls <= 3, `expected budget to expire after a few calls, got ${calls}`);
+    assert.equal(timedOut, true);
+    const start = Date.now();
+    assert.throws(() => fn({}), /超时/);
+    assert.ok(Date.now() - start < 30, 'expired context must fail fast without re-entering QuickJS');
+  } finally {
+    release(fn);
+  }
+  assertHealthy();
+});
+
+test('shared SandboxScope budget expires across contexts and fails fast', () => {
+  const scope = sandbox.createSandboxScope({ budgetMs: 120 });
+  const otherScope = sandbox.createSandboxScope({ budgetMs: 200 });
+  try {
+    const first = sandbox.evaluateFunction(`() => {
+      const start = Date.now();
+      while (Date.now() - start < 75) {}
+      return 'first';
+    }`, { scope, timeoutMs: 500 });
+    const second = sandbox.evaluateFunction(`() => {
+      const start = Date.now();
+      while (Date.now() - start < 75) {}
+      return 'second';
+    }`, { scope, timeoutMs: 500 });
+    const independent = sandbox.evaluateFunction('({ v }) => v + 1', { scope: otherScope, timeoutMs: 200 });
+    assert.ok(first && second && independent);
+
+    assert.equal(first({}), 'first');
+    assert.throws(() => second({}), /超时/);
+
+    const fastStart = Date.now();
+    assert.throws(() => first({}), /超时/);
+    assert.throws(() => second({}), /超时/);
+    assert.ok(Date.now() - fastStart < 30, 'expired scope must fail fast on all sibling contexts');
+
+    assert.equal(sandbox.evaluateFunction('() => 1', { scope }), null, 'expired scope rejects new contexts');
+    assert.equal(independent({ v: 41 }), 42, 'other scopes remain unaffected');
+  } finally {
+    scope.dispose();
+    otherScope.dispose();
+  }
+  assertHealthy();
+});
+
+test('lowered memory ceilings reject allocations beyond 128 MiB base and 512 MiB max', () => {
+  const overBase = sandbox.evaluateFunction(`() => {
+    const blocks = [];
+    for (let i = 0; i < 160; i += 1) blocks.push('a'.repeat(1024 * 1024));
+    return blocks.length;
+  }`, { timeoutMs: 30000 });
+  assert.ok(overBase);
+  try {
+    assert.throws(() => overBase({}), error => !/超时|Aborted|Assertion|故障/.test(error.message));
+  } finally {
+    release(overBase);
+  }
+
+  const overMax = sandbox.evaluateFunction(`({ text }) => {
+    const buffers = [];
+    for (let i = 0; i < 30; i += 1) buffers.push(new Uint8Array(text.length));
+    return buffers.length;
+  }`, { timeoutMs: 60000 });
+  assert.ok(overMax);
+  try {
+    assert.throws(
+      () => overMax({ text: 'x'.repeat(20 * 1024 * 1024) }),
+      error => !/超时|Aborted|Assertion|故障/.test(error.message),
+    );
+  } finally {
+    release(overMax);
+  }
+  assertHealthy();
+});
+
+test('oversized readJson and functionNames payloads are rejected before V8 copy', () => {
+  const asciiTooBig = sandbox.evaluateFunction(`() => 'a'.repeat(8 * 1024 * 1024 + 128)`);
+  const utf8TooBig = sandbox.evaluateFunction(`() => '中'.repeat(3 * 1024 * 1024)`);
+  assert.ok(asciiTooBig && utf8TooBig);
+  try {
+    assert.throws(() => asciiTooBig({}), /超出大小限制/);
+    assert.throws(() => utf8TooBig({}), /超出大小限制/);
+  } finally {
+    release(asciiTooBig);
+    release(utf8TooBig);
+  }
+
+  const oversizedFactory = sandbox.evaluateFactory(`
+    const obj = {};
+    obj['f'.repeat(8 * 1024 * 1024 + 128)] = () => 1;
+    return obj;
+  `);
+  assert.equal(oversizedFactory, null);
+  assertHealthy();
+});
+
+test('oversized describe error output is truncated to 4096 characters inside QuickJS', () => {
+  const rawStringThrow = sandbox.evaluateFunction(`() => {
+    String.prototype.slice = () => 'tampered';
+    throw 'e'.repeat(20000);
+  }`);
+  const errorThrow = sandbox.evaluateFunction(`() => {
+    throw new Error('x'.repeat(20000));
+  }`);
+  assert.ok(rawStringThrow && errorThrow);
+  try {
+    assert.throws(
+      () => rawStringThrow({}),
+      error => error instanceof Error && error.message.length === 4096 && error.message === 'e'.repeat(4096),
+    );
+    assert.throws(
+      () => errorThrow({}),
+      error => error instanceof Error && error.message.length === 4096 && error.message.startsWith('Error: xxxxx'),
+    );
+  } finally {
+    release(rawStringThrow);
+    release(errorThrow);
+  }
+  assertHealthy();
+});

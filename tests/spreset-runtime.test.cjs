@@ -817,6 +817,20 @@ test('运行时：超时的过滤器每轮只阻塞一次', async () => {
   assert.deepEqual(seen.done, ['abcd'], '过滤器失败退化为直通');
 });
 
+test('运行时：逐 chunk 累计耗尽预算的过滤器在剩余分片上立即退化为直通', async () => {
+  const runtime = makeRuntime({
+    ...NO_REQUEST_REWRITE,
+    OutputPreprocessing: {
+      enabled: true,
+      script: '({ buffer }) => { const t = Date.now(); while (Date.now() - t < 700) {} return { output: buffer, hold: "", state: {} }; }',
+    },
+  });
+  const start = Date.now();
+  const seen = await runWith(runtime, streamText('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'));
+  assert.ok(Date.now() - start < 3500, '累计耗时超过预算后剩余 chunk 不应继续阻塞');
+  assert.deepEqual(seen.done, ['abcdefgh'], '预算耗尽后退化为直通');
+});
+
 test('导入运行时预设时不再提示「不执行脚本」，普通预设仍提示', () => {
   const runtimeReport = importLib.importSillyTavernPreset(buildSpresetPresetJson());
   assert.equal(runtimeReport.warnings.some(w => w.code === 'extensions_ignored'), false);

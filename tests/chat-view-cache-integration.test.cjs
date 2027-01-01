@@ -313,7 +313,7 @@ for (const action of ['sidebar selection', 'drawer selection', 'sidebar new chat
           : created ? [newChat, source, sibling] : [source, sibling];
         return json(rows, 200, { 'X-Has-More': 'false' });
       }
-      if (path.pathname === '/api/memories') return json([]);
+      if (path.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
       if (path.pathname === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
       throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
     };
@@ -389,7 +389,7 @@ for (const operation of ['new chat', 'linked branch']) {
           if (rows[0] === created) creationRefreshFinished = true;
           return json(rows, 200, { 'X-Has-More': 'false' });
         }
-        if (path.pathname === '/api/memories') return json([]);
+        if (path.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
         if (path.pathname === '/api/messages') {
           const messages = path.searchParams.get('conversation_id') === targetConversation.id
             ? [makeMessage(targetConversation.id, 'target', 1)] : [];
@@ -442,7 +442,7 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
     const u = new URL(url, 'http://localhost');
     if (u.pathname === '/api/settings') return json({ model: 'm' });
     if (u.pathname === '/api/conversations') return json([convA, convB], 200, { 'X-Has-More': 'false' });
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages') {
       messageGets.push(u.searchParams.get('conversation_id'));
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
@@ -529,7 +529,8 @@ function renderSingleConversation(routes) {
     if (routes[u.pathname]) return routes[u.pathname](u, init);
     if (u.pathname === '/api/settings') return json({ model: 'm' });
     if (u.pathname === '/api/conversations') return json([conversation]);
-    if (u.pathname === '/api/memories' || u.pathname === '/api/messages') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
+    if (u.pathname === '/api/messages') return json([]);
     throw new Error(`Unexpected fetch ${url}`);
   };
   return render(React.createElement(ChatView, { character, conversationId: conversation.id }));
@@ -548,7 +549,12 @@ test('消息首屏加载失败时显示错误和提示，不能当成空对话',
 
 test('对话与消息后台刷新失败时保留缓存内容并报告错误', async () => {
   const conv = makeConversation('char', 'conv', { title: 'cached' });
-  writeCharacterContext('char', { conversations: [conv], memories: [] });
+  writeCharacterContext('char', {
+    conversations: [conv],
+    totalConversations: 1,
+    hasMoreConversations: false,
+    memorySummary: { count: 0, tokenEstimate: 0 },
+  });
   writeCachedMessages('conv', { messages: [makeMessage('conv', 'cached', 1)], hasMore: false, oldestSeq: 1 });
   const view = renderSingleConversation({
     '/api/conversations': () => json({ error: 'list offline' }, 503),
@@ -644,7 +650,7 @@ test('deleting an auto-created streaming conversation aborts stream/image/pollin
       deletedFirstConv = true;
       return json({ ok: true, deletedUrls: [] });
     }
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages') {
       const cid = u.searchParams.get('conversation_id');
       if (deletedFirstConv && cid === 'conv-auto-1') {
@@ -722,7 +728,7 @@ test('new chat greeting write is fenced from initial empty GET /api/messages ove
     if (u.pathname === '/api/conversations') {
       return json(createdConvs, 200, { 'X-Has-More': 'false' });
     }
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages' && init.method === 'POST') {
       await greetingGate.promise;
       return json(makeMessage('conv-greet-1', 'msg-greet', 1, 'assistant', 'Welcome home!'), 201);
@@ -784,7 +790,7 @@ for (const phase of ['creation', 'list refresh']) {
         await refreshGate.promise;
         return json([created, source, sibling], 200, { 'X-Has-More': 'false' });
       }
-      if (path === '/api/memories') return json([]);
+      if (path === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
       if (path === '/api/messages' && init.method === 'POST') {
         assert.equal(JSON.parse(init.body).conversation_id, created.id);
         return json(greeting, 201);
@@ -826,7 +832,12 @@ test('older character revalidation keeps a new chat in the list while its greeti
   let greetingRequested = false;
   let sidebarChat;
 
-  writeCharacterContext(character.id, { conversations: [source], memories: [] });
+  writeCharacterContext(character.id, {
+    conversations: [source],
+    totalConversations: 1,
+    hasMoreConversations: false,
+    memorySummary: { count: 0, tokenEstimate: 0 },
+  });
   global.fetch = async (url, init = {}) => {
     const path = new URL(url, 'http://localhost').pathname;
     if (path === '/api/settings') return json({ model: 'm' });
@@ -839,7 +850,7 @@ test('older character revalidation keeps a new chat in the list while its greeti
       }
       return json([created, source], 200, { 'X-Has-More': 'false' });
     }
-    if (path === '/api/memories') return json([]);
+    if (path === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (path === '/api/messages' && init.method === 'POST') {
       greetingRequested = true;
       await greetingGate.promise;
@@ -883,7 +894,7 @@ test('scoped confirmation modals automatically close when switching conversation
     const u = new URL(url, 'http://localhost');
     if (u.pathname === '/api/settings') return json({ model: 'm' });
     if (u.pathname === '/api/conversations') return json([convA, convB], 200, { 'X-Has-More': 'false' });
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages') {
       const cid = u.searchParams.get('conversation_id');
       return json({
@@ -947,7 +958,7 @@ test('duplicating a conversation does not hijack selection if user switches char
       const cid = u.searchParams.get('character_id');
       return json(cid === 'char-dup-a' ? [convA] : [convB1, convB2], 200, { 'X-Has-More': 'false' });
     }
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages') {
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
     }
@@ -1008,7 +1019,7 @@ for (const change of ['during creation', 'during list refresh', 'away and back',
         await refreshGate.promise;
         return json([branch, source, other], 200, { 'X-Has-More': 'false' });
       }
-      if (path === '/api/memories') return json([]);
+      if (path === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
       if (path === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
       throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
     };
@@ -1051,7 +1062,12 @@ test('a linked branch stays selected and discoverable after an older character l
   let oldListRequested = false;
   let sidebarChat;
 
-  writeCharacterContext(character.id, { conversations: [source, sibling], memories: [] });
+  writeCharacterContext(character.id, {
+    conversations: [source, sibling],
+    totalConversations: 2,
+    hasMoreConversations: false,
+    memorySummary: { count: 0, tokenEstimate: 0 },
+  });
   global.fetch = async (url, init = {}) => {
     const path = new URL(url, 'http://localhost').pathname;
     if (path === '/api/settings') return json({ model: 'm' });
@@ -1066,7 +1082,7 @@ test('a linked branch stays selected and discoverable after an older character l
       }
       return json([branch, source, sibling], 200, { 'X-Has-More': 'false' });
     }
-    if (path === '/api/memories') return json([]);
+    if (path === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (path === '/api/messages') return json({ messages: [], hasMore: false, oldestSeq: null });
     throw new Error(`Unexpected fetch ${init.method || 'GET'} ${url}`);
   };
@@ -1116,7 +1132,7 @@ test('reset-extraction updates only its target conversation count without wiping
     const u = new URL(url, 'http://localhost');
     if (u.pathname === '/api/settings') return json({ model: 'm' });
     if (u.pathname === '/api/conversations') return json([convA, convB], 200, { 'X-Has-More': 'false' });
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/conversations/conv-r1/reset-extraction' && init.method === 'POST') {
       await resetGate.promise;
       return json({ resetCount: 2, unextractedCount: 1 });
@@ -1266,16 +1282,16 @@ test('SWR network refresh after cache hit does not re-emit initial-load scroll i
   );
 });
 
-test('memory polling completion refreshes character memories across sibling conversations of the same character', async () => {
+test('memory polling completion refreshes character memory summary across sibling conversations of the same character', async () => {
   const { useMemoryTaskPolling } = require(path.join(root, 'src/hooks/chat/useMemoryTaskPolling.ts'));
   const pollGate = deferred();
-  const updatedMemories = [
-    { id: 'mem-1', character_id: 'char-mem', category: 'fact', content: 'likes matcha', importance: 0.8 },
-  ];
+  const updatedSummary = { count: 1, tokenEstimate: 24 };
 
   writeCharacterContext('char-mem', {
     conversations: [makeConversation('char-mem', 'conv-1'), makeConversation('char-mem', 'conv-2')],
-    memories: [],
+    totalConversations: 2,
+    hasMoreConversations: false,
+    memorySummary: { count: 0, tokenEstimate: 0 },
   });
   chatRuntimeStore.setActiveContext('char-mem', 'conv-1');
 
@@ -1286,7 +1302,7 @@ test('memory polling completion refreshes character memories across sibling conv
       return json({ status: 'done', mergeCount: 1, updatedAt: '2026-08-01T00:01:00.000Z' });
     }
     if (u.pathname === '/api/memories') {
-      return json(updatedMemories);
+      return json(updatedSummary);
     }
     if (u.pathname === '/api/messages') {
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 5 });
@@ -1315,9 +1331,9 @@ test('memory polling completion refreshes character memories across sibling conv
   await act(async () => { await pollPromise; });
 
   assert.deepEqual(
-    readCharacterContext('char-mem').memories.map(m => m.id),
-    ['mem-1'],
-    'character memories cache must still refresh when user switches to a sibling conversation of the same character',
+    readCharacterContext('char-mem').memorySummary,
+    updatedSummary,
+    'character memory summary cache must still refresh when user switches to a sibling conversation of the same character',
   );
 });
 
@@ -1331,7 +1347,12 @@ test('user-driven conversation switch consumes search target and resists late re
   const consumedIds = [];
   let sidebarChat = null;
 
-  writeCharacterContext('char-nav', { conversations: [convA, convB], memories: [] });
+  writeCharacterContext('char-nav', {
+    conversations: [convA, convB],
+    totalConversations: 2,
+    hasMoreConversations: false,
+    memorySummary: { count: 0, tokenEstimate: 0 },
+  });
 
   global.fetch = async (url) => {
     const u = new URL(url, 'http://localhost');
@@ -1342,7 +1363,7 @@ test('user-driven conversation switch consumes search target and resists late re
       convFetchResolved = true;
       return json([convA, convB], 200, { 'X-Has-More': 'false' });
     }
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages') {
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
     }
@@ -1464,7 +1485,7 @@ test('auto-created first stream releases creating flag immediately so New Chat s
       deletedConv = true;
       return json({ ok: true, deletedUrls: [] });
     }
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/messages') {
       // Initial GET returns empty; post-stream refresh (after stream closes) is held by refreshGate
       if (postStreamRefreshStarted) {
@@ -1670,7 +1691,7 @@ test('P1 regression: HTTP 409 delete refusal keeps active stream running and res
     const u = new URL(url, 'http://localhost');
     if (u.pathname === '/api/settings') return json({ model: 'm' });
     if (u.pathname === '/api/conversations') return json([convA, convB], 200, { 'X-Has-More': 'false' });
-    if (u.pathname === '/api/memories') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (u.pathname === '/api/conversations/conv-parent' && init.method === 'DELETE') {
       return json({ error: 'has linked children', code: 'HAS_LINKED_CHILDREN', children: ['conv-child'] }, 409);
     }
@@ -1836,7 +1857,7 @@ test('P2 regression: search jump target load succeeds regardless of response ord
   }
 });
 
-test('P2 regression: slower memory list refresh from conv A cannot overwrite newer memory list from conv B of same character', async () => {
+test('P2 regression: slower memory summary refresh from conv A cannot overwrite newer memory summary from conv B of same character', async () => {
   const { useMemoryTaskPolling } = require(path.join(root, 'src/hooks/chat/useMemoryTaskPolling.ts'));
   const memFetchA = deferred();
   const memFetchB = deferred();
@@ -1844,7 +1865,9 @@ test('P2 regression: slower memory list refresh from conv A cannot overwrite new
 
   writeCharacterContext('char-mem-race', {
     conversations: [makeConversation('char-mem-race', 'conv-a'), makeConversation('char-mem-race', 'conv-b')],
-    memories: [],
+    totalConversations: 2,
+    hasMoreConversations: false,
+    memorySummary: { count: 0, tokenEstimate: 0 },
   });
   chatRuntimeStore.setActiveContext('char-mem-race', 'conv-b');
 
@@ -1858,15 +1881,10 @@ test('P2 regression: slower memory list refresh from conv A cannot overwrite new
       memFetchCount += 1;
       if (memFetchCount === 1) {
         await memFetchA.promise;
-        return json([
-          { id: 'mem-1', character_id: 'char-mem-race', category: 'fact', content: 'only one' },
-        ]);
+        return json({ count: 1, tokenEstimate: 20 });
       }
       await memFetchB.promise;
-      return json([
-        { id: 'mem-1', character_id: 'char-mem-race', category: 'fact', content: 'only one' },
-        { id: 'mem-2', character_id: 'char-mem-race', category: 'fact', content: 'second newer memory' },
-      ]);
+      return json({ count: 2, tokenEstimate: 55 });
     }
     if (u.pathname === '/api/messages') {
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
@@ -1893,16 +1911,16 @@ test('P2 regression: slower memory list refresh from conv A cannot overwrite new
     memFetchB.resolve();
     await pollB;
   });
-  assert.deepEqual(readCharacterContext('char-mem-race').memories.map(m => m.id), ['mem-1', 'mem-2']);
+  assert.deepEqual(readCharacterContext('char-mem-race').memorySummary, { count: 2, tokenEstimate: 55 });
 
   await act(async () => {
     memFetchA.resolve();
     await pollA;
   });
   assert.deepEqual(
-    readCharacterContext('char-mem-race').memories.map(m => m.id),
-    ['mem-1', 'mem-2'],
-    'slower stale memory refresh from conv A must not overwrite newer 2-memory list from conv B',
+    readCharacterContext('char-mem-race').memorySummary,
+    { count: 2, tokenEstimate: 55 },
+    'slower stale memory summary refresh from conv A must not overwrite newer 2-memory summary from conv B',
   );
 });
 

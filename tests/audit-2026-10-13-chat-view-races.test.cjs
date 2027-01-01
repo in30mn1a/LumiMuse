@@ -178,7 +178,7 @@ function installBackend(handlers = {}) {
         id, character_id: characterId, title: id, ignore_memory: 0, created_at: '', updated_at: '',
       })));
     }
-    if (parsed.pathname === '/api/memories') return json([]);
+    if (parsed.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (parsed.pathname === '/api/messages') {
       const conversationId = parsed.searchParams.get('conversation_id');
       return json({

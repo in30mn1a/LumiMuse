@@ -25,7 +25,7 @@ const character = { id: 'char', name: 'Alice' };
 function mockConversationPages(t, messages) {
   t.mock.method(global, 'fetch', async input => {
     const { pathname, searchParams } = new URL(input, document.baseURI);
-    if (pathname === '/api/memories') return Response.json([]);
+    if (pathname === '/api/memories') return Response.json({ count: 0, tokenEstimate: 0 });
     if (pathname === '/api/conversations') {
       return Response.json(['a', 'b'].map(id => ({ id, character_id: character.id, title: id })));
     }

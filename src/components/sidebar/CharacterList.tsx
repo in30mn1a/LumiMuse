@@ -98,6 +98,8 @@ const SIDEBAR_CONVERSATION_PREVIEW = 5;
 export interface SidebarChat {
   characterId: string;
   conversations: Conversation[];
+  totalConversations?: number;
+  activeConversation?: Conversation | null;
   activeConversationId: string | null;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
@@ -123,6 +125,7 @@ function ConversationSection({ chat, expanded, onToggle }: {
 }) {
   const { t } = useTranslation();
   const listId = useId();
+  const totalConversations = Math.max(chat.totalConversations ?? chat.conversations.length, chat.conversations.length);
   return (
     // -mt-1 抵消列表 space-y-1 的间距，长条和角色卡拼成一整块
     <div className="-mt-1">
@@ -133,7 +136,7 @@ function ConversationSection({ chat, expanded, onToggle }: {
         aria-controls={expanded ? listId : undefined}
         aria-label={expanded
           ? t('sidebar.collapseConversations')
-          : formatTemplate(t('sidebar.expandConversations'), { count: chat.conversations.length })}
+          : formatTemplate(t('sidebar.expandConversations'), { count: totalConversations })}
         className="flex h-7 w-full items-center justify-center rounded-b-xl bg-accent/10 text-accent-dark/60 transition-colors hover:bg-accent/15 hover:text-accent-dark focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
         <ChevronDownIcon className={`h-4 w-4 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} />
@@ -149,10 +152,14 @@ function ConversationSection({ chat, expanded, onToggle }: {
 
 function ConversationRows({ id, chat }: { id: string; chat: SidebarChat }) {
   const { t } = useTranslation();
+  const totalConversations = Math.max(chat.totalConversations ?? chat.conversations.length, chat.conversations.length);
   const preview = chat.conversations.slice(0, SIDEBAR_CONVERSATION_PREVIEW);
-  // 当前对话不在前几条里时也要看得到选中态
-  const active = chat.conversations.find(item => item.id === chat.activeConversationId);
-  const rows = active && !preview.includes(active) ? [...preview.slice(0, -1), active] : preview;
+  // 当前对话不在前几条里（或来自搜索跳转、尚在未加载页）时也要看得到选中态
+  const active = chat.conversations.find(item => item.id === chat.activeConversationId)
+    ?? (chat.activeConversation?.id === chat.activeConversationId ? chat.activeConversation : undefined);
+  const rows = active && !preview.some(item => item.id === active.id)
+    ? [...preview.slice(0, SIDEBAR_CONVERSATION_PREVIEW - 1), active]
+    : preview;
   return (
     <div id={id} className="space-y-0.5">
       <button type="button" onClick={chat.onNewChat} className={`${CONVERSATION_ROW} font-medium text-accent-dark hover:bg-accent/10`}>
@@ -175,9 +182,9 @@ function ConversationRows({ id, chat }: { id: string; chat: SidebarChat }) {
           <time className="shrink-0 text-xs font-normal text-text-muted">{formatShortDate(conversation.updated_at)}</time>
         </button>
       ))}
-      {chat.conversations.length > rows.length && (
+      {totalConversations > rows.length && (
         <button type="button" onClick={chat.onShowAll} className={`${CONVERSATION_ROW} text-text-muted hover:bg-surface-2 hover:text-text-primary`}>
-          {formatTemplate(t('sidebar.allConversations'), { count: chat.conversations.length })}
+          {formatTemplate(t('sidebar.allConversations'), { count: totalConversations })}
         </button>
       )}
     </div>

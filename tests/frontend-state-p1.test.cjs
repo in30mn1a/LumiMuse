@@ -311,7 +311,7 @@ test('conversation loader exposes refresh errors while preserving current state'
 
     writeCharacterContext('char-a', {
       conversations: [{ id: 'conv-a', character_id: 'char-a', title: 'current' }],
-      memories: [{ id: 'mem-a', character_id: 'char-a', category: 'preference', content: 'keep me' }],
+      memorySummary: { count: 1, tokenEstimate: 12 },
     });
     runtime.render();
 
@@ -319,7 +319,7 @@ test('conversation loader exposes refresh errors while preserving current state'
 
     assert.equal(runtime.current.conversationLoadError, 'conversation backend down');
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-a']);
-    assert.deepEqual(runtime.current.memories.map(item => item.id), ['mem-a']);
+    assert.deepEqual(runtime.current.memorySummary, { count: 1, tokenEstimate: 12 });
     runtime.unmount();
   } finally {
     global.fetch = originalFetch;
@@ -358,7 +358,7 @@ test('conversation loader rejects a failed memories response without replacing u
 
     writeCharacterContext('char-a', {
       conversations: [{ id: 'conv-old', character_id: 'char-a', title: 'current' }],
-      memories: [{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }],
+      memorySummary: { count: 2, tokenEstimate: 24 },
     });
     runtime.render();
 
@@ -366,7 +366,7 @@ test('conversation loader rejects a failed memories response without replacing u
 
     assert.equal(runtime.current.conversationLoadError, 'memory backend denied the request');
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-old']);
-    assert.deepEqual(runtime.current.memories.map(item => item.id), ['mem-old']);
+    assert.deepEqual(runtime.current.memorySummary, { count: 2, tokenEstimate: 24 });
     runtime.unmount();
   } finally {
     global.fetch = originalFetch;
@@ -379,7 +379,7 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
   chatRuntimeStore.setActiveContext('char-a', 'conv-a');
   writeCharacterContext('char-a', {
     conversations: [],
-    memories: [{ id: 'mem-old', character_id: 'char-a', category: 'preference', content: 'keep me' }],
+    memorySummary: { count: 3, tokenEstimate: 36 },
   });
 
   global.fetch = async input => {
@@ -412,7 +412,7 @@ test('memory task polling keeps old memories and reports a failed refresh', asyn
     runtime.render();
     await runtime.current.pollMemoryTask('conv-a');
 
-    assert.deepEqual(getCharacterContextSnapshot('char-a').memories.map(item => item.id), ['mem-old']);
+    assert.deepEqual(getCharacterContextSnapshot('char-a').memorySummary, { count: 3, tokenEstimate: 36 });
     assert.deepEqual(toasts, [{ message: 'common.loadFailed: memory refresh failed', type: 'error' }]);
     runtime.unmount();
   } finally {
@@ -490,7 +490,7 @@ test('memory task polling keeps extract status per conversation so switching awa
 
   global.fetch = input => {
     const url = new URL(String(input), 'http://test.local');
-    if (url.pathname === '/api/memories') return Promise.resolve(jsonResponse([]));
+    if (url.pathname === '/api/memories') return Promise.resolve(jsonResponse({ count: 0, tokenEstimate: 0 }));
     assert.equal(url.pathname, '/api/memory-tasks', `unexpected fetch: ${input}`);
     const deferred = createDeferred();
     pending.set(url.searchParams.get('conversation_id'), deferred);

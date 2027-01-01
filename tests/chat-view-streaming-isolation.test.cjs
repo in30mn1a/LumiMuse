@@ -216,7 +216,8 @@ test('flushing 60 streamingText frames causes zero re-renders on ChatView, ChatH
     const u = new URL(url, 'http://localhost');
     if (u.pathname === '/api/settings') return json({ model: 'gpt-test' });
     if (u.pathname === '/api/conversations') return json([conversation]);
-    if (u.pathname === '/api/memories' || u.pathname === '/api/messages') return json([]);
+    if (u.pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
+    if (u.pathname === '/api/messages') return json([]);
     throw new Error(`Unexpected fetch ${url}`);
   };
 

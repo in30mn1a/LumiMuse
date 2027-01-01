@@ -387,3 +387,47 @@ test('/api/memories GET 默认排除 superseded，与后端仅注入 active 对�
     ['archived-1', 'summarized-1', 'superseded-1'],
   );
 });
+
+test('/api/memories GET summary=1 returns count and tokenEstimate for active memories without parsing JSON columns', async () => {
+  const db = createMemoryDb();
+  const { estimateClientTokens } = require('../src/lib/token-counter-client.ts');
+
+  try {
+    insertMemory(db, { id: 'active-1', content: 'Likes matcha lattes', status: 'active' });
+    insertMemory(db, { id: 'active-2', content: 'Lives near the harbor', status: 'active' });
+    insertMemory(db, { id: 'archived-1', content: 'Old archived memory', status: 'archived' });
+    insertMemory(db, { id: 'summarized-1', content: 'Old summarized memory', status: 'summarized' });
+    insertMemory(db, { id: 'superseded-1', content: 'Old superseded memory', status: 'superseded' });
+    insertMemory(db, { id: 'other-char', character_id: 'char-b', content: 'Other character memory', status: 'active' });
+
+    // Corrupt JSON columns on active rows to verify summary=1 never reads or parses them.
+    db.prepare(`
+      UPDATE memories
+      SET tags = '{bad-json', source_msg_ids = '[unclosed', metadata = 'not-json'
+      WHERE id IN ('active-1', 'active-2')
+    `).run();
+
+    const route = requireFreshWithMocks('../src/app/api/memories/route.ts', {
+      'next/server': jsonResponseMock(),
+      '@/lib/db': { getDb: () => db },
+    });
+
+    const response = await route.GET(requestFor('http://test.local/api/memories?character_id=char-a&summary=1'));
+    const payload = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(Object.keys(payload).sort(), ['count', 'tokenEstimate']);
+    assert.equal(payload.count, 2);
+    const expectedTokens = estimateClientTokens(
+      '1. Likes matcha lattes\n2. Lives near the harbor',
+    );
+    assert.equal(payload.tokenEstimate, expectedTokens);
+
+    // Empty character returns zero summary
+    const emptyResponse = await route.GET(requestFor('http://test.local/api/memories?character_id=char-empty&summary=1'));
+    assert.equal(emptyResponse.status, 200);
+    assert.deepEqual(await emptyResponse.json(), { count: 0, tokenEstimate: 0 });
+  } finally {
+    db.close();
+  }
+});

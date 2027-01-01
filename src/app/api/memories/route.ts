@@ -6,6 +6,7 @@ import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { memoryCreateSchema } from '@/lib/schemas';
 import { parseJsonBody, readJsonValue } from '@/lib/request-json';
 import { createMemoryRow } from '@/lib/memory-mutations';
+import { estimateClientTokens } from '@/lib/token-counter-client';
 
 const MAX_PAGINATED_MEMORIES_LIMIT = 500;
 
@@ -36,42 +37,56 @@ export async function GET(request: NextRequest) {
   const limit = Math.min(Math.max(Number(limitParam ?? 20) || 20, 1), MAX_PAGINATED_MEMORIES_LIMIT);
   const offset = Math.max(Number(offsetParam ?? 0) || 0, 0);
 
-  let sql = 'SELECT * FROM memories WHERE 1=1';
+  let whereSql = 'WHERE 1=1';
   const params: unknown[] = [];
 
   if (characterId) {
-    sql += ' AND character_id = ?';
+    whereSql += ' AND character_id = ?';
     params.push(characterId);
   }
   if (keyword) {
-    sql += " AND (id LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')";
+    whereSql += " AND (id LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')";
     const escapedKeyword = escapeLikePattern(keyword);
     params.push(`%${escapedKeyword}%`, `%${escapedKeyword}%`, `%${escapedKeyword}%`);
   }
   if (category) {
-    sql += ' AND category = ?';
+    whereSql += ' AND category = ?';
     params.push(normalizeMemoryCategory(category));
   }
   for (const tag of tags) {
-    sql += ' AND EXISTS (SELECT 1 FROM json_each(memories.tags) WHERE json_each.value = ?)';
+    whereSql += ' AND EXISTS (SELECT 1 FROM json_each(memories.tags) WHERE json_each.value = ?)';
     params.push(tag);
   }
   if (statusFilter.length === 1) {
-    sql += ' AND status = ?';
+    whereSql += ' AND status = ?';
     params.push(statusFilter[0]);
   } else if (statusFilter.length > 1) {
-    sql += ` AND status IN (${statusFilter.map(() => '?').join(',')})`;
+    whereSql += ` AND status IN (${statusFilter.map(() => '?').join(',')})`;
     params.push(...statusFilter);
   }
   if (excludeArchiveSummary) {
-    sql += ` AND COALESCE(json_extract(metadata, '$.archiveRole'), '') != 'summary'`;
+    whereSql += ` AND COALESCE(json_extract(metadata, '$.archiveRole'), '') != 'summary'`;
   }
   // 默认隐藏已归档/已总结/已被取代的记忆，与后端注入逻辑（仅注入 active）对齐；
   // 若调用方明确指定状态过滤则不覆盖。
   const hideArchived = request.nextUrl.searchParams.get('hide_archived');
   if (hideArchived !== '0' && statusFilter.length === 0) {
-    sql += " AND status NOT IN ('archived', 'summarized', 'superseded')";
+    whereSql += " AND status NOT IN ('archived', 'summarized', 'superseded')";
   }
+
+  // 聊天页只需要活跃记忆条数和 token 估算：只读 content 列，不解析 tags / source_msg_ids / metadata。
+  if (request.nextUrl.searchParams.get('summary') === '1') {
+    const rows = db.prepare(`SELECT content FROM memories ${whereSql}`).all(...params) as { content: string }[];
+    const tokenEstimate = rows.length === 0
+      ? 0
+      : estimateClientTokens(rows.map((row, index) => `${index + 1}. ${row.content}`).join('\n'));
+    return NextResponse.json({
+      count: rows.length,
+      tokenEstimate,
+    });
+  }
+
+  let sql = `SELECT * FROM memories ${whereSql}`;
 
   // 总数只有分页响应用得到
   const total = shouldPaginate

@@ -53,9 +53,13 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "react-markdown"
         update-types: ["version-update:semver-major"]
-      - dependency-name: "eslint"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # eslint 暂固定在 v9：eslint-config-next 传递依赖的 eslint-plugin-react、
+      # eslint-plugin-jsx-a11y、eslint-plugin-import 的 peerDependencies.eslint 仍上限为 v9。
+      # 运行 `npm run check:eslint10`（或 `node scripts/check-eslint-10-readiness.js`）复核上游就绪状态；
+      # 待上述包均报告 READY（无需 --legacy-peer-deps 或 npm overrides）后再单独提 PR 人工评审升级。
+      - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
       - dependency-name: "eslint-config-next"
         update-types: ["version-update:semver-major"]

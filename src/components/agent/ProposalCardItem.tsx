@@ -37,6 +37,11 @@ import { diffText } from '@/lib/text-diff';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getMemorySourceAttribution } from '@/lib/metadata';
+import {
+  CharacterTaskModelsProposalDiff,
+  TaskModelPromptProposalDiff,
+  type TaskModelDiffShared,
+} from './TaskModelProposalDiff';
 import type { WorkEntry, WorkType } from '@/types';
 
 type WorkField = keyof ProposalWorkFields;
@@ -540,6 +545,8 @@ function PresetScriptChange({ before, after }: { before: PresetScriptBefore; aft
   );
 }
 
+const TASK_MODEL_DIFF_SHARED: TaskModelDiffShared = { Labeled, ContentDiff, PresetEdits };
+
 /** 按分类后的强类型 descriptor 显示修改前后。「修改前」都来自服务端读出的快照。 */
 function ItemChange({ descriptor, item }: { descriptor: ProposalItemDescriptor; item: ProposalItemView }) {
   const { t } = useTranslation();
@@ -575,6 +582,10 @@ function ItemChange({ descriptor, item }: { descriptor: ProposalItemDescriptor; 
       return <PresetSettingsChange before={descriptor.before} after={descriptor.after} />;
     case 'preset_script_update':
       return <PresetScriptChange before={descriptor.before} after={descriptor.after} />;
+    case 'character_task_models_update':
+      return <CharacterTaskModelsProposalDiff before={descriptor.before} after={descriptor.after} shared={TASK_MODEL_DIFF_SHARED} />;
+    case 'task_model_prompt_update':
+      return <TaskModelPromptProposalDiff before={descriptor.before} after={descriptor.after} shared={TASK_MODEL_DIFF_SHARED} />;
     case 'memory_create':
       return <Labeled label={t('agent.proposal.new')}><MemoryBox memory={descriptor.after} /></Labeled>;
     case 'memory_update':
@@ -825,6 +836,11 @@ export default function ProposalCardItem({ item, flags, messages, memories = NO_
       {flags.disablesMarker && (
         <p className={`text-[11px] ${WARNING_CHIP}`} data-flag="disables-marker">
           {t('agent.proposal.flag.disablesMarker')}
+        </p>
+      )}
+      {flags.globalTaskPrompt && (
+        <p className={`text-[11px] ${WARNING_CHIP}`} data-flag="global-task-prompt">
+          {t('agent.taskModel.flag.globalPrompt')}
         </p>
       )}
 

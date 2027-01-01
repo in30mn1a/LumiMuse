@@ -457,6 +457,7 @@ test('normalizeCharacterCard treats relative placeholder avatar paths as empty s
 test('editor renders dropped card fields warning in the active UI language and keeps it visible', async t => {
   const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
   const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
+  const { installFakeTimers } = require('./helpers/fake-timers.cjs');
   const restore = installDomTestEnvironment();
   global.IS_REACT_ACT_ENVIRONMENT = true;
   t.after(() => cleanupReactDomTestEnvironment(restore));
@@ -525,26 +526,31 @@ test('editor renders dropped card fields warning in the active UI language and k
 
     // 打开 ImportDialog 后点击「应用」
     await view.findByRole('dialog');
-    await act(async () => {
-      const buttons = Array.from(document.querySelectorAll('[role="dialog"] button'));
-      const expectedLabel = require('../src/lib/i18n.ts').t('import.apply', currentLang);
-      const applyBtn = buttons.find(b => b.textContent && b.textContent.includes(expectedLabel));
-      assert.ok(applyBtn, 'import apply button should be visible');
-      applyBtn.click();
-      await new Promise(resolve => setTimeout(resolve, 20));
-    });
+    const fakeTimers = installFakeTimers(t);
+    try {
+      await act(async () => {
+        const buttons = Array.from(document.querySelectorAll('[role="dialog"] button'));
+        const expectedLabel = require('../src/lib/i18n.ts').t('import.apply', currentLang);
+        const applyBtn = buttons.find(b => b.textContent && b.textContent.includes(expectedLabel));
+        assert.ok(applyBtn, 'import apply button should be visible');
+        applyBtn.click();
+        await new Promise(resolve => setImmediate(resolve));
+      });
 
-    const banner = view.queryByTestId('import-dropped-fields-warning');
-    assert.ok(banner, `expected dropped fields banner for lang=${lang}`);
-    for (const part of expectedParts) assert.ok(banner.textContent.includes(part), `${lang}: expected "${part}" in "${banner.textContent}"`);
-    for (const part of forbiddenParts) assert.ok(!banner.textContent.includes(part), `${lang}: did not expect "${part}" in "${banner.textContent}"`);
+      const banner = view.queryByTestId('import-dropped-fields-warning');
+      assert.ok(banner, `expected dropped fields banner for lang=${lang}`);
+      for (const part of expectedParts) assert.ok(banner.textContent.includes(part), `${lang}: expected "${part}" in "${banner.textContent}"`);
+      for (const part of forbiddenParts) assert.ok(!banner.textContent.includes(part), `${lang}: did not expect "${part}" in "${banner.textContent}"`);
 
-    // 真实等待 5.2s：原成功提示的 5s setTimeout 已触发清空，丢弃字段警告仍常驻
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 5200));
-    });
-    assert.ok(view.queryByTestId('import-dropped-fields-warning'), 'dropped-fields warning must persist past the 5s toast timeout');
-    cleanup();
+      // 推进虚拟时间 5.2s：原成功提示的 5s setTimeout 已触发清空，丢弃字段警告仍常驻
+      act(() => {
+        fakeTimers.tick(5200);
+      });
+      assert.ok(view.queryByTestId('import-dropped-fields-warning'), 'dropped-fields warning must persist past the 5s toast timeout');
+    } finally {
+      fakeTimers.restore();
+      cleanup();
+    }
   }
 
   await renderInLang('zh', ['内嵌世界书', '昵称', '群聊开场白'], ['Embedded world book']);
@@ -588,12 +594,13 @@ test('CharacterExportDialog converts non-PNG avatar on client and shows an error
 
   await act(async () => {
     fireEvent.click(dialog.getByText('export.downloadCard'));
-    await new Promise(resolve => setTimeout(resolve, 30));
+    await new Promise(resolve => setImmediate(resolve));
   });
 
+  const alert = await dialog.findByRole('alert');
   assert.ok(fetchCalls >= 1, 'browser helper must attempt to fetch the avatar for PNG conversion');
   assert.equal(clickedDownloads.length, 0, 'must NOT download any card (especially not a grey fallback) when conversion fails');
-  assert.ok(dialog.getByRole('alert').textContent.includes('export.pngConvertFailed'), 'explicit conversion error must be shown to user');
+  assert.ok(alert.textContent.includes('export.pngConvertFailed'), 'explicit conversion error must be shown to user');
 });
 
 // ── 候选块解压/解析失败时回退到其它候选块（含压缩损坏与解压超限） ─────────────

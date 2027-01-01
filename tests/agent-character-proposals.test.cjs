@@ -233,3 +233,173 @@ test('同毫秒内角色卡保存仍推进更新时间', t => {
   assert.equal(approve(ctx, proposal).items[0].state, 'applied');
   assert.ok(Date.parse(character(ctx.db).updated_at) > Date.parse(T1));
 });
+
+// ---- 批量修改多个角色 ----
+function change(characterId, fields, extra = {}) {
+  return { character_id: characterId, fields, reason: '按主人要求统一调整', confidence: 0.9,
+    evidence: { message_ids: [], owner_quote: '把角色性格改得更活泼' }, ...extra };
+}
+function batch(items, extra = {}) { return { summary: '统一调整角色卡', items, ...extra }; }
+function proposeBatch(ctx, items) {
+  const outcome = call(ctx, batch(items));
+  assert.equal(outcome.parseError, undefined, outcome.parseError);
+  assert.equal(outcome.result.ok, true, outcome.result.error);
+  assert.equal(outcome.terminate, true);
+  assert.equal(outcome.result.pending_items, items.length);
+  return getProposalView(ctx.db, outcome.result.proposal_id);
+}
+function decide(ctx, view, approvedSeqs, rejected = []) {
+  const idOf = seq => view.items.find(entry => entry.seq === seq).id;
+  return applyProposalDecision(ctx.db, view.id, { action: 'apply', approved_item_ids: approvedSeqs.map(idOf),
+    rejected_items: rejected.map(({ seq, reason }) => ({ id: idOf(seq), reason })) }, T1);
+}
+function field(db, id, key) { return db.prepare(`SELECT ${key} AS value FROM characters WHERE id = ?`).get(id).value; }
+
+test('批量提案一次修改多个角色的多个字段，批准前不写库，逐项保存各自快照与依据', t => {
+  const ctx = setup(t);
+  insert(ctx.db, 'characters', { id: 'char-c', name: '青岚', personality: '沉稳' });
+  const before = ctx.db.prepare('SELECT * FROM characters ORDER BY id').all();
+  const related = untouched(ctx.db);
+  const view = proposeBatch(ctx, [
+    change('char-a', { personality: '活泼温柔', greeting: '早上好！' }, { evidence: { message_ids: ['msg-source-ab'] } }),
+    change('char-b', { personality: '爱笑', name: '白砂' }, { evidence: { message_ids: ['msg-other-ab'] } }),
+    change('char-c', { personality: '' }),
+  ]);
+  assert.equal(view.character_id, null, '多角色提案不绑定单个角色');
+  assert.deepEqual(view.items.map(entry => [entry.seq, entry.op, entry.before.character.id, entry.before.character.snapshot.name, entry.after]), [
+    [1, 'update', 'char-a', '星野', { personality: '活泼温柔', greeting: '早上好！' }],
+    [2, 'update', 'char-b', '白砂', { personality: '爱笑' }],
+    [3, 'update', 'char-c', '青岚', { personality: '' }],
+  ]);
+  assert.deepEqual(view.evidence_messages.map(message => message.id).sort(), ['msg-other-abcdefgh', 'msg-source-abcdefgh']);
+  assert.deepEqual(ctx.db.prepare('SELECT * FROM characters ORDER BY id').all(), before);
+
+  const outcome = decide(ctx, view, [1, 2, 3]);
+  assert.deepEqual(outcome.items.map(entry => entry.state), ['applied', 'applied', 'applied']);
+  assert.deepEqual(['char-a', 'char-b', 'char-c'].map(id => field(ctx.db, id, 'personality')), ['活泼温柔', '爱笑', '']);
+  assert.equal(field(ctx.db, 'char-a', 'greeting'), '早上好！');
+  assert.equal(field(ctx.db, 'char-a', 'scenario'), CARD.scenario);
+  assert.equal(untouched(ctx.db), related);
+});
+
+test('批量提案可以只批准一部分，被拒绝的角色不变并保留原因', t => {
+  const ctx = setup(t);
+  const view = proposeBatch(ctx, [change('char-a', { personality: '活泼' }), change('char-b', { personality: '爱笑' })]);
+  const outcome = decide(ctx, view, [2], [{ seq: 1, reason: '星野保持安静' }]);
+  assert.deepEqual(outcome.items, [
+    { seq: 1, op: 'update', state: 'rejected', reason: '星野保持安静' }, { seq: 2, op: 'update', state: 'applied' },
+  ]);
+  assert.deepEqual(card(character(ctx.db)), CARD);
+  assert.equal(field(ctx.db, 'char-b', 'personality'), '爱笑');
+});
+
+test('批量提案中已被编辑或删除的角色单独过期，其余照常生效', t => {
+  const ctx = setup(t);
+  insert(ctx.db, 'characters', { id: 'char-c', name: '青岚' });
+  const view = proposeBatch(ctx, ['char-a', 'char-b', 'char-c'].map(id => change(id, { personality: '活泼' })));
+  ctx.db.prepare("UPDATE characters SET scenario = '主人另外编辑的场景' WHERE id = 'char-a'").run();
+  ctx.db.prepare("DELETE FROM characters WHERE id = 'char-c'").run();
+  assert.ok(getProposalView(ctx.db, view.id), '删除其中一个角色不应连带删除整份提案');
+  const outcome = decide(ctx, view, [1, 2, 3]);
+  assert.deepEqual(outcome.items.map(entry => entry.state), ['stale', 'applied', 'stale']);
+  assert.match(outcome.items[0].reason, /char-a/);
+  assert.equal(field(ctx.db, 'char-a', 'personality'), CARD.personality);
+  assert.equal(field(ctx.db, 'char-b', 'personality'), '活泼');
+});
+
+test('批量提案逐项撤销，冲突只影响被改动的角色', t => {
+  const ctx = setup(t);
+  const view = proposeBatch(ctx, [change('char-a', { personality: '活泼', image_tags: '' }), change('char-b', { personality: '爱笑' })]);
+  decide(ctx, view, [1, 2]);
+  ctx.db.prepare("UPDATE characters SET greeting = '后续编辑' WHERE id = 'char-b'").run();
+  const conflict = undoProposalItem(ctx.db, view.id, view.items[1].id, T2);
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.error, /char-b.*改动/);
+  assert.equal(field(ctx.db, 'char-b', 'personality'), '爱笑');
+  const undone = undoProposalItem(ctx.db, view.id, view.items[0].id, T2);
+  assert.equal(undone.ok, true, undone.error);
+  assert.deepEqual(card(character(ctx.db)), CARD);
+  assert.deepEqual(getProposalView(ctx.db, view.id).items.map(entry => entry.state), ['undone', 'applied']);
+});
+
+test('批量提案任何一项不合法时整份不创建，错误标明是第几项', async t => {
+  const valid = change('char-a', { personality: '活泼' });
+  for (const [label, input, pattern] of [
+    ['missing character', batch([valid, change('missing', { personality: '活泼' })]), /第 2 项：角色 missing 不存在/],
+    ['no change', batch([valid, change('char-b', { name: '白砂' })]), /第 2 项：对角色 char-b 没有实际改动/],
+    ['duplicate character', batch([valid, change('char-a', { greeting: '早' })]), /第 2 项：角色 char-a 已在第 1 项中修改/],
+    ['evidence of another character', batch([valid, change('char-b', { personality: '爱笑' }, { evidence: { message_ids: ['msg-source-abcdefgh'] } })]), /第 2 项：依据消息不存在或不属于该角色/],
+    ['missing evidence', batch([valid, change('char-b', { personality: '爱笑' }, { evidence: undefined })]), /第 2 项：缺少依据/],
+    ['blank reason', batch([valid, change('char-b', { personality: '爱笑' }, { reason: ' ' })]), /第 2 项：缺少理由/],
+    ['mixed with single form', batch([valid], { character_id: 'char-b' }), /不能同时写在顶层/],
+    ['neither form', { summary: '空提案' }, /character_id、fields、reason、confidence 都必填/],
+  ]) {
+    await t.test(label, subtest => {
+      const ctx = setup(subtest);
+      const outcome = call(ctx, input);
+      assert.equal(outcome.parseError, undefined, outcome.parseError);
+      assert.equal(outcome.result.ok, false);
+      assert.match(outcome.result.error, pattern);
+      assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM agent_proposals').get().n, 0);
+      assert.deepEqual(card(character(ctx.db)), CARD);
+    });
+  }
+  const ctx = setup(t);
+  for (const items of [[], [change('char-a', { background_model: 'other' })], [{ ...valid, unknown: 1 }], Array(51).fill(valid)]) {
+    assert.ok(call(ctx, batch(items)).parseError);
+  }
+});
+
+test('批量提案出现在每个相关角色的修改历史里，单角色提案仍绑定角色', t => {
+  const ctx = setup(t);
+  insert(ctx.db, 'characters', { id: 'char-c', name: '青岚' });
+  const multi = proposeBatch(ctx, [change('char-a', { personality: '活泼' }), change('char-b', { personality: '爱笑' })]);
+  const single = propose(ctx, { greeting: '早' });
+  const one = proposeBatch(ctx, [change('char-b', { greeting: '早' })]);
+  assert.equal(single.view.character_id, 'char-a');
+  assert.equal(one.character_id, 'char-b');
+  const history = id => listProposalViews(ctx.db, id, 20, 0).proposals.map(entry => entry.id);
+  assert.deepEqual(history('char-a'), [single.id, multi.id]);
+  assert.deepEqual(history('char-b'), [one.id, multi.id]);
+  assert.deepEqual(history('char-c'), []);
+});
+
+test('批量提案的依据只保存消息与主人原话，记忆 ID 不入库也不能单独充当依据', t => {
+  const ctx = setup(t);
+  const quote = { owner_quote: '把角色性格改得更活泼' };
+  const view = proposeBatch(ctx, [
+    change('char-a', { personality: '活泼' }, { evidence: { ...quote, memory_ids: ['memory-a'] } }),
+    change('char-b', { personality: '爱笑' }),
+  ]);
+  // 多角色提案没有绑定角色，视图不检查依据记忆是否失效；放开 memory_ids 时必须同时补上按角色检查
+  assert.deepEqual(view.items.map(entry => entry.evidence), [{ message_ids: [], ...quote }, { message_ids: [], ...quote }]);
+  assert.deepEqual(view.evidence_memories, []);
+  const memoryOnly = call(ctx, batch([change('char-a', { personality: '活泼' }, { evidence: { memory_ids: ['memory-a'] } })]));
+  assert.match(memoryOnly.result.error, /第 1 项：缺少依据/);
+});
+
+test('批量提案部分批准后不能再次批准；角色删除后历史仍可查看，其余角色照常撤销', t => {
+  const ctx = setup(t);
+  insert(ctx.db, 'characters', { id: 'char-c', name: '青岚' });
+  const view = proposeBatch(ctx, ['char-a', 'char-b', 'char-c'].map(id => change(id, { personality: '活泼' })));
+  decide(ctx, view, [1, 2]);
+  assert.equal(decide(ctx, view, [3]).status, 409);
+  assert.equal(undoProposalItem(ctx.db, view.id, view.items[2].id, T2).status, 400);
+  ctx.db.prepare("DELETE FROM characters WHERE id = 'char-a'").run();
+  assert.equal(undoProposalItem(ctx.db, view.id, view.items[0].id, T2).status, 409);
+  assert.equal(undoProposalItem(ctx.db, view.id, view.items[1].id, T2).ok, true);
+  const [stored] = listProposalViews(ctx.db, 'char-b', 20, 0).proposals;
+  assert.deepEqual(stored.items.map(entry => [entry.before.character.snapshot.name, entry.state]), [
+    ['星野', 'applied'], ['白砂', 'undone'], ['青岚', 'rejected'],
+  ]);
+});
+
+test('工具定义的参数根节点仍是普通对象，批量与单角色写法都在其中', () => {
+  const { toolDefinitions } = require('../src/lib/agent/tools/registry.ts');
+  const [definition] = toolDefinitions(AGENT_TOOLS.filter(entry => entry.name === 'create_character_proposal'));
+  const { parameters } = definition.function;
+  assert.equal(parameters.type, 'object');
+  assert.deepEqual(parameters.required, ['summary']);
+  assert.deepEqual(parameters.properties.items.items.required, ['character_id', 'fields', 'reason', 'confidence']);
+  assert.deepEqual(Object.keys(parameters.properties.fields.properties).sort(), Object.keys(CARD).sort());
+});

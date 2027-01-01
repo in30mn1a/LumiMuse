@@ -84,9 +84,10 @@ export const createMemoryProposalTool = defineProposalTool({
 export const createCharacterProposalTool = defineProposalTool({
   name: 'create_character_proposal',
   description: `生成待主人批准的角色卡修改提案。先用 get_character 读取当前设定，再在 fields 里只写要修改的文本字段。
+只改一个角色时，直接写 character_id、fields、reason、evidence、confidence。要改多个角色时用 items 一次提交，每项写一个角色的这几个字段，主人可以逐项批准；不要分成多次调用，也不要和顶层的单角色字段混用。每份最多 50 项，同一个角色只能出现一次，它的全部改动写进同一项。
 支持 name（名称）、basic_info（基础信息）、personality（性格）、scenario（场景）、greeting（开场白）、example_dialogue（示例对话）、system_prompt（角色系统提示）、other_info（其他信息）、image_tags（角色生图标签）、user_image_tags（用户生图标签）、image_prompt_other_requirements（生图其他要求）。空字符串清空文本，未写的字段保持原值。头像、模型、供应商和预设绑定使用角色设置入口。
-reason 说明修改理由，evidence 提供角色对话消息 ID 或逐字摘录本会话里主人的指示到 owner_quote；确实没有原文依据的创作建议，note 以「${NO_EVIDENCE_NOTE}」开头并解释。不要把依据说明写进角色设定。
-系统读取完整修改前快照，一项包含这次列出的全部字段，主人在卡片上批准后才一起生效，支持撤销。期间角色卡已被编辑时旧提案会过期。
+reason 说明修改理由，evidence 提供该角色的对话消息 ID 或逐字摘录本会话里主人的指示到 owner_quote；确实没有原文依据的创作建议，note 以「${NO_EVIDENCE_NOTE}」开头并解释。不要把依据说明写进角色设定。
+系统读取完整修改前快照，一项包含该角色这次列出的全部字段，主人在卡片上批准后才一起生效，支持逐项撤销。期间角色卡已被编辑时该项会过期，不影响其他角色。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
 生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
   schema: createCharacterProposalSchema,
   create: createCharacterProposal,

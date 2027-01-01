@@ -141,7 +141,8 @@ export function listProposalViews(
   offset: number,
 ): { proposals: ProposalView[]; has_more: boolean } {
   const filter = characterId === null ? '' : `WHERE character_id = ? OR id IN (
-    SELECT proposal_id FROM agent_proposal_items WHERE json_extract(before_json, '$.character_creation.id') = ?
+    SELECT proposal_id FROM agent_proposal_items
+    WHERE ? IN (json_extract(before_json, '$.character_creation.id'), json_extract(before_json, '$.character.id'))
   )`;
   const rows = db.prepare(`
     SELECT ${PROPOSAL_COLUMNS} FROM agent_proposals ${filter} ORDER BY id DESC LIMIT ? OFFSET ?
@@ -176,12 +177,19 @@ function toProposalView(db: Database.Database, proposal: ProposalRow): ProposalV
     };
   });
   const messageIds = [...new Set(items.flatMap(item => item.evidence.message_ids))];
+  // 多角色的角色卡提案没有绑定角色，依据消息分属各项的角色
+  const evidenceCharacterIds = proposal.character_id
+    ? [proposal.character_id]
+    : items.flatMap(item => {
+      const descriptor = classifyProposalItem(item);
+      return descriptor.kind === 'character_update' ? [descriptor.character.id] : [];
+    });
   const evidenceMessages = messageIds.length === 0 ? [] : db.prepare(`
     SELECT m.id, m.role, m.content, m.created_at FROM messages m
     JOIN conversations c ON c.id = m.conversation_id
-    WHERE c.character_id = ? AND m.id IN (SELECT value FROM json_each(?))
+    WHERE c.character_id IN (SELECT value FROM json_each(?)) AND m.id IN (SELECT value FROM json_each(?))
     ORDER BY m.created_at, m.id
-  `).all(proposal.character_id, JSON.stringify(messageIds)) as ProposalEvidenceMessage[];
+  `).all(JSON.stringify(evidenceCharacterIds), JSON.stringify(messageIds)) as ProposalEvidenceMessage[];
   const memoryIds = [...new Set(items.flatMap(item => item.evidence.memory_ids ?? []))];
   const noLongerTrue = memoryIds.length === 0 || !proposal.character_id
     ? new Set<string>()

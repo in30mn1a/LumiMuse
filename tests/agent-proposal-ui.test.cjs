@@ -476,6 +476,41 @@ test('角色卡提案完整展示名称、字段差异和清空，支持批准�
   assert.deepEqual(calls.filter(call => call.method === 'POST')[1].body, { action: 'undo', item_id: 91 });
 });
 
+test('批量角色卡提案逐项显示角色名、字段差异和依据，可以只批准一部分并单独撤销', async () => {
+  const edit = (id, characterId, name, from, to, evidence) => item(id, 'update', {
+    before: { character: { id: characterId, snapshot: { name, personality: from } } }, after: { personality: to }, evidence,
+  });
+  const items = [
+    edit(96, 'char-a', '星野', '安静', '活泼', { message_ids: ['msg-1'] }),
+    edit(97, 'char-b', '白砂', '冷淡', '爱笑', { message_ids: [], owner_quote: '让白砂多笑一笑' }),
+  ];
+  const pending = proposalView({ character_id: null, items, summary: '统一调整性格' });
+  const states = { 96: 'pending', 97: 'pending' };
+  const calls = installFetch(call => {
+    if (call.url === '/api/characters?include=groups') return json([]);
+    if (call.body.action === 'undo') states[call.body.item_id] = 'undone';
+    else for (const { id } of items) states[id] = call.body.approved_item_ids.includes(id) ? 'applied' : 'rejected';
+    return json({ ...pending, status: 'decided', items: items.map(entry => ({ ...entry, state: states[entry.id] })) });
+  });
+  const view = render(React.createElement(ProposalCard, { proposalId: 7, initialView: pending }));
+  const row = id => within(view.container.querySelector(`[data-proposal-item="${id}"]`));
+  assert.ok(row(96).getByText('角色：星野'));
+  assert.ok(row(96).getByText('我其实不太爱吃甜的'));
+  assert.equal(row(96).getByText('性格').parentElement.querySelector('ins').textContent, '活泼');
+  assert.ok(row(97).getByText('角色：白砂'));
+  assert.ok(row(97).getByText('让白砂多笑一笑'));
+  assert.equal(row(97).getByText('性格').parentElement.querySelector('del').textContent, '冷淡');
+
+  fireEvent.click(row(96).getByRole('checkbox'));
+  fireEvent.click(view.getByRole('button', { name: '批准所选（1）' }));
+  await waitFor(() => assert.ok(row(97).getByText('已生效')));
+  assert.deepEqual(calls[0].body.approved_item_ids, [97]);
+  assert.equal(row(96).queryByRole('button', { name: '撤销' }), null);
+  fireEvent.click(row(97).getByRole('button', { name: '撤销' }));
+  await waitFor(() => assert.ok(row(97).getByText('已撤销')));
+  assert.deepEqual(calls.filter(call => call.method === 'POST')[1].body, { action: 'undo', item_id: 97 });
+});
+
 test('角色卡工具结果紧跟工具调用显示提案，待批状态由决定事件关闭', () => {
   const messages = [
     { id: 1, role: 'assistant', content: '', tool_calls: [{ id: 'character-call', name: 'create_character_proposal', arguments: '{}' }] },

@@ -6,6 +6,7 @@ const Module = require('node:module');
 const crypto = require('node:crypto');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -119,7 +120,7 @@ function withTempWorkspace(fn) {
   const cleanup = () => {
     process.chdir(previousCwd);
     try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      removeTempDir(tmpDir);
     } catch (error) {
       if (error.code !== 'EPERM') throw error;
     }
@@ -184,7 +185,7 @@ process.chdir(fileScratchDir);
 process.on('exit', () => {
   try {
     process.chdir(root);
-    fs.rmSync(fileScratchDir, { recursive: true, force: true });
+    removeTempDir(fileScratchDir);
   } catch {
     // 尽最大努力清理：SQLite 句柄尚未释放时 Windows 会拒绝删除，留在 .tmp-tests/ 下即可
   }

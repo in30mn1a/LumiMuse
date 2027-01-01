@@ -5,10 +5,11 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { prepareStandaloneAssets } = require('../scripts/prepare-standalone-assets.js');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 test('prepareStandaloneAssets copies Next static and public files into standalone output', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-standalone-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempDir(root));
 
   const staticFile = path.join(root, '.next', 'static', 'chunks', 'app.js');
   const publicFile = path.join(root, 'public', 'fonts', 'lxgw.css');
@@ -32,7 +33,7 @@ test('prepareStandaloneAssets copies Next static and public files into standalon
 
 function makeBuildOutput(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-standalone-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempDir(root));
   const write = (relativePath, content = 'x') => {
     const filePath = path.join(root, relativePath);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });

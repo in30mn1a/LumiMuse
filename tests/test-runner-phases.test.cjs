@@ -7,6 +7,7 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..');
 const { listMatchingTests, main } = require('../scripts/run-tests.js');
 const { resolveBrowserProfile } = require('./helpers/browser-profile.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 function makeScratchDir(prefix) {
   const scratch = path.join(root, '.tmp-tests');
@@ -16,7 +17,7 @@ function makeScratchDir(prefix) {
 
 test('listMatchingTests separates unit tests from e2e and smoke tests', t => {
   const dir = makeScratchDir('run-tests-list-');
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => removeTempDir(dir));
   for (const name of ['b.test.cjs', 'a.e2e.cjs', 'c-smoke.cjs', 'notes.md', 'd.test.cjs']) {
     fs.writeFileSync(path.join(dir, name), '');
   }
@@ -66,7 +67,7 @@ test('main returns non-zero when heavy phase fails and 0 when both pass', () => 
 
 test('subprocess runner executes real fake files in later phase after unit failure', t => {
   const dir = makeScratchDir('run-tests-spawn-');
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => removeTempDir(dir));
   const failUnit = path.join(dir, 'fake-fail.test.cjs');
   const heavy = path.join(dir, 'fake-heavy-smoke.cjs');
   const marker = path.join(dir, 'heavy-ran.txt');

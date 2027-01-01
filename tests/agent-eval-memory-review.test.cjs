@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 process.env.ALLOW_LOCAL_NETWORK = '1';
 registerTsLoader();
@@ -514,6 +515,6 @@ test('runs resume from disk, rerun when incomplete, and feed a report with the g
     assert.match(report, /解读前必读/);
     assert.ok(!report.includes('undefined'));
   } finally {
-    fs.rmSync(outputDir, { recursive: true, force: true });
+    removeTempDir(outputDir);
   }
 });

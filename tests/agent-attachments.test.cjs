@@ -7,6 +7,7 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { NextRequest } = require('next/server');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader();
 
@@ -61,7 +62,7 @@ function setup(t, files = { 'photo.png': PNG }) {
   t.after(() => {
     ssrfGuard.safeFetch = originalFetch;
     process.chdir(previousCwd);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    removeTempDir(tempRoot);
     __setDbForTests(null);
     db.close();
   });

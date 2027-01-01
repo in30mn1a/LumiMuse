@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { NextRequest } = require('next/server');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader();
 const { handleImageGeneration } = require('../src/app/api/image-gen/handler.ts');
@@ -17,7 +18,7 @@ function createImageGenHarness(t, { imageGenSettings, safeFetchImpl, delay }) {
   const publicRoot = fs.mkdtempSync(path.join(scratch, 'image-gen-'));
   t.after(() => {
     assert.equal(fs.realpathSync(publicRoot), path.join(expectedScratch, path.basename(publicRoot)));
-    fs.rmSync(publicRoot, { recursive: true, force: true });
+    removeTempDir(publicRoot);
   });
 
   const safeFetchCalls = [];

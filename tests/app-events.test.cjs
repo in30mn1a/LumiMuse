@@ -6,6 +6,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const Database = require('better-sqlite3');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader();
 
@@ -178,7 +179,7 @@ test('getDb registers the sink after a real migration', t => {
   t.after(() => {
     setStructuredLogSink(null);
     require(dbPath).__resetDbForTests();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    removeTempDir(tempDir);
   });
 
   let db;

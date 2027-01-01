@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader();
 
@@ -45,7 +46,7 @@ test('deleting local assets reports both canonical aliases only for files confir
     ]);
     assert.equal(fs.existsSync(existingPath), false);
   } finally {
-    fs.rmSync(workspace, { recursive: true, force: true });
+    removeTempDir(workspace);
   }
 });
 
@@ -71,7 +72,7 @@ test('deleting local assets excludes files whose unlink failed', async () => {
     ]);
   } finally {
     console.warn = originalWarn;
-    fs.rmSync(workspace, { recursive: true, force: true });
+    removeTempDir(workspace);
   }
 });
 
@@ -91,7 +92,7 @@ test('targeted deletion and duplication never follow linked media directories', 
   const tempRoot = path.resolve(__dirname, '../.tmp-tests');
   fs.mkdirSync(tempRoot, { recursive: true });
   const publicRoot = fs.mkdtempSync(path.join(tempRoot, 'linked-assets-'));
-  t.after(() => fs.rmSync(publicRoot, { recursive: true, force: true }));
+  t.after(() => removeTempDir(publicRoot));
   const target = path.join(publicRoot, 'unmanaged');
   fs.mkdirSync(target);
   fs.writeFileSync(path.join(target, 'keep.png'), 'keep');
@@ -329,7 +330,7 @@ test('copying a generated asset can target the duplicated character directory', 
     assert.ok(copied);
     assert.equal(fs.readFileSync(copied.filePath, 'utf8'), 'image');
   } finally {
-    fs.rmSync(workspace, { recursive: true, force: true });
+    removeTempDir(workspace);
   }
 });
 
@@ -458,7 +459,7 @@ test('deleteUnreferencedLocalAssets re-checks only candidate rows with filtered 
   fs.mkdirSync(tempRoot, { recursive: true });
   const workspace = fs.mkdtempSync(path.join(tempRoot, 'watch-new-refs-'));
   const publicRoot = path.join(workspace, 'public');
-  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  t.after(() => removeTempDir(workspace));
 
   const keepPath = path.join(publicRoot, 'generated', 'char-1', 'keep.png');
   const removePath = path.join(publicRoot, 'generated', 'char-1', 'remove.png');

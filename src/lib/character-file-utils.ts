@@ -2,6 +2,7 @@ import { constants, copyFile, lstat, mkdir, rmdir, stat, unlink } from 'fs/promi
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { parseMessageMetadata } from '@/lib/messages';
+import { deleteCachedThumbnailsForAsset } from '@/lib/thumbnail-cache';
 
 export const LOCAL_ASSET_DIRS = ['avatars', 'attachments', 'generated'] as const;
 export type LocalAssetDir = typeof LOCAL_ASSET_DIRS[number];
@@ -292,6 +293,7 @@ export async function removeLocalAssetFile(
       return null;
     }
   }
+  await deleteCachedThumbnailsForAsset(dir, filename);
   return toAssetUrlAliases(dir, filename);
 }
 

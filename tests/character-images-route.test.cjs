@@ -190,10 +190,19 @@ test('GET /api/characters/[id]/images filters by character and role, orders reve
   );
 
   const route = loadRoute(db);
-  const response = await route.GET({}, { params: Promise.resolve({ id: 'char-a' }) });
-  const items = await response.json();
+  const response = await route.GET(
+    new Request('http://localhost/api/characters/char-a/images?page=1&pageSize=12'),
+    { params: Promise.resolve({ id: 'char-a' }) },
+  );
+  const payload = await response.json();
+  const items = payload.items;
 
   assert.equal(response.status, 200);
+  assert.equal(payload.total, 4);
+  assert.equal(payload.page, 1);
+  assert.equal(payload.pageSize, 12);
+  assert.equal(payload.totalPages, 1);
+  assert.equal(payload.hasMore, false);
   assert.deepEqual(
     items.map(item => item.url),
     [
@@ -224,6 +233,36 @@ test('GET /api/characters/[id]/images filters by character and role, orders reve
       { messageId: 'msg-a1-old', imageId: 'img-old-shared', versionId: 'img-old-shared' },
     ],
   );
+
+  // Verify SQLite-backed pagination with pageSize=2
+  const page1Res = await route.GET(
+    new Request('http://localhost/api/characters/char-a/images?page=1&pageSize=2'),
+    { params: Promise.resolve({ id: 'char-a' }) },
+  );
+  const page1 = await page1Res.json();
+  assert.equal(page1.total, 4);
+  assert.equal(page1.page, 1);
+  assert.equal(page1.pageSize, 2);
+  assert.equal(page1.totalPages, 2);
+  assert.equal(page1.hasMore, true);
+  assert.deepEqual(page1.items.map(item => item.url), [
+    '/api/files/generated/shared.png',
+    '/api/files/generated/newest-v2.png',
+  ]);
+
+  const page2Res = await route.GET(
+    new Request('http://localhost/api/characters/char-a/images?page=2&pageSize=2'),
+    { params: Promise.resolve({ id: 'char-a' }) },
+  );
+  const page2 = await page2Res.json();
+  assert.equal(page2.total, 4);
+  assert.equal(page2.page, 2);
+  assert.equal(page2.totalPages, 2);
+  assert.equal(page2.hasMore, false);
+  assert.deepEqual(page2.items.map(item => item.url), [
+    '/api/files/generated/seq1.png',
+    '/api/files/generated/old-only.png',
+  ]);
 });
 
 test('DELETE /api/characters/[id]/images returns 400 when items are missing or empty', async t => {

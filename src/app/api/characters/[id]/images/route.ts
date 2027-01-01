@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
-import {
-  collectUniqueGeneratedImageItems,
-  removeGeneratedImageReferences,
-} from '@/lib/generated-image-assets';
+import { removeGeneratedImageReferences } from '@/lib/generated-image-assets';
+import { findMessagesByImageUrls, queryCharacterImagesPage } from '@/lib/generated-image-index';
 import { readJsonObject } from '@/lib/request-json';
+
+const DEFAULT_PAGE = 1;
+const DEFAULT_PAGE_SIZE = 12;
+const MAX_PAGE_SIZE = 100;
 
 type DeleteImageTarget = {
   url?: string;
@@ -18,37 +20,37 @@ function isDeleteImageTarget(value: unknown): value is DeleteImageTarget {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function parsePositiveInt(raw: string | null | undefined, fallback: number, max?: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return max !== undefined ? Math.min(parsed, max) : parsed;
+}
+
+function getSearchParams(request: NextRequest | undefined): URLSearchParams | null {
+  if (request?.nextUrl?.searchParams) return request.nextUrl.searchParams;
+  if (typeof request?.url === 'string' && request.url.length > 0) {
+    try {
+      return new URL(request.url, 'http://localhost').searchParams;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
   const db = getDb();
+  const searchParams = getSearchParams(request);
+  const page = parsePositiveInt(searchParams?.get('page'), DEFAULT_PAGE);
+  const pageSize = parsePositiveInt(searchParams?.get('pageSize'), DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
 
-  const rows = db.prepare(`
-    SELECT
-      messages.id AS messageId,
-      messages.created_at AS createdAt,
-      messages.metadata AS metadata,
-      conversations.id AS conversationId,
-      conversations.title AS conversationTitle
-    FROM messages
-    INNER JOIN conversations ON conversations.id = messages.conversation_id
-    WHERE conversations.character_id = ?
-      AND messages.role = 'assistant'
-      AND messages.metadata LIKE '%"generatedImages"%'
-    ORDER BY messages.created_at DESC, messages.seq DESC
-  `).all(id) as Array<{
-    messageId: string;
-    createdAt: string;
-    metadata: string;
-    conversationId: string;
-    conversationTitle: string;
-  }>;
-
-  const images = collectUniqueGeneratedImageItems(rows);
-
-  return NextResponse.json(images);
+  const result = queryCharacterImagesPage(db, id, { page, pageSize });
+  return NextResponse.json(result);
 }
 
 export async function DELETE(
@@ -82,14 +84,7 @@ export async function DELETE(
   const targetUrls = new Set(items.map(item => item.url).filter((url): url is string => typeof url === 'string' && url.length > 0));
 
   if (targetUrls.size > 0) {
-    const rows = db.prepare(`
-      SELECT messages.id, messages.metadata
-      FROM messages
-      INNER JOIN conversations ON conversations.id = messages.conversation_id
-      WHERE conversations.character_id = ?
-        AND messages.role = 'assistant'
-        AND messages.metadata LIKE '%"generatedImages"%'
-    `).all(id) as Array<{ id: string; metadata: string }>;
+    const rows = findMessagesByImageUrls(db, targetUrls, id);
 
     const cleanup = db.transaction(() => {
       for (const row of rows) {

@@ -276,7 +276,11 @@ test('1b. GalleryView lightbox delete shows confirmation and clears chat message
     assert.deepEqual(deletedUrls, [item.url]);
   });
   assert.ok(messageCache.getCachedMessagesSnapshot('conv-1') === null, 'deleting from gallery must invalidate chat message cache');
-  assert.deepEqual(forgottenBlobs, [item.url]);
+  assert.deepEqual(forgottenBlobs, [
+    item.url,
+    `${item.url}?w=384&fmt=webp`,
+    `${item.url}?w=512&fmt=webp`,
+  ]);
 });
 
 test('2. Cross-page selection downloads all selected images in a single zip and button count matches', async t => {

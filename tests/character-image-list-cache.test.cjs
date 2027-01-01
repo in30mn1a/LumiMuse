@@ -50,10 +50,12 @@ Module._load = function load(request, parent, isMain) {
 };
 
 const {
-  getCharacterImageListCache,
-  setCharacterImageListCache,
-  subscribeCharacterImageList,
-  loadCharacterImageList,
+  DEFAULT_CHARACTER_IMAGE_PAGE_SIZE,
+  getCharacterImagePageCache,
+  setCharacterImagePageCache,
+  subscribeCharacterImagePage,
+  loadCharacterImagePage,
+  invalidateCharacterImageListCache,
   resetCharacterImageListCache,
 } = require('../src/lib/character-image-list-cache.ts');
 
@@ -70,6 +72,20 @@ function sampleImages(urls) {
     referenceCount: 1,
     references: [],
   }));
+}
+
+function pagePayload(urls, { page = 1, pageSize = DEFAULT_CHARACTER_IMAGE_PAGE_SIZE, total } = {}) {
+  const items = sampleImages(urls);
+  const resolvedTotal = total ?? items.length;
+  const totalPages = Math.max(1, Math.ceil(resolvedTotal / pageSize));
+  return {
+    items,
+    total: resolvedTotal,
+    page,
+    pageSize,
+    totalPages,
+    hasMore: page < totalPages,
+  };
 }
 
 function jsonResponse(body) {
@@ -89,48 +105,59 @@ test.after(() => {
   Module._load = originalLoad;
 });
 
-test('setCharacterImageListCache notifies subscribers and is readable', () => {
+test('setCharacterImagePageCache notifies subscribers and is readable by page', () => {
   const seen = [];
-  const unsubscribe = subscribeCharacterImageList('char-a', (list) => seen.push(list.map((i) => i.url)));
-  const next = sampleImages(['/a.png', '/b.png']);
-  setCharacterImageListCache('char-a', next);
-  assert.deepEqual(getCharacterImageListCache('char-a')?.map((i) => i.url), ['/a.png', '/b.png']);
+  const unsubscribe = subscribeCharacterImagePage(
+    'char-a',
+    1,
+    DEFAULT_CHARACTER_IMAGE_PAGE_SIZE,
+    (data) => seen.push(data.items.map((i) => i.url)),
+  );
+  const next = pagePayload(['/a.png', '/b.png']);
+  setCharacterImagePageCache('char-a', next);
+  assert.deepEqual(getCharacterImagePageCache('char-a', 1)?.items.map((i) => i.url), ['/a.png', '/b.png']);
+  assert.equal(getCharacterImagePageCache('char-a', 2), null);
   assert.deepEqual(seen, [['/a.png', '/b.png']]);
   unsubscribe();
 });
 
-test('loadCharacterImageList dedupes concurrent fetches and populates cache', async () => {
+test('loadCharacterImagePage dedupes concurrent fetches and requests paginated URL', async () => {
   let fetchCount = 0;
-  global.fetch = async () => {
+  const requestedUrls = [];
+  global.fetch = async (url) => {
     fetchCount += 1;
+    requestedUrls.push(String(url));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    return jsonResponse(sampleImages(['/x.png', '/y.png']));
+    return jsonResponse(pagePayload(['/x.png', '/y.png'], { page: 2, pageSize: 12, total: 14 }));
   };
 
   const [first, second] = await Promise.all([
-    loadCharacterImageList('char-x'),
-    loadCharacterImageList('char-x'),
+    loadCharacterImagePage('char-x', { page: 2, pageSize: 12 }),
+    loadCharacterImagePage('char-x', { page: 2, pageSize: 12 }),
   ]);
   assert.equal(fetchCount, 1);
-  assert.deepEqual(first.map((i) => i.url), ['/x.png', '/y.png']);
-  assert.deepEqual(second.map((i) => i.url), ['/x.png', '/y.png']);
-  assert.deepEqual(getCharacterImageListCache('char-x')?.map((i) => i.url), ['/x.png', '/y.png']);
+  assert.deepEqual(requestedUrls, ['/api/characters/char-x/images?page=2&pageSize=12']);
+  assert.deepEqual(first.items.map((i) => i.url), ['/x.png', '/y.png']);
+  assert.deepEqual(second.items.map((i) => i.url), ['/x.png', '/y.png']);
+  assert.equal(first.total, 14);
+  assert.equal(first.totalPages, 2);
+  assert.deepEqual(getCharacterImagePageCache('char-x', 2, 12)?.items.map((i) => i.url), ['/x.png', '/y.png']);
 });
 
-test('loadCharacterImageList after success starts a new revalidation fetch', async () => {
+test('loadCharacterImagePage after success starts a new revalidation fetch', async () => {
   let fetchCount = 0;
   global.fetch = async () => {
     fetchCount += 1;
-    return jsonResponse(sampleImages([`/round-${fetchCount}.png`]));
+    return jsonResponse(pagePayload([`/round-${fetchCount}.png`]));
   };
 
-  await loadCharacterImageList('char-r');
-  await loadCharacterImageList('char-r');
+  await loadCharacterImagePage('char-r', { page: 1 });
+  await loadCharacterImagePage('char-r', { page: 1 });
   assert.equal(fetchCount, 2);
-  assert.deepEqual(getCharacterImageListCache('char-r')?.map((i) => i.url), ['/round-2.png']);
+  assert.deepEqual(getCharacterImagePageCache('char-r', 1)?.items.map((i) => i.url), ['/round-2.png']);
 });
 
-test('in-flight loadCharacterImageList does not overwrite optimistic setCharacterImageListCache', async () => {
+test('in-flight loadCharacterImagePage does not overwrite optimistic setCharacterImagePageCache', async () => {
   let releaseFetch;
   const fetchGate = new Promise((resolve) => {
     releaseFetch = resolve;
@@ -139,42 +166,32 @@ test('in-flight loadCharacterImageList does not overwrite optimistic setCharacte
   global.fetch = async () => {
     fetchCount += 1;
     await fetchGate;
-    return jsonResponse(sampleImages(['/stale-a.png', '/stale-b.png']));
+    return jsonResponse(pagePayload(['/stale-a.png', '/stale-b.png']));
   };
 
-  const loadPromise = loadCharacterImageList('char-opt');
-  setCharacterImageListCache('char-opt', sampleImages(['/new.png', '/stale-a.png']));
+  const loadPromise = loadCharacterImagePage('char-opt', { page: 1 });
+  setCharacterImagePageCache('char-opt', pagePayload(['/new.png', '/stale-a.png']));
   releaseFetch();
   await loadPromise;
 
   assert.equal(fetchCount, 1);
   assert.deepEqual(
-    getCharacterImageListCache('char-opt')?.map((i) => i.url),
+    getCharacterImagePageCache('char-opt', 1)?.items.map((i) => i.url),
     ['/new.png', '/stale-a.png'],
   );
 });
 
-test('successful loadCharacterImageList preloads first-page thumbnails in the browser', async () => {
+test('loadCharacterImagePage does not eagerly preload full-resolution image blobs', async () => {
   const { resetImageBlobCache } = require('../src/lib/image-blob-cache.ts');
   resetImageBlobCache();
-  // 预热已改为 blob 内存缓存：断言首屏 URL 走 fetch 预取（probe Image 只在成功后解码宽高比）
-  class FakeImage {
-    set src(value) {
-      this._src = value;
-    }
-    get src() {
-      return this._src;
-    }
-  }
-  const requested = [];
-  global.Image = FakeImage;
+  const imageRequests = [];
   global.window = global;
   global.fetch = async (url) => {
     const target = String(url);
-    if (target.startsWith('/api/')) {
-      return jsonResponse(sampleImages(['/a.png', '/b.png', '/c.png']));
+    if (target.startsWith('/api/characters/')) {
+      return jsonResponse(pagePayload(['/api/files/generated/a.png', '/api/files/generated/b.png']));
     }
-    requested.push(target);
+    imageRequests.push(target);
     return {
       ok: true,
       blob: async () => new Blob([new Uint8Array(4)], { type: 'image/png' }),
@@ -182,39 +199,53 @@ test('successful loadCharacterImageList preloads first-page thumbnails in the br
   };
 
   try {
-    await loadCharacterImageList('char-thumbs');
-    // warm 为 fire-and-forget，留一拍让 blob 拉取全部发出
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.deepEqual([...requested].sort(), ['/a.png', '/b.png', '/c.png']);
+    await loadCharacterImagePage('char-thumbs', { page: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.deepEqual(imageRequests, []);
   } finally {
-    delete global.Image;
     delete global.window;
     resetImageBlobCache();
   }
 });
 
-test('force loadCharacterImageList starts a new fetch even when one is in flight', async () => {
+test('force loadCharacterImagePage starts a new fetch even when one is in flight', async () => {
   let releaseFirst;
   const firstGate = new Promise((resolve) => {
     releaseFirst = resolve;
   });
   let fetchCount = 0;
-  global.fetch = async (url) => {
+  global.fetch = async () => {
     fetchCount += 1;
     if (fetchCount === 1) {
       await firstGate;
-      return jsonResponse(sampleImages(['/stale.png']));
+      return jsonResponse(pagePayload(['/stale.png']));
     }
-    return jsonResponse(sampleImages(['/fresh.png']));
+    return jsonResponse(pagePayload(['/fresh.png']));
   };
 
-  const firstPromise = loadCharacterImageList('char-force');
-  const forcedPromise = loadCharacterImageList('char-force', { force: true });
+  const firstPromise = loadCharacterImagePage('char-force', { page: 1 });
+  const forcedPromise = loadCharacterImagePage('char-force', {
+    page: 1,
+    pageSize: DEFAULT_CHARACTER_IMAGE_PAGE_SIZE,
+    force: true,
+  });
   releaseFirst();
   await firstPromise;
   const forced = await forcedPromise;
 
   assert.equal(fetchCount, 2);
-  assert.deepEqual(forced.map((i) => i.url), ['/fresh.png']);
-  assert.deepEqual(getCharacterImageListCache('char-force')?.map((i) => i.url), ['/fresh.png']);
+  assert.deepEqual(forced.items.map((i) => i.url), ['/fresh.png']);
+  assert.deepEqual(getCharacterImagePageCache('char-force', 1)?.items.map((i) => i.url), ['/fresh.png']);
+});
+
+test('invalidateCharacterImageListCache clears all cached pages for a character', () => {
+  setCharacterImagePageCache('char-inv', pagePayload(['/p1.png'], { page: 1, total: 24 }));
+  setCharacterImagePageCache('char-inv', pagePayload(['/p2.png'], { page: 2, total: 24 }));
+  setCharacterImagePageCache('char-other', pagePayload(['/other.png'], { page: 1, total: 1 }));
+
+  invalidateCharacterImageListCache('char-inv');
+
+  assert.equal(getCharacterImagePageCache('char-inv', 1), null);
+  assert.equal(getCharacterImagePageCache('char-inv', 2), null);
+  assert.deepEqual(getCharacterImagePageCache('char-other', 1)?.items.map((i) => i.url), ['/other.png']);
 });

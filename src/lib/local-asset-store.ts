@@ -13,6 +13,7 @@ import {
   resolveLocalAssetUrl,
 } from '@/lib/character-file-utils';
 import { cleanOrphans, countOrphans, countRemainingRecords } from '@/lib/maintenance-records';
+import { cleanOrphanThumbnails } from '@/lib/thumbnail-cache';
 
 type MessageRow = { metadata?: unknown; content?: unknown };
 
@@ -336,5 +337,6 @@ export async function cleanMaintenance(db: Database, publicRoot = getPublicRoot(
       }
     }
   }
+  await cleanOrphanThumbnails(publicRoot);
   return { dbDeleted, fileResults, deletedUrls, after: countRemainingRecords(db) };
 }

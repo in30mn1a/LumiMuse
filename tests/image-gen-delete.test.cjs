@@ -86,6 +86,12 @@ test('/api/image-gen/delete preserves the character directory while checking nes
 test('/api/characters/[id]/images returns only URLs confirmed physically absent', async () => {
   const db = {
     prepare(sql) {
+      if (sql.includes('FROM sqlite_master')) {
+        return { get: () => ({ name: 'generated_image_index' }) };
+      }
+      if (sql.includes('FROM generated_image_index')) {
+        return { all: () => [{ id: 'msg-a', metadata: '{}' }] };
+      }
       if (sql.includes('WHERE messages.id = ?') && sql.includes('conversations.character_id = ?')) {
         return { get: () => undefined };
       }

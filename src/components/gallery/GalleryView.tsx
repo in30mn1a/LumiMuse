@@ -9,7 +9,8 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonArrayResponse, parseJsonResponse } from '@/lib/http';
-import { forgetImageBlobs, peekImageBlob, warmImageBlobs } from '@/lib/image-blob-cache';
+import { forgetImageBlobs, peekImageBlob } from '@/lib/image-blob-cache';
+import { getThumbnailUrlVariants } from '@/lib/thumbnail-url';
 import { resetCharacterImageListCache } from '@/lib/character-image-list-cache';
 import { clearCachedMessages } from '@/lib/chat-message-cache';
 import { useToast } from '@/components/ui/Toast';
@@ -159,7 +160,6 @@ export default function GalleryView() {
         setTotalPages(data.totalPages);
         setLoadError('');
         setSettledKey(requestKey);
-        warmImageBlobs(data.items.slice(0, 12).map(item => item.url));
       } catch (error) {
         if (cancelled) return;
         const msg = getErrorMessage(error);
@@ -241,7 +241,12 @@ export default function GalleryView() {
       // 同步失效聊天消息缓存（内存 + IndexedDB）：返回聊天或从图库跳回对话时不会先看到已删的旧图
       clearCachedMessages();
       try {
-        await forgetImageBlobs(data.deletedUrls ?? []);
+        const deletedUrls = data.deletedUrls ?? [];
+        const urlsToForget = [
+          ...deletedUrls,
+          ...deletedUrls.flatMap(getThumbnailUrlVariants),
+        ];
+        await forgetImageBlobs(urlsToForget);
       } catch {
         // 缓存失效失败不影响已完成的后端删除
       }
@@ -547,6 +552,7 @@ export default function GalleryView() {
                       >
                         <CachedGalleryImage
                           url={img.url}
+                          thumbnail
                           alt={img.prompt ? img.prompt.slice(0, 80) : img.conversationTitle}
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                           loading={index < 12 ? 'eager' : 'lazy'}

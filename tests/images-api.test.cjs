@@ -317,9 +317,10 @@ test('DELETE /api/images removes references across characters and cleans up unre
   db.close();
 });
 
-test('GET and DELETE /api/images SQL uses the #76 partial index idx_messages_generated_images (EXPLAIN QUERY PLAN)', async () => {
+test('GET and DELETE /api/images use normalized generated_image_index without LIKE scans (EXPLAIN QUERY PLAN)', async () => {
   const db = createTestDb();
   try {
+    seedTestDb(db);
     const prepared = [];
     const originalPrepare = db.prepare.bind(db);
     db.prepare = sql => {
@@ -332,17 +333,67 @@ test('GET and DELETE /api/images SQL uses the #76 partial index idx_messages_gen
     await GET(makeGetRequest('http://localhost/api/images?characterId=char-alice'));
     await DELETE(makeDeleteRequest({ items: [{ url: '/api/files/generated/nonexistent.png' }] }));
 
-    const imageQueries = prepared.filter(sql => sql.includes('generatedImages'));
-    assert.ok(imageQueries.length >= 3, `expected image SELECT queries to be prepared, got: ${JSON.stringify(prepared)}`);
-    for (const sql of imageQueries) {
-      assert.ok(sql.includes(`%"generatedImages"%`), `SQL must filter by %"generatedImages"%: ${sql}`);
+    assert.equal(
+      prepared.some(sql => sql.includes('%"generatedImages"%')),
+      false,
+      `SQL must not scan messages.metadata via LIKE '%"generatedImages"%': ${JSON.stringify(prepared)}`,
+    );
+
+    const indexQueries = prepared.filter(sql => sql.includes('FROM generated_image_index'));
+    assert.ok(indexQueries.length >= 3, `expected generated_image_index SELECT queries, got: ${JSON.stringify(prepared)}`);
+    for (const sql of indexQueries) {
       const bindCount = (sql.match(/\?/g) ?? []).length;
       const plan = originalPrepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(bindCount).fill('char-alice'));
       assert.ok(
-        plan.some(row => String(row.detail).includes('idx_messages_generated_images')),
-        `expected EXPLAIN QUERY PLAN to use idx_messages_generated_images, got: ${JSON.stringify(plan)} for SQL: ${sql}`,
+        plan.some(row => String(row.detail).includes('idx_generated_image_index_')),
+        `expected EXPLAIN QUERY PLAN to use a generated_image_index index, got: ${JSON.stringify(plan)} for SQL: ${sql}`,
       );
     }
+  } finally {
+    db.close();
+  }
+});
+
+test('generated_image_index stays fast and accurate with 5,000+ unrelated messages and trigger updates', async () => {
+  const db = createTestDb();
+  try {
+    seedTestDb(db);
+    const insertMany = db.transaction(() => {
+      const stmt = db.prepare(`
+        INSERT INTO messages (id, conversation_id, role, content, created_at, seq, metadata)
+        VALUES (?, 'conv-1', 'assistant', 'plain text message', '2026-01-01T00:00:00.000Z', ?, '{}')
+      `);
+      for (let i = 0; i < 5000; i += 1) {
+        stmt.run(`bulk-msg-${i}`, 100 + i);
+      }
+    });
+    insertMany();
+
+    const { GET } = loadRoute(db);
+    const res1 = await GET(makeGetRequest('http://localhost/api/images?page=1&pageSize=2'));
+    assert.equal(res1.status, 200);
+    assert.equal(res1.body.total, 3);
+    assert.equal(res1.body.items.length, 2);
+
+    // Insert a brand-new message with an image after migration -> trigger must index it immediately
+    db.prepare(`
+      INSERT INTO messages (id, conversation_id, role, content, created_at, seq, metadata)
+      VALUES ('msg-new', 'conv-1', 'assistant', '', '2026-04-01T00:00:00.000Z', 9999, ?)
+    `).run(JSON.stringify({
+      generatedImages: [
+        { id: 'img-new', url: '/api/files/generated/newest.png', prompt: 'freshly inserted' },
+      ],
+    }));
+
+    const res2 = await GET(makeGetRequest('http://localhost/api/images?page=1&pageSize=2'));
+    assert.equal(res2.body.total, 4);
+    assert.equal(res2.body.items[0].url, '/api/files/generated/newest.png');
+
+    // Delete that message -> trigger must remove it from generated_image_index
+    db.prepare('DELETE FROM messages WHERE id = ?').run('msg-new');
+    const res3 = await GET(makeGetRequest('http://localhost/api/images?page=1&pageSize=2'));
+    assert.equal(res3.body.total, 3);
+    assert.notEqual(res3.body.items[0].url, '/api/files/generated/newest.png');
   } finally {
     db.close();
   }

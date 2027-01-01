@@ -2,9 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import { peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
+import { DEFAULT_THUMBNAIL_WIDTH, toThumbnailUrl, type ThumbnailWidth } from '@/lib/thumbnail-url';
 
 interface CachedGalleryImageProps {
   url: string;
+  thumbnail?: boolean;
+  thumbnailWidth?: ThumbnailWidth;
   className?: string;
   loading?: 'eager' | 'lazy';
   alt?: string;
@@ -13,29 +16,33 @@ interface CachedGalleryImageProps {
 }
 
 export default function CachedGalleryImage(props: CachedGalleryImageProps) {
-  return <CachedGalleryImageInner key={props.url} {...props} />;
+  const displayUrl = props.thumbnail
+    ? toThumbnailUrl(props.url, props.thumbnailWidth ?? DEFAULT_THUMBNAIL_WIDTH)
+    : props.url;
+  return <CachedGalleryImageInner key={displayUrl} {...props} displayUrl={displayUrl} />;
 }
 
 function CachedGalleryImageInner({
   url,
+  displayUrl,
   className,
   loading,
   alt = '',
   placeholderClassName,
   loadingLabel,
-}: CachedGalleryImageProps) {
-  const [src, setSrc] = useState(() => peekImageBlobUrl(url) || '');
+}: CachedGalleryImageProps & { displayUrl: string }) {
+  const [src, setSrc] = useState(() => peekImageBlobUrl(displayUrl) || '');
 
   useEffect(() => {
     let cancelled = false;
-    void warmImageBlob(url).then((objectUrl) => {
+    void warmImageBlob(displayUrl).then((objectUrl) => {
       if (cancelled) return;
-      setSrc(objectUrl || url);
+      setSrc(objectUrl || displayUrl);
     });
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [displayUrl]);
 
   if (!src) {
     return (

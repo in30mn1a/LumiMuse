@@ -12,6 +12,7 @@
  */
 
 import * as crypto from 'crypto';
+import type Database from 'better-sqlite3';
 import { getDb } from '@/lib/db';
 import { computeReorderedSortOrders } from '@/lib/preset-entry-order';
 import {
@@ -134,8 +135,7 @@ export function listPresetsWithCounts(): Array<PromptPreset & { entry_count: num
   }));
 }
 
-export function getPreset(id: string): PromptPreset | null {
-  const db = getDb();
+export function getPreset(id: string, db: Database.Database = getDb()): PromptPreset | null {
   const row = db.prepare('SELECT * FROM prompt_presets WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   return row ? rowToPreset(row) : null;
 }
@@ -213,8 +213,7 @@ export function deletePreset(id: string): void {
   })();
 }
 
-export function listEntries(presetId: string): PresetEntry[] {
-  const db = getDb();
+export function listEntries(presetId: string, db: Database.Database = getDb()): PresetEntry[] {
   const rows = db.prepare(
     'SELECT * FROM prompt_preset_entries WHERE preset_id = ? ORDER BY sort_order ASC, id ASC'
   ).all(presetId) as Record<string, unknown>[];

@@ -31,6 +31,7 @@ import { applyCharacterItem, undoCharacterItem } from './proposal-targets/charac
 import { applyMessageItem, undoMessageItem } from './proposal-targets/message';
 import { applyWorkItem, executeWithWorkMergeUnits, undoWorkItem } from './proposal-targets/works';
 import { applyPresetItem, undoPresetItem } from './proposal-targets/preset';
+import { applyTaskModelItem, undoTaskModelItem } from './proposal-targets/task-model';
 
 export type { ProposalApplyResult };
 
@@ -75,6 +76,8 @@ function applyItem(db: Database.Database, proposal: ProposalRow, item: ProposalI
       return applyWorkItem(db, proposal, descriptor, evidence, now);
     case 'preset':
       return applyPresetItem(db, descriptor, now);
+    case 'task_model':
+      return applyTaskModelItem(db, proposal, descriptor, now);
     default:
       return assertNever(descriptor);
   }
@@ -100,6 +103,9 @@ function undoItem(db: Database.Database, proposal: ProposalRow, item: ProposalIt
       return [];
     case 'preset':
       undoPresetItem(db, descriptor, result, now);
+      return [];
+    case 'task_model':
+      undoTaskModelItem(db, proposal, descriptor, result, now);
       return [];
     default:
       return assertNever(descriptor);

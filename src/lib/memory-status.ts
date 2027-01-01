@@ -103,6 +103,7 @@ export function getMemorySystemStatus(
       extraction: statusCounts(db, 'memory_tasks', queueStatuses, characterId),
       profile: statusCounts(db, 'character_memory_profile_update_tasks', queueStatuses, characterId),
       embedding: embeddingTasks,
+      works: statusCounts(db, 'character_works_update_tasks', queueStatuses, characterId),
     },
     candidates: statusCounts(db, 'memory_extraction_candidates', ['repairable', 'ignored'], characterId),
     profile: memoryProfileOverview(db, characterId),

@@ -5,8 +5,10 @@
  * 所有读取/校验/标注/批准/撤销/卡片渲染都通过 classifyProposalItem() 获得强类型判别联合，
  * 避免在多处散落 `'key' in before` 探测或对 `after: unknown` 做强制类型断言。
  */
-import type { MemoryCategory, MemoryKind, PresetMarkerKey, WorkEntry, WorkStatus, WorkType } from '@/types';
+import type { MemoryCategory, MemoryKind, PresetMarkerKey, ReasoningEffort, WorkEntry, WorkStatus, WorkType } from '@/types';
 import type { MemoryBusinessSnapshot } from '@/lib/memory-mutations';
+import type { CharacterStoredTaskModelFields } from '@/lib/character-task-models';
+import type { TaskPromptKind } from '@/lib/task-model-prompts';
 
 export const PROPOSAL_ITEM_OPS = [
   'create',
@@ -22,13 +24,13 @@ export type ProposalItemOp = (typeof PROPOSAL_ITEM_OPS)[number];
 
 export type ProposalItemState = 'pending' | 'applied' | 'rejected' | 'stale' | 'failed' | 'undone' | 'reported';
 export type ProposalStatus = 'pending' | 'decided';
-export type ProposalTarget = 'memory' | 'character' | 'message' | 'works' | 'preset';
+export type ProposalTarget = 'memory' | 'character' | 'message' | 'works' | 'preset' | 'task_model';
 
 /** 没有原文依据时 evidence.note 以这句开头，后面可以写原因；卡片会醒目标出。 */
 export const NO_EVIDENCE_NOTE = '无原文依据';
 export const MAX_PROPOSAL_ITEMS = 50;
 
-/** 生成提案卡片的 6 个 Agent 写工具名（服务端工具与前端消息列表共用，避免漏加工具）。 */
+/** 生成提案卡片的 7 个 Agent 写工具名（服务端工具与前端消息列表共用，避免漏加工具）。 */
 export const PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_memory_proposal',
   'create_character_proposal',
@@ -36,6 +38,7 @@ export const PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_message_proposal',
   'create_works_proposal',
   'create_preset_proposal',
+  'create_task_model_proposal',
 ]);
 
 /** 角色卡文本字段单一真源；运行配置与头像继续由角色编辑器管理。 */
@@ -251,12 +254,48 @@ export interface PresetScriptAfter {
   edits: PresetTextEdit[];
 }
 
+/** 角色任务模型配置修改前快照；provider_names 记录涉及接口的友好名称供卡片展示。 */
+export interface CharacterTaskModelsBefore {
+  id: string;
+  name: string;
+  snapshot: CharacterStoredTaskModelFields;
+  provider_names: Record<string, string>;
+}
+
+/** 任务模型提示词修改前快照；existed=false 表示修改前该模型未配置（content 为 ''）。 */
+export interface TaskModelPromptBefore {
+  kind: TaskPromptKind;
+  model: string;
+  existed: boolean;
+  content: string;
+  affected_characters: Array<{ id: string; name: string }>;
+}
+
+/**
+ * 角色任务模型修改的稀疏 patch：只含实际变化的字段。
+ * reasoning map 存增量变更 `{ [model]: ReasoningEffort | null }`（null 表示删除该模型键），
+ * 批准时与 snapshot 合并并写入完整结果到 result_json。
+ */
+export interface CharacterTaskModelsAfter {
+  background_provider_id?: string;
+  background_model?: string;
+  image_prompt_model?: string;
+  background_reasoning_by_model?: Record<string, ReasoningEffort | null>;
+  image_prompt_reasoning_by_model?: Record<string, ReasoningEffort | null>;
+}
+
+export interface TaskModelPromptAfter {
+  content: string;
+  edits?: PresetTextEdit[];
+}
+
 /** before_json 的形状：记忆 create 为 null。 */
 export type ProposalBefore =
   | { memories: ProposalMemoryTarget[] }
   | { candidate: ProposalCandidateTarget }
   | { character: ProposalCharacterTarget }
   | { character_creation: { id: string } }
+  | { character_task_models: CharacterTaskModelsBefore }
   | { message: ProposalMessageTarget }
   | { work: WorkEntry }
   | { work_creation: { character_id: string } }
@@ -265,6 +304,7 @@ export type ProposalBefore =
   | { preset_entry_deletion: PresetEntryDeletionBefore }
   | { preset_settings: PresetSettingsBefore }
   | { preset_script: PresetScriptBefore }
+  | { task_model_prompt: TaskModelPromptBefore }
   | null;
 
 export interface CreatedProposalItem {
@@ -368,6 +408,8 @@ export type ProposalItemDescriptor =
   | { kind: 'preset_entry_delete'; target: 'preset'; op: 'retire'; before: PresetEntryDeletionBefore }
   | { kind: 'preset_settings_update'; target: 'preset'; op: 'update'; before: PresetSettingsBefore; after: PresetSettingsAfter }
   | { kind: 'preset_script_update'; target: 'preset'; op: 'update'; before: PresetScriptBefore; after: PresetScriptAfter }
+  | { kind: 'character_task_models_update'; target: 'task_model'; op: 'update'; before: CharacterTaskModelsBefore; after: CharacterTaskModelsAfter }
+  | { kind: 'task_model_prompt_update'; target: 'task_model'; op: 'update'; before: TaskModelPromptBefore; after: TaskModelPromptAfter }
   | { kind: 'invalid'; target: ProposalTarget | 'unknown'; op: ProposalItemOp; reason: string };
 
 export function candidateTaskSucceeded(task: ProposalCandidateTask | null): boolean {
@@ -404,6 +446,14 @@ function readPresetScriptAfter(value: unknown): PresetScriptAfter | null {
     content: value.content,
     edits: Array.isArray(value.edits) ? value.edits as PresetTextEdit[] : [],
   };
+}
+
+/** 任务模型系统提示词的 after：保留稀疏 edits（未提供时只有 content），供省略 after 的轻量调用安全分类。 */
+function readTaskModelPromptAfter(value: unknown): TaskModelPromptAfter | null {
+  if (!isPlainObject(value) || typeof value.content !== 'string') return null;
+  return Array.isArray(value.edits)
+    ? { content: value.content, edits: value.edits as PresetTextEdit[] }
+    : { content: value.content };
 }
 
 /**
@@ -488,6 +538,34 @@ export function classifyProposalItem(
       target: 'preset',
       op: 'update',
       before: before.preset_script,
+      after: parsedAfter,
+    };
+  }
+  if ('character_task_models' in before) {
+    if (op !== 'update' || !isPlainObject(before.character_task_models) || !isPlainObject(before.character_task_models.snapshot)) {
+      return { kind: 'invalid', target: 'task_model', op, reason: '角色任务模型提案格式不正确' };
+    }
+    return {
+      kind: 'character_task_models_update',
+      target: 'task_model',
+      op: 'update',
+      before: before.character_task_models,
+      after: asRecord(after) as CharacterTaskModelsAfter,
+    };
+  }
+  if ('task_model_prompt' in before) {
+    if (op !== 'update' || !isPlainObject(before.task_model_prompt)) {
+      return { kind: 'invalid', target: 'task_model', op, reason: `${op} 不能用于任务模型提示词修改` };
+    }
+    const parsedAfter = after === undefined ? { content: '' } : readTaskModelPromptAfter(after);
+    if (!parsedAfter) {
+      return { kind: 'invalid', target: 'task_model', op, reason: '任务模型提示词修改缺少有效正文' };
+    }
+    return {
+      kind: 'task_model_prompt_update',
+      target: 'task_model',
+      op: 'update',
+      before: before.task_model_prompt,
       after: parsedAfter,
     };
   }
@@ -630,6 +708,8 @@ export function proposalOpLabelKey(descriptor: ProposalItemDescriptor): string {
     case 'preset_entry_update':    return 'agent.proposal.op.presetEntryUpdate';
     case 'preset_settings_update': return 'agent.proposal.op.presetSettingsUpdate';
     case 'preset_script_update':   return 'agent.proposal.op.presetScriptUpdate';
+    case 'character_task_models_update': return 'agent.proposal.op.taskModelCharacterUpdate';
+    case 'task_model_prompt_update':     return 'agent.proposal.op.taskModelPromptUpdate';
     case 'memory_create':
     case 'memory_update':
     case 'memory_retire':

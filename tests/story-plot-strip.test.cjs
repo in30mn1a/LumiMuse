@@ -33,6 +33,7 @@ require.extensions['.ts'] = function loadTs(module, filename) {
 
 const {
   collapseDropBlocks,
+  createStreamingPresetTagStripper,
   LEGACY_STORY_PLOT_TAGS,
   PROTOCOL_TAG_PREFIXES,
   stripByPresetRules,
@@ -612,4 +613,193 @@ test('drop 闭合后的 <!--</think>--> 哨兵注释在全量、流式与 collap
     stripByPresetRules('<think_nya>思考</think_nya><!--</think>-->\n<game>正文</game>', ['game', '#think', '#think_nya']),
     '正文',
   );
+});
+
+// ============================================================
+// createStreamingPresetTagStripper 增量剥离器：逐片等价性与线性扩展
+// ============================================================
+
+function assertIncrementalParity(full, rules, chunkSizes, label) {
+  const stripper = createStreamingPresetTagStripper(rules);
+  let raw = '';
+  let incremental = '';
+  let offset = 0;
+  let chunkIndex = 0;
+
+  while (offset < full.length) {
+    const size = chunkSizes[chunkIndex % chunkSizes.length];
+    const chunk = full.slice(offset, offset + size);
+    offset += size;
+    chunkIndex += 1;
+    raw += chunk;
+
+    const delta = stripper.push(chunk);
+    incremental += delta;
+    const expected = stripByPresetRulesForStreamingChunk(raw, rules);
+    assert.equal(
+      incremental,
+      expected,
+      `${label} (sizes=${chunkSizes.join(',')}, offset=${offset}): incremental=${JSON.stringify(incremental)} expected=${JSON.stringify(expected)}`,
+    );
+  }
+}
+
+test('createStreamingPresetTagStripper 参数化规则在 1-byte 与混合分片下逐片等价', () => {
+  const cases = [
+    [
+      'think+scene+content',
+      ['content', 'scene', '#think'],
+      '<think>思考草稿</think>\n\n<scene>客厅</scene>\n\n<content>\n第一段。\n\n第二段。\n</content>',
+    ],
+    [
+      'inline drop layout merge',
+      ['content', 'scene', '#think'],
+      '<scene>客厅</scene>\n\n<think>思考</think>\n\n<content>正文ABC</content>',
+    ],
+    [
+      'self-closing drop and block',
+      ['content', '#think'],
+      '  <think/> \n<content/>正文<think/>  后文',
+    ],
+    [
+      'nested blocks and empty inner block',
+      ['outer', 'inner'],
+      '<outer>\n  <inner>  甲  </inner>  <inner></inner>  乙  </outer>',
+    ],
+    [
+      'tilde drop rule and case insensitivity',
+      ['content', '#draft_notes~'],
+      '<DRAFT_NOTES~>private <draft_notes~> nested</DRAFT_NOTES~><CONTENT>reply</content>',
+    ],
+    [
+      'drop trailing sentinel comments',
+      ['game', '#think_nya', '#think'],
+      '<think_nya>\n思考\n</think_nya><!--</think>-->\n<game>\n正文内容\n</game>',
+    ],
+    [
+      'drop trailing comment with spaces and layout merge',
+      ['game', '#think_nya'],
+      '前文\n<think_nya>思考</think_nya> <!-- </think> --> \n后文',
+    ],
+    [
+      'drop followed by non-comment and normal comment',
+      ['game', '#think_nya'],
+      '<!--普通注释--><think_nya>思考</think_nya><!not-comment><game>正文</game>',
+    ],
+    [
+      'ambiguous mid-stream block open that closes',
+      ['content', '#think'],
+      '前言  <content>  正文  </content>  后文',
+    ],
+    [
+      'ambiguous mid-stream block open that never closes',
+      ['content', '#think'],
+      '她说 <content> 是标签符号',
+    ],
+    [
+      'unmatched block close trailing vs followed by text',
+      ['content'],
+      '正文  </content>  继续  </content>  ',
+    ],
+    [
+      'partial tag that turns out not to be a rule tag',
+      ['content', '#think'],
+      '  <cat>普通标签</cat>  正文',
+    ],
+    [
+      'quoted gt inside tag attribute',
+      ['content'],
+      '<content data-x="a>b">正文</content>',
+    ],
+    [
+      'empty rules passthrough',
+      [],
+      '  <content>原样保留</content>  ',
+    ],
+  ];
+
+  for (const [label, rules, full] of cases) {
+    assertIncrementalParity(full, rules, [1], label);
+    assertIncrementalParity(full, rules, [2, 7, 1, 9, 3], label);
+    assertIncrementalParity(full, rules, [5, 3, 11], label);
+  }
+});
+
+test('createStreamingPresetTagStripper 旧 story_plot 规则在 1-byte 与混合分片下逐片等价', () => {
+  const rules = ['story_plot'];
+  const cases = [
+    [
+      'full story_plot with scene and w2g',
+      '<story_plot><story_scene><date>D</date><location>L</location></story_scene>'
+      + '<story_body>\n正文第一句。\n正文第二句。\n</story_body>'
+      + '<story_after_format>\n<w2g>A：继续</w2g>\n</story_after_format></story_plot>',
+    ],
+    [
+      'story_plot with inline scene and story_done',
+      '  \n<story_plot><story_body>前半<story_scene><date>X</date></story_scene>后半</story_body>'
+      + '<story_after_format>  <story_done/>  </story_after_format></story_plot>',
+    ],
+    [
+      'self-closing story_plot',
+      ' <story_plot/> ',
+    ],
+    [
+      'non story_plot passthrough with leading whitespace',
+      '  <story_plot2>普通文本</story_plot2>  ',
+    ],
+    [
+      'plain text passthrough',
+      '  普通中文叙述 <tag>保留</tag>',
+    ],
+    [
+      'partial protocol prefix abort',
+      '<story_plot><story_body>正文<story_sce',
+    ],
+  ];
+
+  for (const [label, full] of cases) {
+    assertIncrementalParity(full, rules, [1], label);
+    assertIncrementalParity(full, rules, [2, 7, 1, 9, 3], label);
+    assertIncrementalParity(full, rules, [4, 13, 2], label);
+  }
+});
+
+test('createStreamingPresetTagStripper 1000 片 60KB 输入保持线性时间且结果一致', () => {
+  const chunkCount = 1000;
+  const scenarios = [
+    {
+      name: 'parameterized prose',
+      rules: ['content', 'scene', '#think'],
+      full: `<think>思考草稿</think>\n<scene>客厅</scene>\n<content>${'这是一段持续流式输出的长正文内容。'.repeat(3500)}</content>`,
+    },
+    {
+      name: 'legacy story_plot',
+      rules: ['story_plot'],
+      full: `<story_plot><story_scene><date>2026-07-28</date></story_scene><story_body>${'这是一段旧协议长正文内容。'.repeat(4500)}</story_body><story_after_format><story_done/></story_after_format></story_plot>`,
+    },
+    {
+      name: 'repeated inline drop tags',
+      rules: ['content', '#think_nya'],
+      full: `<content>${'<think_nya>草稿</think_nya><!--</think>-->正文片段。'.repeat(1200)}</content>`,
+    },
+  ];
+
+  for (const { name, rules, full } of scenarios) {
+    const chunkSize = Math.ceil(full.length / chunkCount);
+    const chunks = [];
+    for (let offset = 0; offset < full.length; offset += chunkSize) {
+      chunks.push(full.slice(offset, offset + chunkSize));
+    }
+
+    const startedAt = performance.now();
+    const stripper = createStreamingPresetTagStripper(rules);
+    let emitted = '';
+    for (const chunk of chunks) {
+      emitted += stripper.push(chunk);
+    }
+    const elapsedMs = performance.now() - startedAt;
+
+    assert.equal(emitted, stripByPresetRules(full, rules), `${name}: 输出应与全量剥离一致`);
+    assert.ok(elapsedMs < 250, `${name}: ${chunks.length} 片 (${full.length} 字符) 耗时 ${elapsedMs.toFixed(1)}ms，疑似超线性`);
+  }
 });

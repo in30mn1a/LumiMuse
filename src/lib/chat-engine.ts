@@ -36,18 +36,53 @@ import { publicErrorMessage } from '@/lib/public-error';
 import { restoreSensitiveImageTagsToPrompt } from '@/lib/image-prompt-sensitive-tags';
 import {
   collapseDropBlocks,
+  createStreamingPresetTagStripper,
   stripByPresetRules,
   stripByPresetRulesForStreamingChunk,
 } from '@/lib/story-plot-strip';
 
+const STREAMING_TIMESTAMP_PARTIAL_RE = /^\s*(?:\[(?:\d{0,4}|\d{4}[-/][\d/:\sA-Za-z-]*))?$/;
+
 /** 清理 AI 回复中可能残留的时间戳前缀 */
 function stripTimestampPrefix(text: string, streaming = false): string {
   // 分片可能停在左括号、日期或时间中间。只暂存疑似前缀，结束时按完整格式判断。
-  if (streaming && /^\s*(?:\[(?:\d{0,4}|\d{4}[-/][\d/:\sA-Za-z-]*))?$/.test(text)) return '';
+  if (streaming && STREAMING_TIMESTAMP_PARTIAL_RE.test(text)) return '';
   // 匹配开头的 [2026-05-13 14:30] 或 [2026/05/13 14:30] 等格式。
   // 日期后可带可选的英文星期缩写（[2026-08-02 Sun 14:30]）——消息时间戳已含星期，
   // 模型照历史消息的样子误输出时，只匹配不带星期会漏掉。
   return text.replace(/^\s*\[\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+[A-Za-z]{3})?\s+\d{1,2}:\d{2}(?::\d{2})?\]\s*/, '');
+}
+
+function createStreamingTimestampStripper() {
+  let state: 'buffering' | 'skipping_ws' | 'done' = 'buffering';
+  let stripped = false;
+  let pending = '';
+
+  return {
+    isResolved: () => state === 'done',
+    wasStripped: () => stripped,
+    push(chunk: string): string {
+      if (!chunk) return '';
+      if (state === 'done') return chunk;
+      if (state === 'skipping_ws') {
+        const next = chunk.replace(/^\s+/, '');
+        if (!next) return '';
+        state = 'done';
+        return next;
+      }
+      pending += chunk;
+      if (STREAMING_TIMESTAMP_PARTIAL_RE.test(pending)) return '';
+      const next = stripTimestampPrefix(pending, false);
+      stripped = next !== pending;
+      pending = '';
+      if (stripped && !next) {
+        state = 'skipping_ws';
+        return '';
+      }
+      state = 'done';
+      return next;
+    },
+  };
 }
 
 /** 工具可能把时间戳放进 <game>。外层已清理过时，保留正文自己的日期。 */
@@ -908,36 +943,42 @@ export async function runChat(
       const text = stripTimestampPrefix(raw, streaming);
       return isStoryStrip ? unwrapPresetBody(text, stripTags, text !== raw, streaming) : text;
     };
-    let streamBuffer = '';
-    let streamBufferFlushedLen = 0;
+    const outerTimestamp = createStreamingTimestampStripper();
+    const tagStripper = isStoryStrip ? createStreamingPresetTagStripper(stripTags) : null;
+    const innerTimestamp = isStoryStrip ? createStreamingTimestampStripper() : null;
+    let receivedAnyChunk = false;
+    let emittedLength = 0;
     const streamCallbacks = {
       onChunk: (text: string) => {
-        if (!isStoryStrip && streamBufferFlushedLen > 0) {
-          emit(text);
-          return;
+        if (!text) return;
+        receivedAnyChunk = true;
+        const afterOuter = outerTimestamp.push(text);
+        if (!afterOuter) return;
+        let delta = afterOuter;
+        if (tagStripper && innerTimestamp) {
+          const stripped = tagStripper.push(afterOuter);
+          if (!stripped) return;
+          delta = outerTimestamp.wasStripped() ? stripped : innerTimestamp.push(stripped);
         }
-        streamBuffer += text;
-        // 当前已剥离的内容应是 buffer 的安全前缀
-        const stripped = visibleText(streamBuffer, true);
-        if (stripped.length > streamBufferFlushedLen) {
-          emit(stripped.slice(streamBufferFlushedLen));
-          streamBufferFlushedLen = stripped.length;
-          if (!isStoryStrip) streamBuffer = '';
+        if (delta) {
+          emit(delta);
+          emittedLength += delta.length;
         }
       },
       onDone: async (rawText: string) => {
-        if (streamBuffer) {
+        if (receivedAnyChunk && (isStoryStrip || !outerTimestamp.isResolved())) {
           // 流式扫描器会暂存尾部空白或可能跨 chunk 的协议前缀；EOF/abort 时用最终
           // 剥离结果补发仍未发送的安全后缀，保证前端累积文本与最终落库内容一致。
-          const streamedPrefix = visibleText(streamBuffer, true);
           const finalStripped = visibleText(rawText, false);
-          if (
-            streamedPrefix.length === streamBufferFlushedLen
-            && finalStripped.startsWith(streamedPrefix)
-            && finalStripped.length > streamBufferFlushedLen
-          ) {
-            emit(finalStripped.slice(streamBufferFlushedLen));
-            streamBufferFlushedLen = finalStripped.length;
+          if (finalStripped.length > emittedLength) {
+            const streamedPrefix = visibleText(rawText, true);
+            if (
+              streamedPrefix.length === emittedLength
+              && finalStripped.startsWith(streamedPrefix)
+            ) {
+              emit(finalStripped.slice(emittedLength));
+              emittedLength = finalStripped.length;
+            }
           }
         }
         await saveAssistantMessage(rawText);

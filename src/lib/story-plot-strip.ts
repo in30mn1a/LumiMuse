@@ -22,22 +22,42 @@ const DROP_PREFIX = '#';
 
 const RAW_NAME_RE = /^[A-Za-z][A-Za-z0-9_~-]*$/;
 
-/** 酒馆 SPreset 等思考块闭合后常附带的哨兵注释（如 `</think_nya><!--</think>-->`）。 */
-const DROP_TRAILING_COMMENT_RE = /^\s*<!--\s*<\/think>\s*-->/i;
+function matchDropTrailingComment(
+  text: string,
+  start: number,
+): { kind: 'match'; end: number } | { kind: 'prefix' } | { kind: 'none' } {
+  let index = start;
+  while (index < text.length && /\s/.test(text[index])) index += 1;
+  if (index >= text.length) return { kind: 'none' };
 
-function couldBeDropTrailingCommentPrefix(text: string): boolean {
-  const trimmed = text.replace(/^\s+/, '');
-  if (!trimmed) return false;
-  if (trimmed.length <= 4) return '<!--'.startsWith(trimmed);
-  if (!trimmed.startsWith('<!--')) return false;
-  let rest = trimmed.slice(4).replace(/^\s+/, '');
-  if (!rest) return true;
-  const lowerRest = rest.toLowerCase();
-  if (lowerRest.length <= 8) return '</think>'.startsWith(lowerRest);
-  if (!lowerRest.startsWith('</think>')) return false;
-  rest = rest.slice(8).replace(/^\s+/, '');
-  if (!rest) return true;
-  return '-->'.startsWith(rest);
+  const open = '<!--';
+  for (let offset = 0; offset < open.length; offset += 1) {
+    if (index >= text.length) return { kind: 'prefix' };
+    if (text[index] !== open[offset]) return { kind: 'none' };
+    index += 1;
+  }
+
+  while (index < text.length && /\s/.test(text[index])) index += 1;
+  if (index >= text.length) return { kind: 'prefix' };
+
+  const body = '</think>';
+  for (let offset = 0; offset < body.length; offset += 1) {
+    if (index >= text.length) return { kind: 'prefix' };
+    if (text[index].toLowerCase() !== body[offset]) return { kind: 'none' };
+    index += 1;
+  }
+
+  while (index < text.length && /\s/.test(text[index])) index += 1;
+  if (index >= text.length) return { kind: 'prefix' };
+
+  const close = '-->';
+  for (let offset = 0; offset < close.length; offset += 1) {
+    if (index >= text.length) return { kind: 'prefix' };
+    if (text[index] !== close[offset]) return { kind: 'none' };
+    index += 1;
+  }
+
+  return { kind: 'match', end: index };
 }
 
 /** 解析单条 tag 规则，返回 [mode, name]；非法返回 null。 */
@@ -273,14 +293,13 @@ function transformParameterizedTags(
         const closedDrop = dropStack.pop();
         if (dropStack.length === 0) {
           let closeEnd = token.end;
-          const afterClose = rawText.slice(closeEnd);
-          const trailingComment = DROP_TRAILING_COMMENT_RE.exec(afterClose);
-          if (trailingComment) {
-            closeEnd += trailingComment[0].length;
+          const trailingComment = matchDropTrailingComment(rawText, closeEnd);
+          if (trailingComment.kind === 'match') {
+            closeEnd = trailingComment.end;
             while (index + 1 < tokens.length && tokens[index + 1].start < closeEnd) {
               index += 1;
             }
-          } else if (streaming && couldBeDropTrailingCommentPrefix(afterClose)) {
+          } else if (streaming && trailingComment.kind === 'prefix') {
             stoppedAtDropComment = true;
             cursor = closeEnd;
             break;
@@ -444,7 +463,7 @@ function stripKnownContainers(text: string): string {
     .replace(/<\/?story_body(?:\s[^>]*)?>/g, '')
     .replace(/<\/?story_after_format(?:\s[^>]*)?>/g, '')
     .replace(/<story_done\s*\/>/g, '')
-    .replace(/<\/?story_(?:plot|body|after_format|scene)[^>]*$/g, '');
+    .replace(/<\/?story_(?:plot|body|after_format|scene|done)[^>]*$/g, '');
   return dropTrailingProtocolPrefix(stripped);
 }
 
@@ -633,8 +652,8 @@ export function collapseDropBlocks(rawText: string, rules: string[]): string {
       if (token.kind === 'close' && token.name === activeDrop) {
         activeDrop = null;
         cursor = token.end;
-        const trailingComment = DROP_TRAILING_COMMENT_RE.exec(rawText.slice(cursor));
-        if (trailingComment) cursor += trailingComment[0].length;
+        const trailingComment = matchDropTrailingComment(rawText, cursor);
+        if (trailingComment.kind === 'match') cursor = trailingComment.end;
       }
       continue;
     }
@@ -655,4 +674,617 @@ export function stripByPresetRulesForStreamingChunk(partialText: string, rules: 
     return stripStoryPlotForStreamingChunk(partialText);
   }
   return transformParameterizedTags(partialText, rules, true).text;
+}
+
+// ---------- 增量流式剥离器（O(chunk_len)） ----------
+
+export interface StreamingPresetTagStripper {
+  push(chunk: string): string;
+}
+
+function isAllWhitespace(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    if (!/\s/.test(text[index])) return false;
+  }
+  return true;
+}
+
+function splitTrailingWhitespace(text: string): [string, string] {
+  let end = text.length;
+  while (end > 0 && /\s/.test(text[end - 1])) end -= 1;
+  return [text.slice(0, end), text.slice(end)];
+}
+
+function stripLeadingWhitespace(text: string): string {
+  let start = 0;
+  while (start < text.length && /\s/.test(text[start])) start += 1;
+  return start === 0 ? text : text.slice(start);
+}
+
+function stripLeadingLayoutWhitespace(text: string): string {
+  let start = 0;
+  while (start < text.length && isLayoutWhitespace(text[start])) start += 1;
+  return start === 0 ? text : text.slice(start);
+}
+
+function couldBeLegacyOpenTagPrefix(suffix: string, prefix: string): boolean {
+  if (prefix.startsWith(suffix)) return true;
+  if (!suffix.startsWith(prefix)) return false;
+  const boundary = suffix[prefix.length];
+  return boundary !== undefined && /\s/.test(boundary);
+}
+
+function couldBeLegacyBodyPartialTag(suffix: string): boolean {
+  if (PROTOCOL_TAG_PREFIXES.some(prefix => prefix.startsWith(suffix))) return true;
+  if (/^<\/?story_(?:plot|body|after_format|scene)(?:\s|$)/.test(suffix)) return true;
+  return /^<story_done\s*\/?$/.test(suffix);
+}
+
+function isKnownLegacyContainerTag(tag: string): boolean {
+  return /^<\/?story_(?:plot|body|after_format)(?:\s[^>]*)?>$/.test(tag)
+    || /^<story_done\s*\/>$/.test(tag);
+}
+
+function createLegacyStoryPlotStreamStripper(): StreamingPresetTagStripper {
+  type Phase =
+    | 'head'
+    | 'before_body'
+    | 'in_body'
+    | 'in_scene'
+    | 'after_body'
+    | 'in_after_format'
+    | 'passthrough'
+    | 'done';
+
+  let phase: Phase = 'head';
+  let headBuffer = '';
+  let tail = '';
+  let bodyHasEmitted = false;
+  let afterHasEmitted = false;
+  let pendingWhitespace = '';
+
+  const appendSectionText = (text: string, isAfterFormat: boolean): string => {
+    if (!text) return '';
+    const hasEmitted = isAfterFormat ? afterHasEmitted : bodyHasEmitted;
+    let visible = hasEmitted ? text : stripLeadingWhitespace(text);
+    if (!visible) return '';
+    if (isAllWhitespace(visible)) {
+      pendingWhitespace += visible;
+      return '';
+    }
+    const [core, trailingWs] = splitTrailingWhitespace(visible);
+    let out = '';
+    if (isAfterFormat && !afterHasEmitted) {
+      if (bodyHasEmitted) out += '\n\n';
+      afterHasEmitted = true;
+    } else if (!isAfterFormat && !bodyHasEmitted) {
+      bodyHasEmitted = true;
+    }
+    out += pendingWhitespace + core;
+    pendingWhitespace = trailingWs;
+    return out;
+  };
+
+  const processBeforeTag = (
+    input: string,
+    openRe: RegExp,
+    openPrefix: string,
+    nextPhase: 'in_body' | 'in_after_format',
+  ): string => {
+    const buf = tail + input;
+    const match = openRe.exec(buf);
+    if (match) {
+      tail = '';
+      phase = nextPhase;
+      return processChunk(buf.slice(match.index + match[0].length));
+    }
+    const lastOpen = buf.lastIndexOf('<');
+    if (lastOpen >= 0) {
+      const suffix = buf.slice(lastOpen);
+      tail = !suffix.includes('>') && couldBeLegacyOpenTagPrefix(suffix, openPrefix) ? suffix : '';
+    } else {
+      tail = '';
+    }
+    return '';
+  };
+
+  const processSection = (input: string, isAfterFormat: boolean): string => {
+    const buf = tail + input;
+    tail = '';
+    let out = '';
+    let cursor = 0;
+
+    while (cursor < buf.length) {
+      const start = buf.indexOf('<', cursor);
+      if (start < 0) {
+        out += appendSectionText(buf.slice(cursor), isAfterFormat);
+        break;
+      }
+      if (start > cursor) {
+        out += appendSectionText(buf.slice(cursor, start), isAfterFormat);
+      }
+      const closeBracket = buf.indexOf('>', start + 1);
+      if (closeBracket < 0) {
+        const rest = buf.slice(start);
+        if (couldBeLegacyBodyPartialTag(rest)) {
+          tail = rest;
+          break;
+        }
+        out += appendSectionText('<', isAfterFormat);
+        cursor = start + 1;
+        continue;
+      }
+
+      const tag = buf.slice(start, closeBracket + 1);
+      if (!isAfterFormat && tag === STORY_BODY_CLOSE) {
+        pendingWhitespace = '';
+        phase = 'after_body';
+        return out + processChunk(buf.slice(closeBracket + 1));
+      }
+      if (isAfterFormat && tag === STORY_AFTER_FORMAT_CLOSE) {
+        pendingWhitespace = '';
+        phase = 'done';
+        return out;
+      }
+      if (!isAfterFormat && /^<story_scene(?:\s[^>]*)?>$/.test(tag)) {
+        phase = 'in_scene';
+        return out + processChunk(buf.slice(closeBracket + 1));
+      }
+      if (isKnownLegacyContainerTag(tag)) {
+        cursor = closeBracket + 1;
+        continue;
+      }
+
+      out += appendSectionText('<', isAfterFormat);
+      cursor = start + 1;
+    }
+
+    return out;
+  };
+
+  const processChunk = (input: string): string => {
+    if (!input) return '';
+    switch (phase) {
+      case 'passthrough':
+        return input;
+      case 'done':
+        return '';
+      case 'head': {
+        headBuffer += input;
+        const source = stripLeadingWhitespace(headBuffer);
+        if (!source) return '';
+        if (!source.startsWith(STORY_PLOT_PREFIX)) {
+          if (STORY_PLOT_PREFIX.startsWith(source)) return '';
+          phase = 'passthrough';
+          const flushed = headBuffer;
+          headBuffer = '';
+          return flushed;
+        }
+        if (!isStoryPlotPrefix(source)) {
+          phase = 'passthrough';
+          const flushed = headBuffer;
+          headBuffer = '';
+          return flushed;
+        }
+        if (/^<story_plot\s*\/>/.test(source)) {
+          phase = 'done';
+          headBuffer = '';
+          return '';
+        }
+        const rootOpen = /^<story_plot(?:\s[^>]*)?>/.exec(source);
+        if (rootOpen) {
+          phase = 'before_body';
+          headBuffer = '';
+          return processChunk(source.slice(rootOpen[0].length));
+        }
+        const afterPrefix = source.slice(STORY_PLOT_PREFIX.length);
+        if (afterPrefix.startsWith('/') && afterPrefix.length > 1) {
+          phase = 'done';
+          headBuffer = '';
+        }
+        return '';
+      }
+      case 'before_body':
+        return processBeforeTag(input, /<story_body(?:\s[^>]*)?>/, '<story_body', 'in_body');
+      case 'in_body':
+        return processSection(input, false);
+      case 'in_scene': {
+        const buf = tail + input;
+        const closeIndex = buf.indexOf(STORY_SCENE_CLOSE);
+        if (closeIndex >= 0) {
+          tail = '';
+          phase = 'in_body';
+          return processChunk(buf.slice(closeIndex + STORY_SCENE_CLOSE.length));
+        }
+        const keepLen = STORY_SCENE_CLOSE.length - 1;
+        tail = buf.length > keepLen ? buf.slice(-keepLen) : buf;
+        return '';
+      }
+      case 'after_body':
+        return processBeforeTag(
+          input,
+          /<story_after_format(?:\s[^>]*)?>/,
+          '<story_after_format',
+          'in_after_format',
+        );
+      case 'in_after_format':
+        return processSection(input, true);
+    }
+  };
+
+  return {
+    push(chunk: string): string {
+      return processChunk(chunk);
+    },
+  };
+}
+
+function createParameterizedStreamStripper(rules: readonly ParsedTagRule[]): StreamingPresetTagStripper {
+  if (rules.length === 0) {
+    return { push: (chunk: string) => chunk };
+  }
+
+  const ruleModes = new Map(rules.map(rule => [rule.name, rule.mode]));
+  const ruleNames = rules.map(rule => rule.name);
+
+  let protocolActive = false;
+  let protocolAtHead = false;
+  let seenNonWhitespace = false;
+  let emittedAnyVisible = false;
+  let pendingWhitespace = '';
+  let skippingLayoutWhitespace = false;
+
+  const blockStack: { name: string; atStart: boolean }[] = [];
+  let activeDrop: DropContext | null = null;
+
+  let pendingTag = '';
+  let pendingTagQuote: '"' | "'" | null = null;
+
+  let postDropComment: { buffer: string; preserveLeadingLayout: boolean } | null = null;
+  let pendingUnmatchedClose: { rawTag: string; trailingWhitespace: string } | null = null;
+  let ambiguousBlock: {
+    name: string;
+    depth: number;
+    buffer: string;
+    pendingTag: string;
+    pendingTagQuote: '"' | "'" | null;
+  } | null = null;
+
+  const appendVisibleRaw = (text: string): string => {
+    if (!text || activeDrop !== null) return '';
+    let visible = text;
+    if (skippingLayoutWhitespace) {
+      visible = stripLeadingLayoutWhitespace(visible);
+      if (!visible) return '';
+      skippingLayoutWhitespace = false;
+    }
+
+    if (pendingUnmatchedClose !== null) {
+      if (isAllWhitespace(visible)) {
+        pendingUnmatchedClose.trailingWhitespace += visible;
+        return '';
+      }
+      const flushedTag = pendingUnmatchedClose.rawTag;
+      const afterTagWs = pendingUnmatchedClose.trailingWhitespace;
+      pendingUnmatchedClose = null;
+      const prefixOut = flushVisibleText(flushedTag);
+      if (afterTagWs) pendingWhitespace += afterTagWs;
+      return prefixOut + appendVisibleRaw(visible);
+    }
+
+    return flushVisibleText(visible);
+  };
+
+  const flushVisibleText = (text: string): string => {
+    if (!text || activeDrop !== null) return '';
+    let visible = text;
+    const activeBlock = blockStack[blockStack.length - 1];
+    if (activeBlock?.atStart) {
+      visible = stripLeadingWhitespace(visible);
+      if (!visible) return '';
+    }
+    if (protocolAtHead && !emittedAnyVisible) {
+      visible = stripLeadingWhitespace(visible);
+      if (!visible) return '';
+    }
+    if (isAllWhitespace(visible)) {
+      pendingWhitespace += visible;
+      return '';
+    }
+    const [core, trailingWs] = splitTrailingWhitespace(visible);
+    const out = pendingWhitespace + core;
+    pendingWhitespace = trailingWs;
+    seenNonWhitespace = true;
+    emittedAnyVisible = true;
+    if (activeBlock) activeBlock.atStart = false;
+    return out;
+  };
+
+  const flushPendingUnmatchedCloseForNonWhitespace = (): string => {
+    if (pendingUnmatchedClose === null) return '';
+    const { rawTag, trailingWhitespace } = pendingUnmatchedClose;
+    pendingUnmatchedClose = null;
+    const out = flushVisibleText(rawTag);
+    if (trailingWhitespace) pendingWhitespace += trailingWhitespace;
+    return out;
+  };
+
+  const handleCompleteTag = (
+    rawTag: string,
+    parsed: Omit<ParsedTagToken, 'start' | 'end' | 'pairIndex'> | null,
+  ): { out: string; enteredAmbiguous?: boolean } => {
+    if (activeDrop !== null) {
+      if (parsed && parsed.mode === 'drop' && parsed.name === activeDrop.name && parsed.kind === 'close') {
+        const closedDrop = activeDrop;
+        activeDrop = null;
+        postDropComment = { buffer: '', preserveLeadingLayout: closedDrop.preserveLeadingLayout };
+      }
+      return { out: '' };
+    }
+
+    let out = '';
+    if (pendingUnmatchedClose !== null) {
+      out += flushPendingUnmatchedCloseForNonWhitespace();
+    }
+
+    if (!parsed) {
+      return { out: out + flushVisibleText(rawTag) };
+    }
+
+    const tokenIsAtHead = !seenNonWhitespace;
+    if (parsed.mode === 'drop' && parsed.kind === 'open') {
+      seenNonWhitespace = true;
+      protocolActive = true;
+      if (tokenIsAtHead) {
+        protocolAtHead = true;
+        pendingWhitespace = '';
+      }
+      const preserveLeadingLayout = pendingWhitespace.length > 0
+        && isLayoutWhitespace(pendingWhitespace[pendingWhitespace.length - 1]);
+      if (parsed.selfClosing) {
+        if (preserveLeadingLayout) skippingLayoutWhitespace = true;
+      } else {
+        activeDrop = { name: parsed.name, preserveLeadingLayout };
+      }
+      return { out };
+    }
+
+    if (parsed.mode === 'block' && parsed.kind === 'open') {
+      const canStripUnclosed = protocolActive || tokenIsAtHead;
+      if (parsed.selfClosing || canStripUnclosed) {
+        seenNonWhitespace = true;
+        protocolActive = true;
+        if (tokenIsAtHead) {
+          protocolAtHead = true;
+          pendingWhitespace = '';
+        }
+        if (!parsed.selfClosing) {
+          blockStack.push({ name: parsed.name, atStart: true });
+        }
+        return { out };
+      }
+      ambiguousBlock = {
+        name: parsed.name,
+        depth: 1,
+        buffer: rawTag,
+        pendingTag: '',
+        pendingTagQuote: null,
+      };
+      return { out, enteredAmbiguous: true };
+    }
+
+    if (parsed.mode === 'block' && parsed.kind === 'close') {
+      if (protocolActive) {
+        seenNonWhitespace = true;
+        const block = blockStack[blockStack.length - 1];
+        if (block?.name === parsed.name) {
+          blockStack.pop();
+          if (!block.atStart) {
+            pendingWhitespace = '';
+            const parentBlock = blockStack[blockStack.length - 1];
+            if (parentBlock) parentBlock.atStart = false;
+          }
+        }
+        return { out };
+      }
+      pendingUnmatchedClose = { rawTag, trailingWhitespace: '' };
+      return { out };
+    }
+
+    return { out: out + flushVisibleText(rawTag) };
+  };
+
+  const processAmbiguous = (input: string): string => {
+    const state = ambiguousBlock!;
+    let cursor = 0;
+
+    while (cursor < input.length) {
+      if (state.pendingTag) {
+        let foundEnd = -1;
+        for (let index = cursor; index < input.length; index += 1) {
+          const char = input[index];
+          if (state.pendingTagQuote) {
+            if (char === state.pendingTagQuote) state.pendingTagQuote = null;
+            continue;
+          }
+          if (char === '"' || char === "'") {
+            state.pendingTagQuote = char;
+            continue;
+          }
+          if (char === '>') {
+            foundEnd = index;
+            break;
+          }
+        }
+        if (foundEnd < 0) {
+          const slice = input.slice(cursor);
+          state.pendingTag += slice;
+          state.buffer += slice;
+          return '';
+        }
+        const slice = input.slice(cursor, foundEnd + 1);
+        const fullTag = state.pendingTag + slice;
+        state.buffer += slice;
+        state.pendingTag = '';
+        state.pendingTagQuote = null;
+        cursor = foundEnd + 1;
+
+        const parsed = parseCompleteTag(fullTag, 0, fullTag.length - 1, ruleModes);
+        if (parsed && parsed.mode === 'block' && parsed.name === state.name && !parsed.selfClosing) {
+          if (parsed.kind === 'open') {
+            state.depth += 1;
+          } else {
+            state.depth -= 1;
+            if (state.depth === 0) {
+              const replay = state.buffer;
+              ambiguousBlock = null;
+              protocolActive = true;
+              return processNormal(replay) + processNormal(input.slice(cursor));
+            }
+          }
+        }
+        continue;
+      }
+
+      const start = input.indexOf('<', cursor);
+      if (start < 0) {
+        state.buffer += input.slice(cursor);
+        return '';
+      }
+      if (start > cursor) {
+        state.buffer += input.slice(cursor, start);
+      }
+      state.pendingTag = '<';
+      state.pendingTagQuote = null;
+      state.buffer += '<';
+      cursor = start + 1;
+    }
+
+    return '';
+  };
+
+  const processPostDropComment = (input: string): string => {
+    const state = postDropComment!;
+    if (state.preserveLeadingLayout && !state.buffer) {
+      input = stripLeadingLayoutWhitespace(input);
+      if (!input) return '';
+    }
+    state.buffer += input;
+    if (isAllWhitespace(state.buffer)) return '';
+
+    const match = matchDropTrailingComment(state.buffer, 0);
+    if (match.kind === 'prefix') return '';
+
+    postDropComment = null;
+    if (match.kind === 'match') {
+      const rest = state.buffer.slice(match.end);
+      if (state.preserveLeadingLayout) skippingLayoutWhitespace = true;
+      return processNormal(rest);
+    }
+    if (state.preserveLeadingLayout) skippingLayoutWhitespace = true;
+    return processNormal(state.buffer);
+  };
+
+  const processNormal = (input: string): string => {
+    if (!input) return '';
+    if (ambiguousBlock !== null) return processAmbiguous(input);
+    if (postDropComment !== null) return processPostDropComment(input);
+
+    let out = '';
+    let cursor = 0;
+
+    while (cursor < input.length) {
+      if (ambiguousBlock !== null) {
+        return out + processAmbiguous(input.slice(cursor));
+      }
+      if (postDropComment !== null) {
+        return out + processPostDropComment(input.slice(cursor));
+      }
+
+      if (pendingTag) {
+        let foundEnd = -1;
+        for (let index = cursor; index < input.length; index += 1) {
+          const char = input[index];
+          if (pendingTagQuote) {
+            if (char === pendingTagQuote) pendingTagQuote = null;
+            continue;
+          }
+          if (char === '"' || char === "'") {
+            pendingTagQuote = char;
+            continue;
+          }
+          if (char === '>') {
+            foundEnd = index;
+            break;
+          }
+        }
+        if (foundEnd < 0) {
+          pendingTag += input.slice(cursor);
+          if (activeDrop !== null) {
+            const closeTarget = `</${activeDrop.name}`;
+            const normalized = pendingTag.toLowerCase();
+            const couldBeClose = closeTarget.startsWith(normalized)
+              || (normalized.startsWith(closeTarget) && /^\s*$/.test(normalized.slice(closeTarget.length)));
+            if (!couldBeClose) {
+              pendingTag = '';
+              pendingTagQuote = null;
+            }
+          } else if (!couldBeRuleTagPrefix(pendingTag, ruleNames)) {
+            const flushed = pendingTag;
+            pendingTag = '';
+            pendingTagQuote = null;
+            out += appendVisibleRaw(flushed);
+          }
+          break;
+        }
+
+        const rawTag = pendingTag + input.slice(cursor, foundEnd + 1);
+        pendingTag = '';
+        pendingTagQuote = null;
+        cursor = foundEnd + 1;
+
+        const parsed = parseCompleteTag(rawTag, 0, rawTag.length - 1, ruleModes);
+        const result = handleCompleteTag(rawTag, parsed);
+        out += result.out;
+        continue;
+      }
+
+      const start = input.indexOf('<', cursor);
+      if (start < 0) {
+        if (activeDrop === null) out += appendVisibleRaw(input.slice(cursor));
+        break;
+      }
+      if (start > cursor && activeDrop === null) {
+        out += appendVisibleRaw(input.slice(cursor, start));
+      }
+      if (activeDrop === null) {
+        if (skippingLayoutWhitespace) skippingLayoutWhitespace = false;
+        if (pendingUnmatchedClose !== null) {
+          out += flushPendingUnmatchedCloseForNonWhitespace();
+        }
+      }
+      pendingTag = '<';
+      pendingTagQuote = null;
+      cursor = start + 1;
+    }
+
+    return out;
+  };
+
+  return {
+    push(chunk: string): string {
+      return processNormal(chunk);
+    },
+  };
+}
+
+/**
+ * 创建有状态的流式预设 tag 剥离器：规则只编译一次，每个 chunk 以 O(chunk_len) 增量吐出安全 delta，
+ * 避免长回复流式期间每片都从 index 0 重扫整段缓冲。
+ */
+export function createStreamingPresetTagStripper(rules: string[]): StreamingPresetTagStripper {
+  if (usesLegacyStoryPlotRules(rules)) {
+    return createLegacyStoryPlotStreamStripper();
+  }
+  return createParameterizedStreamStripper(parseTagRules(rules));
 }

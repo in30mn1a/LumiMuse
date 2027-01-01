@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader({ jsx: true });
@@ -15,9 +16,8 @@ test.afterEach(() => {
   cleanup();
   resetChat();
 });
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 // 只模拟网络和 DOM 定位，使用真实的分页、滚动控制器和运行时订阅。

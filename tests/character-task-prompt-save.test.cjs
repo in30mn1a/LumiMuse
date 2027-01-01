@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader({ jsx: true });
@@ -23,11 +24,10 @@ function loadCharacterTaskModelsField() {
 
 test('leaving the editor queues the last prompt after an in-flight save, and reopening waits for both', async t => {
   const restoreDom = installDomTestEnvironment();
-  const { act, cleanup, fireEvent, render, waitFor } = require('@testing-library/react/pure');
+  const { act, fireEvent, render, waitFor } = require('@testing-library/react/pure');
   const CharacterTaskModelsField = loadCharacterTaskModelsField();
-  t.after(() => {
-    cleanup();
-    restoreDom();
+  t.after(async () => {
+    await cleanupReactDomTestEnvironment(restoreDom);
   });
 
   let stored = 'initial prompt';

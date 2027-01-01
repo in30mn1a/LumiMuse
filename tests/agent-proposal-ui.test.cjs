@@ -7,6 +7,7 @@ const React = require('react');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -211,11 +212,10 @@ test.afterEach(async () => {
   resetCharacterListCache();
   global.fetch = originalFetch;
 });
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolve;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 test('flags: low confidence, no evidence and a succeeded original task leave an item unchecked', () => {

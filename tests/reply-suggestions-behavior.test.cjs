@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 const restoreDom = installDomTestEnvironment();
@@ -30,9 +31,8 @@ test.afterEach(() => {
   dbModule.__resetDbForTests();
 });
 
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 function createDb(t) {

@@ -5,6 +5,7 @@ installMemoryOnlyTestGuard(test);
 const Module = require('node:module');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const { cleanup, fireEvent, render, waitFor } = require('@testing-library/react');
@@ -27,7 +28,10 @@ const { default: AgentMessageList, buildAgentDisplayItems, groupAgentDisplayItem
 const { applyAgentStreamEvent } = require('../src/hooks/agent/useAgentChat.ts');
 const NOTE = { versionId: 4, content: '主人希望先看结论。', sessionId: 'fixture-session' };
 test.afterEach(() => { cleanup(); global.fetch = originalFetch; toasts.length = 0; });
-test.after(() => { Module._load = originalLoad; restoreDom(); });
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
+  Module._load = originalLoad;
+});
 
 test('the note is visible, undo has loading feedback and sends exactly one request', async () => {
   let release;

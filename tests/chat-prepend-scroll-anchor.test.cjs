@@ -6,6 +6,7 @@ const Module = require('node:module');
 const { setTimeout: sleep } = require('node:timers/promises');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader({ jsx: true });
@@ -1052,7 +1053,7 @@ for (const { releaseEvent, startOffset, atOldest, cancel } of [
   });
 }
 
-test.after(() => {
+test.after(async () => {
   window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });

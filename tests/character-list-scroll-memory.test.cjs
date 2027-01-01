@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -111,8 +112,7 @@ test.afterEach(() => {
 test.after(async () => {
   // dnd-kit defers listener cleanup; keep the DOM alive until those timers drain.
   await new Promise(resolve => setTimeout(resolve, 75));
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('remounted list restores the last scroll position instead of jumping to top', async () => {

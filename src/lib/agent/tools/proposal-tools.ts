@@ -11,6 +11,8 @@ import {
   createMessageProposalSchema,
   createPresetProposal,
   createPresetProposalSchema,
+  createTaskModelProposal,
+  createTaskModelProposalSchema,
   createWorksProposal,
   createWorksProposalSchema,
   type CreateProposalOutcome,
@@ -85,7 +87,7 @@ export const createCharacterProposalTool = defineProposalTool({
   name: 'create_character_proposal',
   description: `生成待主人批准的角色卡修改提案。先用 get_character 读取当前设定，再在 fields 里只写要修改的文本字段。
 只改一个角色时，直接写 character_id、fields、reason、evidence、confidence。要改多个角色时用 items 一次提交，每项写一个角色的这几个字段，主人可以逐项批准；不要分成多次调用，也不要和顶层的单角色字段混用。每份最多 50 项，同一个角色只能出现一次，它的全部改动写进同一项。
-支持 name（名称）、basic_info（基础信息）、personality（性格）、scenario（场景）、greeting（开场白）、example_dialogue（示例对话）、system_prompt（角色系统提示）、other_info（其他信息）、image_tags（角色生图标签）、user_image_tags（用户生图标签）、image_prompt_other_requirements（生图其他要求）。空字符串清空文本，未写的字段保持原值。头像、模型、供应商和预设绑定使用角色设置入口。
+支持 name（名称）、basic_info（基础信息）、personality（性格）、scenario（场景）、greeting（开场白）、example_dialogue（示例对话）、system_prompt（角色系统提示）、other_info（其他信息）、image_tags（角色生图标签）、user_image_tags（用户生图标签）、image_prompt_other_requirements（生图其他要求）。空字符串清空文本，未写的字段保持原值。头像、预设绑定使用角色设置入口；后台任务接口、后台任务模型、生图提示词模型、各自思考强度与按模型全局共享的任务系统提示词请改用 create_task_model_proposal（不要塞进 fields.system_prompt）。
 reason 说明修改理由，evidence 提供该角色的对话消息 ID 或逐字摘录本会话里主人的指示到 owner_quote；确实没有原文依据的创作建议，note 以「${NO_EVIDENCE_NOTE}」开头并解释。不要把依据说明写进角色设定。
 系统读取完整修改前快照，一项包含该角色这次列出的全部字段，主人在卡片上批准后才一起生效，支持逐项撤销。期间角色卡已被编辑时该项会过期，不影响其他角色。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
 生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
@@ -152,4 +154,27 @@ reason 说明创作理由，evidence.owner_quote 逐字摘录本会话里主人�
   schema: createCharacterSchema,
   create: createCharacter,
   pendingNote: '新角色卡提案已生成，等待主人批准。本轮到此结束，批准前不要声称角色已经创建。',
+});
+
+export const createTaskModelProposalTool = defineProposalTool({
+  name: 'create_task_model_proposal',
+  description: `生成待主人批准的任务模型与全局模型系统提示词修改提案。提案本身不改配置，主人在卡片上逐项批准后才生效，支持撤销。
+先用 get_character 查看角色当前任务模型配置（提示词只有字数摘要），必要时用 list_providers 查可用供应商 ID（绝不含密钥）、用 read_task_model_prompt 读全局系统提示词原文。
+items 每项用 target 区分两类操作，可在同一张卡片里组合多个角色和多个全局模型提示词，一次提交不要分多次调用：
+- target: "character"：改单个角色的任务模型配置。必填 character_id、reason、confidence，可选 evidence。只写要改的字段（至少一项有实际变化）：
+  · background_provider_id：任务接口 ID（精确或 ≥8 位唯一前缀），"" 回退主聊天接口；
+  · background_model：后台任务模型（记忆提取、画像、总结、归档、刷新回复建议等），"" 回退主聊天模型；
+  · image_prompt_model：生图提示词模型，"" 跟随后台任务模型（连同它的思考强度和后台提示词）；
+  · background_reasoning_by_model / image_prompt_reasoning_by_model：{ 模型名: 思考强度 | null }，按模型局部合并，未提及的模型保持不变，null 删除该模型键。合法强度：default/low/medium/high/xhigh/max。注意思考强度绑在「实际生效的模型名」上：background_model 留空时用主聊天模型的名字作键；image_prompt_model 留空时运行时不看 image_prompt_reasoning_by_model，而看后台模型的 background_reasoning_by_model。
+  同一角色在一份提案里只能出现一次。
+- target: "system_prompt"：改按模型全局共享的系统提示词（所有用这个模型的角色都会受影响，请先确认影响范围）。必填 kind（background 后台任务 / image_prompt 生图提示词）、model、reason、confidence；content 与 edits 必须且只能给一个：
+  · edits：1..20 处 { old_text, new_text } 定位替换，old_text 逐字复制原文且在原文恰好出现一次（顺序生效），当前提示词为空或未配置时不能用；
+  · content：整段设置或覆盖，"" 表示清空并删除该模型键，最长 32768 字。
+  同一 (kind, model) 在一份提案里只能出现一次。
+依据：角色的 character 项可给 evidence.message_ids（支持前缀补全）、evidence.owner_quote 或「${NO_EVIDENCE_NOTE}」开头的 note；全局 system_prompt 项不绑定角色，不能给 message_ids，只接受本会话主人的 owner_quote 或「${NO_EVIDENCE_NOTE}」开头的 note。
+「修改前」由系统从数据库读取；期间目标被改动时该项会过期，不影响其他项。任何一项不合法时整份提案不会创建，按返回的原因修正后重试。
+生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
+  schema: createTaskModelProposalSchema,
+  create: createTaskModelProposal,
+  pendingNote: '任务模型修改提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
 });

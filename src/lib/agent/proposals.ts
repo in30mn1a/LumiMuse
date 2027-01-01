@@ -1,5 +1,5 @@
 /**
- * Agent 修改提案的对外入口：汇总 5 个垂直提案目标的创建入口，并提供提案视图读取与历史列表查询。
+ * Agent 修改提案的对外入口：汇总 6 个垂直提案目标的创建入口，并提供提案视图读取与历史列表查询。
  *
  * 提案只写 agent_proposals / agent_proposal_items，不碰角色卡或记忆；批准与撤销见 proposal-apply.ts。
  * 各目标领域的创建校验、批准写入与冲突撤销分别聚在 ./proposal-targets/*。
@@ -66,6 +66,11 @@ import {
 import { createMessageProposal, createMessageProposalSchema, type CreateMessageProposalInput } from './proposal-targets/message';
 import { createWorksProposal, createWorksProposalSchema, type CreateWorksProposalInput } from './proposal-targets/works';
 import { createPresetProposal, createPresetProposalSchema, type CreatePresetProposalInput } from './proposal-targets/preset';
+import {
+  createTaskModelProposal,
+  createTaskModelProposalSchema,
+  type CreateTaskModelProposalInput,
+} from './proposal-targets/task-model';
 
 export {
   MAX_PROPOSAL_ITEMS,
@@ -82,6 +87,8 @@ export {
   createMessageProposalSchema,
   createPresetProposal,
   createPresetProposalSchema,
+  createTaskModelProposal,
+  createTaskModelProposalSchema,
   createWorksProposal,
   createWorksProposalSchema,
   existingMessageIds,
@@ -96,6 +103,7 @@ export type {
   CreateMessageProposalInput,
   CreatePresetProposalInput,
   CreateProposalOutcome,
+  CreateTaskModelProposalInput,
   CreateWorksProposalInput,
   CreatedProposalItem,
   PresetEntryAfter,
@@ -151,7 +159,11 @@ export function listProposalViews(
 ): { proposals: ProposalView[]; has_more: boolean } {
   const filter = characterId === null ? '' : `WHERE character_id = ? OR id IN (
     SELECT proposal_id FROM agent_proposal_items
-    WHERE COALESCE(json_extract(before_json, '$.character_creation.id'), json_extract(before_json, '$.character.id')) = ?
+    WHERE COALESCE(
+      json_extract(before_json, '$.character_creation.id'),
+      json_extract(before_json, '$.character.id'),
+      json_extract(before_json, '$.character_task_models.id')
+    ) = ?
   )`;
   const rows = db.prepare(`
     SELECT ${PROPOSAL_COLUMNS} FROM agent_proposals ${filter} ORDER BY id DESC LIMIT ? OFFSET ?
@@ -220,8 +232,12 @@ function hydrateProposalViews(db: Database.Database, proposals: readonly Proposa
       if (candidateTaskId !== undefined && candidateTaskId !== null && proposal.character_id) {
         candidateTaskRequests.push({ characterId: proposal.character_id, taskId: candidateTaskId });
       }
-      if (!proposal.character_id && descriptor.kind === 'character_update') {
-        evidenceCharacterIds.add(descriptor.character.id);
+      if (!proposal.character_id) {
+        if (descriptor.kind === 'character_update') {
+          evidenceCharacterIds.add(descriptor.character.id);
+        } else if (descriptor.kind === 'character_task_models_update') {
+          evidenceCharacterIds.add(descriptor.before.id);
+        }
       }
       for (const messageId of evidence.message_ids) messageIds.add(messageId);
       for (const memoryId of evidence.memory_ids ?? []) memoryIds.add(memoryId);

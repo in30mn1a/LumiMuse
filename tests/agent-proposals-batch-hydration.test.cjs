@@ -197,7 +197,11 @@ test('EXPLAIN QUERY PLAN for character-filtered proposal query uses partial expr
     FROM agent_proposals
     WHERE character_id = ? OR id IN (
       SELECT proposal_id FROM agent_proposal_items
-      WHERE COALESCE(json_extract(before_json, '$.character_creation.id'), json_extract(before_json, '$.character.id')) = ?
+      WHERE COALESCE(
+        json_extract(before_json, '$.character_creation.id'),
+        json_extract(before_json, '$.character.id'),
+        json_extract(before_json, '$.character_task_models.id')
+      ) = ?
     )
     ORDER BY id DESC LIMIT ? OFFSET ?
   `).all('char-a', 'char-a', 51, 0);

@@ -14,6 +14,7 @@ const {
   proposalOpLabelKey,
 } = require('../src/lib/agent/proposal-descriptor.ts');
 const { AGENT_WRITE_TOOLS } = require('../src/lib/agent/tools/index.ts');
+const { proposalItemFlags } = require('../src/lib/agent/proposal-flags.ts');
 
 test('proposal-descriptor.ts stays strictly client-safe with zero runtime imports', () => {
   const source = fs.readFileSync(path.join(process.cwd(), 'src/lib/agent/proposal-descriptor.ts'), 'utf8');
@@ -29,7 +30,7 @@ test('PROPOSAL_TOOL_NAMES matches every proposal write tool in AGENT_WRITE_TOOLS
   assert.deepEqual([...PROPOSAL_TOOL_NAMES].sort(), [...actual].sort());
 });
 
-test('classifyProposalItem decodes all 19 target variants, preserves sparse keys, and handles malformed inputs safely', () => {
+test('classifyProposalItem decodes all 21 target variants, preserves sparse keys, and handles malformed inputs safely', () => {
   const memoryTarget = { id: 'm-1', snapshot: { content: '旧', category: '基础信息', tags: [], memory_kind: 'fact', importance: 0.5, emotional_weight: 0.5, pinned: false, source_msg_ids: [], status: 'active' } };
   const candidateTarget = { id: 1, status: 'repairable', task_id: 2, conversation_id: 'c-1', error_reason: null, task: null, task_succeeded: false };
   const workActive = { id: 'w-1', character_id: 'ch-1', work_type: 'movie', title: '星际穿越', aliases: [], status: 'watched', rating: '', progress: '', note: '', first_seen_at: '2026-01-01', last_seen_at: '2026-01-01', source_memory_ids: [], source_message_ids: [], dismissed_at: null, created_at: '2026-01-01', updated_at: '2026-01-01' };
@@ -58,6 +59,8 @@ test('classifyProposalItem decodes all 19 target variants, preserves sparse keys
     [{ op: 'retire', before: { preset_entry_deletion: { preset_id: 'p-1', preset_name: '默认', entry: presetFullEntry } } }, 'preset_entry_delete', 'preset', 'agent.proposal.op.presetEntryDelete'],
     [{ op: 'update', before: { preset_settings: { preset_id: 'p-1', preset_name: '默认', story_plot_strip: false, strip_tags: [] } }, after: { story_plot_strip: true } }, 'preset_settings_update', 'preset', 'agent.proposal.op.presetSettingsUpdate'],
     [{ op: 'update', before: { preset_script: { preset_id: 'p-1', preset_name: '默认', path: 'x', label: '脚本', content: 'old' } }, after: { content: 'new', edits: [] } }, 'preset_script_update', 'preset', 'agent.proposal.op.presetScriptUpdate'],
+    [{ op: 'update', before: { character_task_models: { id: 'ch-1', name: 'A', snapshot: { background_provider_id: '', background_model: '', image_prompt_model: '', background_reasoning_by_model: {}, image_prompt_reasoning_by_model: {} }, provider_names: {} } }, after: { background_model: 'm2' } }, 'character_task_models_update', 'task_model', 'agent.proposal.op.taskModelCharacterUpdate'],
+    [{ op: 'update', before: { task_model_prompt: { kind: 'background', model: 'm1', existed: true, content: 'old', affected_characters: [] } }, after: { content: 'new' } }, 'task_model_prompt_update', 'task_model', 'agent.proposal.op.taskModelPromptUpdate'],
   ];
 
   for (const [input, expectedKind, expectedTarget, expectedOpKey] of cases) {
@@ -89,6 +92,10 @@ test('classifyProposalItem decodes all 19 target variants, preserves sparse keys
     { op: 'update', before: { work: null } },
     { op: 'update', before: { memories: 'not-array' } },
     { op: 'update', before: { preset_script: { preset_id: 'p-1', preset_name: '默认', path: 'x', label: '脚本', content: 'old' } }, after: {} },
+    { op: 'update', before: { character_task_models: null } },
+    { op: 'update', before: { character_task_models: { id: 'ch-1', snapshot: 'bad' } } },
+    { op: 'retire', before: { task_model_prompt: { kind: 'background', model: 'm1', existed: true, content: 'x', affected_characters: [] } } },
+    { op: 'update', before: { task_model_prompt: { kind: 'background', model: 'm1', existed: true, content: 'x', affected_characters: [] } }, after: {} },
   ]) {
     assert.equal(classifyProposalItem(malformed).kind, 'invalid');
   }
@@ -103,4 +110,47 @@ test('classifyProposalItem decodes all 19 target variants, preserves sparse keys
   assert.equal(parsed.descriptor.kind, 'message_update');
   assert.equal(parsed.descriptor.after.content, '新');
   assert.deepEqual(parsed.evidence.message_ids, ['msg-1']);
+});
+
+test('task_model_prompt：省略 after 调用 classifyProposalItem / proposalItemFlags 仍识别为合法项，edits 保持稀疏', () => {
+  const before = {
+    task_model_prompt: {
+      kind: 'background', model: 'main-model', existed: true, content: '旧提示词',
+      affected_characters: [{ id: 'ch-1', name: '星野' }],
+    },
+  };
+  const itemShape = {
+    id: 1, seq: 1, op: 'update', reason: '调整提示词', evidence: { message_ids: [] },
+    confidence: 0.9, before, state: 'pending', reject_reason: null, result: null, applied_at: null,
+  };
+
+  // proposalItemFlags / proposalItemTarget 的合法调用签名允许省略 after
+  const noAfter = classifyProposalItem({ op: 'update', before });
+  assert.equal(noAfter.kind, 'task_model_prompt_update');
+  assert.equal(noAfter.target, 'task_model');
+  assert.equal(proposalItemTarget({ op: 'update', before }), 'task_model');
+  assert.equal(proposalOpLabelKey(noAfter), 'agent.proposal.op.taskModelPromptUpdate');
+  assert.deepEqual(noAfter.after, { content: '' });
+  assert.equal(proposalItemFlags(itemShape).globalTaskPrompt, true);
+
+  // content-only after 不强行补 edits: []
+  const contentOnly = classifyProposalItem({ op: 'update', before, after: { content: '新提示词' } });
+  assert.equal(contentOnly.kind, 'task_model_prompt_update');
+  assert.deepEqual(contentOnly.after, { content: '新提示词' });
+  assert.equal('edits' in contentOnly.after, false);
+  assert.equal(proposalItemFlags({ ...itemShape, after: { content: '新提示词' } }).globalTaskPrompt, true);
+
+  // 带 edits 时保留
+  const withEdits = classifyProposalItem({
+    op: 'update',
+    before,
+    after: { content: '新提示词', edits: [{ old_text: '旧', new_text: '新' }] },
+  });
+  assert.equal(withEdits.kind, 'task_model_prompt_update');
+  assert.equal(withEdits.after.edits.length, 1);
+
+  // 非对象或缺 content 字符串仍判 invalid
+  for (const badAfter of [null, 'str', [], { content: 123 }]) {
+    assert.equal(classifyProposalItem({ op: 'update', before, after: badAfter }).kind, 'invalid');
+  }
 });

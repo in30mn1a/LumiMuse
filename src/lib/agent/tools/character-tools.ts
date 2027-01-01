@@ -68,7 +68,7 @@ export const listCharactersTool = defineReadTool({
 
 export const getCharacterTool = defineReadTool({
   name: 'get_character',
-  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型系统提示词全局共享，只列字数。',
+  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型系统提示词全局共享，此处只列字数（读正文用 read_task_model_prompt，改任务模型或全局任务提示词用 create_task_model_proposal）。',
   schema: z.object({
     character_id: z.string().min(1).describe('角色 ID'),
   }),

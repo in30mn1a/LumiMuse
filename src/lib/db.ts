@@ -1283,10 +1283,18 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_agent_proposal_items_proposal ON agent_proposal_items(proposal_id, seq);
     CREATE INDEX IF NOT EXISTS idx_agent_proposal_items_character ON agent_proposal_items(
-      COALESCE(json_extract(before_json, '$.character_creation.id'), json_extract(before_json, '$.character.id')),
+      COALESCE(
+        json_extract(before_json, '$.character_creation.id'),
+        json_extract(before_json, '$.character.id'),
+        json_extract(before_json, '$.character_task_models.id')
+      ),
       proposal_id
     )
-    WHERE COALESCE(json_extract(before_json, '$.character_creation.id'), json_extract(before_json, '$.character.id')) IS NOT NULL;
+    WHERE COALESCE(
+      json_extract(before_json, '$.character_creation.id'),
+      json_extract(before_json, '$.character.id'),
+      json_extract(before_json, '$.character_task_models.id')
+    ) IS NOT NULL;
     -- 每次批准、撤销对每条受影响的记忆各记一条；memory_id 不设外键，记忆删除后历史仍在
     CREATE TABLE IF NOT EXISTS memory_revisions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

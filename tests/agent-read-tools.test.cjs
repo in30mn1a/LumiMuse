@@ -413,12 +413,12 @@ function withEngine(ctx, overrides) {
 
 const ids = rows => rows.map(row => row.id);
 
-test('registry: 21 read tools with unique names and convertible schemas', () => {
-  assert.equal(AGENT_READ_TOOLS.length, 21);
-  assert.equal(TOOLS.size, 21);
+test('registry: 23 read tools with unique names and convertible schemas', () => {
+  assert.equal(AGENT_READ_TOOLS.length, 23);
+  assert.equal(TOOLS.size, 23);
   for (const item of AGENT_READ_TOOLS) assert.equal(item.kind, 'read');
   const definitions = toolDefinitions(AGENT_READ_TOOLS);
-  assert.equal(definitions.length, 21);
+  assert.equal(definitions.length, 23);
   for (const definition of definitions) {
     assert.equal(definition.function.parameters.type, 'object');
     assert.equal(definition.function.parameters.$schema, undefined);
@@ -1185,6 +1185,8 @@ function sweepCalls() {
       { preset_id: 'preset-1', entry_id: 'preset-entry-1' },
       { preset_id: 'preset-1', script: 'FinalRequestProcessing.script' },
     ],
+    list_providers: [{}],
+    read_task_model_prompt: [{}, { kind: 'background' }, { kind: 'image_prompt', model: 'nonexistent-model' }],
     prepare_memory_review: [{ character_id: 'char-a' }],
     read_review_batch: [{ character_id: 'char-a', plan_id: 'fixture-read-plan', batch_index: 0 }],
     query_table: QUERYABLE_TABLE_NAMES.flatMap(table => [

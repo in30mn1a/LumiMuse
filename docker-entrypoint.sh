@@ -14,14 +14,37 @@
 set -e
 
 if [ "${NODE_ENV:-}" = "production" ]; then
+  allow_unauth="$(printf '%s' "${ALLOW_UNAUTHENTICATED_PRODUCTION:-}" | tr '[:upper:]' '[:lower:]')"
   case "${ACCESS_PASSWORD:-}" in
-    ""|"your_password_here"|"changeme"|"change_me"|"password")
+    "")
+      if [ "$allow_unauth" != "1" ] && [ "$allow_unauth" != "true" ]; then
+        echo "LumiMuse startup refused: production Docker requires a real ACCESS_PASSWORD (not empty or a placeholder), or set ALLOW_UNAUTHENTICATED_PRODUCTION=1 explicitly." >&2
+        exit 1
+      fi
+      echo "LumiMuse WARNING: ALLOW_UNAUTHENTICATED_PRODUCTION is enabled; starting without ACCESS_PASSWORD." >&2
+      ;;
+    "your_password_here"|"changeme"|"change_me"|"password")
       echo "LumiMuse startup refused: production Docker requires a real ACCESS_PASSWORD (not empty or a placeholder)." >&2
       exit 1
       ;;
   esac
 fi
 
+if [ -n "${AUTH_SECRET:-}" ]; then
+  normalized_auth_secret="$(printf '%s' "$AUTH_SECRET" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  case "$normalized_auth_secret" in
+    ""|"your_secret_here"|"your_auth_secret_here"|"your-secret-here"|"your-auth-secret-here"|"changeme"|"change_me"|"change-me"|"secret"|"auth_secret"|"password"|"your_password_here"|"replace_me"|"replace-me"|"placeholder")
+      echo "LumiMuse startup refused: AUTH_SECRET cannot be empty or a placeholder value." >&2
+      exit 1
+      ;;
+  esac
+fi
+
 mkdir -p /app/data /app/public/generated /app/public/avatars /app/public/attachments
+
+if [ ! -w /app/data ]; then
+  echo "LumiMuse startup refused: /app/data is not writable by UID $(id -u). Fix directory ownership (e.g. chown -R 1001:1001 data)." >&2
+  exit 1
+fi
 
 exec "$@"

@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AUTH_COOKIE_NAME, verifyAuthToken } from '@/lib/auth-token';
+import {
+  AUTH_COOKIE_NAME,
+  getAuthMode,
+  PRODUCTION_AUTH_MISCONFIGURED_ERROR,
+  verifyAuthToken,
+} from '@/lib/auth-token';
 import { getAuthMinIat } from '@/lib/settings';
 
 /**
@@ -9,7 +14,11 @@ import { getAuthMinIat } from '@/lib/settings';
  * Ordinary authenticated routes continue to rely on the shared proxy boundary.
  */
 export async function requireAuth(request: NextRequest): Promise<NextResponse | null> {
-  if (!process.env.ACCESS_PASSWORD) return null;
+  const authMode = getAuthMode();
+  if (authMode === 'unauthenticated') return null;
+  if (authMode === 'misconfigured') {
+    return NextResponse.json({ error: PRODUCTION_AUTH_MISCONFIGURED_ERROR }, { status: 503 });
+  }
 
   const token = request.cookies.get(AUTH_COOKIE_NAME)?.value;
   const valid = await verifyAuthToken(token, { minIat: getAuthMinIat() });

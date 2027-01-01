@@ -159,13 +159,22 @@ export function getDb(): Database.Database {
   registerAppEventSink(db);
   enableGeneratedImageFolderMigrationTracking(db);
 
-  // 生产环境未设置访问密码时发出警告：proxy.ts 与 /api/auth 都会在 ACCESS_PASSWORD 缺失时直接放行，
-  // 这是本地开发模式的有意设计；但生产部署若忘记配置，会导致整个应用无鉴权暴露。
+  // 生产环境未设置访问密码时记录明确状态：默认 fail-closed 拦截受保护请求（503），
+  // 仅在显式设置 ALLOW_UNAUTHENTICATED_PRODUCTION=1 时才允许无鉴权运行。
   if (process.env.NODE_ENV === 'production' && !process.env.ACCESS_PASSWORD) {
-    console.warn(
-      '[lumimuse] WARNING: ACCESS_PASSWORD is not set in production mode. ' +
-      'All routes are publicly accessible. Set ACCESS_PASSWORD env var to enable authentication.'
-    );
+    const allowUnauth = process.env.ALLOW_UNAUTHENTICATED_PRODUCTION?.trim().toLowerCase();
+    if (allowUnauth === '1' || allowUnauth === 'true') {
+      console.warn(
+        '[lumimuse] WARNING: ACCESS_PASSWORD is not set in production mode, ' +
+        'and ALLOW_UNAUTHENTICATED_PRODUCTION is enabled. All routes are publicly accessible.'
+      );
+    } else {
+      console.error(
+        '[lumimuse] ERROR: ACCESS_PASSWORD is not set in production mode. ' +
+        'Protected routes and APIs are blocked (HTTP 503) fail-closed. ' +
+        'Set ACCESS_PASSWORD to enable authentication, or set ALLOW_UNAUTHENTICATED_PRODUCTION=1 only in an isolated environment.'
+      );
+    }
   }
 
   // 服务启动时把上次崩溃遗留的 processing 任务重置为 pending，并触发 drain。

@@ -723,6 +723,13 @@ test('release docs structure contract describes proxy trust, env file override, 
   assert.match(`${entrypoint}\n${docs}`, /ACCESS_PASSWORD/);
   assert.match(`${entrypoint}\n${docs}`, /your_password_here|placeholder|占位/);
   assert.match(`${entrypoint}\n${docs}`, /fail-fast|refuse|拒绝|失败/i);
+  assert.match(entrypoint, /AUTH_SECRET/);
+  assert.match(entrypoint, /\[ ! -w \/app\/data \]/);
+  assert.match(entrypoint, /ALLOW_UNAUTHENTICATED_PRODUCTION/);
+  assert.match(envExample, /ALLOW_UNAUTHENTICATED_PRODUCTION/);
+  assert.match(envExample, /\.auth-secret/);
+  assert.match(docs, /ALLOW_UNAUTHENTICATED_PRODUCTION/);
+  assert.match(docs, /\.auth-secret/);
 });
 
 test('Docker release config exposes an application healthcheck', () => {

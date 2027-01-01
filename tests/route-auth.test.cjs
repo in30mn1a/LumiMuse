@@ -11,6 +11,7 @@ const originalResolveFilename = Module._resolveFilename;
 const originalLoad = Module._load;
 const originalEnv = {
   ACCESS_PASSWORD: process.env.ACCESS_PASSWORD,
+  ALLOW_UNAUTHENTICATED_PRODUCTION: process.env.ALLOW_UNAUTHENTICATED_PRODUCTION,
   AUTH_SECRET: process.env.AUTH_SECRET,
   NODE_ENV: process.env.NODE_ENV,
   TRUST_PROXY: process.env.TRUST_PROXY,
@@ -52,6 +53,7 @@ function restoreEnv() {
 
 function setAuthEnv() {
   process.env.ACCESS_PASSWORD = 'correct-password';
+  delete process.env.ALLOW_UNAUTHENTICATED_PRODUCTION;
   process.env.AUTH_SECRET = 'route-auth-test-secret';
   process.env.NODE_ENV = 'test';
   delete process.env.TRUST_PROXY;
@@ -60,6 +62,7 @@ function setAuthEnv() {
 
 function clearAuthEnv() {
   delete process.env.ACCESS_PASSWORD;
+  delete process.env.ALLOW_UNAUTHENTICATED_PRODUCTION;
   process.env.AUTH_SECRET = 'route-auth-test-secret';
   process.env.NODE_ENV = 'test';
   delete process.env.TRUST_PROXY;
@@ -445,4 +448,31 @@ test('/api/auth POST returns 400 for non-object JSON bodies instead of 500', asy
     const body = await response.json();
     assert.equal(body.error, '请求格式错误');
   }
+});
+
+test('sensitive route-level auth fails closed with 503 in production when ACCESS_PASSWORD is unset', async () => {
+  clearAuthEnv();
+  process.env.NODE_ENV = 'production';
+  const mocks = {
+    '@/lib/db': { getDb: getDbMock },
+    '@/lib/settings': settingsMock(0),
+  };
+
+  const providers = requireFreshWithMocks('../src/app/api/providers/route.ts', mocks);
+  const settings = requireFreshWithMocks('../src/app/api/settings/route.ts', mocks);
+  const importRoute = requireFreshWithMocks('../src/app/api/import/route.ts', mocks);
+
+  assert.equal((await providers.GET(makeRequest('/api/providers'))).status, 503);
+  assert.equal((await settings.GET(makeRequest('/api/settings'))).status, 503);
+  assert.equal((await importRoute.POST(jsonRequest('/api/import', '', { version: 2 }))).status, 503);
+
+  const csrfBlocked = await importRoute.POST(new NextRequest('http://test.local/api/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'x=1',
+  }));
+  assert.equal(csrfBlocked.status, 415);
+
+  process.env.ALLOW_UNAUTHENTICATED_PRODUCTION = '1';
+  assert.equal((await providers.GET(makeRequest('/api/providers'))).status, 200);
 });

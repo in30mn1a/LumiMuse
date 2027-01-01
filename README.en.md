@@ -216,8 +216,9 @@ Then open <http://localhost:3000>. In production mode the container refuses to s
 
 | Variable | Purpose |
 |:--|:--|
-| `ACCESS_PASSWORD` | Access password. Without it there is no login, which is only suitable for local use |
-| `AUTH_SECRET` | Session signing secret. Derived from the password when unset, so changing the password signs everyone out |
+| `ACCESS_PASSWORD` | Access password. Required in production: when unset under `NODE_ENV=production`, protected routes and APIs fail closed with HTTP 503 (and Docker refuses startup) unless `ALLOW_UNAUTHENTICATED_PRODUCTION=1` is explicitly set. Unset is still allowed in local development |
+| `ALLOW_UNAUTHENTICATED_PRODUCTION` | Set to `1` only in an isolated environment to intentionally allow unauthenticated access when `NODE_ENV=production` and `ACCESS_PASSWORD` is unset |
+| `AUTH_SECRET` | Session signing secret (independent of `ACCESS_PASSWORD`). When unset, LumiMuse auto-generates 32 random bytes on first boot and persists them to `data/.auth-secret` (`0600`, outside SQLite) so sessions survive restarts. Set `AUTH_SECRET` explicitly to override the persisted file (rejects placeholders), rotate keys independently, or share one key across multiple instances |
 | `ALLOW_LOCAL_NETWORK` | Set to `1` to allow private network addresses, needed for a local model or image service |
 | `TRUST_PROXY` | Set to `1` to trust the client IP forwarded by a reverse proxy. Enable it only when the proxy overwrites `X-Forwarded-For`; the app port must not be reachable directly, bypassing the proxy |
 | `TRUST_PROXY_HOPS` | Number of trusted proxy hops, default `1` |

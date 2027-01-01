@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AUTH_COOKIE_NAME, verifyAuthToken } from './lib/auth-token';
+import {
+  AUTH_COOKIE_NAME,
+  getAuthMode,
+  PRODUCTION_AUTH_MISCONFIGURED_ERROR,
+  verifyAuthToken,
+} from './lib/auth-token';
 import { getAuthMinIat } from './lib/settings';
 
 const REQUEST_ID_HEADER = 'x-request-id';
@@ -71,11 +76,11 @@ export async function proxy(request: NextRequest) {
     requestId,
   );
 
-  // 没有设置访问密码时，直接放行（本地开发模式）
-  // 注意：本地模式下我们也跳过 CSRF 拦截。原因是无认证场景本就没有"跨域窃取"价值，
-  // 强行拦截反而会阻止开发者用普通 form 调试接口。
-  const password = process.env.ACCESS_PASSWORD;
-  if (!password) {
+  // 非生产模式未设置密码，或生产模式显式开启 ALLOW_UNAUTHENTICATED_PRODUCTION=1 时直接放行。
+  // 生产模式未设置 ACCESS_PASSWORD 且未显式 opt-out 时进入 fail-closed 分支：
+  // 依然先执行 CSRF 校验，随后对所有受保护路由和 API 返回 HTTP 503。
+  const authMode = getAuthMode();
+  if (authMode === 'unauthenticated') {
     return nextWithRequestId();
   }
 
@@ -83,9 +88,29 @@ export async function proxy(request: NextRequest) {
   // 但对公开 API 的写请求仍然要做 CSRF 校验（登录接口若被 form 跨站提交也是问题）。
   const isPublic = PUBLIC_PATHS.includes(pathname);
 
-  // ── M3 CSRF 拦截（先于鉴权，避免 401 错误把请求性质暴露） ──
+  // ── M3 CSRF 拦截（先于鉴权，避免 401/503 错误把请求性质暴露） ──
   const csrfBlock = isWriteRequestBlockedByCsrf(request, pathname);
   if (csrfBlock) return attachRequestId(csrfBlock, requestId);
+
+  if (authMode === 'misconfigured') {
+    // 健康探针与 /api/auth（由自身返回 fail-closed 503）放行，其余受保护路径一律 503。
+    if (pathname === '/api/health' || pathname === '/api/auth') {
+      return nextWithRequestId();
+    }
+    if (pathname.startsWith('/api/')) {
+      return attachRequestId(
+        NextResponse.json({ error: PRODUCTION_AUTH_MISCONFIGURED_ERROR }, { status: 503 }),
+        requestId,
+      );
+    }
+    return attachRequestId(
+      new NextResponse(
+        'Service Unavailable: ACCESS_PASSWORD must be configured in production (or set ALLOW_UNAUTHENTICATED_PRODUCTION=1 explicitly in an isolated environment).',
+        { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } },
+      ),
+      requestId,
+    );
+  }
 
   if (isPublic) {
     return nextWithRequestId();

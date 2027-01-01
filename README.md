@@ -216,8 +216,9 @@ docker compose up -d --build
 
 | 变量 | 说明 |
 |:--|:--|
-| `ACCESS_PASSWORD` | 访问密码。不设置则无需登录，只适合本机使用 |
-| `AUTH_SECRET` | 会话签名密钥。不设置时由密码派生，改密码会让所有会话失效 |
+| `ACCESS_PASSWORD` | 访问密码。生产模式（`NODE_ENV=production`）下必须配置：未设置时受保护路由与 API 默认 fail-closed 返回 HTTP 503（Docker 启动也会直接拒绝），除非显式设置 `ALLOW_UNAUTHENTICATED_PRODUCTION=1`。本地开发模式仍允许留空免登录 |
+| `ALLOW_UNAUTHENTICATED_PRODUCTION` | 仅在完全隔离的环境中使用：设为 `1` 可显式允许生产模式在未设置 `ACCESS_PASSWORD` 时开放访问 |
+| `AUTH_SECRET` | 会话签名密钥（与 `ACCESS_PASSWORD` 完全独立）。不设置时首次启动会自动生成 32 字节随机密钥并保存到 `data/.auth-secret`（`0600` 权限，独立于 SQLite 数据库），重启不丢失会话。显式设置 `AUTH_SECRET` 会覆盖本地密钥文件（拒绝占位值），用于独立轮换密钥或多实例共享 |
 | `ALLOW_LOCAL_NETWORK` | 设为 `1` 允许访问内网地址，接入本机的模型或生图服务时需要 |
 | `TRUST_PROXY` | 设为 `1` 信任反向代理传来的客户端 IP。只在代理会覆盖 `X-Forwarded-For` 时开启，且应用端口不得绕过代理直连 |
 | `TRUST_PROXY_HOPS` | 多级代理时的可信层数，默认 `1` |

@@ -734,3 +734,41 @@ test('Docker release config exposes an application healthcheck', () => {
   assert.match(releaseConfig, /\/api\/health/);
   assert.match(releaseConfig, /127\.0\.0\.1:3000/);
 });
+
+test('next.config.ts disables X-Powered-By and emits HSTS only in production', async () => {
+  process.env.NODE_ENV = 'production';
+  deleteIfCached('next.config.ts');
+  const prodConfig = require('../next.config.ts').default;
+  const prodHeaders = (await prodConfig.headers())[0].headers;
+  const prodHsts = prodHeaders.find(header => header.key === 'Strict-Transport-Security');
+
+  assert.equal(prodConfig.poweredByHeader, false);
+  assert.deepEqual(prodHsts, {
+    key: 'Strict-Transport-Security',
+    value: 'max-age=31536000; includeSubDomains',
+  });
+
+  process.env.NODE_ENV = 'development';
+  deleteIfCached('next.config.ts');
+  const devConfig = require('../next.config.ts').default;
+  const devHeaders = (await devConfig.headers())[0].headers;
+  const devHsts = devHeaders.find(header => header.key === 'Strict-Transport-Security');
+
+  assert.equal(devConfig.poweredByHeader, false);
+  assert.equal(devHsts, undefined);
+});
+
+test('docker-compose.yml binds port 3000 to loopback by default and hardens container privileges', () => {
+  const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
+
+  assert.match(compose, /\$\{LUMIMUSE_BIND_HOST:-127\.0\.0\.1\}:3000:3000/);
+  assert.doesNotMatch(compose, /^\s*-\s*["']?3000:3000["']?\s*$/m);
+  assert.match(
+    compose,
+    /security_opt:\s*(?:\[\s*["']?no-new-privileges:true["']?\s*\]|\r?\n\s*-\s*["']?no-new-privileges:true["']?)/,
+  );
+  assert.match(
+    compose,
+    /cap_drop:\s*(?:\[\s*["']?ALL["']?\s*\]|\r?\n\s*-\s*["']?ALL["']?)/,
+  );
+});

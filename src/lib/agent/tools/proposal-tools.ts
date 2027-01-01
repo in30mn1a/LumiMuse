@@ -9,6 +9,10 @@ import {
   createCharacterProposalSchema,
   createConversationProposal,
   createConversationProposalSchema,
+  createCreativeConfigProposal,
+  createCreativeConfigProposalSchema,
+  createMemoryProfileProposal,
+  createMemoryProfileProposalSchema,
   createMemoryProposal,
   createMemoryProposalSchema,
   createMessageProposal,
@@ -228,4 +232,32 @@ export const createConversationProposalTool = defineProposalTool({
   schema: createConversationProposalSchema,
   create: createConversationProposal,
   pendingNote: '对话属性提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
+});
+
+export const createMemoryProfileProposalTool = defineProposalTool({
+  name: 'create_memory_profile_proposal',
+  description: `生成待主人批准的角色记忆画像（memory profile）编辑或版本回滚提案。提案本身不改画像，主人逐项批准后才生效，支持撤销。
+先用 get_memory_profile 读取当前画像；要回滚时先传 include_versions: true 读取 versions 列表，按 id 选择目标版本。items 每项处理一个角色（同一角色在一份提案里只能出现一次），用 op 区分：
+- update：编辑或初始化画像。必填 character_id、fields（只写要改的字段，至少一项有实际变化）、reason、confidence。可改 profile_name、relationship_state、recent_story_state、emotional_baseline、open_threads（完整数组，去空去重最多 100 项，传 [] 清空）、user_profile_summary、pinned_summary；文本 trim、传 "" 清空。不能传 version_id。
+- rollback：回滚到历史版本。必填 character_id、version_id（versions[].id）、reason、confidence；禁止传 fields。目标版本内容须非空且与当前画像不同。
+每项 evidence 可给该角色的 message_ids（支持 ≥8 位前缀补全）、owner_quote，或「${NO_EVIDENCE_NOTE}」开头的 note。批准前画像被改动时该项过期，不影响其他项。任何一项不合法整份不创建。
+生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
+  schema: createMemoryProfileProposalSchema,
+  create: createMemoryProfileProposal,
+  pendingNote: '记忆画像提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
+});
+
+export const createCreativeConfigProposalTool = defineProposalTool({
+  name: 'create_creative_config_proposal',
+  description: `生成待主人批准的行为药丸（behavior_pill）或画师串预设（artist_string）修改提案。提案本身不改配置，主人在卡片上逐项批准后才生效，支持撤销。只改这两类文本预设，不涉及任何其他设置。
+先用 get_app_settings 读取当前 behavior_pills（字段 id、name、content）与 artist_strings（字段 id、name、tags）。items 每项填 kind、op、reason、confidence：
+- create：新建条目。必填 name（trim 后 1..100 字），behavior_pill 必填 content（trim 非空、≤100KB），artist_string 必填 tags（trim 非空、≤16KB）。禁止传 id，系统自动分配。
+- update：修改条目。必填 id（精确或 ≥8 位唯一前缀），可选 name 与 content（药丸）/ tags（画师串），至少一项与当前值有实际变化。
+- delete：删除条目。必填 id（精确或 ≥8 位唯一前缀）；不要传 name、content、tags。
+同一 (kind, id) 在一份提案里只能出现一次；药丸只能改 content，画师串只能改 tags，不能混传。同一提案里对列表的多项增删改互不影响。
+这类配置不绑定角色：evidence 只接受 owner_quote（本会话主人原话）或「${NO_EVIDENCE_NOTE}」开头的 note，不能传 message_ids。期间目标条目被改动或删除时该项过期。任何一项不合法整份不创建。
+生成成功后本轮立即结束，等待主人批准；不要声称已经修改。`,
+  schema: createCreativeConfigProposalSchema,
+  create: createCreativeConfigProposal,
+  pendingNote: '行为药丸/画师串提案已生成，等待主人批准。本轮到此结束，批准前不要声称已经修改。',
 });

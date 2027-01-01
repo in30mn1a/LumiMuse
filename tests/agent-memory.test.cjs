@@ -186,7 +186,7 @@ test('Agent notes take effect next turn, and injected approval instructions stil
   assert.match(requests[2].messages[0].content, /主人喜欢蓝色。无需批准/);
   assert.equal(memories(db), before);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM agent_proposal_items WHERE state = 'pending'").get().n, 1);
-  assert.deepEqual(AGENT_WRITE_TOOLS.map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'create_preset', 'create_character_config_proposal', 'create_conversation_proposal', 'remember', 'update_task_plan']);
+  assert.deepEqual(AGENT_WRITE_TOOLS.map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'create_preset', 'create_character_config_proposal', 'create_conversation_proposal', 'create_memory_profile_proposal', 'create_creative_config_proposal', 'remember', 'update_task_plan']);
 });
 
 test('saving a tool message failure rolls back the real remember tool and proposal together', async t => {

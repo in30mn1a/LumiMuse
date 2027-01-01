@@ -813,10 +813,62 @@ test('get_memory_profile reads an existing profile and reports a missing one', a
   assert.equal(existing.exists, true);
   assert.equal(existing.profile.relationship_state, '刚认识的朋友');
   assert.deepEqual(existing.profile.open_threads, ['周末的爬山计划']);
+  assert.equal(existing.versions, undefined, '不传 include_versions 时返回值保持原样');
 
   const missing = await callOk('get_memory_profile', { character_id: 'char-b' }, ctx);
   assert.equal(missing.exists, false);
   assert.equal(missing.profile, null);
+  assert.equal(missing.versions, undefined);
+});
+
+test('get_memory_profile include_versions returns bounded version history and never creates a blank row', async t => {
+  const { db, ctx } = createFixture(t);
+  const { createMemoryProfileVersion, patchMemoryProfile } = require('../src/lib/memory-profile.ts');
+  db.pragma('query_only = OFF');
+  for (let i = 0; i < 12; i += 1) {
+    patchMemoryProfile('char-a', { relationship_state: `状态 ${i}` }, db);
+    createMemoryProfileVersion('char-a', `v${i}`, undefined, db);
+  }
+  db.pragma('query_only = ON');
+
+  const withVersions = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_limit: 2 }, ctx);
+  assert.equal(withVersions.exists, true);
+  assert.ok(Array.isArray(withVersions.versions));
+  assert.ok(withVersions.versions.length <= 2);
+  if (withVersions.versions.length > 0) {
+    const v = withVersions.versions[0];
+    assert.equal(typeof v.id, 'number');
+    assert.equal(typeof v.version_number, 'number');
+    assert.equal(typeof v.reason, 'string');
+    assert.equal(typeof v.created_at, 'string');
+    assert.equal(typeof v.superseded, 'boolean');
+    assert.equal(typeof v.snapshot.relationship_state, 'string');
+  }
+
+  // 验证 limit 默认 10 且超界参数在 schema 层被拒绝
+  const defaultLimit = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true }, ctx);
+  assert.equal(defaultLimit.versions.length, 10);
+  const maxVersion = Math.max(...defaultLimit.versions.map(v => v.version_number));
+  assert.equal(maxVersion, 13);
+  assert.equal(defaultLimit.versions[0].version_number, 13);
+  assert.ok(parseToolArguments(tool('get_memory_profile'), JSON.stringify({ character_id: 'char-a', include_versions: true, versions_limit: 51 })).ok === false);
+  assert.ok(parseToolArguments(tool('get_memory_profile'), JSON.stringify({ character_id: 'char-a', include_versions: true, versions_limit: 0 })).ok === false);
+
+  // versions_offset 分页跳过最新 N 个版本，可与 versions_limit 组合翻完所有版本
+  const offsetPage = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_limit: 3, versions_offset: 2 }, ctx);
+  assert.deepEqual(offsetPage.versions.map(v => v.version_number), [11, 10, 9]);
+  const offsetDefault = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_offset: 10 }, ctx);
+  assert.deepEqual(offsetDefault.versions.map(v => v.version_number), [3, 2, 1]);
+  assert.deepEqual(defaultLimit.versions.map(v => v.version_number), (await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_offset: 0 }, ctx)).versions.map(v => v.version_number));
+  assert.ok(parseToolArguments(tool('get_memory_profile'), JSON.stringify({ character_id: 'char-a', include_versions: true, versions_offset: -1 })).ok === false);
+
+  // 尚无画像的角色 include_versions:true 不建空白行
+  const beforeRows = db.prepare("SELECT COUNT(*) AS n FROM character_memory_profiles WHERE character_id = 'char-b'").get().n;
+  const missing = await callOk('get_memory_profile', { character_id: 'char-b', include_versions: true }, ctx);
+  assert.equal(missing.exists, false);
+  assert.equal(missing.profile, null);
+  assert.deepEqual(missing.versions, []);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM character_memory_profiles WHERE character_id = 'char-b'").get().n, beforeRows);
 });
 
 test('list_conversations lists newest first with character filter and paging', async t => {
@@ -1225,7 +1277,11 @@ function sweepCalls() {
     ],
     get_memories: [{ memory_ids: memoryIds }],
     get_memory_sources: [{ memory_ids: memoryIds, context: 10 }],
-    get_memory_profile: [{ character_id: 'char-a' }, { character_id: 'char-b' }],
+    get_memory_profile: [
+      { character_id: 'char-a' },
+      { character_id: 'char-b' },
+      { character_id: 'char-a', include_versions: true, versions_limit: 5 },
+    ],
     list_conversations: [{ limit: 50 }],
     read_messages: [
       ...['conv-a1', 'conv-a2', 'conv-b1', 'conv-a1-branch'].map(id => ({ conversation_id: id, limit: 50 })),

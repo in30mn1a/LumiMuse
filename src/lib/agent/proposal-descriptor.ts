@@ -24,7 +24,7 @@ export type ProposalItemOp = (typeof PROPOSAL_ITEM_OPS)[number];
 
 export type ProposalItemState = 'pending' | 'applied' | 'rejected' | 'stale' | 'failed' | 'undone' | 'reported';
 export type ProposalStatus = 'pending' | 'decided';
-export type ProposalTarget = 'memory' | 'character' | 'message' | 'works' | 'preset' | 'task_model' | 'character_config' | 'conversation';
+export type ProposalTarget = 'memory' | 'character' | 'message' | 'works' | 'preset' | 'task_model' | 'character_config' | 'conversation' | 'memory_profile' | 'creative_config';
 
 /** 没有原文依据时 evidence.note 以这句开头，后面可以写原因；卡片会醒目标出。 */
 export const NO_EVIDENCE_NOTE = '无原文依据';
@@ -42,6 +42,8 @@ export const PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_preset',
   'create_character_config_proposal',
   'create_conversation_proposal',
+  'create_memory_profile_proposal',
+  'create_creative_config_proposal',
 ]);
 
 /** 角色卡文本字段单一真源；运行配置、分组与头像继续由 create_character_config_proposal / 角色编辑器管理。 */
@@ -388,6 +390,83 @@ export interface ConversationAfter {
   ignore_memory?: boolean;
 }
 
+/** 角色记忆画像的 7 个业务字段快照（不含 updated_at 等元数据）。 */
+export interface MemoryProfileBusinessSnapshot {
+  profile_name: string;
+  relationship_state: string;
+  recent_story_state: string;
+  emotional_baseline: string;
+  open_threads: string[];
+  user_profile_summary: string;
+  pinned_summary: string;
+}
+
+export type MemoryProfileAfter = Partial<MemoryProfileBusinessSnapshot>;
+
+export interface MemoryProfileUpdateBefore {
+  character_id: string;
+  character_name: string;
+  existed: boolean;
+  snapshot: MemoryProfileBusinessSnapshot | null;
+}
+
+export interface MemoryProfileRollbackTargetVersion {
+  id: number;
+  version_number: number;
+  reason: string;
+  created_at: string;
+  snapshot: MemoryProfileBusinessSnapshot;
+}
+
+export interface MemoryProfileRollbackBefore {
+  character_id: string;
+  character_name: string;
+  current: MemoryProfileBusinessSnapshot;
+  target_version: MemoryProfileRollbackTargetVersion;
+}
+
+export type CreativeKind = 'behavior_pill' | 'artist_string';
+
+/** 药丸用 content、画师串用 tags；存储与快照只写对应的一个正文字段。 */
+export interface CreativeItemSnapshot {
+  id: string;
+  name: string;
+  content?: string;
+  tags?: string;
+}
+
+export interface CreativeItemCreationBefore {
+  kind: CreativeKind;
+  id: string;
+}
+
+export interface CreativeItemBefore {
+  kind: CreativeKind;
+  item: CreativeItemSnapshot;
+}
+
+export interface CreativeItemDeletionBefore {
+  kind: CreativeKind;
+  item: CreativeItemSnapshot;
+  /** 创建提案时目标条目的完整原始对象（含扩展字段），批准删除前据此检测扩展字段是否被改动。 */
+  raw_item?: Record<string, unknown>;
+  /** 相对位置锚点：创建提案时该项前后的全部条目 ID，供多删后按任意顺序撤销恢复原相对顺序。 */
+  prev_ids?: string[];
+  next_ids?: string[];
+}
+
+export interface CreativeItemCreateAfter {
+  name: string;
+  content?: string;
+  tags?: string;
+}
+
+export interface CreativeItemUpdateAfter {
+  name?: string;
+  content?: string;
+  tags?: string;
+}
+
 /** before_json 的形状：记忆 create 为 null。 */
 export type ProposalBefore =
   | { memories: ProposalMemoryTarget[] }
@@ -410,6 +489,11 @@ export type ProposalBefore =
   | { character_group_rename: CharacterGroupRenameBefore }
   | { character_group_layout: CharacterGroupLayoutBefore }
   | { conversation: ConversationBefore }
+  | { memory_profile: MemoryProfileUpdateBefore }
+  | { memory_profile_rollback: MemoryProfileRollbackBefore }
+  | { creative_item_creation: CreativeItemCreationBefore }
+  | { creative_item: CreativeItemBefore }
+  | { creative_item_deletion: CreativeItemDeletionBefore }
   | null;
 
 export interface CreatedProposalItem {
@@ -492,7 +576,7 @@ export interface ProposalView extends ProposalRow {
   evidence_memories: ProposalEvidenceMemory[];
 }
 
-/** 提案项的强类型分类结果（19 种合法变体 + 防御性 invalid 兜底）。 */
+/** 提案项的强类型分类结果（合法变体判别联合 + 防御性 invalid 兜底）。 */
 export type ProposalItemDescriptor =
   | { kind: 'memory_create'; target: 'memory'; op: 'create'; after: ProposalMemoryFields }
   | { kind: 'memory_update'; target: 'memory'; op: 'update'; targets: ProposalMemoryTarget[]; after: ProposalMemoryFields }
@@ -521,6 +605,11 @@ export type ProposalItemDescriptor =
   | { kind: 'character_group_rename'; target: 'character_config'; op: 'update'; before: CharacterGroupRenameBefore; after: CharacterGroupRenameAfter }
   | { kind: 'character_group_layout'; target: 'character_config'; op: 'update'; before: CharacterGroupLayoutBefore; after: CharacterGroupLayoutAfter }
   | { kind: 'conversation_update'; target: 'conversation'; op: 'update'; before: ConversationBefore; after: ConversationAfter }
+  | { kind: 'memory_profile_update'; target: 'memory_profile'; op: 'update'; before: MemoryProfileUpdateBefore; after: MemoryProfileAfter }
+  | { kind: 'memory_profile_rollback'; target: 'memory_profile'; op: 'update'; before: MemoryProfileRollbackBefore; after: { version_id: number } }
+  | { kind: 'creative_item_create'; target: 'creative_config'; op: 'create'; before: CreativeItemCreationBefore; after: CreativeItemCreateAfter }
+  | { kind: 'creative_item_update'; target: 'creative_config'; op: 'update'; before: CreativeItemBefore; after: CreativeItemUpdateAfter }
+  | { kind: 'creative_item_delete'; target: 'creative_config'; op: 'retire'; before: CreativeItemDeletionBefore }
   | { kind: 'invalid'; target: ProposalTarget | 'unknown'; op: ProposalItemOp; reason: string };
 
 export function candidateTaskSucceeded(task: ProposalCandidateTask | null): boolean {
@@ -660,6 +749,66 @@ export function classifyProposalItem(
       op: 'update',
       before: before.conversation,
       after: asRecord(after) as ConversationAfter,
+    };
+  }
+  if ('memory_profile' in before) {
+    if (op !== 'update' || !isPlainObject(before.memory_profile)) {
+      return { kind: 'invalid', target: 'memory_profile', op, reason: `${op} 不能用于记忆画像修改` };
+    }
+    return {
+      kind: 'memory_profile_update',
+      target: 'memory_profile',
+      op: 'update',
+      before: before.memory_profile,
+      after: asRecord(after) as MemoryProfileAfter,
+    };
+  }
+  if ('memory_profile_rollback' in before) {
+    if (op !== 'update' || !isPlainObject(before.memory_profile_rollback)) {
+      return { kind: 'invalid', target: 'memory_profile', op, reason: `${op} 不能用于记忆画像回滚` };
+    }
+    const versionId = asRecord(after).version_id;
+    return {
+      kind: 'memory_profile_rollback',
+      target: 'memory_profile',
+      op: 'update',
+      before: before.memory_profile_rollback,
+      after: { version_id: typeof versionId === 'number' ? versionId : 0 },
+    };
+  }
+  if ('creative_item_creation' in before) {
+    if (op !== 'create' || !isPlainObject(before.creative_item_creation)) {
+      return { kind: 'invalid', target: 'creative_config', op, reason: '创作配置新建提案格式不正确' };
+    }
+    return {
+      kind: 'creative_item_create',
+      target: 'creative_config',
+      op: 'create',
+      before: before.creative_item_creation,
+      after: after === undefined ? { name: '' } : asRecord(after) as unknown as CreativeItemCreateAfter,
+    };
+  }
+  if ('creative_item_deletion' in before) {
+    if (op !== 'retire' || !isPlainObject(before.creative_item_deletion)) {
+      return { kind: 'invalid', target: 'creative_config', op, reason: '创作配置删除提案格式不正确' };
+    }
+    return {
+      kind: 'creative_item_delete',
+      target: 'creative_config',
+      op: 'retire',
+      before: before.creative_item_deletion,
+    };
+  }
+  if ('creative_item' in before) {
+    if (op !== 'update' || !isPlainObject(before.creative_item)) {
+      return { kind: 'invalid', target: 'creative_config', op, reason: `${op} 不能用于创作配置修改` };
+    }
+    return {
+      kind: 'creative_item_update',
+      target: 'creative_config',
+      op: 'update',
+      before: before.creative_item,
+      after: asRecord(after) as CreativeItemUpdateAfter,
     };
   }
   if ('preset_entry_creation' in before) {
@@ -880,9 +1029,17 @@ export function proposalItemTarget(
   return classifyProposalItem(item).target;
 }
 
-/** 提案项的操作显示文案 i18n key（穷尽覆盖全部 19 种变体）。 */
+/** 提案项的操作显示文案 i18n key（穷尽覆盖全部变体）。 */
 export function proposalOpLabelKey(descriptor: ProposalItemDescriptor): string {
   switch (descriptor.kind) {
+    case 'creative_item_create':
+      return descriptor.before.kind === 'artist_string' ? 'agent.proposal.op.artistStringCreate' : 'agent.proposal.op.behaviorPillCreate';
+    case 'creative_item_update':
+      return descriptor.before.kind === 'artist_string' ? 'agent.proposal.op.artistStringUpdate' : 'agent.proposal.op.behaviorPillUpdate';
+    case 'creative_item_delete':
+      return descriptor.before.kind === 'artist_string' ? 'agent.proposal.op.artistStringDelete' : 'agent.proposal.op.behaviorPillDelete';
+    case 'memory_profile_update':  return 'agent.proposal.op.memoryProfileUpdate';
+    case 'memory_profile_rollback': return 'agent.proposal.op.memoryProfileRollback';
     case 'character_create':       return 'agent.proposal.op.characterCreate';
     case 'character_update':       return 'agent.proposal.op.characterUpdate';
     case 'message_update':         return 'agent.proposal.op.messageUpdate';

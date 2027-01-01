@@ -47,6 +47,10 @@ import {
   WorkspaceProposalDiff,
   type WorkspaceDiffShared,
 } from './WorkspaceProposalDiff';
+import {
+  ProfileAndCreativeProposalDiff,
+  type ProfileAndCreativeDiffShared,
+} from './ProfileAndCreativeProposalDiff';
 import type { WorkEntry, WorkType } from '@/types';
 
 type WorkField = keyof ProposalWorkFields;
@@ -209,6 +213,7 @@ function UpdateDiff({ before, changes }: { before: MemoryLike; changes: MemoryLi
 }
 
 const WORKSPACE_DIFF_SHARED: WorkspaceDiffShared = { Labeled, ContentDiff };
+const PROFILE_CREATIVE_DIFF_SHARED: ProfileAndCreativeDiffShared = { Labeled, ContentDiff };
 
 function CharacterUpdateDiff({ before, changes, id }: { before: CharacterCardSnapshot; changes: ProposalCharacterFields; id: string }) {
   const { t } = useTranslation();
@@ -604,6 +609,12 @@ function ItemChange({ descriptor, item }: { descriptor: ProposalItemDescriptor; 
     case 'character_group_layout':
     case 'conversation_update':
       return <WorkspaceProposalDiff descriptor={descriptor} shared={WORKSPACE_DIFF_SHARED} />;
+    case 'memory_profile_update':
+    case 'memory_profile_rollback':
+    case 'creative_item_create':
+    case 'creative_item_update':
+    case 'creative_item_delete':
+      return <ProfileAndCreativeProposalDiff descriptor={descriptor} shared={PROFILE_CREATIVE_DIFF_SHARED} />;
     case 'memory_create':
       return <Labeled label={t('agent.proposal.new')}><MemoryBox memory={descriptor.after} /></Labeled>;
     case 'memory_update':

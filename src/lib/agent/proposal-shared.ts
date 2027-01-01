@@ -18,6 +18,9 @@ import {
   type CreatedCharacterSnapshot,
   type CreatedProposalItem,
   type CreateProposalOutcome,
+  type CreativeItemSnapshot,
+  type CreativeKind,
+  type MemoryProfileBusinessSnapshot,
   type PresetEntryCreateAfter,
   type PresetEntryFullSnapshot,
   type PresetInfoAfter,
@@ -123,6 +126,69 @@ export interface ProposalApplyResult {
   character_group_layout?: CharacterGroupLayoutAfter;
   /** 对话属性修改应用后的值，撤销时据此判断之后是否又被改动。 */
   conversation?: { id: string; character_id: string } & ConversationAfter;
+  /** 记忆画像编辑应用后的快照、新建版本与来源/并发修订信息，供无损撤销与严格冲突检测。 */
+  memory_profile?: {
+    character_id: string;
+    existed_before: boolean;
+    snapshot: MemoryProfileBusinessSnapshot;
+    created_version_id: number;
+    created_version_number: number;
+    previous_source_time: string | null;
+    previous_source_msg_ids: string | null;
+    previous_updated_at: string | null;
+    previous_open_threads_raw?: string | null;
+    applied_source_time: string | null;
+    applied_source_msg_ids: string | null;
+    applied_rollback_revision: number;
+    /** 满 100 版本被裁剪掉的旧版本完整行，撤销时逐行插回。 */
+    pruned_versions: Array<{
+      id: number;
+      version_number: number;
+      snapshot_json: string;
+      reason: string;
+      task_id: number | null;
+      created_at: string;
+      source_time: string | null;
+      source_msg_ids: string | null;
+      superseded: number;
+    }>;
+  };
+  /** 记忆画像回滚应用后的快照、来源、修订号与 superseded 状态，供精准还原与冲突检测。 */
+  memory_profile_rollback?: {
+    character_id: string;
+    snapshot: MemoryProfileBusinessSnapshot;
+    previous_source_time: string | null;
+    previous_source_msg_ids: string | null;
+    previous_updated_at: string | null;
+    previous_open_threads_raw?: string | null;
+    previous_superseded: Record<string, number>;
+    applied_source_time: string | null;
+    applied_source_msg_ids: string | null;
+    applied_rollback_revision: number;
+    applied_max_version_id: number;
+    applied_superseded: Record<string, number>;
+  };
+  /** 行为药丸/画师串新建或修改后的完整条目，撤销时据此核对并移除或还原。 */
+  creative_item?: { kind: CreativeKind } & CreativeItemSnapshot & {
+    /** update 批准前原对象是否本来就有 name / 正文字段；撤销时若原本缺失则恢复为缺失（delete）。 */
+    had_name?: boolean;
+    had_body?: boolean;
+  };
+  /** 行为药丸/画师串删除后的原索引与完整原始对象（含扩展字段），撤销时据此原位插回。 */
+  creative_item_deletion?: {
+    kind: CreativeKind;
+    id: string;
+    deleted_index: number;
+    raw_item?: Record<string, unknown>;
+    prev_ids?: string[];
+    next_ids?: string[];
+    /** 批准删除时的真实左右邻居（两层锚点算法第一层）。 */
+    delete_prev_ids?: string[];
+    delete_next_ids?: string[];
+    /** 创建提案时在前后、但批准删除时已不在列表里的同批前驱/后继（第二层细化锚点）。 */
+    vanished_prev_ids?: string[];
+    vanished_next_ids?: string[];
+  };
 }
 
 export type ItemOutcome =

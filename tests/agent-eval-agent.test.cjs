@@ -60,10 +60,12 @@ test('Agent evaluation drives the actual loop and tools, normalizes proposals an
   // 角色卡批量修改的 items 参数与说明再增加约 700 token；
   // 任务模型读工具（list_providers、read_task_model_prompt）与提案工具（create_task_model_proposal）及提示再增加约 3,250 token；
   // 只读观测扩展（list_cached_models、get_app_settings、preview_preset、list_generated_images 及既有工具说明扩充）再增加约 2,200 token，
-  // 批次 2 新增 3 个写工具（create_preset、create_character_config_proposal、create_conversation_proposal）与预设 info/备用开场白扩充，
-  // 为输入保留 40,000 token（实测稳定区间约 37,000–44,000 均满足 oversized:false 且 folded:true）；下面的断言继续验证旧结果折叠和来源重读。
+  // 批次 2 新增 3 个写工具（create_preset、create_character_config_proposal、create_conversation_proposal）与预设 info/备用开场白扩充；
+  // 批次 3 新增 2 个写工具（create_memory_profile_proposal、create_creative_config_proposal）与 get_memory_profile 版本参数扩充，
+  // 工具定义与系统提示合计约 28,800 token，窗口取 REASONING_SAFE_MAX_TOKENS + 44_000（即 60,384，实测稳定区间约 56,000–64,000 内
+  // 同时满足覆盖完成、旧结果折叠后重读来源、最新批次与来源 oversized:false 且旧结果 folded:true）；下面的断言继续验证旧结果折叠和来源重读。
   const result = await runAgent(sample, model.complete, {
-    retryDelaysMs: [], contextWindow: REASONING_SAFE_MAX_TOKENS + 40_000,
+    retryDelaysMs: [], contextWindow: REASONING_SAFE_MAX_TOKENS + 44_000,
   });
   assert.equal(result.incomplete, false);
   assert.equal(result.memory_unchanged, true);

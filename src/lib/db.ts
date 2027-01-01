@@ -1288,7 +1288,9 @@ function migrate(db: Database.Database): void {
         json_extract(before_json, '$.character.id'),
         json_extract(before_json, '$.character_task_models.id'),
         json_extract(before_json, '$.character_config.id'),
-        json_extract(before_json, '$.conversation.character_id')
+        json_extract(before_json, '$.conversation.character_id'),
+        json_extract(before_json, '$.memory_profile.character_id'),
+        json_extract(before_json, '$.memory_profile_rollback.character_id')
       ),
       proposal_id
     )
@@ -1297,7 +1299,9 @@ function migrate(db: Database.Database): void {
       json_extract(before_json, '$.character.id'),
       json_extract(before_json, '$.character_task_models.id'),
       json_extract(before_json, '$.character_config.id'),
-      json_extract(before_json, '$.conversation.character_id')
+      json_extract(before_json, '$.conversation.character_id'),
+      json_extract(before_json, '$.memory_profile.character_id'),
+      json_extract(before_json, '$.memory_profile_rollback.character_id')
     ) IS NOT NULL;
     -- 每次批准、撤销对每条受影响的记忆各记一条；memory_id 不设外键，记忆删除后历史仍在
     CREATE TABLE IF NOT EXISTS memory_revisions (

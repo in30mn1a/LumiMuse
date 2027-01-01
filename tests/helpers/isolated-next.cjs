@@ -9,8 +9,13 @@ const { spawn, spawnSync } = require('node:child_process');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const nextCli = path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
 const SERVER_TIMEOUT_MS = Number(process.env.SMOKE_SERVER_TIMEOUT_MS || 120_000);
-const KEEP_TMP = process.env.SMOKE_KEEP_TMP === '1';
 const MAX_STARTUP_ATTEMPTS = 3;
+const activeChildren = new Set();
+let exitCleanupRegistered = false;
+
+function shouldKeepTmp(env = process.env) {
+  return env.SMOKE_KEEP_TMP === '1';
+}
 
 function assertInsideWorkspace(targetPath) {
   const resolved = path.resolve(targetPath);
@@ -26,17 +31,23 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function removeDirIfExists(targetPath) {
+function removeDirIfExists(targetPath, {
+  maxAttempts = 8,
+  retryDelayMs = 150,
+  platform = process.platform,
+  rmSync = fs.rmSync,
+  sleep = sleepSync,
+  warn = console.warn,
+} = {}) {
   assertInsideWorkspace(targetPath);
   // Windows: better-sqlite3 / Next 进程退出后，.db-shm/.db-wal 可能仍短暂占锁。
   // Linux: Next 退出后仍可能有文件短暂写入，删除时会报 ENOTEMPTY。
   // 清理失败不应把已成功的 smoke 断言变成整文件失败；重试后再尽力删除。
-  const maxAttempts = 8;
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      fs.rmSync(targetPath, { recursive: true, force: true });
-      return;
+      rmSync(targetPath, { recursive: true, force: true });
+      return true;
     } catch (error) {
       lastError = error;
       const code = error && error.code;
@@ -44,15 +55,44 @@ function removeDirIfExists(targetPath) {
         throw error;
       }
       if (attempt < maxAttempts) {
-        sleepSync(150 * attempt);
+        sleep(retryDelayMs * attempt);
       }
     }
   }
-  if (process.platform === 'win32' && lastError) {
-    console.warn(`[isolated-next] cleanup skipped after lock: ${lastError.message}`);
-    return;
+  if (platform === 'win32' && lastError) {
+    warn(`[isolated-next] cleanup skipped after lock: ${lastError.message}`);
+    return false;
   }
   throw lastError;
+}
+
+function pruneStaleTempDirs(scratch, prefix, {
+  keepTmp = shouldKeepTmp(),
+  excludePaths = [],
+  removeDir = removeDirIfExists,
+  readdirSync = fs.readdirSync,
+  existsSync = fs.existsSync,
+  warn = console.warn,
+} = {}) {
+  if (keepTmp || !prefix || !existsSync(scratch)) return [];
+  const excluded = new Set(excludePaths.map(item => path.resolve(item)));
+  const removed = [];
+  for (const entry of readdirSync(scratch, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    if (!entry.name.startsWith(prefix)) continue;
+    const fullPath = path.join(scratch, entry.name);
+    if (excluded.has(path.resolve(fullPath))) continue;
+    assertInsideWorkspace(fullPath);
+    try {
+      const didRemove = removeDir(fullPath, { maxAttempts: 2, retryDelayMs: 50, warn });
+      if (didRemove !== false) {
+        removed.push(fullPath);
+      }
+    } catch (error) {
+      warn(`[isolated-next] stale cleanup skipped for ${entry.name}: ${error?.message || error}`);
+    }
+  }
+  return removed;
 }
 
 function copyFile(tmpRoot, name) {
@@ -173,13 +213,84 @@ async function waitForServer(baseUrl, child, buildId) {
   throw new Error(`Timed out waiting for Next dev server: ${lastError?.message || 'no response'}`);
 }
 
+function cleanupActiveChildren() {
+  for (const child of Array.from(activeChildren)) {
+    activeChildren.delete(child);
+    try {
+      terminateProcessTree(child, 'SIGKILL');
+    } catch {
+      // Best-effort cleanup during parent process exit.
+    }
+  }
+}
+
+function createSignalHandler(signal) {
+  const handler = () => {
+    cleanupActiveChildren();
+    if (process.listenerCount(signal) === 1) {
+      process.off(signal, handler);
+      if (process.platform === 'win32') {
+        process.exit(signal === 'SIGINT' ? 130 : 143);
+      } else {
+        process.kill(process.pid, signal);
+      }
+    }
+  };
+  return handler;
+}
+
+function ensureExitCleanupRegistered() {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.on('exit', cleanupActiveChildren);
+  process.on('SIGINT', createSignalHandler('SIGINT'));
+  process.on('SIGTERM', createSignalHandler('SIGTERM'));
+}
+
+function registerActiveChild(child) {
+  if (!child || !child.pid) return;
+  ensureExitCleanupRegistered();
+  activeChildren.add(child);
+}
+
+function isProcessGroupAlive(pid) {
+  if (!pid || process.platform === 'win32') return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    if (error && error.code === 'ESRCH') return false;
+    if (error && error.code === 'EPERM') return true;
+    throw error;
+  }
+}
+
+async function waitForProcessGroupExit(pid, timeoutMs, pollIntervalMs = 50) {
+  if (!pid || process.platform === 'win32') return { timedOut: false };
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (isProcessGroupAlive(pid)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { timedOut: true };
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(pollIntervalMs, remaining)));
+  }
+  return { timedOut: false };
+}
+
 function spawnCommand(command, args, options = {}) {
+  const detached = process.platform !== 'win32' && (options.detached ?? true);
   const child = spawn(command, args, {
     cwd: options.cwd || repoRoot,
     env: options.env || process.env,
     shell: options.shell || false,
     stdio: options.stdio || ['ignore', 'pipe', 'pipe'],
+    detached,
   });
+
+  if (options.trackForExitCleanup !== false) {
+    registerActiveChild(child);
+  }
 
   let stdout = '';
   let stderr = '';
@@ -187,11 +298,19 @@ function spawnCommand(command, args, options = {}) {
   if (child.stderr) child.stderr.on('data', chunk => { stderr += chunk.toString(); });
 
   const done = new Promise((resolve) => {
-    child.on('error', error => resolve({ code: -1, stdout, stderr: `${stderr}${error.message}` }));
-    child.on('close', code => resolve({ code, stdout, stderr }));
+    child.on('error', error => {
+      activeChildren.delete(child);
+      resolve({ code: -1, stdout, stderr: `${stderr}${error.message}` });
+    });
+    child.on('close', code => {
+      if (!isProcessGroupAlive(child.pid)) {
+        activeChildren.delete(child);
+      }
+      resolve({ code, stdout, stderr });
+    });
   });
 
-  return { child, done, getOutput: () => ({ stdout, stderr }) };
+  return { child, done, detached, getOutput: () => ({ stdout, stderr }) };
 }
 
 function isPortConflictOutput(output) {
@@ -205,14 +324,22 @@ function isRetryableStartupError(error, output) {
 }
 
 function terminateProcessTree(child, signal = 'SIGTERM') {
-  if (!child || !child.pid || child.exitCode !== null) return;
+  if (!child || !child.pid) return;
   if (process.platform === 'win32') {
+    if (child.exitCode !== null) return;
     spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
       stdio: 'ignore',
       windowsHide: true,
     });
     return;
   }
+  try {
+    process.kill(-child.pid, signal);
+    return;
+  } catch (error) {
+    if (!error || error.code !== 'ESRCH') throw error;
+  }
+  if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     child.kill(signal);
   } catch (error) {
@@ -244,15 +371,42 @@ async function stopServer(server, {
   killWaitMs = 2_000,
 } = {}) {
   if (!server) return;
-  terminateProcessTree(server.child, 'SIGTERM');
-  // 给 Windows 一点时间释放 SQLite WAL/SHM 句柄，再删临时目录。
-  const result = await waitForDoneWithTimeout(server.done, waitMs).catch(() => ({ timedOut: true }));
-  if (process.platform !== 'win32' && result?.timedOut && server.child.exitCode === null) {
-    terminateProcessTree(server.child, 'SIGKILL');
-    await waitForDoneWithTimeout(server.done, killWaitMs).catch(() => {});
-  }
-  if (process.platform === 'win32') {
-    await new Promise(resolve => setTimeout(resolve, 500));
+  try {
+    const pid = server.child?.pid;
+    if (process.platform === 'win32') {
+      terminateProcessTree(server.child, 'SIGTERM');
+      // 给 Windows 一点时间释放 SQLite WAL/SHM 句柄，再删临时目录。
+      await waitForDoneWithTimeout(server.done, waitMs).catch(() => ({ timedOut: true }));
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return;
+    }
+
+    const graceDeadline = Date.now() + waitMs;
+    terminateProcessTree(server.child, 'SIGTERM');
+    const result = await waitForDoneWithTimeout(server.done, waitMs).catch(() => ({ timedOut: true }));
+    if (!result?.timedOut && pid) {
+      const remainingGraceMs = Math.max(0, graceDeadline - Date.now());
+      await waitForProcessGroupExit(pid, remainingGraceMs);
+    }
+
+    const stillAlive = Boolean(
+      result?.timedOut
+      || server.child?.exitCode === null
+      || isProcessGroupAlive(pid),
+    );
+    if (stillAlive) {
+      const killDeadline = Date.now() + killWaitMs;
+      terminateProcessTree(server.child, 'SIGKILL');
+      await waitForDoneWithTimeout(server.done, killWaitMs).catch(() => {});
+      if (pid) {
+        const remainingKillMs = Math.max(0, killDeadline - Date.now());
+        await waitForProcessGroupExit(pid, remainingKillMs);
+      }
+    }
+  } finally {
+    if (server.child) {
+      activeChildren.delete(server.child);
+    }
   }
 }
 
@@ -278,6 +432,7 @@ async function withIsolatedNext(name, run, { port = 0, env = {} } = {}) {
   const scratch = path.join(repoRoot, '.tmp-tests');
   fs.mkdirSync(scratch, { recursive: true });
   assert.equal(fs.realpathSync(scratch), path.join(fs.realpathSync(repoRoot), '.tmp-tests'));
+  pruneStaleTempDirs(scratch, `${name}-`);
   const tmpRoot = fs.mkdtempSync(path.join(scratch, name + '-'));
   await prepareIsolatedProject(tmpRoot);
 
@@ -334,15 +489,20 @@ async function withIsolatedNext(name, run, { port = 0, env = {} } = {}) {
     }
   } finally {
     await stopServer(server);
-    if (!KEEP_TMP) {
+    if (!shouldKeepTmp()) {
       removeDirIfExists(tmpRoot);
     }
   }
 }
 
 module.exports = {
+  assertInsideWorkspace,
+  isProcessGroupAlive,
   isRetryableStartupError,
+  pruneStaleTempDirs,
+  removeDirIfExists,
   requestJson,
+  spawnCommand,
   stopServer,
   terminateProcessTree,
   waitForServer,

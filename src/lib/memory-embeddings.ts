@@ -846,28 +846,34 @@ export async function processMemoryEmbeddingTasks(
     if (embeddingTaskQueue.fail(db, task, errorMessage)) failed += 1;
   };
 
+  const completeTaskInTransaction = (
+    task: MemoryEmbeddingTask,
+    text: string,
+    embedding: ArrayLike<number>,
+  ): boolean => {
+    if (!embeddingTaskQueue.confirmClaim(db, task)) return false;
+    const latestMemory = loadTaskMemory(task);
+    if (!latestMemory) return embeddingTaskQueue.complete(db, task);
+    if (buildMemoryEmbeddingText(latestMemory) !== text) {
+      embeddingTaskQueue.requeue(db, task, { errorMessage: 'memory changed during embedding generation' });
+      return false;
+    }
+
+    upsertMemoryEmbedding({
+      memoryId: task.memory_id,
+      characterId: task.character_id,
+      provider,
+      model,
+      embedding,
+      embeddingTextHash: hashEmbeddingText(text),
+      db,
+    });
+
+    return embeddingTaskQueue.complete(db, task);
+  };
+
   const completeTask = (task: MemoryEmbeddingTask, text: string, embedding: ArrayLike<number>) => {
-    const completed = db.transaction(() => {
-      if (!embeddingTaskQueue.confirmClaim(db, task)) return false;
-      const latestMemory = loadTaskMemory(task);
-      if (!latestMemory) return embeddingTaskQueue.complete(db, task);
-      if (buildMemoryEmbeddingText(latestMemory) !== text) {
-        embeddingTaskQueue.requeue(db, task, { errorMessage: 'memory changed during embedding generation' });
-        return false;
-      }
-
-      upsertMemoryEmbedding({
-        memoryId: task.memory_id,
-        characterId: task.character_id,
-        provider,
-        model,
-        embedding,
-        embeddingTextHash: hashEmbeddingText(text),
-        db,
-      });
-
-      return embeddingTaskQueue.complete(db, task);
-    })();
+    const completed = db.transaction(() => completeTaskInTransaction(task, text, embedding))();
     if (completed) processed += 1;
   };
 
@@ -889,10 +895,17 @@ export async function processMemoryEmbeddingTasks(
         if (embeddings.length !== batchItems.length) {
           throw new Error(`embedding response count mismatch: expected ${batchItems.length}, got ${embeddings.length}`);
         }
-        for (let index = 0; index < batchItems.length; index += 1) {
-          const item = batchItems[index];
-          completeTask(item.task, item.text, embeddings[index]);
-        }
+        const batchProcessed = db.transaction(() => {
+          let completedCount = 0;
+          for (let index = 0; index < batchItems.length; index += 1) {
+            const item = batchItems[index];
+            if (completeTaskInTransaction(item.task, item.text, embeddings[index])) {
+              completedCount += 1;
+            }
+          }
+          return completedCount;
+        })();
+        processed += batchProcessed;
       } catch (error) {
         if (requeueIfTargetChanged(tasks)) return { processed, failed };
         for (const item of batchItems) {

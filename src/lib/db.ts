@@ -146,6 +146,7 @@ export function getDb(): Database.Database {
   const db = new Database(DB_PATH);
   try {
     db.pragma('journal_mode = WAL');
+    db.pragma('synchronous = NORMAL');
     db.pragma('foreign_keys = ON');
     // 记忆系统有多处后台并发写（embedding drain、profile 队列、提取队列，甚至跨进程）。
     // 默认 busy_timeout=0 会在撞写锁时立即抛 SQLITE_BUSY；设为 5s 让写入短暂等待重试而非直接失败。

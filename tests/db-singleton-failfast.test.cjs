@@ -138,3 +138,47 @@ test('getDb does not keep a half-migrated connection after migrate failure', () 
   assert.equal(instances.length, 2);
   assert.equal(instances[1].closed, true);
 });
+
+test('getDb sets PRAGMA synchronous = NORMAL immediately after WAL mode', () => {
+  const pragmas = [];
+
+  function FakeDatabase() {
+    return {
+      pragma(sql) {
+        pragmas.push(sql);
+        return undefined;
+      },
+      exec() {
+        throw new Error('stop at migrate');
+      },
+      prepare() {
+        return {
+          get: () => undefined,
+          all: () => [],
+          run: () => ({ changes: 0 }),
+        };
+      },
+      transaction(fn) {
+        return (...args) => fn(...args);
+      },
+      close() {},
+    };
+  }
+
+  const dbModule = requireFreshWithMocks('../src/lib/db.ts', {
+    'better-sqlite3': FakeDatabase,
+    fs: {
+      existsSync: () => true,
+      mkdirSync: () => {},
+    },
+    path: require('node:path'),
+    '@/lib/structured-log': { structuredLog: () => {} },
+    '@/lib/memory-category': { inferMemoryDefaults: () => ({ memory_kind: 'general', importance: 0.5, emotional_weight: 0 }) },
+    '@/lib/memory-embedding-schema': { migrateMemoryEmbeddingTables: () => {} },
+  });
+
+  assert.throws(() => dbModule.getDb(), /stop at migrate/);
+  const walIndex = pragmas.indexOf('journal_mode = WAL');
+  assert.ok(walIndex >= 0, 'expected journal_mode = WAL pragma');
+  assert.equal(pragmas[walIndex + 1], 'synchronous = NORMAL');
+});

@@ -1955,8 +1955,135 @@ test('i18n：中英文 key 集合完全一致且新增卡片 key 无缺失', () 
     'agent.proposal.op.presetInfoUpdate', 'agent.proposal.op.presetCreate', 'agent.proposal.op.characterConfigUpdate',
     'agent.proposal.op.characterGroupRename', 'agent.proposal.op.characterGroupLayout', 'agent.proposal.op.conversationUpdate',
     'agent.proposal.config.activePreset', 'agent.proposal.config.layoutBefore', 'agent.proposal.conversationIgnoreMemory',
+    'agent.proposal.op.memoryProfileUpdate', 'agent.proposal.op.memoryProfileRollback',
+    'agent.proposal.op.behaviorPillCreate', 'agent.proposal.op.behaviorPillUpdate', 'agent.proposal.op.behaviorPillDelete',
+    'agent.proposal.op.artistStringCreate', 'agent.proposal.op.artistStringUpdate', 'agent.proposal.op.artistStringDelete',
+    'agent.proposal.profile.rollbackTarget', 'agent.proposal.creative.createHint',
+    'agent.proposal.profile.threadsReordered', 'agent.proposal.profile.threadsBeforeOrder',
+    'agent.proposal.profile.threadsAfterOrder', 'agent.proposal.creative.kindTitle',
   ]) {
     assert.ok(i18n.zh[key] && i18n.en[key], `缺少翻译：${key}`);
+  }
+});
+
+test('记忆画像编辑、回滚与行为药丸/画师串提案卡片渲染清晰差异且默认勾选合理', () => {
+  const snapA = { profile_name: '小星', relationship_state: '朋友', recent_story_state: '刚认识', emotional_baseline: '平静', open_threads: ['周末爬山', '旧话题'], user_profile_summary: '爱茶', pinned_summary: '置顶A' };
+  const profEdit = item(701, 'update', {
+    before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: snapA } },
+    after: { relationship_state: '恋人', open_threads: ['周末爬山', '看烟花'] },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const profInit = item(702, 'update', {
+    before: { memory_profile: { character_id: 'char-b', character_name: '白砂', existed: false, snapshot: null } },
+    after: { relationship_state: '初识', open_threads: ['第一次见面'] },
+    evidence: { message_ids: [], note: '无原文依据' },
+  });
+  const profRollback = item(703, 'update', {
+    before: {
+      memory_profile_rollback: {
+        character_id: 'char-a', character_name: '星野', current: { ...snapA, relationship_state: '恋人' },
+        target_version: { id: 9, version_number: 4, reason: '调整前', created_at: '2026-11-01T08:00:00.000Z', snapshot: snapA },
+      },
+    },
+    after: { version_id: 9 },
+    evidence: { message_ids: [], owner_quote: '回滚画像到第四版' },
+  });
+  const pillCreate = item(704, 'create', {
+    before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-new-1234' } },
+    after: { name: '温柔倾听', content: '今晚只听我说' },
+    evidence: { message_ids: [], owner_quote: '加一个温柔倾听药丸' },
+  });
+  const pillUpdate = item(705, 'update', {
+    before: { creative_item: { kind: 'behavior_pill', item: { id: 'pill-1', name: '旧药丸', content: '旧内容' } } },
+    after: { name: '新药丸', content: '新内容' },
+  });
+  const pillDelete = item(706, 'retire', {
+    before: { creative_item_deletion: { kind: 'behavior_pill', item: { id: 'pill-2', name: '删除药丸', content: '将被删掉' } } },
+    after: { deleted: true },
+  });
+  const artistUpdate = item(707, 'update', {
+    before: { creative_item: { kind: 'artist_string', item: { id: 'art-1', name: '厚涂', tags: 'oil painting' } } },
+    after: { tags: 'watercolor' },
+    evidence: { message_ids: [], owner_quote: '改一下画师串' },
+  });
+  const artistDelete = item(708, 'retire', {
+    before: { creative_item_deletion: { kind: 'artist_string', item: { id: 'art-2', name: '赛璐璐', tags: 'cel shading' } } },
+    after: { deleted: true },
+  });
+
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ items: [profEdit, profInit, profRollback, pillCreate, pillUpdate, pillDelete, artistUpdate, artistDelete] }),
+  }));
+
+  const r701 = within(itemElement(view.container, 701));
+  assert.ok(r701.getByRole('checkbox', { name: '修改记忆画像' }));
+  assert.equal(r701.getByRole('checkbox').checked, true);
+  assert.match(itemElement(view.container, 701).querySelector('[data-profile-field="relationship_state"]').textContent, /朋友.*恋人/s);
+  const threads701 = itemElement(view.container, 701).querySelector('[data-open-threads]');
+  assert.ok(threads701.querySelector('[data-thread-state="removed"]').textContent.includes('旧话题'));
+  assert.ok(threads701.querySelector('[data-thread-state="added"]').textContent.includes('看烟花'));
+
+  const r702 = within(itemElement(view.container, 702));
+  assert.ok(r702.getByRole('checkbox', { name: '修改记忆画像' }));
+  assert.equal(r702.getByRole('checkbox').checked, false, '无原文依据默认不勾选');
+  assert.ok(itemElement(view.container, 702).querySelector('[data-profile-init]'));
+
+  const r703 = within(itemElement(view.container, 703));
+  assert.ok(r703.getByRole('checkbox', { name: '回滚记忆画像' }));
+  assert.ok(r703.getByText('回滚到目标版本 v4（#9）', { exact: false }));
+  assert.match(itemElement(view.container, 703).querySelector('[data-profile-field="relationship_state"]').textContent, /恋人.*朋友/s);
+
+  const r704 = within(itemElement(view.container, 704));
+  assert.ok(r704.getByRole('checkbox', { name: '新增行为药丸' }));
+  assert.match(r704.getByText('行为药丸：温柔倾听').textContent, /温柔倾听/);
+
+  const r705 = within(itemElement(view.container, 705));
+  assert.ok(r705.getByRole('checkbox', { name: '修改行为药丸' }));
+  assert.match(itemElement(view.container, 705).querySelector('[data-creative-name]').textContent, /旧药丸→新药丸/);
+
+  const r706 = within(itemElement(view.container, 706));
+  assert.ok(r706.getByRole('checkbox', { name: '删除行为药丸' }));
+  assert.ok(r706.getByText('行为药丸：删除药丸'));
+
+  const r707 = within(itemElement(view.container, 707));
+  assert.ok(r707.getByRole('checkbox', { name: '修改画师串' }));
+
+  const r708 = within(itemElement(view.container, 708));
+  assert.ok(r708.getByRole('checkbox', { name: '删除画师串' }));
+  assert.ok(r708.getByText('画师串预设：赛璐璐'));
+});
+
+test('记忆画像/创作配置新项不触发侧边栏角色列表刷新', async () => {
+  const samples = [
+    item(711, 'update', {
+      before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: { profile_name: '', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '', open_threads: [], user_profile_summary: '', pinned_summary: '' } } },
+      after: { relationship_state: '恋人' },
+      evidence: { message_ids: [], owner_quote: '把关系改成恋人' },
+    }),
+    item(712, 'create', {
+      before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-new-5678' } },
+      after: { name: '新丸', content: '新内容' },
+      evidence: { message_ids: [], owner_quote: '加一个新药丸' },
+    }),
+  ];
+  for (const entry of samples) {
+    let state = 'pending';
+    const calls = installFetch(call => {
+      if (call.url === '/api/characters?include=groups') return json([]);
+      state = call.body.action === 'undo' ? 'undone' : 'applied';
+      return json({ ...proposalView({ items: [{ ...entry, state }] }), status: 'decided', items: [{ ...entry, state }] });
+    });
+    const view = render(React.createElement(ProposalCard, {
+      proposalId: 7, initialView: proposalView({ items: [entry] }),
+    }));
+    fireEvent.click(view.getByRole('button', { name: '批准所选（1）' }));
+    await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="applied"]')));
+    fireEvent.click(view.getByRole('button', { name: '撤销' }));
+    await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="undone"]')));
+    assert.equal(calls.filter(c => c.url === '/api/characters?include=groups').length, 0);
+    cleanup();
+    resetCharacterListCache();
   }
 });
 
@@ -2120,5 +2247,96 @@ test('分组布局摘要优先按 action 用当前语言渲染（英文界面不
     assert.ok(itemElement(viewLegacy.container, 721).querySelector('[data-layout-summary-action]').textContent.includes('将 1 个角色移入分组'));
   } finally {
     currentLang = 'zh';
+  }
+});
+
+test('R7/O4：open_threads 重排同时展示调整前后真实顺序，SQLite UTC 时间正确解析，中英冒号符合语言', () => {
+  const baseSnap = {
+    profile_name: '小星', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '',
+    open_threads: ['话题A', '话题B'], user_profile_summary: '', pinned_summary: '',
+  };
+  const updateReorder = item(731, 'update', {
+    before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: baseSnap } },
+    after: { open_threads: ['话题B', '话题A'] },
+  });
+  const rollbackReorder = item(732, 'update', {
+    before: {
+      memory_profile_rollback: {
+        character_id: 'char-a', character_name: '星野',
+        current: { ...baseSnap, open_threads: ['话题A', '话题B'] },
+        target_version: {
+          id: 31, version_number: 3, reason: '回到三版', created_at: '2026-11-01 08:00:00',
+          snapshot: { ...baseSnap, open_threads: ['话题B', '话题A'] },
+        },
+      },
+    },
+    after: { version_id: 31 },
+  });
+  const reorderWithAddRemove = item(733, 'update', {
+    before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: { ...baseSnap, open_threads: ['话题X', '话题A', '话题Y'] } } },
+    after: { open_threads: ['话题A', '话题Z'] },
+  });
+
+  try {
+    const view = render(React.createElement(ProposalCard, {
+      proposalId: 7,
+      initialView: proposalView({ items: [updateReorder, rollbackReorder, reorderWithAddRemove] }),
+    }));
+
+    for (const id of [731, 732]) {
+      const row = itemElement(view.container, id);
+      const box = row.querySelector('[data-open-threads]');
+      assert.ok(box, `项 ${id} 应有 open_threads 区域`);
+      assert.equal(box.getAttribute('data-threads-reordered'), 'true', `[A,B]->[B,A] 必须识别为重排（项 ${id}）`);
+      assert.ok(box.querySelector('[data-threads-reorder-note]').textContent.includes('顺序已调整'));
+      const beforeItems = [...box.querySelectorAll('[data-threads-order="before"] li')].map(li => li.textContent.trim());
+      const afterItems = [...box.querySelectorAll('[data-threads-order="after"] li')].map(li => li.textContent.trim());
+      assert.deepEqual(beforeItems, ['话题A', '话题B'], `调整前顺序必须是 [A, B]（项 ${id}）：${beforeItems}`);
+      assert.deepEqual(afterItems, ['话题B', '话题A'], `调整后顺序必须是 [B, A]（项 ${id}）：${afterItems}`);
+    }
+
+    // SQLite UTC 时间字符串必须按 UTC 解析（而非本地时区）
+    const rbTimeP = itemElement(view.container, 732).querySelector('[data-profile-target-version]').parentElement.parentElement.querySelectorAll('p')[1];
+    const expectedUtc = new Date('2026-11-01T08:00:00Z').toLocaleString();
+    assert.ok(rbTimeP.textContent.includes(expectedUtc), `版本时间应为 ${expectedUtc}，实际为 ${rbTimeP.textContent}`);
+
+    // 普通增删也在调整后顺序中显示，删除项标 removed、新增项标 added
+    const mixBox = itemElement(view.container, 733).querySelector('[data-open-threads]');
+    const mixStates = [...mixBox.querySelectorAll('[data-threads-order="after"] li')].map(li => [li.getAttribute('data-thread-state'), li.textContent.replace(/^[+−]\s*/, '').trim()]);
+    assert.deepEqual(mixStates, [['kept', '话题A'], ['added', '话题Z'], ['removed', '话题X'], ['removed', '话题Y']]);
+
+    // 英文界面冒号用半角 ": "，中文用全角 "："，且无硬编码全角残留
+    currentLang = 'en';
+    cleanup();
+    const enPillCreate = item(734, 'create', {
+      before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-en-1' } },
+      after: { name: 'Gentle', content: 'Listen' },
+    });
+    const enPillUpdate = item(735, 'update', {
+      before: { creative_item: { kind: 'behavior_pill', item: { id: 'pill-en-2', name: 'Calm', content: 'Stay calm' } } },
+      after: { content: 'Stay very calm' },
+    });
+    const enArtistDelete = item(736, 'retire', {
+      before: { creative_item_deletion: { kind: 'artist_string', item: { id: 'art-en-1', name: 'Impasto', tags: 'oil' } } },
+      after: { deleted: true },
+    });
+    const viewEn = render(React.createElement(ProposalCard, {
+      proposalId: 8,
+      initialView: proposalView({ id: 8, items: [enPillCreate, enPillUpdate, enArtistDelete] }),
+    }));
+    assert.equal(itemElement(viewEn.container, 734).querySelector('[data-creative-title]').textContent, 'Behavior pill: Gentle');
+    assert.equal(itemElement(viewEn.container, 735).querySelector('[data-creative-title]').textContent, 'Behavior pill: Calm');
+    assert.equal(itemElement(viewEn.container, 736).querySelector('[data-creative-title]').textContent, 'Artist string preset: Impasto');
+
+    currentLang = 'zh';
+    cleanup();
+    const viewZh = render(React.createElement(ProposalCard, {
+      proposalId: 9, initialView: proposalView({ id: 9, items: [enPillCreate, enArtistDelete] }),
+    }));
+    assert.equal(itemElement(viewZh.container, 734).querySelector('[data-creative-title]').textContent, '行为药丸：Gentle');
+    assert.equal(itemElement(viewZh.container, 736).querySelector('[data-creative-title]').textContent, '画师串预设：Impasto');
+  } finally {
+    currentLang = 'zh';
+    cleanup();
   }
 });

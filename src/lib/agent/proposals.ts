@@ -79,6 +79,16 @@ import {
   createConversationProposalSchema,
   type CreateConversationProposalInput,
 } from './proposal-targets/conversation';
+import {
+  createMemoryProfileProposal,
+  createMemoryProfileProposalSchema,
+  type CreateMemoryProfileProposalInput,
+} from './proposal-targets/memory-profile';
+import {
+  createCreativeConfigProposal,
+  createCreativeConfigProposalSchema,
+  type CreateCreativeConfigProposalInput,
+} from './proposal-targets/creative-config';
 
 export {
   MAX_PROPOSAL_ITEMS,
@@ -93,6 +103,10 @@ export {
   createCharacterSchema,
   createConversationProposal,
   createConversationProposalSchema,
+  createCreativeConfigProposal,
+  createCreativeConfigProposalSchema,
+  createMemoryProfileProposal,
+  createMemoryProfileProposalSchema,
   createMemoryProposal,
   createMemoryProposalSchema,
   createMessageProposal,
@@ -115,6 +129,8 @@ export type {
   CreateCharacterInput,
   CreateCharacterProposalInput,
   CreateConversationProposalInput,
+  CreateCreativeConfigProposalInput,
+  CreateMemoryProfileProposalInput,
   CreateMemoryProposalInput,
   CreateMessageProposalInput,
   CreatePresetInput,
@@ -181,7 +197,9 @@ export function listProposalViews(
       json_extract(before_json, '$.character.id'),
       json_extract(before_json, '$.character_task_models.id'),
       json_extract(before_json, '$.character_config.id'),
-      json_extract(before_json, '$.conversation.character_id')
+      json_extract(before_json, '$.conversation.character_id'),
+      json_extract(before_json, '$.memory_profile.character_id'),
+      json_extract(before_json, '$.memory_profile_rollback.character_id')
     )
   )`;
   const rows = db.prepare(`
@@ -226,6 +244,8 @@ function toProposalView(db: Database.Database, proposal: ProposalRow): ProposalV
       if (descriptor.kind === 'character_task_models_update') return [descriptor.before.id];
       if (descriptor.kind === 'character_config_update') return [descriptor.before.id];
       if (descriptor.kind === 'conversation_update') return [descriptor.before.character_id];
+      if (descriptor.kind === 'memory_profile_update') return [descriptor.before.character_id];
+      if (descriptor.kind === 'memory_profile_rollback') return [descriptor.before.character_id];
       return [];
     });
   const evidenceMessages = messageIds.length === 0 ? [] : db.prepare(`

@@ -20,7 +20,8 @@ import {
 } from './memory-tools';
 import {
   createCharacterConfigProposalTool, createCharacterProposalTool, createCharacterTool,
-  createConversationProposalTool, createMemoryProposalTool, createMessageProposalTool,
+  createConversationProposalTool, createCreativeConfigProposalTool, createMemoryProfileProposalTool,
+  createMemoryProposalTool, createMessageProposalTool,
   createPresetProposalTool, createPresetTool, createTaskModelProposalTool, createWorksProposalTool,
 } from './proposal-tools';
 import { getPresetTool, listPresetsTool, previewPresetTool, readPresetTextTool } from './preset-tools';
@@ -67,11 +68,12 @@ export const AGENT_READ_TOOLS: AgentReadTool[] = [
   listGeneratedImagesTool,
 ];
 
-/** 角色卡/运行配置/分组、对话属性、记忆、聊天消息、作品片单、预设与任务模型/提示词均经提案批准后修改；其余工具只写 Agent 笔记与计划。 */
+/** 角色卡/运行配置/分组、对话属性、记忆、画像、创作配置、聊天消息、作品片单、预设与任务模型/提示词均经提案批准后修改；其余工具只写 Agent 笔记与计划。 */
 export const AGENT_WRITE_TOOLS: AgentWriteTool[] = [
   createMemoryProposalTool, createCharacterProposalTool, createCharacterTool, createMessageProposalTool,
   createWorksProposalTool, createPresetProposalTool, createTaskModelProposalTool,
   createPresetTool, createCharacterConfigProposalTool, createConversationProposalTool,
+  createMemoryProfileProposalTool, createCreativeConfigProposalTool,
   rememberTool, updateTaskPlanTool,
 ];
 

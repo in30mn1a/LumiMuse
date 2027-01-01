@@ -67,6 +67,11 @@ test('classifyProposalItem decodes all target variants, preserves sparse keys, a
     [{ op: 'update', before: { character_group_rename: { id: 'g-1', name: '旧分组' } }, after: { name: '新分组' } }, 'character_group_rename', 'character_config', 'agent.proposal.op.characterGroupRename'],
     [{ op: 'update', before: { character_group_layout: { layout: [{ type: 'character', id: 'ch-1' }], character_names: { 'ch-1': 'A' }, summary_action: '移动' } }, after: { layout: [{ type: 'character', id: 'ch-1' }] } }, 'character_group_layout', 'character_config', 'agent.proposal.op.characterGroupLayout'],
     [{ op: 'update', before: { conversation: { id: 'cv-1', character_id: 'ch-1', character_name: 'A', title: '旧标题', ignore_memory: false } }, after: { title: '新标题' } }, 'conversation_update', 'conversation', 'agent.proposal.op.conversationUpdate'],
+    [{ op: 'update', before: { memory_profile: { character_id: 'ch-1', character_name: 'A', existed: true, snapshot: { profile_name: '', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '', open_threads: [], user_profile_summary: '', pinned_summary: '' } } }, after: { relationship_state: '恋人' } }, 'memory_profile_update', 'memory_profile', 'agent.proposal.op.memoryProfileUpdate'],
+    [{ op: 'update', before: { memory_profile_rollback: { character_id: 'ch-1', character_name: 'A', current: { profile_name: '', relationship_state: '恋人', recent_story_state: '', emotional_baseline: '', open_threads: [], user_profile_summary: '', pinned_summary: '' }, target_version: { id: 3, version_number: 2, reason: 'r', created_at: '2026-01-01', snapshot: { profile_name: '', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '', open_threads: [], user_profile_summary: '', pinned_summary: '' } } } }, after: { version_id: 3 } }, 'memory_profile_rollback', 'memory_profile', 'agent.proposal.op.memoryProfileRollback'],
+    [{ op: 'create', before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-new-1' } }, after: { name: '安静', content: '只听我说' } }, 'creative_item_create', 'creative_config', 'agent.proposal.op.behaviorPillCreate'],
+    [{ op: 'update', before: { creative_item: { kind: 'behavior_pill', item: { id: 'pill-1', name: '安静', content: '旧内容' } } }, after: { content: '新内容' } }, 'creative_item_update', 'creative_config', 'agent.proposal.op.behaviorPillUpdate'],
+    [{ op: 'retire', before: { creative_item_deletion: { kind: 'artist_string', item: { id: 'art-1', name: '厚涂', tags: 'oil painting' } } } }, 'creative_item_delete', 'creative_config', 'agent.proposal.op.artistStringDelete'],
   ];
 
   for (const [input, expectedKind, expectedTarget, expectedOpKey] of cases) {
@@ -113,6 +118,15 @@ test('classifyProposalItem decodes all target variants, preserves sparse keys, a
     { op: 'create', before: { character_group_rename: { id: 'g-1', name: 'A' } } },
     { op: 'update', before: { character_group_layout: { layout: 'bad' } } },
     { op: 'retire', before: { conversation: { id: 'cv-1' } } },
+    { op: 'update', before: { memory_profile: null } },
+    { op: 'create', before: { memory_profile: { character_id: 'c-1' } } },
+    { op: 'update', before: { memory_profile_rollback: null } },
+    { op: 'retire', before: { memory_profile_rollback: { character_id: 'c-1' } } },
+    { op: 'update', before: { creative_item_creation: { kind: 'behavior_pill', id: 'x' } } },
+    { op: 'create', before: { creative_item_creation: null } },
+    { op: 'update', before: { creative_item: null } },
+    { op: 'retire', before: { creative_item: { kind: 'behavior_pill', item: {} } } },
+    { op: 'update', before: { creative_item_deletion: { kind: 'behavior_pill', item: {} } } },
   ]) {
     assert.equal(classifyProposalItem(malformed).kind, 'invalid');
   }
@@ -193,5 +207,34 @@ test('批次 2 新 descriptor：省略 after 的轻量分类均安全返回合�
       confidence: 0.9, before: input.before, state: 'pending', reject_reason: null, result: null, applied_at: null,
     });
     assert.equal(typeof flags.noEvidence, 'boolean');
+  }
+});
+
+test('批次 3 新 descriptor：省略 after 的轻量分类均安全返回合法 kind 与目标域，op 标签 key 在 i18n 中存在', () => {
+  const i18n = require('../src/lib/i18n.ts').default;
+  const profileSnap = { profile_name: '', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '', open_threads: [], user_profile_summary: '', pinned_summary: '' };
+  const shapes = [
+    [{ op: 'update', before: { memory_profile: { character_id: 'c-1', character_name: 'A', existed: true, snapshot: profileSnap } } }, 'memory_profile_update', 'memory_profile', 'agent.proposal.op.memoryProfileUpdate'],
+    [{ op: 'update', before: { memory_profile_rollback: { character_id: 'c-1', character_name: 'A', current: profileSnap, target_version: { id: 3, version_number: 2, reason: 'r', created_at: '2026-01-01', snapshot: profileSnap } } } }, 'memory_profile_rollback', 'memory_profile', 'agent.proposal.op.memoryProfileRollback'],
+    [{ op: 'create', before: { creative_item_creation: { kind: 'behavior_pill', id: 'p-new' } } }, 'creative_item_create', 'creative_config', 'agent.proposal.op.behaviorPillCreate'],
+    [{ op: 'create', before: { creative_item_creation: { kind: 'artist_string', id: 'a-new' } } }, 'creative_item_create', 'creative_config', 'agent.proposal.op.artistStringCreate'],
+    [{ op: 'update', before: { creative_item: { kind: 'behavior_pill', item: { id: 'p-1', name: 'P', content: 'c' } } } }, 'creative_item_update', 'creative_config', 'agent.proposal.op.behaviorPillUpdate'],
+    [{ op: 'update', before: { creative_item: { kind: 'artist_string', item: { id: 'a-1', name: 'A', tags: 't' } } } }, 'creative_item_update', 'creative_config', 'agent.proposal.op.artistStringUpdate'],
+    [{ op: 'retire', before: { creative_item_deletion: { kind: 'behavior_pill', item: { id: 'p-1', name: 'P', content: 'c' } } } }, 'creative_item_delete', 'creative_config', 'agent.proposal.op.behaviorPillDelete'],
+    [{ op: 'retire', before: { creative_item_deletion: { kind: 'artist_string', item: { id: 'a-1', name: 'A', tags: 't' } } } }, 'creative_item_delete', 'creative_config', 'agent.proposal.op.artistStringDelete'],
+  ];
+  for (const [input, kind, target, opKey] of shapes) {
+    const desc = classifyProposalItem(input);
+    assert.equal(desc.kind, kind);
+    assert.equal(desc.target, target);
+    assert.equal(proposalItemTarget(input), target);
+    assert.equal(proposalOpLabelKey(desc), opKey);
+    assert.ok(i18n.zh[opKey] && i18n.en[opKey], `i18n 缺少 ${opKey}`);
+    const flags = proposalItemFlags({
+      id: 1, seq: 1, op: input.op, reason: 'r', evidence: { message_ids: [] },
+      confidence: 0.9, before: input.before, state: 'pending', reject_reason: null, result: null, applied_at: null,
+    });
+    assert.equal(typeof flags.noEvidence, 'boolean');
+    assert.equal(flags.noEvidence, false);
   }
 });

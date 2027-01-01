@@ -6,7 +6,7 @@ import FormField from '@/components/ui/FormField';
 import Modal from '@/components/ui/Modal';
 import NumberInput from '@/components/ui/NumberInput';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { use } from 'react';
 import {
@@ -31,6 +31,7 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
+import { usePromptPresetLifecycle } from '@/hooks/settings/usePromptPresetLifecycle';
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -330,24 +331,15 @@ export default function PresetDetailPage({ params }: Props) {
   useDocumentTitle('title.promptPresetDetail', preset?.name);
   const [newTagInput, setNewTagInput] = useState('');
   const [entries, setEntries] = useState<PresetEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<PresetEntry | null>(null);
   const [draft, setDraft] = useState<Partial<PresetEntry>>({});
   const [initialDraft, setInitialDraft] = useState<Partial<PresetEntry> | null>(null);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [triggerFilter, setTriggerFilter] = useState<TriggerFilter>('all');
-
-  const loadRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
-  const loadSequenceRef = useRef(0);
-  const pendingActionRef = useRef<string | null>(null);
-  const translateRef = useRef(t);
-  const showToastRef = useRef(showToast);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -355,22 +347,48 @@ export default function PresetDetailPage({ params }: Props) {
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  useEffect(() => {
-    translateRef.current = t;
-    showToastRef.current = showToast;
-  }, [showToast, t]);
+  const loadPresetDetail = useCallback(async (signal: AbortSignal) => {
+    const [presetRes, entriesRes] = await Promise.all([
+      fetch(`/api/prompt-presets/${id}`, { signal }),
+      fetch(`/api/prompt-presets/${id}/entries`, { signal }),
+    ]);
+    if (!presetRes.ok) throw new Error(`/api/prompt-presets/${id}: HTTP ${presetRes.status}`);
+    if (!entriesRes.ok) throw new Error(`/api/prompt-presets/${id}/entries: HTTP ${entriesRes.status}`);
+    const [presetData, entriesData] = await Promise.all([
+      presetRes.json(),
+      entriesRes.json(),
+    ]);
+    // 与 entries 一样在入口归一化：strip_tags 缺失/畸形时兜底成空数组，
+    // 让模式判定、标签渲染与增删路径拿到的一律是数组
+    return {
+      preset: {
+        ...presetData,
+        strip_tags: Array.isArray(presetData.strip_tags) ? presetData.strip_tags : [],
+      },
+      entries: Array.isArray(entriesData.entries)
+        ? (entriesData.entries as PresetEntry[]).map(normalizeEntry)
+        : [],
+    };
+  }, [id]);
 
-  const beginAction = (action: string): boolean => {
-    if (pendingActionRef.current) return false;
-    pendingActionRef.current = action;
-    setPendingAction(action);
-    return true;
-  };
-
-  const finishAction = () => {
-    pendingActionRef.current = null;
-    setPendingAction(null);
-  };
+  const {
+    loading,
+    loadError,
+    pendingAction,
+    pendingActionRef,
+    beginAction,
+    finishAction,
+    load,
+  } = usePromptPresetLifecycle({
+    t,
+    showToast,
+    loadData: loadPresetDetail,
+    onLoaded: ({ preset: nextPreset, entries: nextEntries }) => {
+      setPreset(nextPreset);
+      setEntries(nextEntries);
+    },
+    resetLoadingOnChange: true,
+  });
 
   const toggleStoryPlotStrip = async () => {
     if (!preset || !beginAction('story-plot-strip')) return;
@@ -462,60 +480,6 @@ export default function PresetDetailPage({ params }: Props) {
     restore();
     return result;
   };
-
-  const load = useCallback(async () => {
-    const sequence = loadSequenceRef.current + 1;
-    loadSequenceRef.current = sequence;
-    loadRequestRef.current?.controller.abort();
-    const controller = new AbortController();
-    loadRequestRef.current = { controller, sequence };
-    setLoadError(null);
-    try {
-      const [presetRes, entriesRes] = await Promise.all([
-        fetch(`/api/prompt-presets/${id}`, { signal: controller.signal }),
-        fetch(`/api/prompt-presets/${id}/entries`, { signal: controller.signal }),
-      ]);
-      if (!presetRes.ok) throw new Error(`/api/prompt-presets/${id}: HTTP ${presetRes.status}`);
-      if (!entriesRes.ok) throw new Error(`/api/prompt-presets/${id}/entries: HTTP ${entriesRes.status}`);
-      const [presetData, entriesData] = await Promise.all([
-        presetRes.json(),
-        entriesRes.json(),
-      ]);
-      if (loadSequenceRef.current !== sequence || controller.signal.aborted) return;
-      // 与 entries 一样在入口归一化：strip_tags 缺失/畸形时兜底成空数组，
-      // 让模式判定、标签渲染与增删路径拿到的一律是数组
-      setPreset({
-        ...presetData,
-        strip_tags: Array.isArray(presetData.strip_tags) ? presetData.strip_tags : [],
-      });
-      setEntries(
-        Array.isArray(entriesData.entries)
-          ? (entriesData.entries as PresetEntry[]).map(normalizeEntry)
-          : [],
-      );
-    } catch (err) {
-      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
-      if (loadSequenceRef.current !== sequence) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setLoadError(message);
-      showToastRef.current(`${translateRef.current('preset.loadError')}: ${message}`, 'error');
-    } finally {
-      if (loadSequenceRef.current === sequence && !controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
-  }, [id]);
-
-  useEffect(() => {
-    // 路由 id 变化时由 effect 启动受 sequence/abort 守护的加载。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true);
-    void load();
-    return () => {
-      loadSequenceRef.current += 1;
-      loadRequestRef.current?.controller.abort();
-    };
-  }, [load]);
 
   const toggleEnabled = async (entry: PresetEntry) => {
     if (!beginAction(`toggle:${entry.id}`)) return;

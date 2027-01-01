@@ -1,11 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
 import { useTranslation } from '@/lib/i18n-context';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { useToast } from '@/components/ui/Toast';
+import { usePromptPresetLifecycle } from '@/hooks/settings/usePromptPresetLifecycle';
 import { ArrowLeftIcon, SparkIcon, TrashIcon } from '@/components/ui/icons';
 import ContentState from '@/components/ui/ContentState';
 import PresetCompatibilityReport from '@/components/ui/PresetCompatibilityReport';
@@ -26,69 +27,30 @@ export default function PromptPresetsPage() {
   useDocumentTitle('title.promptPresets');
 
   const [presets, setPresets] = useState<PresetSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<PresetImportReport | null>(null);
-  const loadRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
-  const loadSequenceRef = useRef(0);
-  const pendingActionRef = useRef<string | null>(null);
-  const translateRef = useRef(t);
-  const showToastRef = useRef(showToast);
 
-  useEffect(() => {
-    translateRef.current = t;
-    showToastRef.current = showToast;
-  }, [showToast, t]);
-
-  const beginAction = (action: string): boolean => {
-    if (pendingActionRef.current) return false;
-    pendingActionRef.current = action;
-    setPendingAction(action);
-    return true;
-  };
-
-  const finishAction = () => {
-    pendingActionRef.current = null;
-    setPendingAction(null);
-  };
-
-  const load = useCallback(async () => {
-    const sequence = loadSequenceRef.current + 1;
-    loadSequenceRef.current = sequence;
-    loadRequestRef.current?.controller.abort();
-    const controller = new AbortController();
-    loadRequestRef.current = { controller, sequence };
-    setLoadError(null);
-    try {
-      const presetsRes = await fetch('/api/prompt-presets', { signal: controller.signal });
-      if (!presetsRes.ok) throw new Error(`/api/prompt-presets: HTTP ${presetsRes.status}`);
-      const presetsData = await presetsRes.json();
-      if (loadSequenceRef.current !== sequence || controller.signal.aborted) return;
-      setPresets(Array.isArray(presetsData.presets) ? presetsData.presets : []);
-    } catch (err) {
-      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
-      if (loadSequenceRef.current !== sequence) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setLoadError(message);
-      showToastRef.current(`${translateRef.current('preset.loadError')}: ${message}`, 'error');
-    } finally {
-      if (loadSequenceRef.current === sequence && !controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
+  const loadPresets = useCallback(async (signal: AbortSignal): Promise<PresetSummary[]> => {
+    const presetsRes = await fetch('/api/prompt-presets', { signal });
+    if (!presetsRes.ok) throw new Error(`/api/prompt-presets: HTTP ${presetsRes.status}`);
+    const presetsData = await presetsRes.json();
+    return Array.isArray(presetsData.presets) ? presetsData.presets : [];
   }, []);
 
-  useEffect(() => {
-    // 初次加载由 effect 触发；load 内部的状态写入均在请求生命周期中受 sequence/abort 守护。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load();
-    return () => {
-      loadSequenceRef.current += 1;
-      loadRequestRef.current?.controller.abort();
-    };
-  }, [load]);
+  const {
+    loading,
+    loadError,
+    pendingAction,
+    pendingActionRef,
+    beginAction,
+    finishAction,
+    load,
+  } = usePromptPresetLifecycle({
+    t,
+    showToast,
+    loadData: loadPresets,
+    onLoaded: setPresets,
+  });
 
   const handleCreate = async () => {
     const name = newName.trim();

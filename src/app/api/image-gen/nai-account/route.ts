@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { loadSettings } from '@/lib/settings';
 import { safeFetch } from '@/lib/ssrf-guard';
+import {
+  cancelResponseBody,
+  MAX_SMALL_JSON_RESPONSE_BYTES,
+  readBoundedJson,
+} from '@/lib/bounded-response';
 import { parseJsonBody } from '@/lib/request-json';
 import { API_KEY_MASK } from '@/lib/constants';
 import { naiAccountBodySchema } from '@/lib/schemas';
@@ -32,11 +37,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: '请先填写 NAI API Key' }, { status: 400 });
   }
 
+  const timeoutSignal = AbortSignal.timeout(QUERY_TIMEOUT_MS);
   let response: Response;
   try {
     response = await safeFetch(NAI_OFFICIAL_SUBSCRIPTION_URL, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+      signal: timeoutSignal,
     });
   } catch (err) {
     return NextResponse.json(
@@ -46,18 +52,23 @@ export async function POST(request: NextRequest) {
   }
 
   if (response.status === 401 || response.status === 403) {
+    cancelResponseBody(response);
     return NextResponse.json(
       { error: `NovelAI 拒绝了这个 Key（HTTP ${response.status}），请检查是否填对或已失效` },
       { status: 502 },
     );
   }
   if (!response.ok) {
+    cancelResponseBody(response);
     return NextResponse.json({ error: `NovelAI 账户查询失败（HTTP ${response.status}）` }, { status: 502 });
   }
 
   let data: unknown = null;
   try {
-    data = await response.json();
+    data = await readBoundedJson(response, MAX_SMALL_JSON_RESPONSE_BYTES, {
+      signal: timeoutSignal,
+      label: 'NovelAI 账户响应',
+    });
   } catch (err) {
     if (isQueryTimeout(err)) {
       return NextResponse.json({ error: QUERY_TIMEOUT_MESSAGE }, { status: 502 });

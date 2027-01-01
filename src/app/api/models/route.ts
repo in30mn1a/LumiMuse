@@ -3,6 +3,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { loadSettings } from '@/lib/settings';
 import { safeFetch } from '@/lib/ssrf-guard';
+import {
+  cancelResponseBody,
+  MAX_SMALL_JSON_RESPONSE_BYTES,
+  readBoundedJson,
+} from '@/lib/bounded-response';
 import { API_KEY_MASK } from '@/lib/constants';
 
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 分钟
@@ -156,17 +161,25 @@ async function handle(params: ModelsRequestParams): Promise<NextResponse> {
 
   // 拉取最新列表
   try {
+    const timeoutSignal = AbortSignal.timeout(10000);
     const res = await safeFetch(`${apiBase}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(10000),
+      signal: timeoutSignal,
     });
     if (!res.ok) {
+      cancelResponseBody(res);
       return NextResponse.json(
         { models: [], error: `获取模型列表失败（上游状态 ${res.status}）` },
         { status: 502 },
       );
     }
-    const data = await res.json();
+    const data = await readBoundedJson<{
+      data?: Array<{ id: string } | string>;
+      models?: Array<{ id: string } | string>;
+    }>(res, MAX_SMALL_JSON_RESPONSE_BYTES, {
+      signal: timeoutSignal,
+      label: '模型列表响应',
+    });
     const models: string[] = (data.data || data.models || [])
       .map((m: { id: string } | string) => typeof m === 'string' ? m : m.id)
       .sort();

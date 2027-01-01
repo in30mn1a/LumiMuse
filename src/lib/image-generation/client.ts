@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { cancelResponseBody, readBoundedBytes } from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 
 export const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
@@ -41,7 +42,7 @@ export function createImageClient(label: string, signal: AbortSignal, io: ImageG
     }
     if (!response.ok || signal.aborted) {
       // 失败响应既不回显也不继续下载。ComfyUI 历史接口允许随后重试。
-      void response.body?.cancel().catch(() => {});
+      cancelResponseBody(response);
       signal.throwIfAborted();
     }
     return response;
@@ -49,39 +50,12 @@ export function createImageClient(label: string, signal: AbortSignal, io: ImageG
 
   // 所有响应体均强制执行显式字节上限：图片和 NAI 原始响应受 MAX_IMAGE_SIZE 限制，
   // SD / ComfyUI / 自定义 API 的 JSON 响应受 MAX_JSON_RESPONSE_SIZE 限制（可容纳 20 MiB base64 图片及元数据）。
-  async function readBody(response: Response, maxBytes: number, bodyLabel = `${label} 响应`): Promise<Buffer> {
-    const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`${bodyLabel}过大: ${declared} 字节超过上限 ${maxBytes}`);
-    }
-    if (!response.body) throw new Error(`${bodyLabel}为空`);
-
-    const reader = response.body.getReader();
-    const cancel = () => { void reader.cancel().catch(() => {}); };
-    signal.addEventListener('abort', cancel, { once: true });
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      if (signal.aborted) cancel();
-      while (true) {
-        const { done, value } = await reader.read().catch(() => {
-          throw new Error(`${bodyLabel}读取失败`);
-        });
-        signal.throwIfAborted();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          cancel();
-          throw new Error(`${bodyLabel}过大: ${total} 字节超过上限 ${maxBytes}`);
-        }
-        chunks.push(value);
-      }
-      return Buffer.concat(chunks, total);
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      reader.releaseLock();
-    }
+  function readBody(response: Response, maxBytes: number, bodyLabel = `${label} 响应`): Promise<Buffer> {
+    return readBoundedBytes(response, maxBytes, {
+      signal,
+      label: bodyLabel,
+      requireBody: true,
+    });
   }
 
   return {

@@ -1,4 +1,11 @@
 import { sanitizeUpstreamError } from '@/lib/api-client';
+import {
+  MAX_ERROR_RESPONSE_BYTES,
+  MAX_MEDIUM_JSON_RESPONSE_BYTES,
+  readBoundedJson,
+  readBoundedText,
+  ResponseSizeLimitError,
+} from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 
 export interface RerankerAdapterConfig {
@@ -99,11 +106,21 @@ export async function rerankDocuments(
     });
 
     if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
+      const errorText = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+        signal: controller.signal,
+        label: 'reranker 错误响应',
+      }).catch(error => {
+        if (error instanceof ResponseSizeLimitError || controller.signal.aborted) throw error;
+        return '';
+      });
       throw new Error(`reranker API error ${response.status}: ${sanitizeUpstreamError(errorText, config.api_key)}`);
     }
 
-    return parseRerankerResponse(await response.json(), documents);
+    const data = await readBoundedJson(response, MAX_MEDIUM_JSON_RESPONSE_BYTES, {
+      signal: controller.signal,
+      label: 'reranker 响应',
+    });
+    return parseRerankerResponse(data, documents);
   } finally {
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', abortFromExternalSignal);

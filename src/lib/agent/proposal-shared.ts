@@ -29,6 +29,8 @@ import {
 } from './proposal-descriptor';
 import { declaresNoEvidence, isMemoryNoLongerTrue, memoryFactCarrier } from './proposal-flags';
 import type { WorkEntry } from '@/types';
+import type { CharacterStoredTaskModelFields } from '@/lib/character-task-models';
+import type { TaskPromptKind } from '@/lib/task-model-prompts';
 
 export const MAX_EVIDENCE_MESSAGES = 50;
 export const MAX_REASON = 2000;
@@ -91,6 +93,10 @@ export interface ProposalApplyResult {
   preset_settings?: { preset_id: string; story_plot_strip: boolean; strip_tags: string[] };
   /** 预设脚本修改应用后的快照，撤销时据此判断之后是否又被改动。 */
   preset_script?: { preset_id: string; path: string; content: string };
+  /** 角色任务模型配置应用后的完整快照，撤销时据此判断之后是否又被改动。 */
+  character_task_models?: { id: string; snapshot: CharacterStoredTaskModelFields };
+  /** 按模型全局任务提示词应用后的快照（existed=false 表示已清空并移除键），撤销时据此判断。 */
+  task_model_prompt?: { kind: TaskPromptKind; model: string; existed: boolean; content: string };
 }
 
 export type ItemOutcome =

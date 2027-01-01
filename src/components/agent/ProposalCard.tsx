@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  proposalItemTarget,
+  classifyProposalItem,
   type ProposalEvidenceMemory,
   type ProposalEvidenceMessage,
   type ProposalItemView,
@@ -38,7 +38,11 @@ function defaultSelection(view: ProposalView): Set<number> {
 
 function refreshChangedCharacters(previous: ProposalView, next: ProposalView): void {
   const changed = next.items.some(item => {
-    if (proposalItemTarget(item) !== 'character') return false;
+    const kind = classifyProposalItem(item).kind;
+    // 只有改角色行的项（角色卡文本或角色任务模型配置）才刷新侧边栏角色列表；全局模型提示词不碰角色行
+    if (kind !== 'character_create' && kind !== 'character_update' && kind !== 'character_task_models_update') {
+      return false;
+    }
     const previousState = previous.items.find(before => before.id === item.id)?.state;
     return (previousState === 'pending' && item.state === 'applied')
       || (previousState === 'applied' && item.state === 'undone');
@@ -46,7 +50,7 @@ function refreshChangedCharacters(previous: ProposalView, next: ProposalView): v
   // 决定已成功，列表刷新失败不应把它显示为批准或撤销失败。
   if (changed) void refreshCharacterList().catch(() => {});
   // 消息正文变了：子对话会继承父对话的消息，无法只清一个对话，整个客户端消息缓存作废后重新读取。
-  const messageChanged = next.items.some(item => proposalItemTarget(item) === 'message'
+  const messageChanged = next.items.some(item => classifyProposalItem(item).kind === 'message_update'
     && previous.items.find(before => before.id === item.id)?.state !== item.state
     && (item.state === 'applied' || item.state === 'undone'));
   if (messageChanged) clearCachedMessages();

@@ -802,6 +802,239 @@ test('预设提案卡片支持新增条目、删除条目、结构字段变化�
   assert.equal(structEl.querySelector('[data-preset-field="injection_depth"] ins').textContent, '2');
 });
 
+test('任务模型与全局模型系统提示词提案卡片渲染差异、共享提示与默认勾选策略', () => {
+  const emptyReasoning = { background_reasoning_by_model: {}, image_prompt_reasoning_by_model: {} };
+  const items = [
+    item(401, 'update', {
+      before: {
+        character_task_models: {
+          id: 'char-a',
+          name: '星野',
+          snapshot: {
+            background_provider_id: 'prov-old-12345678',
+            background_model: 'old-bg-model',
+            image_prompt_model: '',
+            background_reasoning_by_model: { 'old-bg-model': 'high', 'keep-model': 'low' },
+            image_prompt_reasoning_by_model: { 'img-keep': 'medium' },
+          },
+          provider_names: { 'prov-old-12345678': '旧接口', 'prov-new-12345678': '新接口' },
+        },
+      },
+      after: {
+        background_provider_id: 'prov-new-12345678',
+        background_model: '',
+        image_prompt_model: 'img-pro-model',
+        background_reasoning_by_model: { 'main-model': 'medium', 'old-bg-model': null },
+        image_prompt_reasoning_by_model: { 'img-pro-model': 'xhigh' },
+      },
+      evidence: { message_ids: ['msg-1'] },
+    }),
+    item(402, 'update', {
+      before: {
+        task_model_prompt: {
+          kind: 'background',
+          model: 'main-model',
+          existed: true,
+          content: '你是严谨的提取器，只输出 JSON。',
+          affected_characters: [{ id: 'char-a', name: '星野' }, { id: 'char-c', name: '白砂' }],
+        },
+      },
+      after: {
+        content: '你是温柔的提取器，只输出 JSON。',
+        edits: [{ old_text: '严谨', new_text: '温柔' }],
+      },
+      evidence: { message_ids: [], owner_quote: '把提取器提示词改温柔一点' },
+    }),
+    item(403, 'update', {
+      before: {
+        task_model_prompt: {
+          kind: 'image_prompt',
+          model: 'img-pro-model',
+          existed: true,
+          content: '旧的生图提示词模板',
+          affected_characters: [{ id: 'char-a', name: '星野' }],
+        },
+      },
+      after: { content: '' },
+      evidence: { message_ids: [], note: '无原文依据：清理过时提示词' },
+    }),
+    item(404, 'update', {
+      before: {
+        task_model_prompt: {
+          kind: 'background',
+          model: 'brand-new-model',
+          existed: false,
+          content: '',
+          affected_characters: [],
+        },
+      },
+      after: { content: '全新的后台提示词' },
+      evidence: { message_ids: [], owner_quote: '把提取器提示词改温柔一点' },
+    }),
+  ];
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ character_id: null, items, summary: '批量调整任务模型' }),
+  }));
+
+  assert.equal(checkbox(view.container, 401).checked, true, '角色任务模型修改带消息依据默认勾选');
+  assert.equal(checkbox(view.container, 402).checked, false, '全局共享系统提示词默认不勾选，需主人确认');
+  assert.equal(checkbox(view.container, 403).checked, false);
+  assert.equal(checkbox(view.container, 404).checked, false);
+
+  const charEl = itemElement(view.container, 401);
+  assert.ok(charEl.textContent.includes('修改角色任务模型'));
+  assert.ok(charEl.textContent.includes('角色：星野'));
+  assert.equal(charEl.querySelector('[data-task-model-field="background_provider_id"] del').textContent, '旧接口（prov-old-12345678）');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_provider_id"] ins').textContent, '新接口（prov-new-12345678）');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_model"] ins').textContent, '回退主聊天模型');
+  assert.equal(charEl.querySelector('[data-task-model-field="image_prompt_model"] del').textContent, '跟随后台任务模型');
+  assert.equal(charEl.querySelector('[data-task-model-field="image_prompt_model"] ins').textContent, 'img-pro-model');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_reasoning_by_model"] [data-reasoning-model="keep-model"]'), null, '未改动的模型不列');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_reasoning_by_model"] [data-reasoning-model="main-model"] ins').textContent, 'medium');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_reasoning_by_model"] [data-reasoning-model="old-bg-model"] ins').textContent, '移除（恢复默认）');
+
+  const editPromptEl = itemElement(view.container, 402);
+  assert.ok(editPromptEl.textContent.includes('修改全局模型系统提示词'));
+  assert.ok(editPromptEl.textContent.includes('后台任务系统提示词'));
+  assert.ok(editPromptEl.textContent.includes('模型：main-model'));
+  // 「按模型全局共享」警告只由上方琥珀警告条展示一次，下方仅紧凑列出受影响角色，不套第二层琥珀框
+  assert.ok(editPromptEl.querySelector('[data-flag="global-task-prompt"]').textContent.includes('按模型全局共享'));
+  assert.equal(editPromptEl.querySelectorAll('[data-flag="global-task-prompt"]').length, 1);
+  assert.equal(editPromptEl.querySelector('[data-task-model-global-hint]'), null);
+  assert.ok(editPromptEl.querySelector('[data-task-model-affected]').textContent.includes('星野'));
+  assert.ok(editPromptEl.querySelector('[data-task-model-affected]').textContent.includes('白砂'));
+  assert.ok(!editPromptEl.querySelector('[data-task-model-affected]').textContent.includes('按模型全局共享'));
+  assert.equal(editPromptEl.querySelector('[data-preset-edit="1"] del').textContent, '严谨');
+  assert.equal(editPromptEl.querySelector('[data-preset-edit="1"] ins').textContent, '温柔');
+
+  const clearEl = itemElement(view.container, 403);
+  assert.ok(clearEl.textContent.includes('生图提示词系统提示词'));
+  assert.ok(clearEl.querySelector('[data-task-model-clear-hint]').textContent.includes('img-pro-model'));
+
+  const newEl = itemElement(view.container, 404);
+  assert.ok(newEl.textContent.includes('新提示词全文（当前未配置）'));
+  assert.ok(newEl.querySelector('[data-task-model-prompt] p').textContent.includes('brand-new-model'));
+  assert.ok(newEl.textContent.includes('全新的后台提示词'));
+
+  assert.ok(emptyReasoning);
+});
+
+test('全局提示词用 edits 删空全文时同样显示清空警告，只删片段时不显示', () => {
+  const promptEdit = (id, oldText, nextContent) => item(id, 'update', {
+    before: {
+      task_model_prompt: {
+        kind: 'background', model: 'main-model', existed: true, content: '只输出 JSON。', affected_characters: [],
+      },
+    },
+    after: { content: nextContent, edits: [{ old_text: oldText, new_text: '' }] },
+    evidence: { message_ids: [], owner_quote: '把提取器提示词清掉' },
+  });
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({
+      character_id: null,
+      items: [promptEdit(408, '只输出 JSON。', ''), promptEdit(409, '只', '输出 JSON。')],
+    }),
+  }));
+
+  const cleared = itemElement(view.container, 408);
+  assert.equal(cleared.querySelectorAll('[data-task-model-clear-hint]').length, 1);
+  assert.ok(cleared.querySelector('[data-task-model-clear-hint]').textContent.includes('main-model'));
+  assert.equal(cleared.querySelector('[data-preset-edit="1"] del').textContent, '只输出 JSON。', '仍显示定位替换的差异');
+  assert.equal(itemElement(view.container, 409).querySelector('[data-task-model-clear-hint]'), null);
+});
+
+test('任务模型卡片对原型链同名键（toString / valueOf / constructor）只查自有属性，不崩溃也不串值', () => {
+  const items = [
+    item(405, 'update', {
+      before: {
+        character_task_models: {
+          id: 'char-a',
+          name: '星野',
+          snapshot: {
+            background_provider_id: 'toString', // 不在 provider_names 自有键里，应原样显示 ID 而不是函数
+            background_model: 'old',
+            image_prompt_model: '',
+            background_reasoning_by_model: {}, // 不含 toString / valueOf / constructor
+            image_prompt_reasoning_by_model: {},
+          },
+          provider_names: {}, // 不含 toString
+        },
+      },
+      after: {
+        background_provider_id: 'valueOf',
+        background_reasoning_by_model: { toString: 'high', valueOf: null, constructor: 'low' },
+      },
+      evidence: { message_ids: ['msg-1'] },
+    }),
+  ];
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ character_id: 'char-a', items, summary: '测试原型链同名模型键' }),
+  }));
+  const el = itemElement(view.container, 405);
+  assert.equal(el.querySelector('[data-task-model-field="background_provider_id"] del').textContent, 'toString');
+  assert.equal(el.querySelector('[data-task-model-field="background_provider_id"] ins').textContent, 'valueOf');
+  assert.equal(el.querySelector('[data-reasoning-model="toString"] del').textContent, '未设置（默认 default）');
+  assert.equal(el.querySelector('[data-reasoning-model="toString"] ins').textContent, 'high');
+  assert.equal(el.querySelector('[data-reasoning-model="valueOf"] del').textContent, '未设置（默认 default）');
+  assert.equal(el.querySelector('[data-reasoning-model="constructor"] del').textContent, '未设置（默认 default）');
+});
+
+test('任务模型缓存刷新：角色任务模型项批准触发角色列表刷新，纯全局提示词项不触发', async () => {
+  // 1. 纯 task_model_prompt_update：批准后角色行没变，不应请求 /api/characters?include=groups
+  const promptOnly = item(406, 'update', {
+    before: {
+      task_model_prompt: {
+        kind: 'background', model: 'main-model', existed: true, content: '旧', affected_characters: [],
+      },
+    },
+    after: { content: '新' },
+    evidence: { message_ids: [], owner_quote: '帮我调整提示词' },
+  });
+  const pendingPromptOnly = proposalView({ character_id: null, items: [promptOnly] });
+  let currentItems = [promptOnly];
+  const calls1 = installFetch(call => {
+    if (call.url === '/api/characters?include=groups') return json([]);
+    assert.equal(call.url, '/api/agent/proposals/7');
+    currentItems = [{ ...promptOnly, state: 'applied' }];
+    return json({ ...pendingPromptOnly, status: 'decided', items: currentItems });
+  });
+  const view1 = render(React.createElement(ProposalCard, { proposalId: 7, initialView: pendingPromptOnly }));
+  assert.equal(checkbox(view1.container, 406).checked, false, '全局提示词项默认不勾选');
+  fireEvent.click(checkbox(view1.container, 406));
+  fireEvent.click(view1.getByRole('button', { name: '批准所选（1）' }));
+  await waitFor(() => assert.ok(itemElement(view1.container, 406).querySelector('[data-proposal-state="applied"]')));
+  assert.equal(calls1.filter(c => c.url === '/api/characters?include=groups').length, 0, '纯全局提示词修改不得触发角色列表刷新');
+  cleanup();
+
+  // 2. 同 target='task_model' 下的 character_task_models_update 会改角色行，批准必须刷新角色列表
+  const charModelItem = item(407, 'update', {
+    before: {
+      character_task_models: {
+        id: 'char-a', name: '星野',
+        snapshot: {
+          background_provider_id: '', background_model: 'old', image_prompt_model: '',
+          background_reasoning_by_model: {}, image_prompt_reasoning_by_model: {},
+        },
+        provider_names: {},
+      },
+    },
+    after: { background_model: 'new' },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const pendingCharModel = proposalView({ character_id: 'char-a', items: [charModelItem] });
+  const calls2 = installFetch(call => {
+    if (call.url === '/api/characters?include=groups') return json([{ id: 'char-a', name: '星野' }]);
+    assert.equal(call.url, '/api/agent/proposals/7');
+    return json({ ...pendingCharModel, status: 'decided', items: [{ ...charModelItem, state: 'applied' }] });
+  });
+  const view2 = render(React.createElement(ProposalCard, { proposalId: 7, initialView: pendingCharModel }));
+  fireEvent.click(view2.getByRole('button', { name: '批准所选（1）' }));
+  await waitFor(() => assert.equal(calls2.filter(c => c.url === '/api/characters?include=groups').length, 1, '角色任务模型修改生效后应刷新角色列表'));
+});
+
 // 会话流的提案工具名单是客户端里的字面量（不能 import 服务端工具表），新增提案工具时容易漏加：
 // 漏了卡片不出现在会话里，待决定的提案也拦不住「继续」和压缩。这里按真实工具表逐个核对。
 test('every proposal-creating write tool gets an inline card and counts as undecided', () => {

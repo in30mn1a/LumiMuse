@@ -160,8 +160,8 @@ test('registry: invalid JSON says why and where, so a long argument can be fixed
 });
 
 test('registry: character writes require proposals and remember only adds Agent notes', () => {
-  assert.deepEqual(AGENT_WRITE_TOOLS.map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'remember', 'update_task_plan']);
-  assert.deepEqual(AGENT_TOOLS.filter(tool => tool.kind === 'write').map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'remember', 'update_task_plan']);
+  assert.deepEqual(AGENT_WRITE_TOOLS.map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'create_preset', 'create_character_config_proposal', 'create_conversation_proposal', 'remember', 'update_task_plan']);
+  assert.deepEqual(AGENT_TOOLS.filter(tool => tool.kind === 'write').map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'create_preset', 'create_character_config_proposal', 'create_conversation_proposal', 'remember', 'update_task_plan']);
   assert.equal(new Set(AGENT_TOOLS.map(tool => tool.name)).size, AGENT_TOOLS.length);
   for (const definition of toolDefinitions(AGENT_TOOLS)) {
     assert.equal(definition.function.parameters.type, 'object');
@@ -715,4 +715,37 @@ test('update accepts archived and summarized memories while retire, merge, archi
     assert.equal(rejected.result.ok, false);
     assert.match(rejected.result.error, pattern);
   }
+});
+
+test('listProposalViews 支持按角色查到 character_config 与跨角色 conversation 提案及其依据消息', t => {
+  const { db, sessionId } = setup(t);
+  const { createCharacterConfigProposal, createConversationProposal, listProposalViews } = require('../src/lib/agent/proposals.ts');
+  insertRow(db, 'prompt_presets', {
+    id: 'preset-prop-1', name: '夜间预设', description: '', is_built_in: 0, story_plot_strip: 0,
+    strip_tags: '[]', import_warnings: '[]', extensions: '{}', created_at: T0, updated_at: T0,
+  });
+  const cfgA = createCharacterConfigProposal(db, {
+    summary: '调星野预设', items: [{
+      target: 'character_config', character_id: 'char-a', active_preset_id: 'preset-prop-1',
+      reason: '测试角色配置归属', confidence: 0.9, evidence: { message_ids: ['msg-a1'] },
+    }],
+  }, { sessionId, now: T0 });
+  assert.equal(cfgA.ok, true, cfgA.errors?.join('\n'));
+
+  const convMixed = createConversationProposal(db, {
+    summary: '跨角色改标题', items: [
+      { conversation_id: 'conv-a', title: '星野新标题', reason: 'r1', confidence: 0.9, evidence: { message_ids: ['msg-a1'] } },
+      { conversation_id: 'conv-b', title: '白砂新标题', reason: 'r2', confidence: 0.9, evidence: { message_ids: ['msg-b1'] } },
+    ],
+  }, { sessionId, now: T0 });
+  assert.equal(convMixed.ok, true, convMixed.errors?.join('\n'));
+
+  assert.ok(listProposalViews(db, 'char-a', 20, 0).proposals.some(p => p.id === cfgA.proposalId));
+  const convA = listProposalViews(db, 'char-a', 20, 0).proposals.find(p => p.id === convMixed.proposalId);
+  const convB = listProposalViews(db, 'char-b', 20, 0).proposals.find(p => p.id === convMixed.proposalId);
+  assert.ok(convA, '多角色对话提案应出现在 char-a 的修改历史里');
+  assert.ok(convB, '多角色对话提案应出现在 char-b 的修改历史里');
+  assert.equal(convA.character_id, null);
+  assert.deepEqual(convA.evidence_messages.map(m => m.id), ['msg-a1', 'msg-b1'], 'evidenceCharacterIds 应汇总各项 conversation.character_id');
+  assert.ok(listProposalViews(db, null, 20, 0).proposals.some(p => p.id === convMixed.proposalId));
 });

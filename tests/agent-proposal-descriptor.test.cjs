@@ -30,7 +30,7 @@ test('PROPOSAL_TOOL_NAMES matches every proposal write tool in AGENT_WRITE_TOOLS
   assert.deepEqual([...PROPOSAL_TOOL_NAMES].sort(), [...actual].sort());
 });
 
-test('classifyProposalItem decodes all 21 target variants, preserves sparse keys, and handles malformed inputs safely', () => {
+test('classifyProposalItem decodes all target variants, preserves sparse keys, and handles malformed inputs safely', () => {
   const memoryTarget = { id: 'm-1', snapshot: { content: '旧', category: '基础信息', tags: [], memory_kind: 'fact', importance: 0.5, emotional_weight: 0.5, pinned: false, source_msg_ids: [], status: 'active' } };
   const candidateTarget = { id: 1, status: 'repairable', task_id: 2, conversation_id: 'c-1', error_reason: null, task: null, task_succeeded: false };
   const workActive = { id: 'w-1', character_id: 'ch-1', work_type: 'movie', title: '星际穿越', aliases: [], status: 'watched', rating: '', progress: '', note: '', first_seen_at: '2026-01-01', last_seen_at: '2026-01-01', source_memory_ids: [], source_message_ids: [], dismissed_at: null, created_at: '2026-01-01', updated_at: '2026-01-01' };
@@ -61,6 +61,12 @@ test('classifyProposalItem decodes all 21 target variants, preserves sparse keys
     [{ op: 'update', before: { preset_script: { preset_id: 'p-1', preset_name: '默认', path: 'x', label: '脚本', content: 'old' } }, after: { content: 'new', edits: [] } }, 'preset_script_update', 'preset', 'agent.proposal.op.presetScriptUpdate'],
     [{ op: 'update', before: { character_task_models: { id: 'ch-1', name: 'A', snapshot: { background_provider_id: '', background_model: '', image_prompt_model: '', background_reasoning_by_model: {}, image_prompt_reasoning_by_model: {} }, provider_names: {} } }, after: { background_model: 'm2' } }, 'character_task_models_update', 'task_model', 'agent.proposal.op.taskModelCharacterUpdate'],
     [{ op: 'update', before: { task_model_prompt: { kind: 'background', model: 'm1', existed: true, content: 'old', affected_characters: [] } }, after: { content: 'new' } }, 'task_model_prompt_update', 'task_model', 'agent.proposal.op.taskModelPromptUpdate'],
+    [{ op: 'update', before: { preset_info: { preset_id: 'p-1', preset_name: '默认', name: '默认', description: '旧说明' } }, after: { name: '新名称' } }, 'preset_info_update', 'preset', 'agent.proposal.op.presetInfoUpdate'],
+    [{ op: 'create', before: { preset_creation: { id: 'p-new' } }, after: { name: '新预设', description: '', story_plot_strip: false, strip_tags: [], entries: [] } }, 'preset_create', 'preset', 'agent.proposal.op.presetCreate'],
+    [{ op: 'update', before: { character_config: { id: 'ch-1', name: 'A', snapshot: { active_preset_id: '__none__', model_preset_bindings: [], memory_chat_injection_mode: 'full', reply_suggestions_enabled: false }, preset_names: {} } }, after: { reply_suggestions_enabled: true } }, 'character_config_update', 'character_config', 'agent.proposal.op.characterConfigUpdate'],
+    [{ op: 'update', before: { character_group_rename: { id: 'g-1', name: '旧分组' } }, after: { name: '新分组' } }, 'character_group_rename', 'character_config', 'agent.proposal.op.characterGroupRename'],
+    [{ op: 'update', before: { character_group_layout: { layout: [{ type: 'character', id: 'ch-1' }], character_names: { 'ch-1': 'A' }, summary_action: '移动' } }, after: { layout: [{ type: 'character', id: 'ch-1' }] } }, 'character_group_layout', 'character_config', 'agent.proposal.op.characterGroupLayout'],
+    [{ op: 'update', before: { conversation: { id: 'cv-1', character_id: 'ch-1', character_name: 'A', title: '旧标题', ignore_memory: false } }, after: { title: '新标题' } }, 'conversation_update', 'conversation', 'agent.proposal.op.conversationUpdate'],
   ];
 
   for (const [input, expectedKind, expectedTarget, expectedOpKey] of cases) {
@@ -96,6 +102,17 @@ test('classifyProposalItem decodes all 21 target variants, preserves sparse keys
     { op: 'update', before: { character_task_models: { id: 'ch-1', snapshot: 'bad' } } },
     { op: 'retire', before: { task_model_prompt: { kind: 'background', model: 'm1', existed: true, content: 'x', affected_characters: [] } } },
     { op: 'update', before: { task_model_prompt: { kind: 'background', model: 'm1', existed: true, content: 'x', affected_characters: [] } }, after: {} },
+    { op: 'update', before: { preset_info: null } },
+    { op: 'update', before: { preset_info: 'bad' } },
+    { op: 'create', before: { preset_creation: null } },
+    { op: 'create', before: { preset_creation: {} } },
+    { op: 'update', before: { preset_creation: { id: 'p-new' } } },
+    { op: 'update', before: { character_config: null } },
+    { op: 'update', before: { character_config: { id: 'ch-1', snapshot: 'bad' } } },
+    { op: 'retire', before: { character_config: { id: 'ch-1', snapshot: {} } } },
+    { op: 'create', before: { character_group_rename: { id: 'g-1', name: 'A' } } },
+    { op: 'update', before: { character_group_layout: { layout: 'bad' } } },
+    { op: 'retire', before: { conversation: { id: 'cv-1' } } },
   ]) {
     assert.equal(classifyProposalItem(malformed).kind, 'invalid');
   }
@@ -152,5 +169,29 @@ test('task_model_prompt：省略 after 调用 classifyProposalItem / proposalIte
   // 非对象或缺 content 字符串仍判 invalid
   for (const badAfter of [null, 'str', [], { content: 123 }]) {
     assert.equal(classifyProposalItem({ op: 'update', before, after: badAfter }).kind, 'invalid');
+  }
+});
+
+test('批次 2 新 descriptor：省略 after 的轻量分类均安全返回合法 kind 与目标域', () => {
+  const shapes = [
+    [{ op: 'update', before: { preset_info: { preset_id: 'p-1', preset_name: 'P', name: 'P', description: '' } } }, 'preset_info_update', 'preset', 'agent.proposal.op.presetInfoUpdate'],
+    [{ op: 'create', before: { preset_creation: { id: 'p-new' } } }, 'preset_create', 'preset', 'agent.proposal.op.presetCreate'],
+    [{ op: 'update', before: { character_config: { id: 'c-1', name: 'A', snapshot: { active_preset_id: '__none__', model_preset_bindings: [], memory_chat_injection_mode: 'full', reply_suggestions_enabled: false }, preset_names: {} } } }, 'character_config_update', 'character_config', 'agent.proposal.op.characterConfigUpdate'],
+    [{ op: 'update', before: { character_group_rename: { id: 'g-1', name: 'G' } } }, 'character_group_rename', 'character_config', 'agent.proposal.op.characterGroupRename'],
+    [{ op: 'update', before: { character_group_layout: { layout: [{ type: 'character', id: 'c-1' }], character_names: {}, summary_action: '' } } }, 'character_group_layout', 'character_config', 'agent.proposal.op.characterGroupLayout'],
+    [{ op: 'update', before: { conversation: { id: 'cv-1', character_id: 'c-1', character_name: 'A', title: 'T', ignore_memory: false } } }, 'conversation_update', 'conversation', 'agent.proposal.op.conversationUpdate'],
+  ];
+  for (const [input, kind, target, opKey] of shapes) {
+    const desc = classifyProposalItem(input);
+    assert.equal(desc.kind, kind);
+    assert.equal(desc.target, target);
+    assert.equal(proposalItemTarget(input), target);
+    assert.equal(proposalOpLabelKey(desc), opKey);
+    // 卡片用 proposalItemFlags(item)（不带 after）做默认勾选判断，不得抛错
+    const flags = proposalItemFlags({
+      id: 1, seq: 1, op: input.op, reason: 'r', evidence: { message_ids: [], note: '无原文依据' },
+      confidence: 0.9, before: input.before, state: 'pending', reject_reason: null, result: null, applied_at: null,
+    });
+    assert.equal(typeof flags.noEvidence, 'boolean');
   }
 });

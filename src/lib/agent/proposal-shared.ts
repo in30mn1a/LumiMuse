@@ -11,10 +11,16 @@ import { formatAmbiguousIdError, resolveIdPrefix, resolveIdPrefixFromList, type 
 import type { ContentFidelityIssues } from './content-fidelity';
 import {
   NO_EVIDENCE_NOTE,
+  type CharacterConfigSnapshot,
+  type CharacterGroupLayoutAfter,
+  type CharacterGroupRenameAfter,
+  type ConversationAfter,
   type CreatedCharacterSnapshot,
   type CreatedProposalItem,
   type CreateProposalOutcome,
   type PresetEntryCreateAfter,
+  type PresetEntryFullSnapshot,
+  type PresetInfoAfter,
   type PresetEntrySnapshot,
   type ProposalBefore,
   type ProposalCandidateTask,
@@ -97,6 +103,26 @@ export interface ProposalApplyResult {
   character_task_models?: { id: string; snapshot: CharacterStoredTaskModelFields };
   /** 按模型全局任务提示词应用后的快照（existed=false 表示已清空并移除键），撤销时据此判断。 */
   task_model_prompt?: { kind: TaskPromptKind; model: string; existed: boolean; content: string };
+  /** 预设基本信息应用后的值，撤销时据此判断之后是否又被改动。 */
+  preset_info?: { preset_id: string } & PresetInfoAfter;
+  /** 新建预设的完整快照（预设字段 + 初始条目完整快照），撤销时据此逐项核对并删除。 */
+  preset_creation?: {
+    id: string;
+    name: string;
+    description: string;
+    story_plot_strip: boolean;
+    strip_tags: string[];
+    updated_at: string;
+    entries: Array<{ id: string } & PresetEntryFullSnapshot>;
+  };
+  /** 角色运行与预设绑定配置应用后的快照，撤销时据此判断之后是否又被改动。 */
+  character_config?: { id: string; snapshot: CharacterConfigSnapshot };
+  /** 分组重命名应用后的名称，撤销时据此判断。 */
+  character_group_rename?: { id: string; name: CharacterGroupRenameAfter['name'] };
+  /** 分组布局应用后的布局（与 after.layout 一致），撤销时据此反向应用。 */
+  character_group_layout?: CharacterGroupLayoutAfter;
+  /** 对话属性修改应用后的值，撤销时据此判断之后是否又被改动。 */
+  conversation?: { id: string; character_id: string } & ConversationAfter;
 }
 
 export type ItemOutcome =
@@ -237,6 +263,21 @@ export function checkEvidence(
     ...(note === undefined ? {} : { note }),
     ...(ownerQuote === undefined ? {} : { owner_quote: ownerQuote }),
   };
+}
+
+/** 不绑定单角色的提案项（如分组、预设）共用：evidence 只接受 owner_quote 或「无原文依据」开头的 note。 */
+export function checkUnscopedEvidence(
+  db: Database.Database,
+  input: EvidenceInput,
+  sessionId: string | null,
+  errors: string[],
+): ProposalEvidence {
+  let evidenceInput = input;
+  if (input?.message_ids && input.message_ids.length > 0) {
+    errors.push('此项不绑定单个角色，evidence.message_ids 请留空；请用 owner_quote 或「无原文依据」开头的 note');
+    evidenceInput = { ...input, message_ids: [] };
+  }
+  return checkEvidence(db, null, evidenceInput, true, sessionId, errors);
 }
 
 /** 顺着合并结果、归档摘要往下找的层数上限；正常只有一两层，上限和 seen 集合只防坏数据成环。 */

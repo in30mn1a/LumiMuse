@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import {
-  exportBackup,
+  exportBackupStream,
   exportSillyTavernCardJson,
   exportSillyTavernCardPng,
 } from '@/lib/character-portability/export';
@@ -83,8 +83,8 @@ export async function GET(request: NextRequest) {
     includeProfiles: searchParams.get('include_profiles') !== '0',
     includeEmbeddings: searchParams.get('include_embeddings') === '1',
   };
-  const payload = exportBackup(getDb(), type === 'character' && id ? { id } : 'all', parts);
-  if (!payload) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  const exported = exportBackupStream(getDb(), type === 'character' && id ? { id } : 'all', parts);
+  if (!exported) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   const labels = [
     parts.includeCharacter && 'chars',
@@ -95,9 +95,9 @@ export async function GET(request: NextRequest) {
   ].filter(Boolean).join('-');
   const filename = type === 'character'
     ? `lumimuse-character-${id}.json`
-    : `lumimuse-${labels}-${payload.exported_at.slice(0, 10)}.json`;
+    : `lumimuse-${labels}-${exported.exportedAt.slice(0, 10)}.json`;
 
-  return new Response(JSON.stringify(payload), {
+  return new Response(exported.stream, {
     headers: {
       'Content-Type': 'application/json',
       'Content-Disposition': `attachment; filename="${filename}"`,
@@ -131,19 +131,20 @@ export async function POST(request: NextRequest) {
   }
 
   let carrierPng: Buffer;
+  let carrierChunks: ReturnType<typeof parsePngChunks>;
   try {
     carrierPng = Buffer.from(body.avatar_png_base64, 'base64');
     if (!isPngBuffer(carrierPng) || carrierPng.length > MAX_CARRIER_PNG_BYTES) {
       throw new PngCardError('转换后的头像不是有效的 PNG 或超出大小上限');
     }
-    parsePngChunks(carrierPng);
+    carrierChunks = parsePngChunks(carrierPng);
   } catch (error) {
     const message = error instanceof PngCardError ? error.message : '无效的 PNG 头像数据';
     return NextResponse.json({ error: message }, { status: 400 });
   }
 
   try {
-    const exported = await exportSillyTavernCardPng(getDb(), id, { carrierPng });
+    const exported = await exportSillyTavernCardPng(getDb(), id, { carrierPng, carrierChunks });
     if (!exported) return NextResponse.json({ error: 'Not found' }, { status: 404 });
     if (exported.status !== 'ok') {
       return NextResponse.json({ error: '无法生成 PNG 角色卡' }, { status: 400 });

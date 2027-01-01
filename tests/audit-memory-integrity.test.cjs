@@ -237,7 +237,7 @@ test('imports and physical copies remap summary coverage while linked copies pre
         const { importBackup } = require('../src/lib/character-portability/import.ts');
         const parts = { includeCharacter: true, includeConversations: true };
         const backup = exportBackup(h.db, { id: 'char' }, parts);
-        assert.equal(importBackup(() => h.db, backup, parts).messagesImported, 6);
+        assert.equal((await importBackup(() => h.db, backup, parts)).messagesImported, 6);
         copiedConversationId = h.db.prepare("SELECT id FROM conversations WHERE character_id != 'char'").get().id;
       } else if (mode === 'character') {
         const route = require('../src/app/api/characters/[id]/duplicate/route.ts');

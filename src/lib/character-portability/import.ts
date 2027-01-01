@@ -17,7 +17,7 @@ import {
   createReferenceMaps, parseSourceIds, remapMemoryMetadataReferences, remapMetadataReferences,
   remapProfileSnapshotCharacterId, remapSourceMessageIds, remapWorkSourceIds,
 } from '@/lib/character-portability/references';
-import { withMemoryIndexTransaction } from '@/lib/memory-index';
+import { triggerMemoryIndexProcessing, withMemoryIndexTransaction } from '@/lib/memory-index';
 import { parseStoredTimestamp } from '@/lib/memory-time-cutoff';
 import {
   WORK_FIELD_LIMITS,
@@ -166,7 +166,30 @@ function makeUniqueCharacterName(characterExistsByName: (name: string) => boolea
   return `${candidate}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function importBackup(openDb: () => Database, input: unknown, parts: BackupParts, targetId = '') {
+const DEFAULT_IMPORT_BATCH_SIZE = 100;
+const DEFAULT_EMBEDDING_BATCH_SIZE = 20;
+
+export interface ImportBackupOptions {
+  batchSize?: number;
+  embeddingBatchSize?: number;
+  /** 仅用于测试：每个批次事务提交后回调，可用于模拟中途失败验证回滚清理。 */
+  onBatchCommit?: (stage: string, batchIndex: number) => void;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+export async function importBackup(
+  openDb: () => Database,
+  input: unknown,
+  parts: BackupParts,
+  targetId = '',
+  options?: ImportBackupOptions,
+) {
+  const batchSize = Math.max(1, options?.batchSize ?? DEFAULT_IMPORT_BATCH_SIZE);
+  const embeddingBatchSize = Math.max(1, options?.embeddingBatchSize ?? DEFAULT_EMBEDDING_BATCH_SIZE);
+  const messageBatchSize = Math.min(batchSize, 100);
   const prepared = prepareImport(input, parts, targetId);
   if (!prepared.ok) return prepared;
   const {
@@ -243,7 +266,89 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     return null;
   };
 
-  function restorePresets() {
+  // 跨批次事务回滚追踪：记录本次导入新建的所有行主键，以及叠加导入到已有角色前被覆盖行的快照。
+  const createdPresetIds: string[] = [];
+  const createdCharacterIds: string[] = [];
+  const createdCharacterIdSet = new Set<string>();
+  const createdConversationIds: string[] = [];
+  const createdMemoryIds: string[] = [];
+  const createdWorkIds: string[] = [];
+  const createdProfileVersions: Array<{ characterId: string; versionNumber: number }> = [];
+  const previousProfiles = new Map<string, Record<string, unknown> | null>();
+  const previousConfigs = new Map<string, Record<string, unknown> | null>();
+  const previousBindings = new Map<string, Record<string, unknown>[]>();
+  let needsIndexWake = false;
+
+  const commitBatch = <T>(stage: string, batchIndex: number, write: () => T): T => {
+    const out = db.transaction(write)();
+    options?.onBatchCommit?.(stage, batchIndex);
+    return out;
+  };
+
+  const deleteByIdsInChunks = (table: string, column: string, ids: readonly string[]) => {
+    for (let i = 0; i < ids.length; i += 500) {
+      const slice = ids.slice(i, i + 500);
+      const placeholders = slice.map(() => '?').join(',');
+      db.prepare(`DELETE FROM ${table} WHERE ${column} IN (${placeholders})`).run(...slice);
+    }
+  };
+
+  const restoreSnapshotRow = (table: string, row: Record<string, unknown>) => {
+    const columns = Object.keys(row);
+    const placeholders = columns.map(col => `@${col}`).join(', ');
+    db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`).run(row);
+  };
+
+  const rollbackCommittedBatches = () => {
+    db.transaction(() => {
+      deleteByIdsInChunks('memory_embedding_tasks', 'memory_id', createdMemoryIds);
+      deleteByIdsInChunks('memory_embeddings', 'memory_id', createdMemoryIds);
+      deleteByIdsInChunks('character_works', 'id', createdWorkIds);
+
+      if (createdProfileVersions.length > 0) {
+        const deleteProfileVersion = db.prepare(
+          'DELETE FROM character_memory_profile_versions WHERE character_id = ? AND version_number = ?',
+        );
+        for (const item of createdProfileVersions) {
+          deleteProfileVersion.run(item.characterId, item.versionNumber);
+        }
+      }
+
+      if (previousProfiles.size > 0) {
+        const deleteProfile = db.prepare('DELETE FROM character_memory_profiles WHERE character_id = ?');
+        for (const [characterId, prev] of previousProfiles) {
+          deleteProfile.run(characterId);
+          if (prev) restoreSnapshotRow('character_memory_profiles', prev);
+        }
+      }
+
+      if (previousConfigs.size > 0) {
+        const deleteConfig = db.prepare('DELETE FROM character_memory_configs WHERE character_id = ?');
+        for (const [characterId, prev] of previousConfigs) {
+          deleteConfig.run(characterId);
+          if (prev) restoreSnapshotRow('character_memory_configs', prev);
+        }
+      }
+
+      if (previousBindings.size > 0) {
+        const deleteBindings = db.prepare('DELETE FROM character_model_preset_bindings WHERE character_id = ?');
+        for (const [characterId, prevRows] of previousBindings) {
+          deleteBindings.run(characterId);
+          for (const prev of prevRows) restoreSnapshotRow('character_model_preset_bindings', prev);
+        }
+      }
+
+      deleteByIdsInChunks('memories', 'id', createdMemoryIds);
+      deleteByIdsInChunks('messages', 'conversation_id', createdConversationIds);
+      deleteByIdsInChunks('conversations', 'id', createdConversationIds);
+      deleteByIdsInChunks('characters', 'id', createdCharacterIds);
+      deleteByIdsInChunks('prompt_preset_entries', 'preset_id', createdPresetIds);
+      deleteByIdsInChunks('prompt_presets', 'id', createdPresetIds);
+    })();
+  };
+
+  async function restorePresets() {
+    if (presetsToImport.length === 0 && presetEntriesToImport.length === 0) return;
     // 新 ID 保留旧条目的相对顺序，同时用于恢复插件绑定。
     const orderedEntries = [...presetEntriesToImport].sort((a, b) => {
       const left = asString(a.id);
@@ -254,49 +359,64 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     const entryIdMap = new Map(orderedEntries.map((entry, index) => [asString(entry.id), entryIds[index]]));
     // 先恢复预设再写角色选择；创建独立 ID，避免覆盖目标实例同 ID 的预设。
     const insertPreset = prepareWrite(db, 'prompt_presets');
-    for (const preset of presetsToImport) {
-      const newId = crypto.randomUUID();
-      presetIdMap.set(asString(preset.id), newId);
-      insertPreset.run({
-        id: newId,
-        name: asString(preset.name),
-        description: asString(preset.description),
-        is_built_in: asFlag(preset.is_built_in),
-        story_plot_strip: asFlag(preset.story_plot_strip),
-        strip_tags: jsonArrayString(preset.strip_tags),
-        import_warnings: asString(preset.import_warnings),
-        extensions: JSON.stringify(remapPresetExtensions(preset.extensions, entryIdMap)),
-        created_at: asString(preset.created_at) || now,
-        updated_at: asString(preset.updated_at) || now,
+    for (let i = 0, batchIndex = 0; i < presetsToImport.length; i += batchSize, batchIndex++) {
+      const batch = presetsToImport.slice(i, i + batchSize);
+      commitBatch('presets', batchIndex, () => {
+        for (const preset of batch) {
+          const newId = crypto.randomUUID();
+          presetIdMap.set(asString(preset.id), newId);
+          insertPreset.run({
+            id: newId,
+            name: asString(preset.name),
+            description: asString(preset.description),
+            is_built_in: asFlag(preset.is_built_in),
+            story_plot_strip: asFlag(preset.story_plot_strip),
+            strip_tags: jsonArrayString(preset.strip_tags),
+            import_warnings: asString(preset.import_warnings),
+            extensions: JSON.stringify(remapPresetExtensions(preset.extensions, entryIdMap)),
+            created_at: asString(preset.created_at) || now,
+            updated_at: asString(preset.updated_at) || now,
+          });
+          createdPresetIds.push(newId);
+        }
       });
+      await yieldToEventLoop();
     }
     // 条目排序以 sort_order、id 为准；重新分配 UUID 时保留原 ID 的相对顺序，
     // 避免相同 sort_order 的条目在恢复后随机换序，改变角色指令。
     const insertEntry = prepareWrite(db, 'prompt_preset_entries');
-    for (const [index, entry] of orderedEntries.entries()) {
-      insertEntry.run({
-        id: entryIds[index],
-        preset_id: presetIdMap.get(asString(entry.preset_id))!,
-        name: asString(entry.name),
-        role: asString(entry.role),
-        content: asString(entry.content),
-        is_marker: asFlag(entry.is_marker),
-        marker_key: asString(entry.marker_key) || null,
-        is_system_prompt: asFlag(entry.is_system_prompt),
-        injection_position: asNumber(entry.injection_position) ?? 0,
-        injection_depth: asNumber(entry.injection_depth) ?? 4,
-        injection_order: asNumber(entry.injection_order) ?? 100,
-        forbid_overrides: asFlag(entry.forbid_overrides),
-        injection_trigger: asString(entry.injection_trigger),
-        enabled: entry.enabled === undefined ? 1 : asFlag(entry.enabled),
-        sort_order: asNumber(entry.sort_order) ?? 0,
-        created_at: asString(entry.created_at) || now,
-        updated_at: asString(entry.updated_at) || now,
+    for (let i = 0, batchIndex = 0; i < orderedEntries.length; i += batchSize, batchIndex++) {
+      const end = Math.min(i + batchSize, orderedEntries.length);
+      commitBatch('preset_entries', batchIndex, () => {
+        for (let index = i; index < end; index++) {
+          const entry = orderedEntries[index];
+          insertEntry.run({
+            id: entryIds[index],
+            preset_id: presetIdMap.get(asString(entry.preset_id))!,
+            name: asString(entry.name),
+            role: asString(entry.role),
+            content: asString(entry.content),
+            is_marker: asFlag(entry.is_marker),
+            marker_key: asString(entry.marker_key) || null,
+            is_system_prompt: asFlag(entry.is_system_prompt),
+            injection_position: asNumber(entry.injection_position) ?? 0,
+            injection_depth: asNumber(entry.injection_depth) ?? 4,
+            injection_order: asNumber(entry.injection_order) ?? 100,
+            forbid_overrides: asFlag(entry.forbid_overrides),
+            injection_trigger: asString(entry.injection_trigger),
+            enabled: entry.enabled === undefined ? 1 : asFlag(entry.enabled),
+            sort_order: asNumber(entry.sort_order) ?? 0,
+            created_at: asString(entry.created_at) || now,
+            updated_at: asString(entry.updated_at) || now,
+          });
+        }
       });
+      await yieldToEventLoop();
     }
   }
 
-  function restoreCharacters() {
+  async function restoreCharacters() {
+    if (charactersToImport.length === 0) return;
     const findCharacterByName = db.prepare('SELECT id FROM characters WHERE name = ?');
     const characterExistsByName = (name: string) => Boolean(findCharacterByName.get(name));
     const insertCharacter = prepareWrite(db, 'characters');
@@ -311,139 +431,190 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         .sort((a, b) => a.order - b.order || a.index - b.index)
         .map(({ char }, rank) => [char, rank]),
     );
-    for (const char of charactersToImport) {
-      const charName = asString(char.name);
-      const charId = asString(char.id);
+    for (let i = 0, batchIndex = 0; i < charactersToImport.length; i += batchSize, batchIndex++) {
+      const batch = charactersToImport.slice(i, i + batchSize);
+      commitBatch('characters', batchIndex, () => {
+        for (const char of batch) {
+          const charName = asString(char.name);
+          const charId = asString(char.id);
 
-      // 重要：原先「同名跳过 + 复用现有 id」会把不同来源的同名角色静默合并到同一目标，
-      // 导致后续记忆 / 对话被错误地挂到不属于它们的角色上。
-      // 现在改为：检测到同名时，给新导入的角色追加后缀创建独立记录，并在 warnings 里告知调用方。
-      const existingByName = charName
-        ? findCharacterByName.get(charName) as { id: string } | undefined
-        : undefined;
+          // 重要：原先「同名跳过 + 复用现有 id」会把不同来源的同名角色静默合并到同一目标，
+          // 导致后续记忆 / 对话被错误地挂到不属于它们的角色上。
+          // 现在改为：检测到同名时，给新导入的角色追加后缀创建独立记录，并在 warnings 里告知调用方。
+          const existingByName = charName
+            ? findCharacterByName.get(charName) as { id: string } | undefined
+            : undefined;
 
-      const finalName = existingByName
-        ? makeUniqueCharacterName(characterExistsByName, charName)
-        : (charName || '导入角色');
+          const finalName = existingByName
+            ? makeUniqueCharacterName(characterExistsByName, charName)
+            : (charName || '导入角色');
 
-      if (existingByName) {
-        results.warnings.push({
-          type: 'character_renamed',
-          originalName: charName,
-          newName: finalName,
-        });
-      }
+          if (existingByName) {
+            results.warnings.push({
+              type: 'character_renamed',
+              originalName: charName,
+              newName: finalName,
+            });
+          }
 
-      const newId = crypto.randomUUID().slice(0, 12);
-      if (charId) idMap.set(charId, newId);
+          const newId = crypto.randomUUID().slice(0, 12);
+          if (charId) idMap.set(charId, newId);
 
-      insertCharacter.run({
-        id: newId,
-        name: finalName,
-        avatar_url: asString(char.avatar_url) || null,
-        basic_info: asString(char.basic_info),
-        personality: asString(char.personality),
-        scenario: asString(char.scenario),
-        greeting: asString(char.greeting),
-        alternate_greetings: serializeAlternateGreetings(char.alternate_greetings),
-        example_dialogue: asString(char.example_dialogue),
-        system_prompt: asString(char.system_prompt),
-        other_info: asString(char.other_info),
-        image_tags: asString(char.image_tags),
-        user_image_tags: asString(char.user_image_tags),
-        image_prompt_other_requirements: asString(char.image_prompt_other_requirements),
-        memory_chat_injection_mode: normalizeCharacterMemoryChatInjectionMode(char.memory_chat_injection_mode),
-        reply_suggestions_enabled: readReplySuggestionsEnabled(char.reply_suggestions_enabled) ? 1 : 0,
-        created_at: asString(char.created_at) || now,
-        updated_at: now,
-        background_model: asString(char.background_model),
-        image_prompt_model: asString(char.image_prompt_model),
-        background_provider_id: asString(char.background_provider_id),
-        background_reasoning_by_model: serializeReasoningMap(char.background_reasoning_by_model),
-        image_prompt_reasoning_by_model: serializeReasoningMap(char.image_prompt_reasoning_by_model),
-        active_preset_id: resolvePresetId(char.active_preset_id),
-        sort_order: firstImportedSort + (characterSortRank.get(char) ?? 0),
-        group_id: null,
+          insertCharacter.run({
+            id: newId,
+            name: finalName,
+            avatar_url: asString(char.avatar_url) || null,
+            basic_info: asString(char.basic_info),
+            personality: asString(char.personality),
+            scenario: asString(char.scenario),
+            greeting: asString(char.greeting),
+            alternate_greetings: serializeAlternateGreetings(char.alternate_greetings),
+            example_dialogue: asString(char.example_dialogue),
+            system_prompt: asString(char.system_prompt),
+            other_info: asString(char.other_info),
+            image_tags: asString(char.image_tags),
+            user_image_tags: asString(char.user_image_tags),
+            image_prompt_other_requirements: asString(char.image_prompt_other_requirements),
+            memory_chat_injection_mode: normalizeCharacterMemoryChatInjectionMode(char.memory_chat_injection_mode),
+            reply_suggestions_enabled: readReplySuggestionsEnabled(char.reply_suggestions_enabled) ? 1 : 0,
+            created_at: asString(char.created_at) || now,
+            updated_at: now,
+            background_model: asString(char.background_model),
+            image_prompt_model: asString(char.image_prompt_model),
+            background_provider_id: asString(char.background_provider_id),
+            background_reasoning_by_model: serializeReasoningMap(char.background_reasoning_by_model),
+            image_prompt_reasoning_by_model: serializeReasoningMap(char.image_prompt_reasoning_by_model),
+            active_preset_id: resolvePresetId(char.active_preset_id),
+            sort_order: firstImportedSort + (characterSortRank.get(char) ?? 0),
+            group_id: null,
+          });
+          createdCharacterIds.push(newId);
+          createdCharacterIdSet.add(newId);
+          results.imported++;
+        }
       });
-      results.imported++;
+      await yieldToEventLoop();
     }
   }
 
-  function restoreConversations() {
+  async function restoreConversations() {
+    if (conversationsToImport.length === 0) return;
     const insertConversation = prepareWrite(db, 'conversations');
     const insertMessage = prepareWrite(db, 'messages');
     // 先分配所有消息编号，跨对话引用和指向后续消息的引用都能在插入时写对。
-    const prepared = conversationsToImport.flatMap(conv => {
-      // 解析 character_id：优先用 idMap 映射后的新 id
-      const convCharId = asString(conv.character_id);
-      const newCharId = destination(convCharId);
+    const prepared: Array<{
+      newConvId: string;
+      messages: Record<string, unknown>[];
+      messageIds: string[];
+      maps: ReturnType<typeof createReferenceMaps> & { localMessageIds: Map<string, string> };
+    }> = [];
 
-      // 确认角色存在
-      if (!characterExists(newCharId)) {
-        results.conversationsSkipped++;
-        return [];
-      }
+    for (let i = 0, batchIndex = 0; i < conversationsToImport.length; i += batchSize, batchIndex++) {
+      const batch = conversationsToImport.slice(i, i + batchSize);
+      commitBatch('conversations', batchIndex, () => {
+        for (const conv of batch) {
+          // 解析 character_id：优先用 idMap 映射后的新 id
+          const convCharId = asString(conv.character_id);
+          const newCharId = destination(convCharId);
 
-      const newConvId = crypto.randomUUID().slice(0, 12);
+          // 确认角色存在
+          if (!characterExists(newCharId)) {
+            results.conversationsSkipped++;
+            continue;
+          }
 
-      insertConversation.run({
-        id: newConvId,
-        character_id: newCharId,
-        title: asString(conv.title) || '导入的对话',
-        ignore_memory: asFlag(conv.ignore_memory),
-        created_at: asString(conv.created_at) || now,
-        updated_at: asString(conv.updated_at) || now,
-        // 备份里带了拖拽排序就沿用；旧备份没有该字段时全为 0，列表退回按最近更新排序
-        sort_order: Number.isSafeInteger(conv.sort_order) ? conv.sort_order as number : 0,
-        parent_id: null,
-        parent_seq_end: null,
-      });
-      results.conversationsImported++;
+          const newConvId = crypto.randomUUID().slice(0, 12);
 
-      const messages = asRecordArray<Record<string, unknown>>(conv.messages);
-      const localMessageIds = new Map<string, string>();
-      const maps = references(convCharId);
-      const messageIds = messages.map(msg => {
-        const newMsgId = crypto.randomUUID().slice(0, 12);
-        const originalMsgId = asString(msg.id);
-        if (originalMsgId) {
-          maps.messageIdMap.set(originalMsgId, newMsgId);
-          localMessageIds.set(originalMsgId, newMsgId);
-          maps.sourceCopies.get(originalMsgId)?.push(newMsgId);
+          insertConversation.run({
+            id: newConvId,
+            character_id: newCharId,
+            title: asString(conv.title) || '导入的对话',
+            ignore_memory: asFlag(conv.ignore_memory),
+            created_at: asString(conv.created_at) || now,
+            updated_at: asString(conv.updated_at) || now,
+            // 备份里带了拖拽排序就沿用；旧备份没有该字段时全为 0，列表退回按最近更新排序
+            sort_order: Number.isSafeInteger(conv.sort_order) ? conv.sort_order as number : 0,
+            parent_id: null,
+            parent_seq_end: null,
+          });
+          createdConversationIds.push(newConvId);
+          results.conversationsImported++;
+
+          const messages = asRecordArray<Record<string, unknown>>(conv.messages);
+          const localMessageIds = new Map<string, string>();
+          const maps = references(convCharId);
+          const messageIds = messages.map(msg => {
+            const newMsgId = crypto.randomUUID().slice(0, 12);
+            const originalMsgId = asString(msg.id);
+            if (originalMsgId) {
+              maps.messageIdMap.set(originalMsgId, newMsgId);
+              localMessageIds.set(originalMsgId, newMsgId);
+              maps.sourceCopies.get(originalMsgId)?.push(newMsgId);
+            }
+            return newMsgId;
+          });
+          prepared.push({ newConvId, messages, messageIds, maps: { ...maps, localMessageIds } });
         }
-        return newMsgId;
       });
-      return [{ newConvId, messages, messageIds, maps: { ...maps, localMessageIds } }];
-    });
+      await yieldToEventLoop();
+    }
 
+    let messageBatchIndex = 0;
+    let lastSliceYieldAt = performance.now();
     for (const { newConvId, messages, messageIds, maps } of prepared) {
+      if (messages.length === 0) continue;
       // 始终按稳定顺序重建 1..N，避免外部重复/非整数/稀疏 seq 破坏游标分页。
       const seqByIndex = resolveImportMessageSeq(messages);
-      for (const [messageIndex, msg] of messages.entries()) {
-        // 导入包属于外部信任边界：不复用其中的 token_count/provenance，按当前
-        // 服务端算法和实际 content/attachments 重新生成可信计数。
-        const role = (asString(msg.role) || 'user') as (typeof MESSAGE_ROLES)[number];
-        const content = asString(msg.content);
-        const metadata = parseMessageMetadata(msg.metadata);
-        // attachments 同样来自导入包：不是数组、或混有 null / 非对象元素时，token 计数和之后的
-        // 聊天渲染都会在读取附件字段时抛 TypeError，这里按对象数组收口（合法附件原样保留）
-        if (metadata.attachments !== undefined) {
-          metadata.attachments = asRecordArray(metadata.attachments);
+      for (let i = 0; i < messages.length; i += messageBatchSize) {
+        const end = Math.min(i + messageBatchSize, messages.length);
+        // 在事务外按时间片计算 token 计数与元数据重映射，避免慢速分词器长期占用 SQLite 写锁或事件循环。
+        const preparedRows: Array<{
+          id: string;
+          conversation_id: string;
+          role: (typeof MESSAGE_ROLES)[number];
+          content: string;
+          token_count: number;
+          created_at: string;
+          metadata: string;
+          seq: number;
+        }> = [];
+        for (let messageIndex = i; messageIndex < end; messageIndex++) {
+          const msg = messages[messageIndex];
+          // 导入包属于外部信任边界：不复用其中的 token_count/provenance，按当前
+          // 服务端算法和实际 content/attachments 重新生成可信计数。
+          const role = (asString(msg.role) || 'user') as (typeof MESSAGE_ROLES)[number];
+          const content = asString(msg.content);
+          const metadata = parseMessageMetadata(msg.metadata);
+          // attachments 同样来自导入包：不是数组、或混有 null / 非对象元素时，token 计数和之后的
+          // 聊天渲染都会在读取附件字段时抛 TypeError，这里按对象数组收口（合法附件原样保留）
+          if (metadata.attachments !== undefined) {
+            metadata.attachments = asRecordArray(metadata.attachments);
+          }
+          const tokenResult = createMessageTokenCount(content, role, metadata.attachments);
+          const remapped = remapMetadataReferences(metadata, maps);
+          preparedRows.push({
+            id: messageIds[messageIndex],
+            conversation_id: newConvId,
+            role,
+            content,
+            token_count: tokenResult.tokenCount,
+            created_at: asString(msg.created_at) || now,
+            metadata: JSON.stringify(metadataWithTokenCountProvenance(remapped, tokenResult.provenance)),
+            seq: seqByIndex[messageIndex],
+          });
+          if (performance.now() - lastSliceYieldAt >= 4) {
+            await yieldToEventLoop();
+            lastSliceYieldAt = performance.now();
+          }
         }
-        const tokenResult = createMessageTokenCount(content, role, metadata.attachments);
-        const remapped = remapMetadataReferences(metadata, maps);
-
-        insertMessage.run({
-          id: messageIds[messageIndex],
-          conversation_id: newConvId,
-          role,
-          content,
-          token_count: tokenResult.tokenCount,
-          created_at: asString(msg.created_at) || now,
-          metadata: JSON.stringify(metadataWithTokenCountProvenance(remapped, tokenResult.provenance)),
-          seq: seqByIndex[messageIndex],
+        commitBatch('messages', messageBatchIndex++, () => {
+          for (const row of preparedRows) {
+            insertMessage.run(row);
+            results.messagesImported++;
+          }
         });
-        results.messagesImported++;
+        await yieldToEventLoop();
+        lastSliceYieldAt = performance.now();
       }
     }
   }
@@ -465,40 +636,47 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     });
   }
 
-  function restoreMemories(preparedMemories: ReturnType<typeof prepareMemories>) {
+  async function restoreMemories(preparedMemories: ReturnType<typeof prepareMemories>) {
     const insertMemory = prepareWrite(db, 'memories');
     const importedActiveMemories: Array<{ memoryId: string; characterId: string }> = [];
-    for (const { mem, newCharId, newMemId, maps } of preparedMemories) {
-      const category = normalizeMemoryCategory(asString(mem.category) || '话题历史');
-      const defaults = inferMemoryDefaults(category);
-      const metadata = remapMemoryMetadataReferences(parseMemoryMetadata(mem.metadata), maps);
-      const status = asString(mem.status) || 'active';
-      if (status === 'active') importedActiveMemories.push({ memoryId: newMemId, characterId: newCharId });
-      insertMemory.run({
-        id: newMemId,
-        character_id: newCharId,
-        category,
-        content: asString(mem.content),
-        confidence: asNumber(mem.confidence) ?? 0.8,
-        tags: jsonArrayString(mem.tags),
-        source_msg_ids: remapSourceMessageIds(mem.source_msg_ids, maps.messageIdMap),
-        memory_kind: asString(mem.memory_kind) || defaults.memory_kind,
-        importance: asNumber(mem.importance) ?? defaults.importance,
-        emotional_weight: asNumber(mem.emotional_weight) ?? defaults.emotional_weight,
-        status,
-        pinned: asFlag(mem.pinned),
-        last_used_at: asString(mem.last_used_at) || null,
-        usage_count: asNumber(mem.usage_count) ?? 0,
-        metadata: JSON.stringify(metadata),
-        created_at: asString(mem.created_at) || now,
-        updated_at: asString(mem.updated_at) || now,
+    for (let i = 0, batchIndex = 0; i < preparedMemories.length; i += batchSize, batchIndex++) {
+      const batch = preparedMemories.slice(i, i + batchSize);
+      commitBatch('memories', batchIndex, () => {
+        for (const { mem, newCharId, newMemId, maps } of batch) {
+          const category = normalizeMemoryCategory(asString(mem.category) || '话题历史');
+          const defaults = inferMemoryDefaults(category);
+          const metadata = remapMemoryMetadataReferences(parseMemoryMetadata(mem.metadata), maps);
+          const status = asString(mem.status) || 'active';
+          if (status === 'active') importedActiveMemories.push({ memoryId: newMemId, characterId: newCharId });
+          insertMemory.run({
+            id: newMemId,
+            character_id: newCharId,
+            category,
+            content: asString(mem.content),
+            confidence: asNumber(mem.confidence) ?? 0.8,
+            tags: jsonArrayString(mem.tags),
+            source_msg_ids: remapSourceMessageIds(mem.source_msg_ids, maps.messageIdMap),
+            memory_kind: asString(mem.memory_kind) || defaults.memory_kind,
+            importance: asNumber(mem.importance) ?? defaults.importance,
+            emotional_weight: asNumber(mem.emotional_weight) ?? defaults.emotional_weight,
+            status,
+            pinned: asFlag(mem.pinned),
+            last_used_at: asString(mem.last_used_at) || null,
+            usage_count: asNumber(mem.usage_count) ?? 0,
+            metadata: JSON.stringify(metadata),
+            created_at: asString(mem.created_at) || now,
+            updated_at: asString(mem.updated_at) || now,
+          });
+          createdMemoryIds.push(newMemId);
+          results.memoriesImported++;
+        }
       });
-      results.memoriesImported++;
+      await yieldToEventLoop();
     }
     return importedActiveMemories;
   }
 
-  function restoreWorks() {
+  async function restoreWorks() {
     // 放在记忆和消息之后：依据要用完整的 memoryIdMap / messageIdMap 改写。
     // 每行换新 id，character_id 按 idMap / targetId 重映射；类型、状态不认识或名称为空的行跳过。
     // 墓碑 dismissed_at 保留（否则自动更新会把主人移除的作品加回来），first_seen_at 决定
@@ -543,48 +721,58 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         }
       }
 
-      for (const work of worksToImport) {
-        const newCharId = resolveWorkCharId(work);
-        if (!characterExists(newCharId)) continue;
-        if (!isWorkType(work.work_type) || !isWorkStatus(work.status)) continue;
-        const title = clipWorkText(cleanWorkTitle(asString(work.title)), WORK_FIELD_LIMITS.title);
-        if (!isUsableWorkTitle(title)) continue;
-        const aliases = cleanWorkAliases(
-          (JSON.parse(jsonStringArray(work.aliases)) as string[])
-            .map(alias => clipWorkText(cleanWorkTitle(alias), WORK_FIELD_LIMITS.alias)),
-          title,
-        ).slice(0, WORK_FIELD_LIMITS.aliases);
-        const existingNames = existingWorkNames.get(workKey(newCharId, work.work_type));
-        if (existingNames && [title, ...aliases].some(name => existingNames.has(normalizeWorkTitle(name)))) continue;
+      for (let i = 0, batchIndex = 0; i < worksToImport.length; i += batchSize, batchIndex++) {
+        const batch = worksToImport.slice(i, i + batchSize);
+        commitBatch('works', batchIndex, () => {
+          for (const work of batch) {
+            const newCharId = resolveWorkCharId(work);
+            if (!characterExists(newCharId)) continue;
+            if (!isWorkType(work.work_type) || !isWorkStatus(work.status)) continue;
+            const title = clipWorkText(cleanWorkTitle(asString(work.title)), WORK_FIELD_LIMITS.title);
+            if (!isUsableWorkTitle(title)) continue;
+            const aliases = cleanWorkAliases(
+              (JSON.parse(jsonStringArray(work.aliases)) as string[])
+                .map(alias => clipWorkText(cleanWorkTitle(alias), WORK_FIELD_LIMITS.alias)),
+              title,
+            ).slice(0, WORK_FIELD_LIMITS.aliases);
+            const existingNames = existingWorkNames.get(workKey(newCharId, work.work_type));
+            if (existingNames && [title, ...aliases].some(name => existingNames.has(normalizeWorkTitle(name)))) continue;
 
-        const { memoryIdMap, messageIdMap, sourceCopies } = references(asString(work.character_id));
-        const firstSeenIds = remapWorkSourceIds(work.first_seen_msg_ids, sourceCopies);
-        const createdAt = normalizeWorkTimestamp(work.created_at) || now;
-        insertWork.run({
-          id: crypto.randomUUID().slice(0, 12),
-          character_id: newCharId,
-          work_type: work.work_type,
-          title,
-          aliases: JSON.stringify(aliases),
-          status: work.status,
-          rating: clipWorkText(asString(work.rating), WORK_FIELD_LIMITS.rating),
-          progress: clipWorkText(asString(work.progress), WORK_FIELD_LIMITS.progress),
-          note: clipWorkText(asString(work.note), WORK_FIELD_LIMITS.note),
-          source_memory_ids: remapWorkSourceIds(work.source_memory_ids, memoryIdMap),
-          // 首次来源缺失时，历史判断会回查普通依据，每个展开的对话都要能找到自己的副本。
-          source_msg_ids: remapWorkSourceIds(work.source_msg_ids, firstSeenIds === '[]' ? sourceCopies : messageIdMap),
-          first_seen_msg_ids: firstSeenIds,
-          first_seen_at: normalizeWorkTimestamp(work.first_seen_at) || createdAt,
-          dismissed_at: normalizeWorkTimestamp(work.dismissed_at) || null,
-          created_at: createdAt,
-          updated_at: normalizeWorkTimestamp(work.updated_at) || createdAt,
+            const { memoryIdMap, messageIdMap, sourceCopies } = references(asString(work.character_id));
+            const firstSeenIds = remapWorkSourceIds(work.first_seen_msg_ids, sourceCopies);
+            const createdAt = normalizeWorkTimestamp(work.created_at) || now;
+            const newWorkId = crypto.randomUUID().slice(0, 12);
+            insertWork.run({
+              id: newWorkId,
+              character_id: newCharId,
+              work_type: work.work_type,
+              title,
+              aliases: JSON.stringify(aliases),
+              status: work.status,
+              rating: clipWorkText(asString(work.rating), WORK_FIELD_LIMITS.rating),
+              progress: clipWorkText(asString(work.progress), WORK_FIELD_LIMITS.progress),
+              note: clipWorkText(asString(work.note), WORK_FIELD_LIMITS.note),
+              source_memory_ids: remapWorkSourceIds(work.source_memory_ids, memoryIdMap),
+              // 首次来源缺失时，历史判断会回查普通依据，每个展开的对话都要能找到自己的副本。
+              source_msg_ids: remapWorkSourceIds(work.source_msg_ids, firstSeenIds === '[]' ? sourceCopies : messageIdMap),
+              first_seen_msg_ids: firstSeenIds,
+              first_seen_at: normalizeWorkTimestamp(work.first_seen_at) || createdAt,
+              dismissed_at: normalizeWorkTimestamp(work.dismissed_at) || null,
+              created_at: createdAt,
+              updated_at: normalizeWorkTimestamp(work.updated_at) || createdAt,
+            });
+            createdWorkIds.push(newWorkId);
+            results.worksImported++;
+          }
         });
-        results.worksImported++;
+        await yieldToEventLoop();
       }
     }
   }
 
-  function restoreProfiles() {
+  async function restoreProfiles() {
+    if (profilesToImport.length === 0 && profileVersionsToImport.length === 0) return;
+    const selectExistingProfile = db.prepare('SELECT * FROM character_memory_profiles WHERE character_id = ?');
     const upsertProfile = prepareWrite(db, 'character_memory_profiles', `
       ON CONFLICT(character_id) DO UPDATE SET
         profile_name = excluded.profile_name,
@@ -604,63 +792,82 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     const insertProfileVersion = prepareWrite(db, 'character_memory_profile_versions');
     // 画像跟角色绑定，character_id 重映射到新 id。
     // open_threads 在 DB 里是 JSON 字符串，导出时保持字符串形式，这里直接透传。
-    for (const profile of profilesToImport) {
-      const originalCharId = asString(profile.character_id);
-      const newCharId = destination(originalCharId);
+    for (let i = 0, batchIndex = 0; i < profilesToImport.length; i += batchSize, batchIndex++) {
+      const batch = profilesToImport.slice(i, i + batchSize);
+      commitBatch('profiles', batchIndex, () => {
+        for (const profile of batch) {
+          const originalCharId = asString(profile.character_id);
+          const newCharId = destination(originalCharId);
 
-      if (!characterExists(newCharId)) continue;
+          if (!characterExists(newCharId)) continue;
 
-      // 用 UPSERT 避免重复导入时主键冲突
-      upsertProfile.run({
-        character_id: newCharId,
-        profile_name: asString(profile.profile_name),
-        relationship_state: asString(profile.relationship_state),
-        recent_story_state: asString(profile.recent_story_state),
-        emotional_baseline: asString(profile.emotional_baseline),
-        // open_threads 必须是合法 JSON 字符串，否则导入后读取会报错
-        open_threads: jsonStringArray(profile.open_threads),
-        user_profile_summary: asString(profile.user_profile_summary),
-        pinned_summary: asString(profile.pinned_summary),
-        updated_at: asString(profile.updated_at) || now,
-        // 画像的信息时刻（旧备份没有）：缺失时读取端退回 updated_at
-        source_time: asString(profile.source_time) || null,
-        source_msg_ids: remapProfileSourceMessageIds(profile.source_msg_ids, references(originalCharId).sourceCopies),
+          if (!createdCharacterIdSet.has(newCharId) && !previousProfiles.has(newCharId)) {
+            const existing = selectExistingProfile.get(newCharId) as Record<string, unknown> | undefined;
+            previousProfiles.set(newCharId, existing ?? null);
+          }
+
+          // 用 UPSERT 避免重复导入时主键冲突
+          upsertProfile.run({
+            character_id: newCharId,
+            profile_name: asString(profile.profile_name),
+            relationship_state: asString(profile.relationship_state),
+            recent_story_state: asString(profile.recent_story_state),
+            emotional_baseline: asString(profile.emotional_baseline),
+            // open_threads 必须是合法 JSON 字符串，否则导入后读取会报错
+            open_threads: jsonStringArray(profile.open_threads),
+            user_profile_summary: asString(profile.user_profile_summary),
+            pinned_summary: asString(profile.pinned_summary),
+            updated_at: asString(profile.updated_at) || now,
+            // 画像的信息时刻（旧备份没有）：缺失时读取端退回 updated_at
+            source_time: asString(profile.source_time) || null,
+            source_msg_ids: remapProfileSourceMessageIds(profile.source_msg_ids, references(originalCharId).sourceCopies),
+          });
+          results.profilesImported++;
+        }
       });
-      results.profilesImported++;
+      await yieldToEventLoop();
     }
 
     // 版本历史跟角色绑定，character_id 重映射。
     // 快照归属随角色一起迁移，源库的任务编号在目标库无效。
     // version_number 用原值，避免历史版本号断裂；导入后若与现有版本号冲突则跳过。
-    for (const version of profileVersionsToImport) {
-      const originalCharId = asString(version.character_id);
-      const newCharId = destination(originalCharId);
+    for (let i = 0, batchIndex = 0; i < profileVersionsToImport.length; i += batchSize, batchIndex++) {
+      const batch = profileVersionsToImport.slice(i, i + batchSize);
+      commitBatch('profile_versions', batchIndex, () => {
+        for (const version of batch) {
+          const originalCharId = asString(version.character_id);
+          const newCharId = destination(originalCharId);
 
-      if (!characterExists(newCharId)) continue;
+          if (!characterExists(newCharId)) continue;
 
-      const versionNumber = asNumber(version.version_number);
-      if (versionNumber === undefined) continue;
+          const versionNumber = asNumber(version.version_number);
+          if (versionNumber === undefined) continue;
 
-      // 检查是否已存在同版本号，避免重复导入
-      const existing = findProfileVersion.get(newCharId, versionNumber);
-      if (existing) continue;
+          // 检查是否已存在同版本号，避免重复导入
+          const existing = findProfileVersion.get(newCharId, versionNumber);
+          if (existing) continue;
 
-      insertProfileVersion.run({
-        character_id: newCharId,
-        version_number: versionNumber,
-        snapshot_json: remapProfileSnapshotCharacterId(asString(version.snapshot_json), newCharId),
-        reason: asString(version.reason) || 'imported',
-        task_id: null,
-        created_at: asString(version.created_at) || now,
-        source_time: asString(version.source_time) || null,
-        source_msg_ids: remapProfileSourceMessageIds(version.source_msg_ids, references(originalCharId).sourceCopies),
-        superseded: version.superseded === 1 || version.superseded === true ? 1 : 0,
+          insertProfileVersion.run({
+            character_id: newCharId,
+            version_number: versionNumber,
+            snapshot_json: remapProfileSnapshotCharacterId(asString(version.snapshot_json), newCharId),
+            reason: asString(version.reason) || 'imported',
+            task_id: null,
+            created_at: asString(version.created_at) || now,
+            source_time: asString(version.source_time) || null,
+            source_msg_ids: remapProfileSourceMessageIds(version.source_msg_ids, references(originalCharId).sourceCopies),
+            superseded: version.superseded === 1 || version.superseded === true ? 1 : 0,
+          });
+          createdProfileVersions.push({ characterId: newCharId, versionNumber });
+          results.profileVersionsImported++;
+        }
       });
-      results.profileVersionsImported++;
+      await yieldToEventLoop();
     }
   }
 
-  function restoreEmbeddings() {
+  async function restoreEmbeddings() {
+    if (embeddingsToImport.length === 0) return;
     const upsertEmbedding = prepareWrite(db, 'memory_embeddings', `
       ON CONFLICT(memory_id, provider, model, dimension) DO UPDATE SET
         embedding_blob = excluded.embedding_blob,
@@ -672,40 +879,92 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
     `);
     // embedding 跟记忆绑定，memory_id 必须能映射到新记忆 id，否则跳过（孤儿向量）。
     // embedding_blob 在导出时是 { type: 'Buffer', data: [...] } 对象，用 Buffer.from() 还原。
-    for (const embedding of embeddingsToImport) {
-      const originalMemId = asString(embedding.memory_id);
-      // 唯一编号按实际记忆归属修复过期的角色编号。重号时只接受明确匹配的来源。
-      const source = uniqueMemorySource.get(originalMemId) ?? asString(embedding.character_id);
-      const newMemId = bySource.get(source || implicitSource)?.memoryIdMap.get(originalMemId);
-      if (!newMemId) continue;
-      const newCharId = destination(source);
+    for (let i = 0, batchIndex = 0; i < embeddingsToImport.length; i += embeddingBatchSize, batchIndex++) {
+      const batch = embeddingsToImport.slice(i, i + embeddingBatchSize);
+      const preparedRows: Array<{
+        memory_id: string;
+        character_id: string;
+        provider: string;
+        model: string;
+        dimension: number;
+        embedding_blob: Buffer;
+        normalized: number;
+        embedding_text_hash: string;
+        status: string;
+        error_message: string | null;
+        created_at: string;
+        updated_at: string;
+      }> = [];
+      let lastSliceYieldAt = performance.now();
+      for (const embedding of batch) {
+        const originalMemId = asString(embedding.memory_id);
+        // 唯一编号按实际记忆归属修复过期的角色编号。重号时只接受明确匹配的来源。
+        const source = uniqueMemorySource.get(originalMemId) ?? asString(embedding.character_id);
+        const newMemId = bySource.get(source || implicitSource)?.memoryIdMap.get(originalMemId);
+        if (!newMemId) continue;
+        const newCharId = destination(source);
 
-      const embeddingBlob = bufferFromSerialized(embedding.embedding_blob);
-      if (!embeddingBlob) continue;
+        const embeddingBlob = bufferFromSerialized(embedding.embedding_blob);
+        if (!embeddingBlob) continue;
 
-      // 用 UPSERT 避免重复导入时唯一索引冲突
-      upsertEmbedding.run({
-        memory_id: newMemId,
-        character_id: newCharId,
-        provider: asString(embedding.provider) || 'openai-compatible',
-        model: asString(embedding.model) || 'unknown',
-        dimension: asNumber(embedding.dimension) ?? 0,
-        embedding_blob: embeddingBlob,
-        // 仅缺省时默认 1；显式 0/false 必须保留，否则往返会把未归一化向量标成已归一化。
-        normalized: embedding.normalized === undefined || embedding.normalized === null
-          ? 1
-          : asFlag(embedding.normalized),
-        embedding_text_hash: asString(embedding.embedding_text_hash) || '',
-        status: asString(embedding.status) || 'ready',
-        error_message: asString(embedding.error_message) || null,
-        created_at: asString(embedding.created_at) || now,
-        updated_at: asString(embedding.updated_at) || now,
-      });
-      results.embeddingsImported++;
+        preparedRows.push({
+          memory_id: newMemId,
+          character_id: newCharId,
+          provider: asString(embedding.provider) || 'openai-compatible',
+          model: asString(embedding.model) || 'unknown',
+          dimension: asNumber(embedding.dimension) ?? 0,
+          embedding_blob: embeddingBlob,
+          // 仅缺省时默认 1；显式 0/false 必须保留，否则往返会把未归一化向量标成已归一化。
+          normalized: embedding.normalized === undefined || embedding.normalized === null
+            ? 1
+            : asFlag(embedding.normalized),
+          embedding_text_hash: asString(embedding.embedding_text_hash) || '',
+          status: asString(embedding.status) || 'ready',
+          error_message: asString(embedding.error_message) || null,
+          created_at: asString(embedding.created_at) || now,
+          updated_at: asString(embedding.updated_at) || now,
+        });
+        if (performance.now() - lastSliceYieldAt >= 4) {
+          await yieldToEventLoop();
+          lastSliceYieldAt = performance.now();
+        }
+      }
+      if (preparedRows.length > 0) {
+        commitBatch('embeddings', batchIndex, () => {
+          for (const row of preparedRows) {
+            // 用 UPSERT 避免重复导入时唯一索引冲突
+            upsertEmbedding.run(row);
+            results.embeddingsImported++;
+          }
+        });
+      }
+      await yieldToEventLoop();
     }
   }
 
-  function restoreSettings() {
+  async function queueMissingEmbeddings(active: readonly { memoryId: string; characterId: string }[]) {
+    const queueBatchSize = Math.min(batchSize, 50);
+    for (let i = 0, batchIndex = 0; i < active.length; i += queueBatchSize, batchIndex++) {
+      const batch = active.slice(i, i + queueBatchSize);
+      withMemoryIndexTransaction(
+        db,
+        index => {
+          index.queueMissing(batch, 'imported');
+        },
+        {
+          deferTrigger: true,
+          onWakeNeeded: () => {
+            needsIndexWake = true;
+          },
+        },
+      );
+      options?.onBatchCommit?.('memory_index_queue', batchIndex);
+      await yieldToEventLoop();
+    }
+  }
+
+  async function restoreSettings() {
+    const selectExistingConfig = db.prepare('SELECT * FROM character_memory_configs WHERE character_id = ?');
     const upsertMemoryConfig = prepareWrite(db, 'character_memory_configs', `
       ON CONFLICT(character_id) DO UPDATE SET
         enabled = excluded.enabled,
@@ -724,32 +983,46 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
         updated_at = excluded.updated_at
     `);
     // 按 character_id 重映射；目标角色不存在则跳过。可空字段保持 null。
-    for (const config of configsToImport) {
-      const originalCharId = asString(config.character_id);
-      const newCharId = destination(originalCharId);
-      if (!characterExists(newCharId)) continue;
+    for (let i = 0, batchIndex = 0; i < configsToImport.length; i += batchSize, batchIndex++) {
+      const batch = configsToImport.slice(i, i + batchSize);
+      commitBatch('configs', batchIndex, () => {
+        for (const config of batch) {
+          const originalCharId = asString(config.character_id);
+          const newCharId = destination(originalCharId);
+          if (!characterExists(newCharId)) continue;
 
-      upsertMemoryConfig.run({
-        character_id: newCharId,
-        enabled: asNumber(config.enabled) ?? null,
-        memory_package_token_budget: asNumber(config.memory_package_token_budget) ?? null,
-        profile_token_budget: asNumber(config.profile_token_budget) ?? null,
-        pinned_token_budget: asNumber(config.pinned_token_budget) ?? null,
-        open_threads_token_budget: asNumber(config.open_threads_token_budget) ?? null,
-        retrieval_token_budget: asNumber(config.retrieval_token_budget) ?? null,
-        memory_max_inject_override: asNumber(config.memory_max_inject_override) ?? null,
-        vector_enabled_override: asNumber(config.vector_enabled_override) ?? null,
-        reranker_enabled_override: asNumber(config.reranker_enabled_override) ?? null,
-        vector_top_k_override: asNumber(config.vector_top_k_override) ?? null,
-        reranker_top_k_override: asNumber(config.reranker_top_k_override) ?? null,
-        embedding_model_override: asString(config.embedding_model_override) || null,
-        reranker_model_override: asString(config.reranker_model_override) || null,
-        updated_at: asString(config.updated_at) || now,
+          if (!createdCharacterIdSet.has(newCharId) && !previousConfigs.has(newCharId)) {
+            const existing = selectExistingConfig.get(newCharId) as Record<string, unknown> | undefined;
+            previousConfigs.set(newCharId, existing ?? null);
+          }
+
+          upsertMemoryConfig.run({
+            character_id: newCharId,
+            enabled: asNumber(config.enabled) ?? null,
+            memory_package_token_budget: asNumber(config.memory_package_token_budget) ?? null,
+            profile_token_budget: asNumber(config.profile_token_budget) ?? null,
+            pinned_token_budget: asNumber(config.pinned_token_budget) ?? null,
+            open_threads_token_budget: asNumber(config.open_threads_token_budget) ?? null,
+            retrieval_token_budget: asNumber(config.retrieval_token_budget) ?? null,
+            memory_max_inject_override: asNumber(config.memory_max_inject_override) ?? null,
+            vector_enabled_override: asNumber(config.vector_enabled_override) ?? null,
+            reranker_enabled_override: asNumber(config.reranker_enabled_override) ?? null,
+            vector_top_k_override: asNumber(config.vector_top_k_override) ?? null,
+            reranker_top_k_override: asNumber(config.reranker_top_k_override) ?? null,
+            embedding_model_override: asString(config.embedding_model_override) || null,
+            reranker_model_override: asString(config.reranker_model_override) || null,
+            updated_at: asString(config.updated_at) || now,
+          });
+          results.memoryConfigsImported++;
+        }
       });
-      results.memoryConfigsImported++;
+      await yieldToEventLoop();
     }
 
     if (modelPresetBindingsToImport.length > 0) {
+      const selectExistingBindings = db.prepare(
+        'SELECT * FROM character_model_preset_bindings WHERE character_id = ?',
+      );
       const deleteBindings = db.prepare(
         'DELETE FROM character_model_preset_bindings WHERE character_id = ?',
       );
@@ -761,52 +1034,76 @@ export function importBackup(openDb: () => Database, input: unknown, parts: Back
       `);
       const bindingCounts = new Map<string, number>();
 
-      for (const row of modelPresetBindingsToImport) {
-        const originalCharId = asString(row.character_id);
-        const newCharId = destination(originalCharId);
-        if (!characterExists(newCharId)) continue;
+      for (let i = 0, batchIndex = 0; i < modelPresetBindingsToImport.length; i += batchSize, batchIndex++) {
+        const batch = modelPresetBindingsToImport.slice(i, i + batchSize);
+        commitBatch('model_preset_bindings', batchIndex, () => {
+          for (const row of batch) {
+            const originalCharId = asString(row.character_id);
+            const newCharId = destination(originalCharId);
+            if (!characterExists(newCharId)) continue;
 
-        const normalized = normalizeImportedBinding(row);
-        if (!normalized) continue;
-        const presetId = resolvePresetId(normalized.preset_id);
-        if (!presetId) continue;
+            const normalized = normalizeImportedBinding(row);
+            if (!normalized) continue;
+            const presetId = resolvePresetId(normalized.preset_id);
+            if (!presetId) continue;
 
-        const fallbackOrder = bindingCounts.get(newCharId) ?? 0;
-        if (!fallbackOrder) deleteBindings.run(newCharId);
+            const fallbackOrder = bindingCounts.get(newCharId) ?? 0;
+            if (!fallbackOrder) {
+              if (!createdCharacterIdSet.has(newCharId) && !previousBindings.has(newCharId)) {
+                previousBindings.set(
+                  newCharId,
+                  selectExistingBindings.all(newCharId) as Record<string, unknown>[],
+                );
+              }
+              deleteBindings.run(newCharId);
+            }
 
-        insertBinding.run({
-          character_id: newCharId,
-          model: normalized.model,
-          preset_id: presetId,
-          sort_order: asNumber(row.sort_order) ?? fallbackOrder,
-          created_at: now,
-          updated_at: now,
+            insertBinding.run({
+              character_id: newCharId,
+              model: normalized.model,
+              preset_id: presetId,
+              sort_order: asNumber(row.sort_order) ?? fallbackOrder,
+              created_at: now,
+              updated_at: now,
+            });
+            bindingCounts.set(newCharId, fallbackOrder + 1);
+            results.modelPresetBindingsImported++;
+          }
         });
-        bindingCounts.set(newCharId, fallbackOrder + 1);
-        results.modelPresetBindingsImported++;
+        await yieldToEventLoop();
       }
     }
 
-    // 任务系统提示词按模型全局共享：仅在包含角色导入时在事务内原子合并恢复
+    // 任务系统提示词按模型全局共享：仅在包含角色导入时在最终事务内原子合并恢复
     // （只补缺失/空白模型键，不覆盖本地已有非空配置，且新备份不回读角色旧列）。
     if (parts.includeCharacter) {
-      mergeImportedTaskModelPrompts(db, payload);
+      commitBatch('task_model_prompts', 0, () => {
+        mergeImportedTaskModelPrompts(db, payload);
+      });
     }
   }
 
-  // 消息与记忆互相引用：先分配记忆编号，再写入消息和记忆。
-  withMemoryIndexTransaction(db, index => {
-    restorePresets();
-    restoreCharacters();
+  // 消息与记忆互相引用：按有界批次事务提交并在批次间让出事件循环；
+  // 任意批次失败时清理已提交的新建记录并恢复被覆盖行，且不唤醒后台向量索引任务。
+  try {
+    await restorePresets();
+    await restoreCharacters();
     const preparedMemories = prepareMemories();
-    restoreConversations();
-    const active = restoreMemories(preparedMemories);
-    restoreWorks();
-    restoreProfiles();
-    restoreEmbeddings();
-    index.queueMissing(active, 'imported');
-    restoreSettings();
-  });
+    await restoreConversations();
+    const active = await restoreMemories(preparedMemories);
+    await restoreWorks();
+    await restoreProfiles();
+    await restoreEmbeddings();
+    await queueMissingEmbeddings(active);
+    await restoreSettings();
+  } catch (error) {
+    rollbackCommittedBatches();
+    throw error;
+  }
+
+  if (needsIndexWake) {
+    triggerMemoryIndexProcessing(db);
+  }
 
   const draftSource = asRecord(payload.character) ?? asArray<Record<string, unknown>>(payload.characters)[0];
   const mappedDraft = characterDraft ? {

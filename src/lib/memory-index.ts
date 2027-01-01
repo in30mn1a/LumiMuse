@@ -47,7 +47,11 @@ type TransactionIndex = {
 };
 
 /** 向量的复用、作废及补建任务与原文一起提交。事务回滚时不会启动后台处理。 */
-export function withMemoryIndexTransaction<T>(db: Database, write: (index: TransactionIndex) => T): T {
+export function withMemoryIndexTransaction<T>(
+  db: Database,
+  write: (index: TransactionIndex) => T,
+  options?: { deferTrigger?: boolean; onWakeNeeded?: () => void },
+): T {
   let wake = false;
   const result = db.transaction(() => write({
     queueMissing(active, reason) {
@@ -59,7 +63,13 @@ export function withMemoryIndexTransaction<T>(db: Database, write: (index: Trans
       if (enqueueStaleMemoryEmbeddings(db, characterId, memoryIds)) wake = true;
     },
   }))();
-  if (wake) triggerMemoryIndexProcessing(db);
+  if (wake) {
+    if (options?.deferTrigger) {
+      options.onWakeNeeded?.();
+    } else {
+      triggerMemoryIndexProcessing(db);
+    }
+  }
   return result;
 }
 

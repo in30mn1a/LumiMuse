@@ -6,6 +6,7 @@ import {
   createFallbackCardPng,
   embedPngCharacterCard,
   parsePngChunks,
+  type PngChunk,
 } from '@/lib/character-portability/png-card';
 import { asString, readReplySuggestionsEnabled } from '@/lib/character-portability/format';
 import { detectImageFormat } from '@/lib/image-format';
@@ -135,18 +136,19 @@ export type ExportPngResult =
 export async function exportSillyTavernCardPng(
   db: Database,
   id: string,
-  options?: { publicRoot?: string; carrierPng?: Buffer | null },
+  options?: { publicRoot?: string; carrierPng?: Buffer | null; carrierChunks?: readonly PngChunk[] },
 ): Promise<ExportPngResult | null> {
   const row = loadCharacterRow(db, id);
   if (!row) return null;
 
   const avatarSource = await readAvatarPngSource(row, options?.publicRoot);
   let carrierPng: Buffer | null = null;
+  let carrierChunks: readonly PngChunk[] | undefined;
   let usedFallback = false;
 
   if (options?.carrierPng) {
-    // 调用方提供的载体必须是结构合法的 PNG（含 IHDR / IEND）
-    parsePngChunks(options.carrierPng);
+    // 调用方提供的载体必须是结构合法的 PNG（含 IHDR / IEND）；若已预校验则直接复用分块结果。
+    carrierChunks = options.carrierChunks ?? parsePngChunks(options.carrierPng);
     carrierPng = options.carrierPng;
   } else if (avatarSource.kind === 'png') {
     carrierPng = avatarSource.buffer;
@@ -159,7 +161,7 @@ export async function exportSillyTavernCardPng(
 
   const chara = buildSillyTavernCard(row, 'v2');
   const ccv3 = buildSillyTavernCard(row, 'v3');
-  const buffer = embedPngCharacterCard(carrierPng, { chara, ccv3 });
+  const buffer = embedPngCharacterCard(carrierPng, { chara, ccv3 }, carrierChunks);
 
   return {
     status: 'ok',

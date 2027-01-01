@@ -119,7 +119,7 @@ test('exported ST card never leaks user_image_tags and embedded PNG drops all pr
 
 // ── 2. 解压上限：iTXt 与 zTXt 压缩炸弹必须报错且不分配巨量内存 ──────────────────
 
-test('compressed iTXt and zTXt bombs abort at the output limit with tiny test memory footprint', () => {
+test('compressed iTXt and zTXt bombs abort at the output limit with tiny test memory footprint', async () => {
   // 80MB 全零数据压缩后只有约 80KB，测试本身只占 1MB 临时块，绝不先构造 80MB 字符串
   const zeros1m = Buffer.alloc(1024 * 1024, 0);
   const parts = [];
@@ -135,7 +135,7 @@ test('compressed iTXt and zTXt bombs abort at the output limit with tiny test me
     Buffer.from([1, 0, 0, 0]),
     bombPayload,
   ])));
-  assert.throws(() => extractPngCharacterCard(itxtPng), (err) => {
+  await assert.rejects(() => extractPngCharacterCard(itxtPng), (err) => {
     assert.ok(err instanceof PngCardError);
     assert.match(err.message, /上限|大小|limit/i);
     return true;
@@ -146,7 +146,7 @@ test('compressed iTXt and zTXt bombs abort at the output limit with tiny test me
     Buffer.from('chara\0\0', 'latin1'),
     bombPayload,
   ])));
-  assert.throws(() => extractPngCharacterCard(ztxtPng), (err) => {
+  await assert.rejects(() => extractPngCharacterCard(ztxtPng), (err) => {
     assert.ok(err instanceof PngCardError);
     assert.match(err.message, /上限|大小|limit/i);
     return true;
@@ -168,15 +168,15 @@ test('compressed iTXt and zTXt bombs abort at the output limit with tiny test me
       makeItxtChunk('chara', cardText, true),
     ],
   );
-  assert.equal(extractPngCharacterCard(safeWithBombBeside).name, 'Safe');
+  assert.equal((await extractPngCharacterCard(safeWithBombBeside)).name, 'Safe');
 });
 
-test('zTXt character card chunks are supported', () => {
+test('zTXt character card chunks are supported', async () => {
   const v2 = { spec: 'chara_card_v2', data: { name: 'ZtxtName', first_mes: '来自 zTXt' } };
   const png = insertRawBeforeIend(createFallbackCardPng(), [
     makeZtxtChunk('chara', Buffer.from(JSON.stringify(v2), 'utf8').toString('base64')),
   ]);
-  assert.equal(extractPngCharacterCard(png).data.name, 'ZtxtName');
+  assert.equal((await extractPngCharacterCard(png)).data.name, 'ZtxtName');
 });
 
 // ── 3. 带 BOM 的 JSON 备份与角色卡导入（含跨 chunk、流读取与 arrayBuffer 兜底） ──
@@ -227,7 +227,7 @@ test('import route accepts UTF-8 BOM JSON via shared readTextWithLimit and rejec
   const pngWithBom = insertRawBeforeIend(createFallbackCardPng(), [
     encodePngChunk('tEXt', Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(bomCardB64, 'latin1')])),
   ]);
-  assert.equal(extractPngCharacterCard(pngWithBom).name, 'PngBom');
+  assert.equal((await extractPngCharacterCard(pngWithBom)).name, 'PngBom');
 });
 
 // ── 4. 丢弃的世界书、昵称、群开场白等在导入结果与前端提示中明确告知（中英文） ──
@@ -293,7 +293,7 @@ test('V1 flat card description is imported into basic_info instead of being drop
 
 // ── 5. ccv3 块损坏时回退到完好的 chara 块 ─────────────────────────────────────
 
-test('corrupt ccv3 chunk falls back to a valid chara chunk', () => {
+test('corrupt ccv3 chunk falls back to a valid chara chunk', async () => {
   const goodChara = { spec: 'chara_card_v2', data: { name: 'FallbackChara', first_mes: 'chara 完好' } };
   const base64Chara = Buffer.from(JSON.stringify(goodChara)).toString('base64');
 
@@ -303,7 +303,7 @@ test('corrupt ccv3 chunk falls back to a valid chara chunk', () => {
     makeTtextChunk('chara', base64Chara),
     makeItxtChunk('ccv3', badJsonB64, true),
   ]);
-  assert.equal(extractPngCharacterCard(pngA).data.name, 'FallbackChara');
+  assert.equal((await extractPngCharacterCard(pngA)).data.name, 'FallbackChara');
 
   // 场景 b：ccv3 块本身 CRC 校验值被写坏，但 chara 文本块 CRC 完好 -> 跳过坏 ccv3 块回退到 chara
   const brokenCrcCcv3 = makeItxtChunk('ccv3', Buffer.from(JSON.stringify({ data: { name: 'Corrupted' } })).toString('base64'), true);
@@ -312,20 +312,20 @@ test('corrupt ccv3 chunk falls back to a valid chara chunk', () => {
     brokenCrcCcv3,
     makeTtextChunk('chara', base64Chara),
   ]);
-  assert.equal(extractPngCharacterCard(pngBadCrc).data.name, 'FallbackChara');
+  assert.equal((await extractPngCharacterCard(pngBadCrc)).data.name, 'FallbackChara');
 
   // 非文本块（如 IDAT）CRC 损坏仍必须 fail-fast，不允许跳过图像数据块
   const badIdat = parsePngChunks(createFallbackCardPng()).find(c => c.type === 'IDAT');
   const brokenIdat = encodePngChunk('IDAT', badIdat.data);
   brokenIdat[brokenIdat.length - 1] ^= 0xff;
   const pngBadImage = insertRawBeforeIend(createFallbackCardPng(), [brokenIdat, makeTtextChunk('chara', base64Chara)]);
-  assert.throws(() => extractPngCharacterCard(pngBadImage), /CRC-32/);
+  await assert.rejects(() => extractPngCharacterCard(pngBadImage), /CRC-32/);
   // 场景 c：ccv3 不是合法 base64
   const pngB = insertRawBeforeIend(createFallbackCardPng(), [
     makeItxtChunk('ccv3', '!!!not-base64!!!', false),
     makeTtextChunk('chara', base64Chara),
   ]);
-  assert.equal(extractPngCharacterCard(pngB).data.name, 'FallbackChara');
+  assert.equal((await extractPngCharacterCard(pngB)).data.name, 'FallbackChara');
 
   // 场景 d：ccv3 是合法 JSON 但不是有效角色卡（没有 name / data.name），chara 完好
   const emptyObjB64 = Buffer.from(JSON.stringify({ foo: 'bar' })).toString('base64');
@@ -333,7 +333,7 @@ test('corrupt ccv3 chunk falls back to a valid chara chunk', () => {
     makeItxtChunk('ccv3', emptyObjB64, true),
     makeTtextChunk('chara', base64Chara),
   ]);
-  const picked = extractPngCharacterCard(pngC);
+  const picked = await extractPngCharacterCard(pngC);
   assert.equal(picked.data ? picked.data.name : picked.name, 'FallbackChara');
 });
 
@@ -377,7 +377,7 @@ test('server export refuses to silently replace a non-PNG avatar with fallback a
   assert.equal(postRes.headers.get('Content-Type'), 'image/png');
   assert.equal(postRes.headers.get('X-LumiMuse-Avatar-Fallback'), '0');
   const outPng = Buffer.from(await postRes.arrayBuffer());
-  assert.equal(extractPngCharacterCard(outPng).data.name, 'JpgChar');
+  assert.equal((await extractPngCharacterCard(outPng)).data.name, 'JpgChar');
 
   // 非法 base64 或非 PNG 字节明确报错
   const badPost = await exportPost(new NextRequest('http://localhost/api/export?type=character&id=jpg-char&format=st_png', {
@@ -598,7 +598,7 @@ test('CharacterExportDialog converts non-PNG avatar on client and shows an error
 
 // ── 候选块解压/解析失败时回退到其它候选块（含压缩损坏与解压超限） ─────────────
 
-test('corrupt compressed ccv3 (bad zlib stream in iTXt and zTXt) falls back to intact chara', () => {
+test('corrupt compressed ccv3 (bad zlib stream in iTXt and zTXt) falls back to intact chara', async () => {
   const goodChara = { spec: 'chara_card_v2', data: { name: 'GoodChara', first_mes: 'chara 正常' } };
   const badZlib = Buffer.from('这不是合法的 zlib 压缩流，字节损坏', 'utf8');
 
@@ -610,7 +610,7 @@ test('corrupt compressed ccv3 (bad zlib stream in iTXt and zTXt) falls back to i
     ])),
     makeTtextChunk('chara', Buffer.from(JSON.stringify(goodChara)).toString('base64')),
   ]);
-  assert.equal(extractPngCharacterCard(pngItxt).data.name, 'GoodChara');
+  assert.equal((await extractPngCharacterCard(pngItxt)).data.name, 'GoodChara');
 
   const pngZtxt = insertRawBeforeIend(createFallbackCardPng(), [
     encodePngChunk('zTXt', Buffer.concat([
@@ -619,10 +619,10 @@ test('corrupt compressed ccv3 (bad zlib stream in iTXt and zTXt) falls back to i
     ])),
     makeTtextChunk('chara', Buffer.from(JSON.stringify(goodChara)).toString('base64')),
   ]);
-  assert.equal(extractPngCharacterCard(pngZtxt).data.name, 'GoodChara');
+  assert.equal((await extractPngCharacterCard(pngZtxt)).data.name, 'GoodChara');
 });
 
-test('over-limit compressed ccv3 falls back to intact chara without allocating the full decompressed buffer', () => {
+test('over-limit compressed ccv3 falls back to intact chara without allocating the full decompressed buffer', async () => {
   // 40MB 全零压缩后仅约 40KB，但解压超过 32MiB 上限
   const bomb = zlib.deflateSync(Buffer.alloc(40 * 1024 * 1024, 0));
   const goodChara = { spec: 'chara_card_v2', data: { name: 'SurvivorChara', first_mes: '幸存' } };
@@ -636,14 +636,14 @@ test('over-limit compressed ccv3 falls back to intact chara without allocating t
   ]);
 
   const rssBefore = process.memoryUsage().rss;
-  const extracted = extractPngCharacterCard(png);
+  const extracted = await extractPngCharacterCard(png);
   const rssGrowth = process.memoryUsage().rss - rssBefore;
 
   assert.equal(extracted.data.name, 'SurvivorChara');
   assert.ok(rssGrowth < 128 * 1024 * 1024, `RSS growth during bomb fallback should stay well below 128MB, got ${rssGrowth}`);
 });
 
-test('when only an over-limit ccv3 chunk exists, error preserves the size-limit reason instead of a generic message', () => {
+test('when only an over-limit ccv3 chunk exists, error preserves the size-limit reason instead of a generic message', async () => {
   const bomb = zlib.deflateSync(Buffer.alloc(40 * 1024 * 1024, 0));
   const png = insertRawBeforeIend(createFallbackCardPng(), [
     encodePngChunk('zTXt', Buffer.concat([
@@ -652,7 +652,7 @@ test('when only an over-limit ccv3 chunk exists, error preserves the size-limit 
     ])),
   ]);
 
-  assert.throws(() => extractPngCharacterCard(png), (err) => {
+  await assert.rejects(() => extractPngCharacterCard(png), (err) => {
     assert.ok(err instanceof PngCardError);
     assert.match(err.message, /上限|limit/i, `expected size limit reason to be preserved, got: ${err.message}`);
     return true;

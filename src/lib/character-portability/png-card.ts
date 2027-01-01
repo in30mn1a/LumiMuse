@@ -9,23 +9,28 @@ const CARD_KEYWORDS = new Set(['ccv3', 'chara']);
  * 单个压缩文本块解压后的字节上限：32 MiB。
  * 角色卡 JSON（含长设定与备选开场白）通常几十 KB 到几 MB；32 MiB 足够宽松，
  * 同时阻止几百 KB 压缩包膨胀成数百 MB 内存的「解压炸弹」。
- * zlib inflateSync 的 maxOutputLength 在解压过程中超过上限即抛错中止，不会先分配完整输出。
+ * zlib inflate 的 maxOutputLength 在解压过程中超过上限即抛错中止，不会先分配完整输出。
  */
 export const MAX_TEXT_CHUNK_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
 
 /** PNG 标准允许的压缩文本块类型 */
 const TEXT_CHUNK_TYPES = new Set(['tEXt', 'iTXt', 'zTXt']);
 
-/** 解压 zlib 流并强制输出字节上限（iTXt 与 zTXt 共用）。 */
-function inflateBounded(compressed: Buffer): Buffer {
-  try {
-    return zlib.inflateSync(compressed, { maxOutputLength: MAX_TEXT_CHUNK_DECOMPRESSED_BYTES });
-  } catch (error) {
-    if (error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
-      throw new PngCardError(`PNG 文本块解压后超过大小上限（${MAX_TEXT_CHUNK_DECOMPRESSED_BYTES} 字节）`);
-    }
-    throw new PngCardError('解压 PNG 压缩文本块失败');
-  }
+/** 异步解压 zlib 流并强制输出字节上限（iTXt 与 zTXt 共用），避免阻塞事件循环。 */
+function inflateBounded(compressed: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    zlib.inflate(compressed, { maxOutputLength: MAX_TEXT_CHUNK_DECOMPRESSED_BYTES }, (error, result) => {
+      if (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+          reject(new PngCardError(`PNG 文本块解压后超过大小上限（${MAX_TEXT_CHUNK_DECOMPRESSED_BYTES} 字节）`));
+          return;
+        }
+        reject(new PngCardError('解压 PNG 压缩文本块失败'));
+        return;
+      }
+      resolve(result);
+    });
+  });
 }
 
 export class PngCardError extends Error {
@@ -38,27 +43,13 @@ export class PngCardError extends Error {
 export interface PngChunk {
   type: string;
   data: Buffer;
+  /** 已校验的原始完整 PNG 块字节切片（长度 + 类型 + 数据 + CRC），便于原样透传未修改块。 */
+  raw?: Buffer;
 }
 
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-/** 标准 IEEE 802.3 / PNG CRC-32 校验和。 */
+/** 标准 IEEE 802.3 / PNG CRC-32 校验和（委托 Node 原生 zlib.crc32）。 */
 export function crc32(buffer: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buffer.length; i++) {
-    crc = CRC32_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
+  return zlib.crc32(buffer) >>> 0;
 }
 
 /** 检查字节缓冲是否以完整的 8 字节 PNG 魔术头开头。 */
@@ -116,7 +107,8 @@ export function parsePngChunks(buffer: Buffer): PngChunk[] {
       throw new PngCardError(`PNG 块 ${type} 的 CRC-32 校验失败`);
     }
 
-    chunks.push({ type, data });
+    const raw = buffer.subarray(offset, dataEnd + 4);
+    chunks.push({ type, data, raw });
     offset = dataEnd + 4;
 
     if (type === 'IEND') {
@@ -152,7 +144,7 @@ export function encodePngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([lengthBuf, typeAndData, crcBuf]);
 }
 
-function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | null {
+async function parseTextChunk(chunk: PngChunk): Promise<{ keyword: string; text: string } | null> {
   if (chunk.type === 'tEXt') {
     const sep = chunk.data.indexOf(0x00);
     if (sep <= 0) return null;
@@ -170,7 +162,7 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
     if (compressionMethod !== 0) {
       throw new PngCardError('不支持的 zTXt 压缩算法');
     }
-    const inflated = inflateBounded(chunk.data.subarray(sep + 2));
+    const inflated = await inflateBounded(chunk.data.subarray(sep + 2));
     return { keyword, text: inflated.toString('utf8') };
   }
 
@@ -190,7 +182,7 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
       if (compressionMethod !== 0) {
         throw new PngCardError('不支持的 iTXt 压缩算法');
       }
-      const inflated = inflateBounded(rawText);
+      const inflated = await inflateBounded(rawText);
       return { keyword, text: inflated.toString('utf8') };
     }
     if (compressionFlag !== 0) {
@@ -297,7 +289,7 @@ function parsePngChunksSkippingCorruptText(buffer: Buffer): PngChunk[] {
  * 支持 `tEXt` / `iTXt`（含 zlib 压缩，带解压上限）与 `zTXt`；
  * 优先读取 `ccv3`，若 ccv3 块缺失、无法解码或不是有效角色卡对象，则回退到完好的 `chara` 块。
  */
-export function extractPngCharacterCard(buffer: Buffer): Record<string, unknown> {
+export async function extractPngCharacterCard(buffer: Buffer): Promise<Record<string, unknown>> {
   let chunks: PngChunk[];
   try {
     chunks = parsePngChunks(buffer);
@@ -328,10 +320,10 @@ export function extractPngCharacterCard(buffer: Buffer): Record<string, unknown>
   let firstError: string | null = null;
   let sizeLimitError: string | null = null;
 
-  const tryChunk = (chunk: PngChunk): Record<string, unknown> | null => {
+  const tryChunk = async (chunk: PngChunk): Promise<Record<string, unknown> | null> => {
     const label = readChunkKeyword(chunk) === 'ccv3' ? 'ccv3' : 'chara';
     try {
-      const parsed = parseTextChunk(chunk);
+      const parsed = await parseTextChunk(chunk);
       if (!parsed) {
         firstError ??= `PNG ${label} 文本块结构不完整`;
         return null;
@@ -354,11 +346,11 @@ export function extractPngCharacterCard(buffer: Buffer): Record<string, unknown>
   };
 
   for (const chunk of ccv3Chunks) {
-    const card = tryChunk(chunk);
+    const card = await tryChunk(chunk);
     if (card) return card;
   }
   for (const chunk of charaChunks) {
-    const card = tryChunk(chunk);
+    const card = await tryChunk(chunk);
     if (card) return card;
   }
 
@@ -382,8 +374,9 @@ function encodeTextChunk(keyword: string, text: string): Buffer {
 export function embedPngCharacterCard(
   pngBuffer: Buffer,
   cards: { chara: Record<string, unknown>; ccv3: Record<string, unknown> },
+  preparsedChunks?: readonly PngChunk[],
 ): Buffer {
-  const chunks = parsePngChunks(pngBuffer);
+  const chunks = preparsedChunks ?? parsePngChunks(pngBuffer);
   const filtered = chunks.filter(chunk => !TEXT_CHUNK_TYPES.has(chunk.type));
 
   const iendIndex = filtered.findIndex(chunk => chunk.type === 'IEND');
@@ -396,12 +389,12 @@ export function embedPngCharacterCard(
 
   const outBuffers: Buffer[] = [PNG_SIGNATURE];
   for (let i = 0; i < iendIndex; i++) {
-    outBuffers.push(encodePngChunk(filtered[i].type, filtered[i].data));
+    outBuffers.push(filtered[i].raw ?? encodePngChunk(filtered[i].type, filtered[i].data));
   }
   outBuffers.push(encodeTextChunk('chara', charaBase64));
   outBuffers.push(encodeTextChunk('ccv3', ccv3Base64));
   for (let i = iendIndex; i < filtered.length; i++) {
-    outBuffers.push(encodePngChunk(filtered[i].type, filtered[i].data));
+    outBuffers.push(filtered[i].raw ?? encodePngChunk(filtered[i].type, filtered[i].data));
   }
 
   return Buffer.concat(outBuffers);

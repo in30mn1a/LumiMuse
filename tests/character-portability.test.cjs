@@ -55,7 +55,7 @@ test('a backup and its local duplicate keep independent references and vector ow
   backup.memory_embeddings[0].character_id = 'b';
   for (const binding of backup.character_model_preset_bindings) delete binding.sort_order;
   const db = database(t);
-  const result = importBackup(() => db, backup, parts);
+  const result = await importBackup(() => db, backup, parts);
   assert.equal(result.imported, 2);
   assert.deepEqual(db.prepare('SELECT sort_order FROM character_model_preset_bindings').pluck().all(), [0, 0]);
   const restoredId = db.prepare("SELECT id FROM characters WHERE name = '甲'").pluck().get();
@@ -94,7 +94,7 @@ test('片单首次来源在展开的对话中保留所有副本，复制角色�
       source_msg_ids: ['same'], first_seen_msg_ids: ['same', 'missing'],
     }],
   };
-  importBackup(() => db, backup, parts);
+  await importBackup(() => db, backup, parts);
   const restoredId = db.prepare('SELECT id FROM characters').pluck().get();
   const copy = await duplicateCharacter(db, restoredId);
   for (const id of [restoredId, copy.id]) {
@@ -105,7 +105,7 @@ test('片单首次来源在展开的对话中保留所有副本，复制角色�
   }
 });
 
-test('旧片单随父子对话导出再导入后，每个对话都按本地消息顺序隐藏后文作品', t => {
+test('旧片单随父子对话导出再导入后，每个对话都按本地消息顺序隐藏后文作品', async t => {
   const source = database(t);
   source.exec(`
     INSERT INTO characters (id, name) VALUES ('a', '甲');
@@ -121,7 +121,7 @@ test('旧片单随父子对话导出再导入后，每个对话都按本地消�
   const backup = exportBackup(source, { id: 'a' }, parts);
   assert.equal(backup.works[0].first_seen_msg_ids, undefined);
   const db = database(t);
-  importBackup(() => db, backup, parts);
+  await importBackup(() => db, backup, parts);
   const conversations = db.prepare('SELECT id, character_id FROM conversations').all();
   assert.equal(conversations.length, 2);
   for (const conv of conversations) {
@@ -160,7 +160,7 @@ test('导入和角色复制将历史版本与旧扩展指向本对话的副本�
       } },
     }],
   };
-  assert.equal(importBackup(() => db, backup, parts).messagesImported, 5);
+  assert.equal((await importBackup(() => db, backup, parts)).messagesImported, 5);
   const original = db.prepare('SELECT id FROM characters').pluck().get();
   const copy = await duplicateCharacter(db, original);
   for (const characterId of [original, copy.id]) {
@@ -188,7 +188,7 @@ test('导入和角色复制将历史版本与旧扩展指向本对话的副本�
   }
 });
 
-test('identical source IDs in different characters stay separate, even when importing into one character', t => {
+test('identical source IDs in different characters stay separate, even when importing into one character', async t => {
   const characters = ['a', 'b'].map(id => ({ id, name: id }));
   const backup = {
     characters,
@@ -212,7 +212,7 @@ test('identical source IDs in different characters stay separate, even when impo
   for (const target of ['', 'existing']) {
     const db = database(t);
     if (target) db.prepare("INSERT INTO characters (id, name) VALUES (?, '目标')").run(target);
-    const result = importBackup(() => db, backup, parts, target);
+    const result = await importBackup(() => db, backup, parts, target);
     assert.equal(result.memoriesImported, 2);
     const batches = new Set();
     for (const { id } of characters) {
@@ -234,10 +234,10 @@ test('identical source IDs in different characters stay separate, even when impo
   }
 });
 
-test('a skipped character cannot replace a same-ID memory vector in a partial backup', t => {
+test('a skipped character cannot replace a same-ID memory vector in a partial backup', async t => {
   const db = database(t);
   db.exec("INSERT INTO characters (id, name) VALUES ('a', '保留')");
-  const result = importBackup(() => db, {
+  const result = await importBackup(() => db, {
     memories: ['a', 'b'].map(id => ({ id: 'shared', character_id: id, status: 'archived', content: id })),
     memory_embeddings: ['a', 'b'].map(id => ({
       memory_id: 'shared', character_id: id, model: 'same', embedding_blob: [1, 2, 3, 4],
@@ -249,10 +249,10 @@ test('a skipped character cannot replace a same-ID memory vector in a partial ba
   assert.equal(db.prepare('SELECT embedding_text_hash FROM memory_embeddings').pluck().get(), 'hash-a');
 });
 
-test('single-character overlay can recover sources when older records omit their owner', t => {
+test('single-character overlay can recover sources when older records omit their owner', async t => {
   const db = database(t);
   db.exec("INSERT INTO characters (id, name) VALUES ('target', '保留')");
-  const result = importBackup(() => db, {
+  const result = await importBackup(() => db, {
     character: { id: 'a', name: '来源' },
     conversations: [{ character_id: 'a', messages: [{ id: 'source', role: 'user', content: '原话' }] }],
     memories: [{ status: 'archived', source_msg_ids: ['source'], content: '记忆' }],

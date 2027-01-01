@@ -82,7 +82,7 @@ function makeMockRequest(url, { method = 'POST', headers = {}, body = Buffer.all
   };
 }
 
-test('PNG codec reads tEXt and iTXt (uncompressed & zlib-compressed), prefers ccv3 over chara, and strips stale chunks', () => {
+test('PNG codec reads tEXt and iTXt (uncompressed & zlib-compressed), prefers ccv3 over chara, and strips stale chunks', async () => {
   const basePng = createFallbackCardPng();
   assert.equal(isPngBuffer(basePng), true);
 
@@ -90,7 +90,7 @@ test('PNG codec reads tEXt and iTXt (uncompressed & zlib-compressed), prefers cc
   const v3 = { spec: 'chara_card_v3', data: { name: 'V3Name', first_mes: 'Hi V3', alternate_greetings: ['Alt V3-1', 'Alt V3-2'] } };
 
   const embedded = embedPngCharacterCard(basePng, { chara: v2, ccv3: v3 });
-  const parsed = extractPngCharacterCard(embedded);
+  const parsed = await extractPngCharacterCard(embedded);
   assert.equal(parsed.spec, 'chara_card_v3');
   assert.equal(parsed.data.name, 'V3Name');
   assert.deepEqual(parsed.data.alternate_greetings, ['Alt V3-1', 'Alt V3-2']);
@@ -103,28 +103,28 @@ test('PNG codec reads tEXt and iTXt (uncompressed & zlib-compressed), prefers cc
     .filter(c => c.type === 'tEXt' || c.type === 'iTXt')
     .map(c => c.data.subarray(0, c.data.indexOf(0)).toString('latin1'));
   assert.deepEqual(textKeywords.sort(), ['ccv3', 'chara']);
-  assert.equal(extractPngCharacterCard(reEmbedded).data.name, 'Updated');
+  assert.equal((await extractPngCharacterCard(reEmbedded)).data.name, 'Updated');
 
   // Uncompressed iTXt
   const itxtPlain = injectChunkBeforeIend(
     basePng,
     makeItxtChunk('chara', Buffer.from(JSON.stringify(v2), 'utf8').toString('base64'), false),
   );
-  assert.equal(extractPngCharacterCard(itxtPlain).data.name, 'V2Name');
+  assert.equal((await extractPngCharacterCard(itxtPlain)).data.name, 'V2Name');
 
   // Compressed iTXt (zlib) with ccv3 overriding chara
   const itxtCompressed = injectChunkBeforeIend(
     itxtPlain,
     makeItxtChunk('ccv3', Buffer.from(JSON.stringify(v3), 'utf8').toString('base64'), true),
   );
-  assert.equal(extractPngCharacterCard(itxtCompressed).data.name, 'V3Name');
+  assert.equal((await extractPngCharacterCard(itxtCompressed)).data.name, 'V3Name');
 });
 
-test('PNG codec rejects malformed headers, corrupt chunk lengths, bad CRC-32, missing card chunks, and non-JSON payloads', () => {
+test('PNG codec rejects malformed headers, corrupt chunk lengths, bad CRC-32, missing card chunks, and non-JSON payloads', async () => {
   assert.throws(() => parsePngChunks(Buffer.from('not-a-png')), PngCardError);
 
   const basePng = createFallbackCardPng();
-  assert.throws(() => extractPngCharacterCard(basePng), PngCardError);
+  await assert.rejects(() => extractPngCharacterCard(basePng), PngCardError);
 
   // Corrupt chunk length
   const badLen = Buffer.from(basePng);
@@ -145,7 +145,7 @@ test('PNG codec rejects malformed headers, corrupt chunk lengths, bad CRC-32, mi
       Buffer.from(Buffer.from('not valid json', 'utf8').toString('base64'), 'latin1'),
     ])),
   );
-  assert.throws(() => extractPngCharacterCard(badJsonPng), PngCardError);
+  await assert.rejects(() => extractPngCharacterCard(badJsonPng), PngCardError);
 });
 
 test('alternate_greetings persists across character CRUD, backup round-trip, and duplication', async t => {
@@ -201,7 +201,7 @@ test('alternate_greetings persists across character CRUD, backup round-trip, and
   };
   const backup = JSON.parse(JSON.stringify(exportBackup(db, { id: created.id }, parts)));
   const db2 = createDb(t);
-  const imported = importBackup(() => db2, backup, parts);
+  const imported = await importBackup(() => db2, backup, parts);
   assert.equal(imported.ok, true);
   const row = db2.prepare('SELECT alternate_greetings FROM characters').get();
   assert.deepEqual(JSON.parse(row.alternate_greetings), ['Starlight rooftop', 'Morning coffee']);
@@ -328,9 +328,9 @@ test('GET /api/export supports st_json and st_png with lossless round-trip and f
   assert.deepEqual(keywords, ['ccv3', 'chara']);
 
   // Round-trip PNG export -> import back into LumiMuse without data loss
-  const extracted = extractPngCharacterCard(exportedPng);
+  const extracted = await extractPngCharacterCard(exportedPng);
   const db2 = createDb(t);
-  const reimported = importBackup(() => db2, extracted, {
+  const reimported = await importBackup(() => db2, extracted, {
     includeCharacter: true, includeMemories: false, includeConversations: false,
     includeProfiles: false, includeEmbeddings: false,
   });

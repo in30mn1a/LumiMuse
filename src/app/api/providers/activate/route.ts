@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { readJsonObject } from '@/lib/request-json';
 import { requireAuth } from '@/lib/route-auth';
+import {
+  CredentialDecryptionError,
+  CredentialEncryptionConfigError,
+  decryptProviderApiKey,
+  encryptProviderApiKey,
+} from '@/lib/credential-crypto';
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string'
@@ -26,6 +32,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: '供应商不存在' }, { status: 404 });
   }
 
+  let encryptedSettingsKey: string;
+  try {
+    const plaintextKey = decryptProviderApiKey(provider.api_key);
+    encryptedSettingsKey = encryptProviderApiKey(plaintextKey);
+  } catch (error) {
+    if (error instanceof CredentialEncryptionConfigError || error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
+
   const upsert = db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   );
@@ -33,7 +50,7 @@ export async function POST(request: NextRequest) {
     upsert.run('active_provider_id', JSON.stringify(id));
     upsert.run('api_base', JSON.stringify(provider.api_base || ''));
     // 切换 provider 时必须同步 api_key（包括空字符串），避免旧密钥残留到新 api_base。
-    upsert.run('api_key', JSON.stringify(provider.api_key || ''));
+    upsert.run('api_key', JSON.stringify(encryptedSettingsKey));
     upsert.run('model', JSON.stringify(provider.model || ''));
     upsert.run('temperature', JSON.stringify(provider.temperature ?? 1));
     upsert.run('max_tokens', JSON.stringify(provider.max_tokens ?? 4096));

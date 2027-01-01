@@ -12,6 +12,10 @@ import {
 import { migrateCharacterTaskPromptsToGlobal, migrateGlobalBackgroundTaskSettings } from '@/lib/character-task-settings-migration';
 import { recoverAndWakeAtLeaseExpiry } from '@/lib/background-task-recovery';
 import { normalizeMemoryEngineSettings } from '@/lib/memory-runtime-policy';
+import {
+  hasEncryptionKeyConfigured,
+  migratePlaintextCredentials,
+} from '@/lib/credential-crypto';
 import type { MemoryChatInjectionMode } from '@/types';
 
 // 数据目录和数据库文件各自会触发构建追踪，两者都由运行时创建或挂载。
@@ -165,6 +169,13 @@ export function getDb(): Database.Database {
     console.warn(
       '[lumimuse] WARNING: ACCESS_PASSWORD is not set in production mode. ' +
       'All routes are publicly accessible. Set ACCESS_PASSWORD env var to enable authentication.'
+    );
+  }
+
+  if (!hasEncryptionKeyConfigured()) {
+    console.error(
+      '[lumimuse] ERROR: Neither DATA_ENCRYPTION_KEY nor AUTH_SECRET is configured. ' +
+      'API key writes will fail closed until DATA_ENCRYPTION_KEY or AUTH_SECRET is set.'
     );
   }
 
@@ -1361,6 +1372,9 @@ function migrate(db: Database.Database): void {
 
   // settings.prompt_preset 已废弃；每次启动清掉历史行，避免 GET /api/settings 经 loadSettings 再带出该键
   db.prepare("DELETE FROM settings WHERE key = 'prompt_preset'").run();
+
+  // 一次性幂等迁移：在单事务内将历史明文 API 密钥加密为 enc:v1:
+  migratePlaintextCredentials(db);
 
   db.pragma(`user_version = ${CURRENT_SCHEMA_VERSION}`);
 }

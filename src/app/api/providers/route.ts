@@ -7,6 +7,12 @@ import { providerCreateSchema, providerUpdateSchema } from '@/lib/schemas';
 import { parseJsonBody } from '@/lib/request-json';
 import { API_KEY_MASK } from '@/lib/constants';
 import { requireAuth } from '@/lib/route-auth';
+import {
+  CredentialDecryptionError,
+  CredentialEncryptionConfigError,
+  decryptProviderApiKey,
+  encryptProviderApiKey,
+} from '@/lib/credential-crypto';
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string'
@@ -50,8 +56,15 @@ export async function GET(request: NextRequest) {
   const db = getDb();
   const rows = db.prepare('SELECT * FROM api_providers ORDER BY created_at ASC').all() as Record<string, unknown>[];
   const providers = rows.map(rowToProvider);
-  const settings = loadSettings();
-  return NextResponse.json({ providers, active_provider_id: settings.active_provider_id || '' });
+  try {
+    const settings = loadSettings();
+    return NextResponse.json({ providers, active_provider_id: settings.active_provider_id || '' });
+  } catch (error) {
+    if (error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -64,13 +77,24 @@ export async function POST(request: NextRequest) {
   const db = getDb();
 
   const id = randomUUID();
-  const currentSettings = loadSettings();
   const apiBase = body.api_base || '';
-  const apiKey = resolveProviderKey({
-    incoming: body.api_key ?? '',
-    fallback: currentSettings.api_key,
-    baseChanged: apiBase !== currentSettings.api_base,
-  });
+  let encryptedProviderKey: string;
+  let encryptedSettingsKey: string;
+  try {
+    const currentSettings = loadSettings();
+    const apiKey = resolveProviderKey({
+      incoming: body.api_key ?? '',
+      fallback: currentSettings.api_key,
+      baseChanged: apiBase !== currentSettings.api_base,
+    });
+    encryptedProviderKey = encryptProviderApiKey(apiKey);
+    encryptedSettingsKey = body.save_as_current ? encryptProviderApiKey(apiKey) : '';
+  } catch (error) {
+    if (error instanceof CredentialEncryptionConfigError || error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 
   db.prepare(`
     INSERT INTO api_providers (id, name, api_base, api_key, model, temperature, max_tokens, context_window, json_mode)
@@ -79,7 +103,7 @@ export async function POST(request: NextRequest) {
     id,
     body.name || 'New Provider',
     apiBase,
-    apiKey,
+    encryptedProviderKey,
     body.model || '',
     body.temperature ?? 1,
     body.max_tokens ?? 4096,
@@ -97,7 +121,7 @@ export async function POST(request: NextRequest) {
       // 跨 provider 密钥保护：无论新 provider 是否带 key，都必须把 settings.api_key
       // 同步成新 provider 的值（包括空字符串）。否则旧 provider 的 key 会残留并被
       // 发往新的 api_base，造成跨账号密钥泄漏。
-      upsert.run('api_key', JSON.stringify(apiKey));
+      upsert.run('api_key', JSON.stringify(encryptedSettingsKey));
       upsert.run('model', JSON.stringify(body.model || ''));
       upsert.run('temperature', JSON.stringify(body.temperature ?? 1));
       upsert.run('max_tokens', JSON.stringify(body.max_tokens ?? 4096));
@@ -129,7 +153,15 @@ export async function PUT(request: NextRequest) {
   }
 
   if (body.sync_from_settings) {
-    const current = loadSettings();
+    let current: ReturnType<typeof loadSettings>;
+    try {
+      current = loadSettings();
+    } catch (error) {
+      if (error instanceof CredentialDecryptionError) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      throw error;
+    }
     if (current.active_provider_id !== body.id) {
       return NextResponse.json({ error: '当前供应商已变化，请刷新设置后重试' }, { status: 409 });
     }
@@ -147,11 +179,27 @@ export async function PUT(request: NextRequest) {
   }
 
   const existingApiBase = existing.api_base as string;
-  const apiKey = resolveProviderKey({
-    incoming: body.api_key,
-    fallback: existing.api_key as string,
-    baseChanged: body.api_base !== undefined && body.api_base !== existingApiBase,
-  });
+  const baseChanged = body.api_base !== undefined && body.api_base !== existingApiBase;
+  const needsFallback = body.api_key === API_KEY_MASK || body.api_key === undefined;
+  let encryptedProviderKey: string;
+  let encryptedSettingsKey: string;
+  try {
+    const fallbackKey = needsFallback && !baseChanged
+      ? decryptProviderApiKey(existing.api_key)
+      : '';
+    const apiKey = resolveProviderKey({
+      incoming: body.api_key,
+      fallback: fallbackKey,
+      baseChanged,
+    });
+    encryptedProviderKey = encryptProviderApiKey(apiKey);
+    encryptedSettingsKey = body.save_as_current ? encryptProviderApiKey(apiKey) : '';
+  } catch (error) {
+    if (error instanceof CredentialEncryptionConfigError || error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 
   db.prepare(`
     UPDATE api_providers SET name = ?, api_base = ?, api_key = ?, model = ?, temperature = ?, max_tokens = ?, context_window = ?, json_mode = ?
@@ -159,7 +207,7 @@ export async function PUT(request: NextRequest) {
   `).run(
     body.name ?? existing.name as string,
     body.api_base ?? existingApiBase,
-    apiKey,
+    encryptedProviderKey,
     body.model ?? existing.model as string,
     body.temperature ?? existing.temperature as number,
     body.max_tokens ?? existing.max_tokens as number,
@@ -177,7 +225,7 @@ export async function PUT(request: NextRequest) {
       upsert.run('api_base', JSON.stringify(body.api_base ?? existing.api_base));
       // 跨 provider 密钥保护：必须无条件同步 api_key 到 settings 表（包括空值），
       // 否则切换 active provider 时旧 key 会残留在 settings 中并被发往新 base。
-      upsert.run('api_key', JSON.stringify(apiKey || ''));
+      upsert.run('api_key', JSON.stringify(encryptedSettingsKey));
       upsert.run('model', JSON.stringify(body.model ?? existing.model));
       upsert.run('temperature', JSON.stringify(body.temperature ?? existing.temperature));
       upsert.run('max_tokens', JSON.stringify(body.max_tokens ?? existing.max_tokens));

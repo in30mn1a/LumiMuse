@@ -7,6 +7,11 @@ import { API_KEY_MASK } from '@/lib/constants';
 import { settingsUpdateSchema } from '@/lib/schemas';
 import { LARGE_JSON_MAX_BYTES, parseJsonBody } from '@/lib/request-json';
 import { requireAuth } from '@/lib/route-auth';
+import {
+  CredentialDecryptionError,
+  CredentialEncryptionConfigError,
+  encryptSettingValue,
+} from '@/lib/credential-crypto';
 
 
 // 对设置中的敏感密钥做脱敏，返回可安全回传给前端的结构。
@@ -39,7 +44,14 @@ export async function GET(request: NextRequest) {
   const unauthorized = await requireAuth(request);
   if (unauthorized) return unauthorized;
 
-  return NextResponse.json(maskSettings(loadSettings()));
+  try {
+    return NextResponse.json(maskSettings(loadSettings()));
+  } catch (error) {
+    if (error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 }
 
 export async function PUT(request: NextRequest) {
@@ -55,7 +67,15 @@ export async function PUT(request: NextRequest) {
   const upsert = db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   );
-  const currentSettings = loadSettings();
+  let currentSettings: Settings;
+  try {
+    currentSettings = loadSettings();
+  } catch (error) {
+    if (error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 
   // 处理 image_gen 中的密钥掩码
   if (updates.image_gen) {
@@ -152,13 +172,26 @@ export async function PUT(request: NextRequest) {
     typeof updates.api_key === 'string' && updates.api_key !== API_KEY_MASK;
   const shouldClearApiKey = isApiBaseChanging && !providesNewApiKey;
 
-  const transaction = db.transaction(() => {
+  const entriesToWrite: Array<[string, string]> = [];
+  try {
     for (const [key, value] of Object.entries(updates)) {
       if (!(key in DEFAULT_SETTINGS)) continue;
       // api_key === MASK 表示客户端要求保留旧值，不写入
       if (key === 'api_key' && value === API_KEY_MASK) continue;
       if (typeof value === 'number' && !Number.isFinite(value)) continue;
-      upsert.run(key, JSON.stringify(value));
+      const persistedValue = encryptSettingValue(key, value);
+      entriesToWrite.push([key, JSON.stringify(persistedValue)]);
+    }
+  } catch (error) {
+    if (error instanceof CredentialEncryptionConfigError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
+
+  const transaction = db.transaction(() => {
+    for (const [key, serialized] of entriesToWrite) {
+      upsert.run(key, serialized);
     }
     // api_base 切换且无新 key 时，强制清空旧 key
     // 必须在循环之后执行，避免被本次 updates 中遗留的 api_key 字段覆盖

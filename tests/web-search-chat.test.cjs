@@ -511,11 +511,19 @@ test('search results count toward the history budget', async t => {
 });
 
 test('settings route masks every provider key and keeps them when masks are written back', async t => {
+  const originalKey = process.env.DATA_ENCRYPTION_KEY;
+  process.env.DATA_ENCRYPTION_KEY = 'web-search-chat-settings-test-key';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+    else process.env.DATA_ENCRYPTION_KEY = originalKey;
+  });
+  const { ENCRYPTED_CREDENTIAL_PREFIX, decryptSettingValue } = require('../src/lib/credential-crypto.ts');
   const db = setup(t, { settings: { web_search: { enabled: true, api_key: 'sk-real', summary_target_chars: 1500, max_rounds: 6 } } });
   const { NextRequest } = require('next/server');
   const { GET, PUT } = require('../src/app/api/settings/route.ts');
   const { API_KEY_MASK } = require('../src/lib/constants.ts');
-  const stored = () => JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'web_search'").get().value);
+  const rawStored = () => JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'web_search'").get().value);
+  const stored = () => decryptSettingValue('web_search', rawStored());
   const put = async webSearch => (await PUT(new NextRequest('http://localhost/api/settings', {
     method: 'PUT',
     body: JSON.stringify({ web_search: webSearch }),
@@ -529,6 +537,7 @@ test('settings route masks every provider key and keeps them when masks are writ
   // 旧结构在第一次保存时迁移成按来源存的密钥
   const saved = await put({ api_keys: { deepseek: API_KEY_MASK }, summary_target_chars: 3000, max_rounds: 4 });
   assert.deepEqual(saved.web_search.api_keys, { deepseek: API_KEY_MASK, tavily: '', exa: '' });
+  assert.ok(rawStored().api_keys.deepseek.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
   assert.deepEqual(stored(), {
     enabled: true, provider: 'deepseek', api_keys: { deepseek: 'sk-real', tavily: '', exa: '' },
     summary_target_chars: 3000, max_rounds: 4,
@@ -537,18 +546,22 @@ test('settings route masks every provider key and keeps them when masks are writ
   // 切换来源并填新来源的密钥：其他来源的密钥（掩码回写或未提交）都保留
   await put({ provider: 'exa', api_keys: { deepseek: API_KEY_MASK, exa: 'exa-key' } });
   assert.equal(stored().provider, 'exa');
+  assert.ok(rawStored().api_keys.exa.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
   assert.deepEqual(stored().api_keys, { deepseek: 'sk-real', tavily: '', exa: 'exa-key' });
   await put({ api_keys: { tavily: 'tvly-key' } });
+  assert.ok(rawStored().api_keys.tavily.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
   assert.deepEqual(stored().api_keys, { deepseek: 'sk-real', tavily: 'tvly-key', exa: 'exa-key' });
 
   // 清空某个来源的密钥是真的清空
   await put({ api_keys: { deepseek: '' } });
+  assert.equal(rawStored().api_keys.deepseek, '');
   assert.deepEqual(stored().api_keys, { deepseek: '', tavily: 'tvly-key', exa: 'exa-key' });
 
   // 还没刷新的旧页面只提交 api_key：当作 DeepSeek 密钥写入，掩码照旧表示保留
   await put({ api_key: 'sk-from-old-page' });
+  assert.ok(rawStored().api_keys.deepseek.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
   assert.deepEqual(stored().api_keys, { deepseek: 'sk-from-old-page', tavily: 'tvly-key', exa: 'exa-key' });
-  assert.equal('api_key' in stored(), false);
+  assert.equal('api_key' in rawStored(), false);
   await put({ api_key: API_KEY_MASK });
   assert.equal(stored().api_keys.deepseek, 'sk-from-old-page');
 

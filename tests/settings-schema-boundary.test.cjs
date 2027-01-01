@@ -85,6 +85,33 @@ function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+const {
+  ENCRYPTED_CREDENTIAL_PREFIX,
+  decryptCredential,
+  decryptSettingValue,
+} = require('../src/lib/credential-crypto.ts');
+
+const originalDataEncryptionKey = process.env.DATA_ENCRYPTION_KEY;
+process.env.DATA_ENCRYPTION_KEY = 'settings-schema-boundary-test-key';
+test.after(() => {
+  if (originalDataEncryptionKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+  else process.env.DATA_ENCRYPTION_KEY = originalDataEncryptionKey;
+});
+
+function assertStoredEncryptedKey(stored, expectedPlaintext, label = 'api_key') {
+  assert.ok(stored.startsWith(ENCRYPTED_CREDENTIAL_PREFIX), `${label} should be encrypted at rest`);
+  assert.notEqual(stored, expectedPlaintext, `${label} should not be stored as plaintext`);
+  assert.equal(decryptCredential(stored), expectedPlaintext, `${label} should decrypt to expected value`);
+}
+
+function decryptSettingsSnapshot(state) {
+  const copy = deepClone(state);
+  for (const [key, value] of Object.entries(copy)) {
+    copy[key] = decryptSettingValue(key, value);
+  }
+  return copy;
+}
+
 function createSettingsHarness(initialSettings = {}) {
   const settingsState = {
     api_base: 'https://llm.example/v1',
@@ -128,7 +155,7 @@ function createSettingsHarness(initialSettings = {}) {
   const route = requireFreshWithMocks('../src/app/api/settings/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/settings': { loadSettings: () => deepClone(settingsState) },
+    '@/lib/settings': { loadSettings: () => decryptSettingsSnapshot(settingsState) },
   });
 
   return { route, settingsState, writes };
@@ -410,8 +437,8 @@ test('/api/settings PUT deep-merges a partial image_gen update and preserves mas
   assert.equal(harness.settingsState.image_gen.enabled, true);
   assert.equal(harness.settingsState.image_gen.custom_model, 'existing-model');
   assert.deepEqual(harness.settingsState.image_gen.future_image_option, { keep: true });
-  assert.equal(harness.settingsState.image_gen.nai_api_key, 'nai-secret');
-  assert.equal(harness.settingsState.image_gen.custom_api_key, 'custom-secret');
+  assertStoredEncryptedKey(harness.settingsState.image_gen.nai_api_key, 'nai-secret', 'nai_api_key');
+  assertStoredEncryptedKey(harness.settingsState.image_gen.custom_api_key, 'custom-secret', 'custom_api_key');
   assert.equal(payload.image_gen.nai_api_key, API_KEY_MASK);
   assert.equal(payload.image_gen.custom_api_key, API_KEY_MASK);
 });
@@ -443,7 +470,7 @@ test('/api/settings PUT clears masked custom_api_key when custom_url changes', a
   assert.equal(response.status, 200);
   assert.equal(harness.settingsState.image_gen.custom_url, 'https://other-image.example/v1/images');
   assert.equal(harness.settingsState.image_gen.custom_api_key, '');
-  assert.equal(harness.settingsState.image_gen.nai_api_key, 'nai-secret');
+  assertStoredEncryptedKey(harness.settingsState.image_gen.nai_api_key, 'nai-secret', 'nai_api_key');
   assert.equal(payload.image_gen.custom_api_key, '');
 });
 
@@ -471,7 +498,7 @@ test('/api/settings PUT keeps masked custom_api_key when custom_url is unchanged
   const payload = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(harness.settingsState.image_gen.custom_api_key, 'custom-secret');
+  assertStoredEncryptedKey(harness.settingsState.image_gen.custom_api_key, 'custom-secret', 'custom_api_key');
   assert.equal(payload.image_gen.custom_api_key, API_KEY_MASK);
 });
 
@@ -487,7 +514,7 @@ test('/api/settings PUT stores a new custom_api_key sent together with a new cus
 
   assert.equal(response.status, 200);
   assert.equal(harness.settingsState.image_gen.custom_url, 'https://other-image.example/v1/images');
-  assert.equal(harness.settingsState.image_gen.custom_api_key, 'other-secret');
+  assertStoredEncryptedKey(harness.settingsState.image_gen.custom_api_key, 'other-secret', 'custom_api_key');
 });
 
 test('/api/settings PUT applies the same key protection to the NovelAI-format custom API', async () => {
@@ -510,14 +537,14 @@ test('/api/settings PUT applies the same key protection to the NovelAI-format cu
     assert.equal(response.status, 200);
     const stored = harness.settingsState.image_gen;
     // 两种自定义 API 与官方 NovelAI 的密钥互不影响
-    assert.equal(stored.nai_api_key, 'nai-secret');
-    assert.equal(stored.custom_api_key, 'custom-secret');
+    assertStoredEncryptedKey(stored.nai_api_key, 'nai-secret', 'nai_api_key');
+    assertStoredEncryptedKey(stored.custom_api_key, 'custom-secret', 'custom_api_key');
     const { image_gen: returned } = await response.json();
     return { stored, returned };
   };
 
   const unchanged = await put({ engine: 'nai_custom', nai_custom_url: url, nai_custom_api_key: API_KEY_MASK });
-  assert.equal(unchanged.stored.nai_custom_api_key, 'relay-secret');
+  assertStoredEncryptedKey(unchanged.stored.nai_custom_api_key, 'relay-secret', 'nai_custom_api_key');
   assert.equal(unchanged.returned.nai_custom_api_key, API_KEY_MASK);
 
   const moved = await put({ nai_custom_url: otherUrl, nai_custom_api_key: API_KEY_MASK });
@@ -525,13 +552,13 @@ test('/api/settings PUT applies the same key protection to the NovelAI-format cu
   assert.equal(moved.stored.nai_custom_api_key, '');
 
   const replaced = await put({ nai_custom_url: otherUrl, nai_custom_api_key: 'other-secret' });
-  assert.equal(replaced.stored.nai_custom_api_key, 'other-secret');
+  assertStoredEncryptedKey(replaced.stored.nai_custom_api_key, 'other-secret', 'nai_custom_api_key');
   assert.equal(replaced.returned.nai_custom_api_key, API_KEY_MASK);
 
   // 部署前打开的旧页面不会提交新字段，保存时不能冲掉已有配置
   const legacyPage = await put({ engine: 'nai' });
   assert.equal(legacyPage.stored.nai_custom_url, url);
-  assert.equal(legacyPage.stored.nai_custom_api_key, 'relay-secret');
+  assertStoredEncryptedKey(legacyPage.stored.nai_custom_api_key, 'relay-secret', 'nai_custom_api_key');
 });
 
 test('/api/settings PUT keeps masked api_key when api_base is unchanged', async () => {

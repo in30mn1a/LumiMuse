@@ -51,7 +51,14 @@ function request(payload, endpoint) {
   };
 }
 
-test('SEC-01: partial provider updates enforce the key boundary in actual model requests', async () => {
+test('SEC-01: partial provider updates enforce the key boundary in actual model requests', async t => {
+  const originalKey = process.env.DATA_ENCRYPTION_KEY;
+  process.env.DATA_ENCRYPTION_KEY = 'audit-security-regression-test-key';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+    else process.env.DATA_ENCRYPTION_KEY = originalKey;
+  });
+  const { ENCRYPTED_CREDENTIAL_PREFIX, decryptCredential } = require('../src/lib/credential-crypto.ts');
   const db = memoryDb();
   try {
     const id = '11111111-1111-4111-8111-111111111111';
@@ -78,7 +85,12 @@ test('SEC-01: partial provider updates enforce the key boundary in actual model 
       const response = await route.PUT(request({ id, ...patch }, '/api/providers'));
       assert.equal(response.status, 200);
       const row = db.prepare('SELECT * FROM api_providers WHERE id = ?').get(id);
-      assert.equal(row.api_key, expectedKey);
+      if (expectedKey) {
+        assert.ok(row.api_key.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
+        assert.equal(decryptCredential(row.api_key), expectedKey);
+      } else {
+        assert.equal(row.api_key, '');
+      }
       outgoing = undefined;
       const modelResponse = await models.POST(request({ provider_id: id, refresh: true }, '/api/models'));
       if (expectedKey) {

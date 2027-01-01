@@ -298,6 +298,9 @@ async function withIsolatedNext(name, run, { port = 0, env = {} } = {}) {
           cwd: tmpRoot,
           env: {
             ...process.env,
+            ...(process.env.DATA_ENCRYPTION_KEY || process.env.AUTH_SECRET
+              ? {}
+              : { DATA_ENCRYPTION_KEY: 'isolated-next-test-encryption-key' }),
             ...env,
             LUMIMUSE_BUILD_SHA: buildId,
             NODE_ENV: 'development',

@@ -349,7 +349,14 @@ test('memory_engine 隐私开关默认开启，并可通过 /api/settings 持久
   assert.equal(reloaded.memory_engine.allow_external_memory_payloads, false);
 });
 
-test('/api/settings 脱敏 memory_engine 密钥，并在收到掩码时保留旧值', async () => {
+test('/api/settings 脱敏 memory_engine 密钥，并在收到掩码时保留旧值', async t => {
+  const originalKey = process.env.DATA_ENCRYPTION_KEY;
+  process.env.DATA_ENCRYPTION_KEY = 'memory-retrieval-settings-test-key';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+    else process.env.DATA_ENCRYPTION_KEY = originalKey;
+  });
+  const { ENCRYPTED_CREDENTIAL_PREFIX, decryptCredential, decryptSettingValue } = require('../src/lib/credential-crypto.ts');
   const API_KEY_MASK = '********';
   let settingsState = {
     api_key: '',
@@ -386,10 +393,15 @@ test('/api/settings 脱敏 memory_engine 密钥，并在收到掩码时保留旧
     },
   };
 
+  const loadDecrypted = () => {
+    const copy = deepClone(settingsState);
+    for (const [k, v] of Object.entries(copy)) copy[k] = decryptSettingValue(k, v);
+    return copy;
+  };
   const route = requireFreshWithMocks('../src/app/api/settings/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/settings': { loadSettings: () => deepClone(settingsState) },
+    '@/lib/settings': { loadSettings: loadDecrypted },
   });
 
   const getPayload = await route.GET().then(response => response.json());
@@ -406,8 +418,10 @@ test('/api/settings 脱敏 memory_engine 密钥，并在收到掩码时保留旧
   }));
   const putPayload = await putResponse.json();
 
-  assert.equal(settingsState.memory_engine.embedding_api_key, 'embedding-secret');
-  assert.equal(settingsState.memory_engine.reranker_api_key, 'reranker-secret');
+  assert.ok(settingsState.memory_engine.embedding_api_key.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
+  assert.ok(settingsState.memory_engine.reranker_api_key.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
+  assert.equal(decryptCredential(settingsState.memory_engine.embedding_api_key), 'embedding-secret');
+  assert.equal(decryptCredential(settingsState.memory_engine.reranker_api_key), 'reranker-secret');
   assert.equal(settingsState.memory_engine.embedding_model, 'embedding-model-v2');
   assert.equal(putPayload.memory_engine.embedding_api_key, API_KEY_MASK);
   assert.equal(putPayload.memory_engine.reranker_api_key, API_KEY_MASK);
@@ -469,7 +483,14 @@ test('/api/settings 切换 embedding/reranker base 且未提供新密钥时清�
   assert.equal(settingsState.memory_engine.reranker_api_key, '');
 });
 
-test('/api/settings embedding/reranker base 不变且收到掩码时保留旧密钥', async () => {
+test('/api/settings embedding/reranker base 不变且收到掩码时保留旧密钥', async t => {
+  const originalKey = process.env.DATA_ENCRYPTION_KEY;
+  process.env.DATA_ENCRYPTION_KEY = 'memory-retrieval-settings-test-key';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+    else process.env.DATA_ENCRYPTION_KEY = originalKey;
+  });
+  const { ENCRYPTED_CREDENTIAL_PREFIX, decryptCredential, decryptSettingValue } = require('../src/lib/credential-crypto.ts');
   const API_KEY_MASK = '********';
   let settingsState = {
     api_key: '',
@@ -503,10 +524,15 @@ test('/api/settings embedding/reranker base 不变且收到掩码时保留旧密
     },
   };
 
+  const loadDecrypted = () => {
+    const copy = deepClone(settingsState);
+    for (const [k, v] of Object.entries(copy)) copy[k] = decryptSettingValue(k, v);
+    return copy;
+  };
   const route = requireFreshWithMocks('../src/app/api/settings/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/settings': { loadSettings: () => deepClone(settingsState) },
+    '@/lib/settings': { loadSettings: loadDecrypted },
   });
 
   await route.PUT(jsonRequest({
@@ -518,12 +544,21 @@ test('/api/settings embedding/reranker base 不变且收到掩码时保留旧密
     },
   }));
 
-  assert.equal(settingsState.memory_engine.embedding_api_key, 'embedding-secret');
-  assert.equal(settingsState.memory_engine.reranker_api_key, 'reranker-secret');
+  assert.ok(settingsState.memory_engine.embedding_api_key.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
+  assert.ok(settingsState.memory_engine.reranker_api_key.startsWith(ENCRYPTED_CREDENTIAL_PREFIX));
+  assert.equal(decryptCredential(settingsState.memory_engine.embedding_api_key), 'embedding-secret');
+  assert.equal(decryptCredential(settingsState.memory_engine.reranker_api_key), 'reranker-secret');
   assert.equal(settingsState.memory_engine.embedding_model, 'embedding-model-v2');
 });
 
-test('/api/settings 保存时 embedding_dimension 允许 0（使用模型默认维度），兜底为非负整数', async () => {
+test('/api/settings 保存时 embedding_dimension 允许 0（使用模型默认维度），兜底为非负整数', async t => {
+  const originalKey = process.env.DATA_ENCRYPTION_KEY;
+  process.env.DATA_ENCRYPTION_KEY = 'memory-retrieval-settings-test-key';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+    else process.env.DATA_ENCRYPTION_KEY = originalKey;
+  });
+  const { decryptSettingValue } = require('../src/lib/credential-crypto.ts');
   let settingsState = {
     api_key: '',
     api_base: 'https://llm.example/v1',
@@ -550,10 +585,15 @@ test('/api/settings 保存时 embedding_dimension 允许 0（使用模型默认�
     },
   };
 
+  const loadDecrypted = () => {
+    const copy = deepClone(settingsState);
+    for (const [k, v] of Object.entries(copy)) copy[k] = decryptSettingValue(k, v);
+    return copy;
+  };
   const route = requireFreshWithMocks('../src/app/api/settings/route.ts', {
     'next/server': jsonResponseMock(),
     '@/lib/db': { getDb: () => db },
-    '@/lib/settings': { loadSettings: () => deepClone(settingsState) },
+    '@/lib/settings': { loadSettings: loadDecrypted },
   });
 
   // 0 = 使用模型默认维度，不发送 dimensions 参数

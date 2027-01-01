@@ -4,6 +4,7 @@ import { getDb } from '@/lib/db';
 import { loadSettings } from '@/lib/settings';
 import { safeFetch } from '@/lib/ssrf-guard';
 import { API_KEY_MASK } from '@/lib/constants';
+import { CredentialDecryptionError, readProviderCredentials } from '@/lib/credential-crypto';
 
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 分钟
 
@@ -92,9 +93,7 @@ function isValidPostBody(value: unknown): value is ModelsPostBody {
 }
 
 function readProviderParams(providerId: string): { api_base: string; api_key: string; model: string } | undefined {
-  return getDb()
-    .prepare('SELECT api_base, api_key, model FROM api_providers WHERE id = ?')
-    .get(providerId) as { api_base: string; api_key: string; model: string } | undefined;
+  return readProviderCredentials(getDb(), providerId);
 }
 
 function sameApiBase(a: string | undefined, b: string | undefined): boolean {
@@ -193,11 +192,25 @@ async function handle(params: ModelsRequestParams): Promise<NextResponse> {
 }
 
 export async function GET(request: NextRequest) {
-  return handle(readGetParams(request));
+  try {
+    return handle(readGetParams(request));
+  } catch (error) {
+    if (error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ models: [], error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 }
 
 export async function POST(request: NextRequest) {
-  const result = await readPostParams(request);
-  if ('response' in result) return result.response;
-  return handle(result.params);
+  try {
+    const result = await readPostParams(request);
+    if ('response' in result) return result.response;
+    return handle(result.params);
+  } catch (error) {
+    if (error instanceof CredentialDecryptionError) {
+      return NextResponse.json({ models: [], error: error.message }, { status: 500 });
+    }
+    throw error;
+  }
 }

@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db';
+import { decryptSettingValue, readProviderCredentials } from '@/lib/credential-crypto';
 import { isValidClientTimezone } from '@/lib/chat-time';
 import {
   CHARACTER_TASK_PROMPTS_GLOBAL_KEY,
@@ -141,11 +142,13 @@ export function loadSettings(db = getDb()): Settings {
   const map: Record<string, unknown> = {};
 
   for (const row of rows) {
+    let parsed: unknown;
     try {
-      map[row.key] = JSON.parse(row.value);
+      parsed = JSON.parse(row.value);
     } catch {
-      map[row.key] = row.value;
+      parsed = row.value;
     }
+    map[row.key] = decryptSettingValue(row.key, parsed);
   }
 
   const merged = { ...DEFAULT_SETTINGS, ...map } as Settings;
@@ -214,9 +217,7 @@ export function resolveAgentConfig(settings: Settings): AgentConfig {
     : DEFAULT_SETTINGS.agent_context_window;
   const providerId = settings.agent_provider_id?.trim() ?? '';
   if (providerId) {
-    const row = getDb().prepare('SELECT api_base, api_key FROM api_providers WHERE id = ?').get(providerId) as
-      | { api_base: string; api_key: string }
-      | undefined;
+    const row = readProviderCredentials(getDb(), providerId);
     if (row?.api_base) {
       return { provider_id: providerId, api_base: row.api_base, api_key: row.api_key, model, reasoning_effort, context_window };
     }

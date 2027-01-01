@@ -1,4 +1,9 @@
 import { WEB_SEARCH_PROVIDER_ENV_KEYS } from '@/types';
+import {
+  decryptCredential,
+  getConfiguredEncryptionSecrets,
+  isEncryptedCredential,
+} from '@/lib/credential-crypto';
 import type { AgentToolContext, AgentToolResult } from './types';
 
 /**
@@ -43,9 +48,17 @@ function collectFromValue(
 export function collectCredentialValues(ctx: AgentToolContext): string[] {
   const found = new Set<string>();
   const add = (candidate: unknown) => {
-    if (typeof candidate === 'string' && candidate.length > 0) {
-      found.add(candidate);
+    if (typeof candidate !== 'string' || candidate.length === 0) return;
+    if (isEncryptedCredential(candidate)) {
+      try {
+        const decrypted = decryptCredential(candidate);
+        if (decrypted.length > 0) found.add(decrypted);
+        return;
+      } catch {
+        // 某条历史密文损坏或无法解密时，仍屏蔽密文原文，不阻断其他凭据脱敏。
+      }
     }
+    found.add(candidate);
   };
 
   const providers = ctx.db.prepare('SELECT api_key FROM api_providers').all() as Array<{ api_key: unknown }>;
@@ -65,6 +78,7 @@ export function collectCredentialValues(ctx: AgentToolContext): string[] {
   collectFromValue(ctx.settings, '', add);
   add(process.env.ACCESS_PASSWORD);
   add(process.env.AUTH_SECRET);
+  for (const secret of getConfiguredEncryptionSecrets()) add(secret);
   for (const name of CREDENTIAL_ENV_KEYS) add(process.env[name]);
 
   return [...found].sort((a, b) => b.length - a.length);

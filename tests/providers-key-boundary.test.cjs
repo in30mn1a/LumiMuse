@@ -168,6 +168,23 @@ function loadActivateRoute(db) {
 }
 
 const { API_KEY_MASK } = require('../src/lib/constants.ts');
+const {
+  ENCRYPTED_CREDENTIAL_PREFIX,
+  decryptCredential,
+} = require('../src/lib/credential-crypto.ts');
+
+const originalDataEncryptionKey = process.env.DATA_ENCRYPTION_KEY;
+process.env.DATA_ENCRYPTION_KEY = 'providers-key-boundary-test-key';
+test.after(() => {
+  if (originalDataEncryptionKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+  else process.env.DATA_ENCRYPTION_KEY = originalDataEncryptionKey;
+});
+
+function assertStoredEncryptedKey(stored, expectedPlaintext, label = 'api_key') {
+  assert.ok(stored.startsWith(ENCRYPTED_CREDENTIAL_PREFIX), `${label} should be encrypted at rest`);
+  assert.notEqual(stored, expectedPlaintext, `${label} should not be stored as plaintext`);
+  assert.equal(decryptCredential(stored), expectedPlaintext, `${label} should decrypt to expected value`);
+}
 
 test('/api/providers POST clears masked api_key when api_base changes from current settings', async () => {
   const db = createProviderDb();
@@ -237,7 +254,7 @@ test('/api/providers keeps masked api_key when api_base is unchanged', async () 
   const provider = db.prepare('SELECT api_key FROM api_providers WHERE id = ?').get(existing.id);
 
   assert.equal(response.status, 200);
-  assert.equal(provider.api_key, 'old-provider-key');
+  assertStoredEncryptedKey(provider.api_key, 'old-provider-key');
 });
 
 test('/api/providers can retry masked synchronization from server settings after a refresh', async () => {
@@ -259,10 +276,12 @@ test('/api/providers can retry masked synchronization from server settings after
     }));
     assert.equal(response.status, 200);
     const provider = db.prepare('SELECT * FROM api_providers WHERE id = ?').get(existing.id);
-    for (const key of ['api_base', 'api_key', 'model', 'temperature', 'max_tokens', 'context_window']) {
+    for (const key of ['api_base', 'model', 'temperature', 'max_tokens', 'context_window']) {
       assert.equal(provider[key], persisted[key], key);
       assert.equal(getSetting(db, key), persisted[key], `global ${key} stays authoritative`);
     }
+    assertStoredEncryptedKey(provider.api_key, persisted.api_key, 'provider api_key');
+    assert.equal(getSetting(db, 'api_key'), persisted.api_key, 'global api_key stays authoritative');
     // 全局 JSON 模式已移除：同步时库里残留的开启值不再带进供应商
     assert.equal(provider.json_mode, 0);
     assert.equal(JSON.stringify(await response.json()).includes(persisted.api_key), false);
@@ -371,7 +390,7 @@ test('/api/providers/activate updates all eight settings keys in a transaction',
     assert.deepEqual(await response.json(), { ok: true });
     assert.equal(getSetting(db, 'active_provider_id'), provider.id);
     assert.equal(getSetting(db, 'api_base'), provider.api_base);
-    assert.equal(getSetting(db, 'api_key'), provider.api_key);
+    assertStoredEncryptedKey(getSetting(db, 'api_key'), provider.api_key, 'activated settings api_key');
     assert.equal(getSetting(db, 'model'), provider.model);
     assert.equal(getSetting(db, 'temperature'), provider.temperature);
     assert.equal(getSetting(db, 'max_tokens'), provider.max_tokens);
@@ -430,7 +449,7 @@ test('/api/providers POST with save_as_current writes all active provider fields
     assert.equal(response.status, 200);
     assert.equal(getSetting(db, 'active_provider_id'), payload.id);
     assert.equal(getSetting(db, 'api_base'), 'https://current.example/v1');
-    assert.equal(getSetting(db, 'api_key'), 'current-provider-key');
+    assertStoredEncryptedKey(getSetting(db, 'api_key'), 'current-provider-key', 'settings api_key');
     assert.equal(getSetting(db, 'model'), 'current-model');
     assert.equal(getSetting(db, 'temperature'), 0.6);
     assert.equal(getSetting(db, 'max_tokens'), 3072);

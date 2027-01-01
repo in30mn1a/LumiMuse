@@ -19,6 +19,7 @@ import {
 } from '@/lib/character-task-models';
 import { parseSseStream } from '@/lib/sse-parser';
 import { safeFetch } from '@/lib/ssrf-guard';
+import { readProviderCredentials } from '@/lib/credential-crypto';
 
 type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary' | 'reply_suggestions';
 
@@ -48,11 +49,7 @@ function resolveTask(input: TaskInput, task: TaskName | 'search') {
   const selection = resolveCharacterTaskSelection(character, task === 'image_prompt' ? 'image_prompt' : 'background');
   const model = selection.model || base.model;
   const providerId = character.background_provider_id.trim();
-  const provider = providerId
-    ? db.prepare('SELECT api_base, api_key FROM api_providers WHERE id = ?').get(providerId) as
-      | Pick<Settings, 'api_base' | 'api_key'>
-      | undefined
-    : undefined;
+  const provider = providerId ? readProviderCredentials(db, providerId) : undefined;
   // 空串沿用主接口。已填写但全为空白的地址交给下一步拒绝，不能改送到其他供应商。
   const endpoint = provider?.api_base ? provider : base;
   if (!endpoint.api_base?.trim() || !model?.trim()) return null;

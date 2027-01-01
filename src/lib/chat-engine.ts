@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import { getDb } from '@/lib/db';
-import { Character, Message, Settings, MessageAttachment, WebSearchSource } from '@/types';
+import { Character, Memory, Message, Settings, MessageAttachment, WebSearchData, WebSearchSource } from '@/types';
 import { usableWebSearch } from '@/lib/search/web-search-context';
 import * as apiClient from '@/lib/api-client';
 import type { LlmUsage } from '@/lib/api-client';
@@ -8,7 +8,7 @@ import { assembleChatPrompt } from '@/lib/chat-prompt';
 import { scheduleChatMemoryExtraction } from '@/lib/memory-chat-trigger';
 import { estimateTokens } from '@/lib/token-counter';
 import { retrieveRelevantMemories } from '@/lib/memory-engine';
-import { retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
+import { markSelectedMemoriesUsed, retrieveWorkingMemoryPackage } from '@/lib/memory-retrieval';
 import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/memory-time-cutoff';
 import { loadWorksCatalogText } from '@/lib/works-catalog';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
@@ -363,52 +363,6 @@ async function prepareChatContext(
 
   // 触发本轮回复的用户消息：新消息、或重新生成/插入回复所对应的那条。联网资料挂在它上面。
   const replyTargetUserId = contextMessages.findLast(message => message.role === 'user')?.id;
-  if (persist && options?.webSearch && replyTargetUserId) {
-    callbacks.onSearch?.({ status: 'searching' });
-    try {
-      // 惰性导入：未开启联网的聊天不加载搜索模块。
-      const { runWebSearchForChat } = await import('@/lib/search/web-search-loop');
-      const searchResult = await runWebSearchForChat({
-        settings,
-        characterId: conversationCharacterId,
-        characterName: character.name,
-        messages: contextMessages,
-        timeContext: effectiveTimeContext,
-        signal: options.signal,
-      });
-      const webSearch = { ...searchResult, search_id: crypto.randomUUID() };
-      // 搜索要等很久，期间这条消息可能被改过；重读一次再写，且不能把内存里的 base64 附件写回库。
-      const row = db.prepare('SELECT metadata FROM messages WHERE id = ?').get(replyTargetUserId) as { metadata: string } | undefined;
-      if (row) {
-        db.prepare('UPDATE messages SET metadata = ? WHERE id = ?')
-          .run(JSON.stringify({ ...parseMessageMetadata(row.metadata), web_search: webSearch }), replyTargetUserId);
-      }
-      contextMessages = contextMessages.map(message => message.id === replyTargetUserId
-        ? { ...message, metadata: { ...message.metadata, web_search: webSearch } }
-        : message);
-      callbacks.onSearch?.({ status: 'done', sources: webSearch.sources });
-    } catch (error) {
-      // 主人停止生成：和停在正文之前一样，直接结束本轮。
-      if (options.signal?.aborted) return null;
-      // 搜索失败不阻塞聊天：本轮不带新资料照常回复（重新生成时沿用已保存的旧资料）。
-      structuredLog('warn', 'chat.web_search_failed', {
-        conversationId,
-        characterId: conversationCharacterId,
-        // 结构化日志会抹掉错误详情；这里记下与前端提示相同的已脱敏文案，排查时才知道是哪一环失败。
-        reason: publicErrorMessage(error, 'unknown'),
-      }, error);
-      callbacks.onSearch?.({ status: 'failed', error });
-    }
-  }
-  const replyWebSearch = usableWebSearch(contextMessages
-    .find(message => message.id === replyTargetUserId)?.metadata.web_search);
-  const webSearchSources = replyWebSearch?.sources;
-  const webSearchId = replyWebSearch?.search_id;
-
-  let memoryContents: string[] | string = [];
-  // 上一轮记忆注入统计：注入条数 + 实际 token 数（来自 workingMemoryPackage 或 fallback）
-  // 存入 assistant 消息 metadata.last_memory_injection，供前端 TokenBreakdownModal 展示
-  let lastMemoryInjection: { count: number; tokens: number; mode?: string } | undefined;
   // 重新生成 / 插入历史回复：只注入那一刻之前就有的记忆，记忆画像也换成那一刻之前的版本，
   // 避免角色在过去的场景里「预知未来」。
   // 正常聊天两者都为空，memoryFilter / memoryCutoff 为 undefined，检索行为与之前逐字节一致。
@@ -425,60 +379,143 @@ async function prepareChatContext(
   const memoryFilter = memoryCutoff && lookupSourceMessage
     ? createMemoryTimeCutoffFilter(memoryCutoff, lookupSourceMessage)
     : undefined;
-  if (chatSettings.memory_inject) {
-    // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
-    const queryText = ephemeralPrompt?.queryText
-      || userContent
-      || contextMessages.slice(-4).map(m => m.content).join(' ');
-    try {
-      // 记忆包预算额外受当前 context_window 钳制:不超过「可用预算(context_window - max_tokens)」的一半,
-      // 为系统提示、对话历史和当前用户消息留出空间,避免记忆包撑爆上下文、挤掉当前对话。
-      // 正常大窗口配置(默认 context_window=131072)下该上限远大于记忆预算,不产生影响;仅在窗口调得很小时收紧。
-      // 例外:limit_inject=false（全量注入）不允许任何上限（产品决策 2026-08-03），跳过钳制、超限时仅打预警日志。
-      const availableBudget = Math.max(0, chatSettings.context_window - chatSettings.max_tokens);
-      const memoryBudgetCap = Math.floor(availableBudget / 2);
-      const retrievalSettings = chatSettings.limit_inject && memoryBudgetCap > 0 && memoryBudgetCap < chatSettings.memory_engine.memory_package_token_budget
-        ? { ...chatSettings, memory_engine: { ...chatSettings.memory_engine, memory_package_token_budget: memoryBudgetCap } }
-        : chatSettings;
-      const workingMemoryPackage = await retrieveWorkingMemoryPackage({
-        characterId: conversationCharacterId,
-        queryText,
-        settings: retrievalSettings,
-        memoryFilter,
-        profileCutoff: memoryCutoff && { ...memoryCutoff, lookupSourceMessage },
-        ...(persist ? {} : { deps: { markMemoriesUsed: () => {} } }),
-      });
-      if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
-        structuredLog('warn', 'memory.full_inject_oversize', {
-          characterId: conversationCharacterId,
-          tokenCount: workingMemoryPackage.tokenCount,
-          budgetCap: memoryBudgetCap,
-        });
-      }
-      memoryContents = workingMemoryPackage.text;
-      lastMemoryInjection = {
-        count: workingMemoryPackage.selectedMemories.length,
-        tokens: workingMemoryPackage.tokenCount,
-        mode: workingMemoryPackage.mode,
-      };
-    } catch (error) {
-      console.warn('[chat-engine] 工作记忆包检索失败，回退旧记忆检索:', error);
-      try {
-        const relevantMemories = retrieveRelevantMemories(
-          queryText,
-          conversationCharacterId,
-          chatSettings.memory_max_inject || 30,
-          memoryFilter,
-        );
-        memoryContents = relevantMemories.map(memory => memory.content);
-        // fallback 路径没有精确 tokenCount，用 0 表示未知（前端不展示 token 数，只展示条数）
-        lastMemoryInjection = { count: relevantMemories.length, tokens: 0, mode: 'legacy-fallback' };
-      } catch (fallbackError) {
-        console.warn('[chat-engine] 旧记忆检索回退也失败，本轮不注入记忆:', fallbackError);
-        memoryContents = [];
-        lastMemoryInjection = { count: 0, tokens: 0, mode: 'failed' };
-      }
-    }
+  const profileCutoff = memoryCutoff && { ...memoryCutoff, lookupSourceMessage };
+  // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
+  const queryText = ephemeralPrompt?.queryText
+    || userContent
+    || contextMessages.slice(-4).map(m => m.content).join(' ');
+  // 记忆包预算额外受当前 context_window 钳制:不超过「可用预算(context_window - max_tokens)」的一半,
+  // 为系统提示、对话历史和当前用户消息留出空间,避免记忆包撑爆上下文、挤掉当前对话。
+  // 正常大窗口配置(默认 context_window=131072)下该上限远大于记忆预算,不产生影响;仅在窗口调得很小时收紧。
+  // 例外:limit_inject=false（全量注入）不允许任何上限（产品决策 2026-08-03），跳过钳制、超限时仅打预警日志。
+  const availableBudget = Math.max(0, chatSettings.context_window - chatSettings.max_tokens);
+  const memoryBudgetCap = Math.floor(availableBudget / 2);
+  const retrievalSettings = chatSettings.limit_inject && memoryBudgetCap > 0 && memoryBudgetCap < chatSettings.memory_engine.memory_package_token_budget
+    ? { ...chatSettings, memory_engine: { ...chatSettings.memory_engine, memory_package_token_budget: memoryBudgetCap } }
+    : chatSettings;
+
+  const shouldRunWebSearch = Boolean(persist && options?.webSearch && replyTargetUserId);
+  const webSearchPromise: Promise<WebSearchData | null> = shouldRunWebSearch
+    ? (async () => {
+        callbacks.onSearch?.({ status: 'searching' });
+        try {
+          // 惰性导入：未开启联网的聊天不加载搜索模块。
+          const { runWebSearchForChat } = await import('@/lib/search/web-search-loop');
+          const searchResult = await runWebSearchForChat({
+            settings,
+            characterId: conversationCharacterId,
+            characterName: character.name,
+            messages: contextMessages,
+            timeContext: effectiveTimeContext,
+            signal: options?.signal,
+          });
+          if (options?.signal?.aborted) return null;
+          const webSearch: WebSearchData = { ...searchResult, search_id: crypto.randomUUID() };
+          // 搜索要等很久，期间这条消息可能被改过；重读一次再写，且不能把内存里的 base64 附件写回库。
+          const row = db.prepare('SELECT metadata FROM messages WHERE id = ?').get(replyTargetUserId!) as { metadata: string } | undefined;
+          if (row) {
+            db.prepare('UPDATE messages SET metadata = ? WHERE id = ?')
+              .run(JSON.stringify({ ...parseMessageMetadata(row.metadata), web_search: webSearch }), replyTargetUserId!);
+          }
+          callbacks.onSearch?.({ status: 'done', sources: webSearch.sources });
+          return webSearch;
+        } catch (error) {
+          // 主人停止生成：和停在正文之前一样，直接结束本轮。
+          if (options?.signal?.aborted) return null;
+          // 搜索失败不阻塞聊天：本轮不带新资料照常回复（重新生成时沿用已保存的旧资料）。
+          structuredLog('warn', 'chat.web_search_failed', {
+            conversationId,
+            characterId: conversationCharacterId,
+            // 结构化日志会抹掉错误详情；这里记下与前端提示相同的已脱敏文案，排查时才知道是哪一环失败。
+            reason: publicErrorMessage(error, 'unknown'),
+          }, error);
+          callbacks.onSearch?.({ status: 'failed', error });
+          return null;
+        }
+      })()
+    : Promise.resolve(null);
+
+  interface MemoryTaskOutcome {
+    memoryContents: string[] | string;
+    lastMemoryInjection: { count: number; tokens: number; mode?: string } | undefined;
+    selectedMemories: Memory[];
+  }
+
+  const memoryPromise: Promise<MemoryTaskOutcome> = chatSettings.memory_inject
+    ? (async (): Promise<MemoryTaskOutcome> => {
+        try {
+          const workingMemoryPackage = await retrieveWorkingMemoryPackage({
+            characterId: conversationCharacterId,
+            queryText,
+            settings: retrievalSettings,
+            memoryFilter,
+            profileCutoff,
+            signal: options?.signal,
+            // 延后到联网搜索与记忆检索都结束且未取消后再记 usage_count，避免并发中途被取消仍改库。
+            deps: { markMemoriesUsed: () => {} },
+          });
+          if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
+            structuredLog('warn', 'memory.full_inject_oversize', {
+              characterId: conversationCharacterId,
+              tokenCount: workingMemoryPackage.tokenCount,
+              budgetCap: memoryBudgetCap,
+            });
+          }
+          return {
+            memoryContents: workingMemoryPackage.text,
+            lastMemoryInjection: {
+              count: workingMemoryPackage.selectedMemories.length,
+              tokens: workingMemoryPackage.tokenCount,
+              mode: workingMemoryPackage.mode,
+            },
+            selectedMemories: workingMemoryPackage.selectedMemories,
+          };
+        } catch (error) {
+          if (options?.signal?.aborted) {
+            return { memoryContents: [], lastMemoryInjection: undefined, selectedMemories: [] };
+          }
+          console.warn('[chat-engine] 工作记忆包检索失败，回退旧记忆检索:', error);
+          try {
+            const relevantMemories = retrieveRelevantMemories(
+              queryText,
+              conversationCharacterId,
+              chatSettings.memory_max_inject || 30,
+              memoryFilter,
+            );
+            return {
+              memoryContents: relevantMemories.map(memory => memory.content),
+              // fallback 路径没有精确 tokenCount，用 0 表示未知（前端不展示 token 数，只展示条数）
+              lastMemoryInjection: { count: relevantMemories.length, tokens: 0, mode: 'legacy-fallback' },
+              selectedMemories: [],
+            };
+          } catch (fallbackError) {
+            console.warn('[chat-engine] 旧记忆检索回退也失败，本轮不注入记忆:', fallbackError);
+            return {
+              memoryContents: [],
+              lastMemoryInjection: { count: 0, tokens: 0, mode: 'failed' },
+              selectedMemories: [],
+            };
+          }
+        }
+      })()
+    : Promise.resolve({ memoryContents: [], lastMemoryInjection: undefined, selectedMemories: [] });
+
+  const [webSearchResult, memoryOutcome] = await Promise.all([webSearchPromise, memoryPromise]);
+  if (options?.signal?.aborted) return null;
+
+  if (webSearchResult && replyTargetUserId) {
+    contextMessages = contextMessages.map(message => message.id === replyTargetUserId
+      ? { ...message, metadata: { ...message.metadata, web_search: webSearchResult } }
+      : message);
+  }
+  const replyWebSearch = usableWebSearch(contextMessages
+    .find(message => message.id === replyTargetUserId)?.metadata.web_search);
+  const webSearchSources = replyWebSearch?.sources;
+  const webSearchId = replyWebSearch?.search_id;
+
+  const { memoryContents, lastMemoryInjection } = memoryOutcome;
+  if (persist && memoryOutcome.selectedMemories.length > 0 && typeof markSelectedMemoriesUsed === 'function') {
+    markSelectedMemoriesUsed(memoryOutcome.selectedMemories);
   }
 
   // 作品片单：与记忆同受 memory_inject 控制，每轮整份注入。它不经过记忆检索，

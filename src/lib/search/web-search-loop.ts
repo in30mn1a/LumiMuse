@@ -20,6 +20,7 @@ const RESULTS_PER_SEARCH = 8;
 const PAGE_CHUNK_CHARS = 10_000;
 const RECENT_MESSAGE_COUNT = 8;
 const FALLBACK_SOURCE_COUNT = 5;
+export const MAX_TOOL_CONCURRENCY = 4;
 
 const TOOLS = [
   {
@@ -102,13 +103,14 @@ function buildSynthesisInstruction(
 }
 
 
-interface WebSearchLoopInput extends BackgroundSearchSession {
+export interface WebSearchLoopInput extends BackgroundSearchSession {
   /** 所选搜索来源；循环只经它搜索和读正文。 */
   backend: WebSearchBackend;
   conversationText: string;
   nowText: string;
   summaryTargetChars: number;
   maxRounds: number;
+  maxToolConcurrency?: number;
 }
 
 function parseArgs(call: ChatToolCall): Record<string, unknown> {
@@ -122,8 +124,43 @@ function parseArgs(call: ChatToolCall): Record<string, unknown> {
 
 const SOURCES_LINE_RE = /^[ \t]*SOURCES[ \t]*[:：](.*)$/gim;
 
-async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSearchData> {
+type ExecutedToolCall =
+  | { kind: 'search'; query: string; found: WebSearchResult[] }
+  | { kind: 'fetch'; id: number; start: number; page: WebPage }
+  | { kind: 'error'; message: string; toolError?: string; query?: string };
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  if (items.length === 0) return results;
+  const workerCount = Math.min(Math.max(1, Math.floor(limit)), items.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  const runWorker = async (): Promise<void> => {
+    while (!failed) {
+      const current = nextIndex;
+      nextIndex += 1;
+      if (current >= items.length) return;
+      try {
+        results[current] = await worker(items[current], current);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+export async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSearchData> {
   const { request, backend, signal } = input;
+  const concurrencyLimit = input.maxToolConcurrency ?? MAX_TOOL_CONCURRENCY;
   const results: WebSearchResult[] = [];
   const idByUrl = new Map<string, number>();
   const pages = new Map<number, WebPage>();
@@ -132,61 +169,83 @@ async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSearchDat
   const materials: string[] = [];
   let lastToolError = '';
 
-  const runTool = async (call: ChatToolCall): Promise<string> => {
-    const output = await runToolInner(call);
-    if (!output.startsWith('错误：')) {
-      const args = parseArgs(call);
-      materials.push(call.name === 'fetch_url'
-        ? `（[${Number(args.id)}] 的正文）\n${output}`
-        : output);
+  const executeToolCall = async (
+    call: ChatToolCall,
+    inFlightFetches: Map<number, Promise<WebPage>>,
+  ): Promise<ExecutedToolCall> => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Aborted');
     }
-    return output;
-  };
-
-  const runToolInner = async (call: ChatToolCall): Promise<string> => {
     const args = parseArgs(call);
+    let queryForError: string | undefined;
     try {
       if (call.name === 'search_web') {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
-        if (!query) return '错误：缺少 query。';
-        queries.push(query);
+        if (!query) return { kind: 'error', message: '错误：缺少 query。' };
+        queryForError = query;
         const found = await backend.search(query, RESULTS_PER_SEARCH, signal);
-        if (found.length === 0) return '没有找到结果，换个关键词试试。';
-        return found.map(result => {
-          let id = idByUrl.get(result.url);
-          if (id === undefined) {
-            results.push(result);
-            id = results.length;
-            idByUrl.set(result.url, id);
-          }
-          const head = [`[${id}] ${result.title}`, result.site, result.date].filter(Boolean).join(' | ');
-          return `${head}\n${result.summary}`;
-        }).join('\n\n');
+        return { kind: 'search', query, found };
       }
       if (call.name === 'fetch_url') {
         const id = Number(args.id);
         const result = results[id - 1];
-        if (!Number.isInteger(id) || !result) return '错误：id 不是已有的搜索结果编号。';
+        if (!Number.isInteger(id) || !result) {
+          return { kind: 'error', message: '错误：id 不是已有的搜索结果编号。' };
+        }
         let page = pages.get(id);
         if (!page) {
-          page = await backend.fetchPage(result.url, signal);
-          pages.set(id, page);
+          let pending = inFlightFetches.get(id);
+          if (!pending) {
+            pending = backend.fetchPage(result.url, signal);
+            inFlightFetches.set(id, pending);
+          }
+          page = await pending;
         }
         const start = Number.isInteger(args.start_index) && (args.start_index as number) > 0 ? args.start_index as number : 0;
-        const chunk = page.content.slice(start, start + PAGE_CHUNK_CHARS);
-        if (!chunk) return '这一页没有更多正文。';
-        const next = start + PAGE_CHUNK_CHARS;
-        return next < page.content.length
-          ? `${chunk}\n\n[正文未完，next_start_index=${next}]`
-          : chunk;
+        return { kind: 'fetch', id, start, page };
       }
-      return `错误：未知工具 ${call.name}。`;
+      return { kind: 'error', message: `错误：未知工具 ${call.name}。` };
     } catch (error) {
       if (signal?.aborted) throw error;
       // 单次工具失败交还给模型（换来源/换关键词），不让整轮搜索作废。
-      lastToolError = error instanceof Error ? error.message : String(error);
-      return `错误：${lastToolError}`;
+      const toolError = error instanceof Error ? error.message : String(error);
+      return { kind: 'error', message: `错误：${toolError}`, toolError, query: queryForError };
     }
+  };
+
+  const commitToolOutcome = (outcome: ExecutedToolCall): string => {
+    if (outcome.kind === 'error') {
+      if (outcome.query) queries.push(outcome.query);
+      if (outcome.toolError !== undefined) lastToolError = outcome.toolError;
+      return outcome.message;
+    }
+    if (outcome.kind === 'search') {
+      queries.push(outcome.query);
+      const output = outcome.found.length === 0
+        ? '没有找到结果，换个关键词试试。'
+        : outcome.found.map(result => {
+            let id = idByUrl.get(result.url);
+            if (id === undefined) {
+              results.push(result);
+              id = results.length;
+              idByUrl.set(result.url, id);
+            }
+            const head = [`[${id}] ${result.title}`, result.site, result.date].filter(Boolean).join(' | ');
+            return `${head}\n${result.summary}`;
+          }).join('\n\n');
+      materials.push(output);
+      return output;
+    }
+    pages.set(outcome.id, outcome.page);
+    const chunk = outcome.page.content.slice(outcome.start, outcome.start + PAGE_CHUNK_CHARS);
+    const next = outcome.start + PAGE_CHUNK_CHARS;
+    const output = !chunk
+      ? '这一页没有更多正文。'
+      : next < outcome.page.content.length
+        ? `${chunk}\n\n[正文未完，next_start_index=${next}]`
+        : chunk;
+    materials.push(`（[${outcome.id}] 的正文）\n${output}`);
+    return output;
   };
 
   const messages: Array<Record<string, unknown>> = [{
@@ -212,11 +271,17 @@ async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSearchDat
       })),
       ...response.assistantFields,
     });
+    const inFlightFetches = new Map<number, Promise<WebPage>>();
+    const outcomes = await mapWithConcurrency(
+      response.toolCalls,
+      concurrencyLimit,
+      call => executeToolCall(call, inFlightFetches),
+    );
     for (const [index, call] of response.toolCalls.entries()) {
       messages.push({
         role: 'tool',
         tool_call_id: call.id || `call_${round}_${index}`,
-        content: await runTool(call),
+        content: commitToolOutcome(outcomes[index]),
       });
     }
   }

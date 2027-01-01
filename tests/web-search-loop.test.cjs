@@ -284,3 +284,248 @@ test('fails when the model answers without searching', async () => {
 
   await assert.rejects(run(), /没有执行搜索/);
 });
+
+test('runWebSearchLoop overlaps search_web calls under concurrency cap and commits IDs in toolCalls order', async () => {
+  const { runWebSearchLoop, MAX_TOOL_CONCURRENCY } = require('../src/lib/search/web-search-loop.ts');
+  assert.equal(MAX_TOOL_CONCURRENCY, 4);
+
+  const deferreds = new Map();
+  const makeDeferred = key => {
+    let resolve;
+    const promise = new Promise(r => { resolve = r; });
+    deferreds.set(key, { promise, resolve });
+    return promise;
+  };
+
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const started = [];
+  const recordedToolMessages = [];
+
+  const backend = {
+    async search(query) {
+      started.push(query);
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        return await makeDeferred(query);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+    async fetchPage() {
+      throw new Error('unexpected fetchPage');
+    },
+  };
+
+  let round = 0;
+  const request = async messages => {
+    round += 1;
+    if (round === 1) {
+      return {
+        text: '',
+        toolCalls: [
+          { id: 'c0', name: 'search_web', arguments: JSON.stringify({ query: 'q0' }) },
+          { id: 'c1', name: 'search_web', arguments: JSON.stringify({ query: 'q1' }) },
+          { id: 'c2', name: 'search_web', arguments: JSON.stringify({ query: 'q2' }) },
+          { id: 'c3', name: 'search_web', arguments: JSON.stringify({ query: 'q3' }) },
+          { id: 'c4', name: 'search_web', arguments: JSON.stringify({ query: 'q4' }) },
+          { id: 'c5', name: 'search_web', arguments: JSON.stringify({ query: 'q5' }) },
+        ],
+      };
+    }
+    recordedToolMessages.push(...messages.filter(m => m.role === 'tool'));
+    return { text: '并发摘要\nSOURCES: 1, 2, 3, 4, 5, 6', toolCalls: [] };
+  };
+
+  const loopPromise = runWebSearchLoop({
+    request,
+    backend,
+    conversationText: '用户: 查六个主题',
+    nowText: '2026-11-15 10:00',
+    summaryTargetChars: 500,
+    maxRounds: 4,
+  });
+
+  // 等待首批 4 个并发启动（受默认并发上限 4 限制，q4/q5 尚未启动）
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peakInFlight, 4);
+  assert.deepEqual(started, ['q0', 'q1', 'q2', 'q3']);
+
+  // 故意按逆序完成：q3 -> q2 -> q1 -> q0，释放槽位后再完成 q5 -> q4
+  deferreds.get('q3').resolve([{ title: 'R3', url: 'https://r.example/3', site: 'S', date: '', summary: 's3' }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peakInFlight, 4);
+  assert.deepEqual(started, ['q0', 'q1', 'q2', 'q3', 'q4']);
+
+  deferreds.get('q2').resolve([
+    { title: 'R2', url: 'https://r.example/2', site: 'S', date: '', summary: 's2' },
+    { title: 'Shared', url: 'https://r.example/shared', site: 'S', date: '', summary: 'shared-from-q2' },
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peakInFlight, 4);
+  assert.deepEqual(started, ['q0', 'q1', 'q2', 'q3', 'q4', 'q5']);
+
+  deferreds.get('q5').resolve([{ title: 'R5', url: 'https://r.example/5', site: 'S', date: '', summary: 's5' }]);
+  deferreds.get('q4').resolve([{ title: 'R4', url: 'https://r.example/4', site: 'S', date: '', summary: 's4' }]);
+  deferreds.get('q1').resolve([
+    { title: 'Shared', url: 'https://r.example/shared', site: 'S', date: '', summary: 'shared-from-q1' },
+    { title: 'R1', url: 'https://r.example/1', site: 'S', date: '', summary: 's1' },
+  ]);
+  deferreds.get('q0').resolve([{ title: 'R0', url: 'https://r.example/0', site: 'S', date: '', summary: 's0' }]);
+
+  const data = await loopPromise;
+
+  assert.equal(peakInFlight, 4);
+  // queries 与 tool messages 必须严格按原始 toolCalls 顺序提交
+  assert.deepEqual(data.queries, ['q0', 'q1', 'q2', 'q3', 'q4', 'q5']);
+  assert.deepEqual(recordedToolMessages.map(m => m.tool_call_id), ['c0', 'c1', 'c2', 'c3', 'c4', 'c5']);
+  // 结果编号必须按 toolCalls 顺序递增：q0->[1], q1->[2](shared),[3](R1), q2->[4](R2),[2](shared复现), q3->[5], q4->[6], q5->[7]
+  assert.match(recordedToolMessages[0].content, /^\[1\] R0/);
+  assert.match(recordedToolMessages[1].content, /^\[2\] Shared[\s\S]*\[3\] R1/);
+  assert.match(recordedToolMessages[2].content, /^\[4\] R2[\s\S]*\[2\] Shared/);
+  assert.match(recordedToolMessages[3].content, /^\[5\] R3/);
+  assert.match(recordedToolMessages[4].content, /^\[6\] R4/);
+  assert.match(recordedToolMessages[5].content, /^\[7\] R5/);
+  assert.deepEqual(data.sources.map(s => s.url), [
+    'https://r.example/0',
+    'https://r.example/shared',
+    'https://r.example/1',
+    'https://r.example/2',
+    'https://r.example/3',
+    'https://r.example/4',
+  ]);
+});
+
+test('runWebSearchLoop overlaps fetch_url calls, deduplicates identical in-flight fetches, and keeps deterministic order', async () => {
+  const { runWebSearchLoop } = require('../src/lib/search/web-search-loop.ts');
+
+  const fetchCalls = [];
+  const deferreds = new Map();
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const recordedToolMessages = [];
+
+  const backend = {
+    async search() {
+      return [
+        { title: 'Page 1', url: 'https://p.example/1', site: 'S', date: '', summary: 's1' },
+        { title: 'Page 2', url: 'https://p.example/2', site: 'S', date: '', summary: 's2' },
+      ];
+    },
+    async fetchPage(url) {
+      fetchCalls.push(url);
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      let resolve;
+      const promise = new Promise(r => { resolve = r; });
+      deferreds.set(url, { resolve });
+      try {
+        return await promise;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+
+  let round = 0;
+  const request = async messages => {
+    round += 1;
+    if (round === 1) {
+      return {
+        text: '',
+        toolCalls: [{ id: 's0', name: 'search_web', arguments: JSON.stringify({ query: 'pages' }) }],
+      };
+    }
+    if (round === 2) {
+      return {
+        text: '',
+        toolCalls: [
+          { id: 'f0', name: 'fetch_url', arguments: JSON.stringify({ id: 1, start_index: 0 }) },
+          { id: 'f1', name: 'fetch_url', arguments: JSON.stringify({ id: 2, start_index: 0 }) },
+          { id: 'f2', name: 'fetch_url', arguments: JSON.stringify({ id: 1, start_index: 10_000 }) },
+        ],
+      };
+    }
+    recordedToolMessages.push(...messages.filter(m => m.role === 'tool'));
+    // 故意不列 SOURCES，验证回退 pages.keys() 也按 toolCalls 顺序（1 在 2 之前）
+    return { text: '未列来源的摘要', toolCalls: [] };
+  };
+
+  const loopPromise = runWebSearchLoop({
+    request,
+    backend,
+    conversationText: '用户: 读两页',
+    nowText: '2026-11-15 10:00',
+    summaryTargetChars: 500,
+    maxRounds: 4,
+    maxToolConcurrency: 3,
+  });
+
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  // 同一轮中 id=1 被请求两次，但底层 fetchPage 只发起一次，且 id=1 与 id=2 重叠执行
+  assert.equal(peakInFlight, 2);
+  assert.deepEqual(fetchCalls, ['https://p.example/1', 'https://p.example/2']);
+
+  // 先完成 Page 2，再完成 Page 1
+  deferreds.get('https://p.example/2').resolve({ title: 'Page 2', content: 'BODY-2' });
+  await new Promise(resolve => setImmediate(resolve));
+  deferreds.get('https://p.example/1').resolve({ title: 'Page 1', content: 'A'.repeat(10_000) + 'TAIL-1' });
+
+  const data = await loopPromise;
+  const fetchMessages = recordedToolMessages.slice(1);
+  assert.deepEqual(fetchMessages.map(m => m.tool_call_id), ['f0', 'f1', 'f2']);
+  assert.ok(fetchMessages[0].content.endsWith('[正文未完，next_start_index=10000]'));
+  assert.equal(fetchMessages[1].content, 'BODY-2');
+  assert.equal(fetchMessages[2].content, 'TAIL-1');
+  assert.deepEqual(data.sources.map(s => s.url), ['https://p.example/1', 'https://p.example/2']);
+});
+
+test('runWebSearchLoop aborts in-flight tool calls and skips remaining queued calls when signal aborts', async () => {
+  const { runWebSearchLoop } = require('../src/lib/search/web-search-loop.ts');
+  const controller = new AbortController();
+  const started = [];
+  let abortedObserved = 0;
+
+  const backend = {
+    async search(query, _count, signal) {
+      started.push(query);
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          abortedObserved += 1;
+          reject(new Error('aborted'));
+        }, { once: true });
+      });
+    },
+    async fetchPage() {
+      throw new Error('unexpected fetchPage');
+    },
+  };
+
+  const loopPromise = runWebSearchLoop({
+    request: async () => ({
+      text: '',
+      toolCalls: [
+        { id: 'c0', name: 'search_web', arguments: JSON.stringify({ query: 'q0' }) },
+        { id: 'c1', name: 'search_web', arguments: JSON.stringify({ query: 'q1' }) },
+        { id: 'c2', name: 'search_web', arguments: JSON.stringify({ query: 'q2' }) },
+      ],
+    }),
+    backend,
+    signal: controller.signal,
+    conversationText: '用户: 查',
+    nowText: '2026-11-15 10:00',
+    summaryTargetChars: 500,
+    maxRounds: 2,
+    maxToolConcurrency: 2,
+  });
+
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['q0', 'q1']);
+  controller.abort(new Error('user-cancelled'));
+
+  await assert.rejects(loopPromise, /aborted|user-cancelled/);
+  assert.equal(abortedObserved, 2);
+  assert.deepEqual(started, ['q0', 'q1']);
+});

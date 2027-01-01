@@ -564,3 +564,204 @@ test('settings route masks every provider key and keeps them when masks are writ
   }));
   assert.equal(rejected.status, 400);
 });
+
+test('prepareChatContext runs web search and working memory retrieval concurrently when both are enabled', async t => {
+  const db = setup(t, { settings: { memory_inject: true, web_search: { enabled: true } } });
+  const memoryRetrieval = require('../src/lib/memory-retrieval.ts');
+  const webSearchLoop = require('../src/lib/search/web-search-loop.ts');
+  const { runChat } = require('../src/lib/chat-engine.ts');
+  const { loadSettings } = require('../src/lib/settings.ts');
+
+  let webStarted = false;
+  let memoryStarted = false;
+  let releaseWeb;
+  let releaseMemory;
+  const webGate = new Promise(resolve => { releaseWeb = resolve; });
+  const memoryGate = new Promise(resolve => { releaseMemory = resolve; });
+  let bothOverlapped = false;
+
+  t.mock.method(webSearchLoop, 'runWebSearchForChat', async () => {
+    webStarted = true;
+    if (memoryStarted) {
+      bothOverlapped = true;
+      releaseWeb();
+      releaseMemory();
+    }
+    await webGate;
+    return { summary: SUMMARY, sources: SOURCES, queries: ['潮汐'], searched_at: '2026-11-15T01:00:00.000Z' };
+  });
+  t.mock.method(memoryRetrieval, 'retrieveWorkingMemoryPackage', async () => {
+    memoryStarted = true;
+    if (webStarted) {
+      bothOverlapped = true;
+      releaseWeb();
+      releaseMemory();
+    }
+    await memoryGate;
+    return {
+      text: '【记忆】主人喜欢看科幻电影。',
+      selectedMemories: [{ id: 'mem-1', content: '主人喜欢看科幻电影。' }],
+      tokenCount: 12,
+      mode: 'hybrid',
+      usedFallback: false,
+      diagnostics: { candidateCount: 1 },
+    };
+  });
+  const markedCalls = [];
+  t.mock.method(memoryRetrieval, 'markSelectedMemoriesUsed', memories => {
+    markedCalls.push(memories.map(m => m.id));
+  });
+
+  const searchEvents = [];
+  let doneText = '';
+  await runChat('conv', '《潮汐》好看吗？', loadSettings(), {
+    onChunk() {},
+    onDone(text) { doneText = text; },
+    onError(error) { throw error; },
+    onSearch(event) { searchEvents.push(event); },
+  }, { webSearch: true });
+
+  assert.equal(bothOverlapped, true, 'web search and memory retrieval must overlap in execution');
+  assert.equal(doneText, REPLY);
+  assert.deepEqual(searchEvents.map(e => e.status), ['searching', 'done']);
+  assert.deepEqual(markedCalls, [['mem-1']]);
+  const [req] = chatRequests();
+  assert.ok(JSON.stringify(req.messages).includes('主人喜欢看科幻电影'));
+  assert.ok(JSON.stringify(req.messages).includes(SUMMARY));
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM messages WHERE role = 'assistant'").get().c, 1);
+});
+
+test('web search failure degrades independently while working memory still succeeds', async t => {
+  setup(t, { settings: { memory_inject: true, web_search: { enabled: true } } });
+  const memoryRetrieval = require('../src/lib/memory-retrieval.ts');
+  const webSearchLoop = require('../src/lib/search/web-search-loop.ts');
+  const { runChat } = require('../src/lib/chat-engine.ts');
+  const { loadSettings } = require('../src/lib/settings.ts');
+
+  t.mock.method(webSearchLoop, 'runWebSearchForChat', async () => {
+    throw new Error('search provider down');
+  });
+  t.mock.method(memoryRetrieval, 'retrieveWorkingMemoryPackage', async () => ({
+    text: '【记忆】主人讨厌剧透。',
+    selectedMemories: [{ id: 'mem-2', content: '主人讨厌剧透。' }],
+    tokenCount: 10,
+    mode: 'local',
+    usedFallback: false,
+    diagnostics: { candidateCount: 1 },
+  }));
+  const markedCalls = [];
+  t.mock.method(memoryRetrieval, 'markSelectedMemoriesUsed', memories => {
+    markedCalls.push(memories.map(m => m.id));
+  });
+
+  const searchEvents = [];
+  let doneText = '';
+  await runChat('conv', '《潮汐》好看吗？', loadSettings(), {
+    onChunk() {},
+    onDone(text) { doneText = text; },
+    onError(error) { throw error; },
+    onSearch(event) { searchEvents.push(event); },
+  }, { webSearch: true });
+
+  assert.equal(doneText, REPLY);
+  assert.deepEqual(searchEvents.map(e => e.status), ['searching', 'failed']);
+  assert.deepEqual(markedCalls, [['mem-2']]);
+  const [req] = chatRequests();
+  assert.ok(JSON.stringify(req.messages).includes('主人讨厌剧透'));
+  assert.ok(!JSON.stringify(req.messages).includes(SUMMARY));
+});
+
+test('working memory failure falls back to legacy retrieval without cancelling web search', async t => {
+  const db = setup(t, { settings: { memory_inject: true, web_search: { enabled: true } } });
+  db.prepare(`INSERT INTO memories (id, character_id, category, content, confidence, created_at, updated_at)
+    VALUES ('m-legacy', 'char', '话题历史', '主人爱看潮汐这类科幻片', 0.9, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')`).run();
+  const memoryRetrieval = require('../src/lib/memory-retrieval.ts');
+  const webSearchLoop = require('../src/lib/search/web-search-loop.ts');
+  const { runChat } = require('../src/lib/chat-engine.ts');
+  const { loadSettings } = require('../src/lib/settings.ts');
+
+  let webSignalAborted = false;
+  t.mock.method(webSearchLoop, 'runWebSearchForChat', async ({ signal }) => {
+    await new Promise(resolve => setTimeout(resolve, 15));
+    webSignalAborted = Boolean(signal?.aborted);
+    return { summary: SUMMARY, sources: SOURCES, queries: ['潮汐'], searched_at: '2026-11-15T01:00:00.000Z' };
+  });
+  t.mock.method(memoryRetrieval, 'retrieveWorkingMemoryPackage', async () => {
+    throw new Error('working memory boom');
+  });
+
+  const searchEvents = [];
+  let doneText = '';
+  await runChat('conv', '《潮汐》好看吗？', loadSettings(), {
+    onChunk() {},
+    onDone(text) { doneText = text; },
+    onError(error) { throw error; },
+    onSearch(event) { searchEvents.push(event); },
+  }, { webSearch: true });
+
+  assert.equal(webSignalAborted, false);
+  assert.equal(doneText, REPLY);
+  assert.deepEqual(searchEvents.map(e => e.status), ['searching', 'done']);
+  const [req] = chatRequests();
+  assert.ok(JSON.stringify(req.messages).includes('主人爱看潮汐这类科幻片'));
+  assert.ok(JSON.stringify(req.messages).includes(SUMMARY));
+  assert.equal(messageRow(db, 'assistant').metadata.last_memory_injection.mode, 'legacy-fallback');
+});
+
+test('aborting options.signal during concurrent pre-reply cancels preparation and skips markSelectedMemoriesUsed', async t => {
+  const db = setup(t, { settings: { memory_inject: true, web_search: { enabled: true } } });
+  const memoryRetrieval = require('../src/lib/memory-retrieval.ts');
+  const webSearchLoop = require('../src/lib/search/web-search-loop.ts');
+  const { runChat } = require('../src/lib/chat-engine.ts');
+  const { loadSettings } = require('../src/lib/settings.ts');
+
+  const controller = new AbortController();
+  let webSignalSeen = null;
+  let memorySignalSeen = null;
+  let releaseWebStarted;
+  const webStartedPromise = new Promise(resolve => { releaseWebStarted = resolve; });
+
+  t.mock.method(webSearchLoop, 'runWebSearchForChat', async ({ signal }) => {
+    webSignalSeen = signal;
+    releaseWebStarted();
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('web aborted')), { once: true });
+    });
+  });
+  // 即使记忆检索先返回了 selectedMemories，只要在并发等待期间取消，也不得更新 usage_count
+  t.mock.method(memoryRetrieval, 'retrieveWorkingMemoryPackage', async ({ signal }) => {
+    memorySignalSeen = signal;
+    return {
+      text: '【记忆】不应记次。',
+      selectedMemories: [{ id: 'mem-abort', content: '不应记次。' }],
+      tokenCount: 8,
+      mode: 'hybrid',
+      usedFallback: false,
+      diagnostics: { candidateCount: 1 },
+    };
+  });
+  const markedCalls = [];
+  t.mock.method(memoryRetrieval, 'markSelectedMemoriesUsed', memories => {
+    markedCalls.push(memories);
+  });
+
+  let onDoneCalled = false;
+  let onErrorCalled = false;
+  const runPromise = runChat('conv', '《潮汐》好看吗？', loadSettings(), {
+    onChunk() {},
+    onDone() { onDoneCalled = true; },
+    onError() { onErrorCalled = true; },
+  }, { webSearch: true, signal: controller.signal });
+
+  await webStartedPromise;
+  controller.abort(new Error('stop'));
+  await runPromise;
+
+  assert.equal(webSignalSeen, controller.signal);
+  assert.equal(memorySignalSeen, controller.signal);
+  assert.equal(onDoneCalled, false);
+  assert.equal(onErrorCalled, false);
+  assert.equal(chatRequests().length, 0);
+  assert.equal(markedCalls.length, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM messages WHERE role = 'assistant'").get().c, 0);
+});

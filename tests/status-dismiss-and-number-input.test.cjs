@@ -213,3 +213,32 @@ test('number input can be cleared while editing and restores the last value on b
   await act(async () => { fireEvent.blur(input); });
   assert.equal(input.value, '8192', 'blur shows the last committed value');
 });
+
+test('works failure chip renders from failed_tasks.works and is dismissed with snapshot', async () => {
+  let current = {
+    failed_tasks: { extraction: 0, profile: 0, embedding: 0, works: 2 },
+    repairable_candidates: 0,
+    recent_errors: 0,
+    recent_error_window_hours: 24,
+    dismissal_snapshot: [{ kind: 'works', id: 5, version: 'v1:1' }, { kind: 'works', id: 6, version: 'v1:2' }],
+    agent: { configured: true },
+  };
+  const writes = [];
+  global.fetch = async (_url, init) => {
+    if (init?.method === 'POST') {
+      writes.push(JSON.parse(init.body));
+      current = { ...current, failed_tasks: { ...current.failed_tasks, works: 0 }, dismissal_snapshot: [] };
+    }
+    return json(current);
+  };
+
+  const view = render(React.createElement(AgentStatusBar, { refreshKey: 0 }));
+  const chip = () => view.container.querySelector('[data-status="works"]');
+  await waitFor(() => assert.match(chip().textContent, /2/));
+  assert.equal(isWarn(chip()), true);
+  fireEvent.click(view.getByRole('button', { name: 'agent.status.dismiss' }));
+  await waitFor(() => assert.equal(writes.length, 1));
+  assert.deepEqual(writes[0], { dismissal_snapshot: [{ kind: 'works', id: 5, version: 'v1:1' }, { kind: 'works', id: 6, version: 'v1:2' }] });
+  await waitFor(() => assert.match(chip().textContent, /0/));
+  assert.equal(isWarn(chip()), false);
+});

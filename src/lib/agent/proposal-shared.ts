@@ -236,32 +236,125 @@ export function checkEvidence(
 /** 顺着合并结果、归档摘要往下找的层数上限；正常只有一两层，上限和 seen 集合只防坏数据成环。 */
 const MAX_MEMORY_CHAIN_DEPTH = 8;
 
+export interface MemoryStatusMeta {
+  status: string;
+  metadata: string | null;
+}
+
+export function memoryScopeKey(characterId: string, id: string): string {
+  return `${characterId}\0${id}`;
+}
+
+export function candidateTaskScopeKey(characterId: string, taskId: number): string {
+  return `${characterId}\0${taskId}`;
+}
+
+/**
+ * 批量按层追踪记忆的合并/归档链，找出已不成立的目标。
+ * 返回 `${characterId}\0${id}` 键集合；若调用方已预取第 0 层行，可经 preloaded 传入避免重复查询。
+ */
+export function noLongerTrueMemoryKeys(
+  db: Database.Database,
+  targets: readonly { characterId: string; id: string }[],
+  preloaded?: ReadonlyMap<string, MemoryStatusMeta>,
+): Set<string> {
+  if (targets.length === 0) return new Set();
+
+  const cache = new Map<string, MemoryStatusMeta | undefined>();
+  if (preloaded) {
+    for (const [key, row] of preloaded) cache.set(key, row);
+  }
+
+  const result = new Set<string>();
+  const initialSeen = new Set<string>();
+  interface ChainState {
+    characterId: string;
+    originKey: string;
+    current: string;
+    seen: Set<string>;
+  }
+  let active: ChainState[] = [];
+  for (const target of targets) {
+    const key = memoryScopeKey(target.characterId, target.id);
+    if (initialSeen.has(key)) continue;
+    initialSeen.add(key);
+    active.push({
+      characterId: target.characterId,
+      originKey: key,
+      current: target.id,
+      seen: new Set([target.id]),
+    });
+  }
+
+  const loadMissing = (chains: readonly ChainState[]) => {
+    const missingChars = new Set<string>();
+    const missingIds = new Set<string>();
+    const missingKeys = new Set<string>();
+    for (const chain of chains) {
+      const key = memoryScopeKey(chain.characterId, chain.current);
+      if (cache.has(key)) continue;
+      missingKeys.add(key);
+      missingChars.add(chain.characterId);
+      missingIds.add(chain.current);
+    }
+    if (missingKeys.size === 0) return;
+    for (const key of missingKeys) cache.set(key, undefined);
+    const rows = db.prepare(`
+      SELECT id, character_id, status, metadata FROM memories
+      WHERE character_id IN (SELECT value FROM json_each(?))
+        AND id IN (SELECT value FROM json_each(?))
+    `).all(JSON.stringify([...missingChars]), JSON.stringify([...missingIds])) as {
+      id: string;
+      character_id: string;
+      status: string;
+      metadata: string | null;
+    }[];
+    for (const row of rows) {
+      const key = memoryScopeKey(row.character_id, row.id);
+      if (missingKeys.has(key)) {
+        cache.set(key, { status: row.status, metadata: row.metadata });
+      }
+    }
+  };
+
+  for (let depth = 0; depth <= MAX_MEMORY_CHAIN_DEPTH && active.length > 0; depth += 1) {
+    loadMissing(active);
+    const nextActive: ChainState[] = [];
+    for (const chain of active) {
+      const row = cache.get(memoryScopeKey(chain.characterId, chain.current));
+      if (!row) continue;
+      if (isMemoryNoLongerTrue(row.status, row.metadata)) {
+        result.add(chain.originKey);
+        continue;
+      }
+      const next = memoryFactCarrier(row.status, row.metadata);
+      if (next !== null && !chain.seen.has(next)) {
+        chain.seen.add(next);
+        chain.current = next;
+        nextActive.push(chain);
+      }
+    }
+    active = nextActive;
+  }
+
+  return result;
+}
+
 /**
  * ids 里说的事现在已不成立的记忆（片单提案的依据检查和卡片标注共用）。
  * 合并、归档的原始记忆本身仍算成立，但事实已交给合并结果或摘要：它们后来被提取取代或被退场时，
  * 原始记忆同样不成立。查不到的记忆、链断在已删除的结果上，都不算在内（已删除的依据由调用方另行处理）。
  */
 export function noLongerTrueMemoryIds(db: Database.Database, characterId: string, ids: readonly string[]): Set<string> {
-  const select = db.prepare('SELECT status, metadata FROM memories WHERE id = ? AND character_id = ?');
-  const cache = new Map<string, { status: string; metadata: string | null } | undefined>();
-  const load = (id: string) => {
-    if (!cache.has(id)) cache.set(id, select.get(id, characterId) as { status: string; metadata: string | null } | undefined);
-    return cache.get(id);
-  };
+  if (ids.length === 0) return new Set();
+  const uniqueIds = [...new Set(ids)];
+  const matchedKeys = noLongerTrueMemoryKeys(
+    db,
+    uniqueIds.map(id => ({ characterId, id })),
+  );
   const result = new Set<string>();
-  for (const id of new Set(ids)) {
-    const seen = new Set<string>();
-    let current: string | null = id;
-    while (current !== null && !seen.has(current) && seen.size <= MAX_MEMORY_CHAIN_DEPTH) {
-      seen.add(current);
-      const row = load(current);
-      if (!row) break;
-      if (isMemoryNoLongerTrue(row.status, row.metadata)) {
-        result.add(id);
-        break;
-      }
-      current = memoryFactCarrier(row.status, row.metadata);
-    }
+  for (const id of uniqueIds) {
+    if (matchedKeys.has(memoryScopeKey(characterId, id))) result.add(id);
   }
   return result;
 }
@@ -286,6 +379,35 @@ export function loadCandidateTask(
     result_committed: row.result_committed === 1,
     result_insert_count: row.result_insert_count ?? 0,
   } : null;
+}
+
+/** 批量读取一批候选修复/丢弃项对应的原提取任务实时状态；无非空 taskId 时不发查询。 */
+export function loadCandidateTasks(
+  db: Database.Database,
+  requests: readonly { characterId: string; taskId: number }[],
+): Map<string, ProposalCandidateTask> {
+  const result = new Map<string, ProposalCandidateTask>();
+  if (requests.length === 0) return result;
+  const taskIds = [...new Set(requests.map(request => request.taskId))];
+  const rows = db.prepare(`
+    SELECT id, character_id, status, result_committed, result_insert_count
+    FROM memory_tasks
+    WHERE id IN (SELECT value FROM json_each(?))
+  `).all(JSON.stringify(taskIds)) as {
+    id: number;
+    character_id: string;
+    status: string;
+    result_committed: number;
+    result_insert_count: number | null;
+  }[];
+  for (const row of rows) {
+    result.set(candidateTaskScopeKey(row.character_id, row.id), {
+      status: row.status,
+      result_committed: row.result_committed === 1,
+      result_insert_count: row.result_insert_count ?? 0,
+    });
+  }
+  return result;
 }
 
 /** 提案共用保存流程；具体目标和字段在各自垂直目标创建入口校验。 */

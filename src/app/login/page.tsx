@@ -34,10 +34,18 @@ function LoginForm() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const refocusAfterSubmitRef = useRef(false);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (!loading && refocusAfterSubmitRef.current) {
+      refocusAfterSubmitRef.current = false;
+      inputRef.current?.focus();
+    }
+  }, [loading]);
 
   const handleSubmit = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -61,7 +69,7 @@ function LoginForm() {
         const data = await res.json();
         setError(data.error || t('login.passwordIncorrect'));
         setPassword('');
-        inputRef.current?.focus();
+        refocusAfterSubmitRef.current = true;
       }
     } catch {
       setError(t('login.connectError'));

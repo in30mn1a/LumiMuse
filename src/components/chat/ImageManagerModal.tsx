@@ -12,6 +12,7 @@ import {
 } from '@/lib/character-image-list-cache';
 import { forgetImageBlobs, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
 import { downloadImagesAsZip } from '@/lib/image-zip-download';
+import { getThumbnailUrlVariants, toThumbnailUrl } from '@/lib/thumbnail-url';
 import { ChatIcon, ImageIcon, TrashIcon } from '@/components/ui/icons';
 import { ModalPagination } from '@/components/ui/PagePicker';
 import { useTranslation } from '@/lib/i18n-context';
@@ -236,7 +237,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
         setCharacterImageListCache(characterId, remaining);
         setImages(remaining);
         try {
-          await forgetImageBlobs(deletedUrls);
+          await forgetImageBlobs([...deletedUrls, ...deletedUrls.flatMap(getThumbnailUrlVariants)]);
         } catch (error) {
           console.warn('[image-cache] 图库删除已成功，但本地图片缓存失效失败：', error);
         }
@@ -399,7 +400,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                         aria-label={viewLargeLabel}
                       >
                         <CachedGalleryImage
-                          url={img.url}
+                          url={toThumbnailUrl(img.url)}
                           alt={imageAlt}
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                           // 首屏网格用 eager，避免 lazy 在弹窗刚打开时还不触发解码

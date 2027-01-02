@@ -86,6 +86,10 @@ const nextConfig: NextConfig = {
   outputFileTracingExcludes: {
     "/*": ["./data/**/*", "./public/generated/**/*", "./public/avatars/**/*", "./public/attachments/**/*"],
   },
+  // sharp 在运行时动态链接 libvips，文件追踪只会带上 .node，漏掉 .dll / .so，需显式包含。
+  outputFileTracingIncludes: {
+    "/api/files/**": ["./node_modules/@img/sharp-*/**/*"],
+  },
   // 本地使用时隐藏 Next.js 开发工具悬浮按钮
   devIndicators: false,
   experimental: {

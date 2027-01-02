@@ -1,6 +1,7 @@
 import type { UniqueGeneratedImageItem } from '@/lib/generated-image-assets';
 import { parseJsonResponse } from '@/lib/http';
 import { warmImageBlobs } from '@/lib/image-blob-cache';
+import { toThumbnailUrl } from '@/lib/thumbnail-url';
 
 /**
  * 角色图库列表缓存（按 characterId）：
@@ -31,16 +32,15 @@ function notify(characterId: string, images: UniqueGeneratedImageItem[]): void {
   for (const listener of set) listener(images);
 }
 
-/** 预热首屏缩略图（宽高比 + 内存 blob），仅在浏览器环境执行 */
+/** 预热首屏缩略图（内存 blob），仅在浏览器环境执行 */
 function preloadThumbnails(images: UniqueGeneratedImageItem[]): void {
   if (typeof window === 'undefined' || typeof Image === 'undefined') return;
   // 与 ImageManagerModal 的 PAGE_SIZE 对齐：预热第一页即可
   const urls: string[] = [];
   for (const item of images.slice(0, 12)) {
     if (!item.url) continue;
-    urls.push(item.url);
+    urls.push(toThumbnailUrl(item.url));
   }
-  // 内存 blob 预热：probe 解码时顺带写入宽高比缓存，聊天气泡与图库都受益
   warmImageBlobs(urls);
 }
 

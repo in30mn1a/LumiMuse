@@ -141,7 +141,7 @@ test('gallery consumes a warmed blob when the cache fills between render and eff
   assert.equal(warmCalls, 1, 'the effect must consume warmImageBlob even after an effect-time cache hit');
 });
 
-test('gallery falls back to the raw URL when warming produces no blob', async () => {
+test('gallery falls back to the thumbnail URL when warming produces no blob', async () => {
   const view = renderModal({
     peekImageBlobUrl: () => null,
     warmImageBlob: async () => null,
@@ -150,8 +150,8 @@ test('gallery falls back to the raw URL when warming produces no blob', async ()
 
   await waitFor(() => {
     const renderedImage = view.container.querySelector('img');
-    assert.ok(renderedImage, 'the raw image should render after the cache miss');
-    assert.equal(renderedImage.getAttribute('src'), image.url);
+    assert.ok(renderedImage, 'the thumbnail should render after the cache miss');
+    assert.equal(renderedImage.getAttribute('src'), `${image.url}?w=384&fmt=webp`);
   });
 });
 
@@ -166,8 +166,8 @@ test('gallery downloads ten images without fetching blob URLs and only requests 
     cache.__setImageBlobCacheLimitsForTests();
     cache.resetImageBlobCache();
   });
-  // 模拟跨页选择时第一张已被淘汰，其余九张仍在内存。
-  cache.__setImageBlobCacheLimitsForTests(9);
+  // 十张原图先进缓存（如聊天中看过），网格再加载十张缩略图：第一张原图被淘汰，其余九张仍在内存。
+  cache.__setImageBlobCacheLimitsForTests(19);
   const requests = [];
   t.mock.method(global, 'fetch', async url => {
     requests.push(url);
@@ -178,6 +178,7 @@ test('gallery downloads ten images without fetching blob URLs and only requests 
   t.mock.method(window.HTMLAnchorElement.prototype, 'click', function () {
     archive = resolveObjectURL(this.href);
   });
+  for (const { url } of images) await cache.warmImageBlob(url);
   const view = renderModal(cache, { images });
   await waitFor(() => assert.equal(view.container.querySelectorAll('img').length, 10));
   requests.length = 0;
@@ -304,6 +305,28 @@ test('phone-sized previews hide their controls until the image is tapped, and re
   await user.click(body().getByRole('button', { name: 'chat.imagePreviewClose' }));
   await openPreview();
   assert.deepEqual(hiddenStates(), [true, true], 'a newly opened preview starts clean');
+});
+
+test('the grid loads WebP thumbnails while the preview uses the original image', async t => {
+  const user = userEvent.setup({ document });
+  t.after(cleanup);
+  const ImageManagerModal = loadImageManagerModal({
+    peekImageBlobUrl: url => url,
+    warmImageBlob: async url => url,
+    forgetImageBlobs: async () => {},
+  }, { useRealModal: true });
+  render(React.createElement(ImageManagerModal, {
+    open: true,
+    character: { id: 'character-1', name: 'Alice' },
+    onClose() {},
+    showToast() {},
+  }));
+  const body = within(document.body);
+
+  const gridImage = body.getByRole('button', { name: /^chat\.imageViewLarge/ }).querySelector('img');
+  assert.equal(gridImage.getAttribute('src'), `${image.url}?w=384&fmt=webp`);
+  await user.click(body.getByRole('button', { name: /^chat\.imageViewLarge/ }));
+  assert.equal(body.getByRole('img', { name: 'chat.imagePreviewAlt' }).getAttribute('src'), image.url);
 });
 
 test('swiping the preview image switches images without toggling the controls', async t => {

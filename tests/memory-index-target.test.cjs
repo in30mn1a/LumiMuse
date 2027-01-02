@@ -262,15 +262,40 @@ test('批量提交在单事务中处理正常、过期、缺失和失锁任务',
   assert.deepEqual(embeddedIds, ['m1']);
 });
 
-test('批量提交遇到非有限向量时整批回滚且不递增 processed', async t => {
+test('批量提交遇到非有限向量时只有该条失败，其余正常入库', async t => {
   const { db } = indexFixture(t, { ...RUNNABLE, index_enabled: false });
   runMemoryIndexCommand(db, 'rebuild');
 
   const result = await processMemoryEmbeddingTasks({ model: 'test' }, {
     db,
+    embedBatch: async texts => texts.map((_, index) => (index === 0 ? [Number.NaN, 0] : [1, 0])),
+  });
+
+  assert.deepEqual(result, { processed: 1, failed: 1 });
+  const rows = db.prepare('SELECT memory_id, status, error_message FROM memory_embedding_tasks').all();
+  const bad = rows.find(row => row.status === 'failed');
+  const good = rows.find(row => row.status === 'done');
+  assert.match(bad.error_message, /non-finite/);
+  assert.deepEqual(
+    db.prepare('SELECT memory_id FROM memory_embeddings').all().map(row => row.memory_id),
+    [good.memory_id],
+  );
+});
+
+test('批量提交遇到数据库错误时整批回滚且不递增 processed', async t => {
+  const { db } = indexFixture(t, { ...RUNNABLE, index_enabled: false });
+  runMemoryIndexCommand(db, 'rebuild');
+  db.exec(`
+    CREATE TRIGGER reject_second_embedding BEFORE INSERT ON memory_embeddings
+    WHEN (SELECT COUNT(*) FROM memory_embeddings) >= 1
+    BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;
+  `);
+
+  const result = await processMemoryEmbeddingTasks({ model: 'test' }, {
+    db,
     embedBatch: async texts => {
       assert.equal(texts.length, 2);
-      return [[1, 0], [Number.NaN, 0]];
+      return [[1, 0], [0, 1]];
     },
   });
 
@@ -280,6 +305,6 @@ test('批量提交遇到非有限向量时整批回滚且不递增 processed', a
   assert.equal(rows.length, 2);
   for (const row of rows) {
     assert.equal(row.status, 'failed');
-    assert.match(row.error_message, /non-finite/);
+    assert.match(row.error_message, /simulated write failure/);
   }
 });

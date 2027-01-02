@@ -895,17 +895,19 @@ export async function processMemoryEmbeddingTasks(
         if (embeddings.length !== batchItems.length) {
           throw new Error(`embedding response count mismatch: expected ${batchItems.length}, got ${embeddings.length}`);
         }
-        const batchProcessed = db.transaction(() => {
-          let completedCount = 0;
-          for (let index = 0; index < batchItems.length; index += 1) {
-            const item = batchItems[index];
-            if (completeTaskInTransaction(item.task, item.text, embeddings[index])) {
-              completedCount += 1;
-            }
+        // 先剔除无效向量：一条坏数据只让自己失败，不拖累同一事务里的其他记忆。
+        const validItems = batchItems.flatMap((item, index) => {
+          const embedding = embeddings[index];
+          try {
+            normalizeEmbedding(embedding);
+            return [{ ...item, embedding }];
+          } catch (error) {
+            failTask(item.task, error);
+            return [];
           }
-          return completedCount;
-        })();
-        processed += batchProcessed;
+        });
+        processed += db.transaction(() => validItems
+          .filter(item => completeTaskInTransaction(item.task, item.text, item.embedding)).length)();
       } catch (error) {
         if (requeueIfTargetChanged(tasks)) return { processed, failed };
         for (const item of batchItems) {

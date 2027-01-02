@@ -482,6 +482,43 @@ test('runWebSearchLoop overlaps fetch_url calls, deduplicates identical in-fligh
   assert.deepEqual(data.sources.map(s => s.url), ['https://p.example/1', 'https://p.example/2']);
 });
 
+test('runWebSearchLoop reads a result found by an earlier search in the same round', async () => {
+  const { runWebSearchLoop } = require('../src/lib/search/web-search-loop.ts');
+  const fetched = [];
+  let toolMessages = [];
+  let round = 0;
+  const data = await runWebSearchLoop({
+    request: async messages => {
+      round += 1;
+      if (round === 1) {
+        return {
+          text: '',
+          toolCalls: [
+            { id: 's0', name: 'search_web', arguments: JSON.stringify({ query: 'q' }) },
+            { id: 'f0', name: 'fetch_url', arguments: JSON.stringify({ id: 1 }) },
+            { id: 'f1', name: 'fetch_url', arguments: JSON.stringify({ id: 9 }) },
+          ],
+        };
+      }
+      toolMessages = messages.filter(message => message.role === 'tool');
+      return { text: '摘要\nSOURCES: 1', toolCalls: [] };
+    },
+    backend: {
+      search: async () => [{ title: 'P', url: 'https://p.example/1', site: 'S', date: '', summary: 's' }],
+      fetchPage: async url => { fetched.push(url); return { title: 'P', content: 'BODY' }; },
+    },
+    conversationText: '用户: 查',
+    nowText: '2026-11-15 10:00',
+    summaryTargetChars: 500,
+    maxRounds: 2,
+  });
+
+  assert.deepEqual(fetched, ['https://p.example/1']);
+  assert.equal(toolMessages[1].content, 'BODY');
+  assert.match(toolMessages[2].content, /id 不是已有的搜索结果编号/);
+  assert.deepEqual(data.sources.map(source => source.url), ['https://p.example/1']);
+});
+
 test('runWebSearchLoop aborts in-flight tool calls and skips remaining queued calls when signal aborts', async () => {
   const { runWebSearchLoop } = require('../src/lib/search/web-search-loop.ts');
   const controller = new AbortController();

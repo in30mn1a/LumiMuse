@@ -127,7 +127,7 @@ const SOURCES_LINE_RE = /^[ \t]*SOURCES[ \t]*[:：](.*)$/gim;
 type ExecutedToolCall =
   | { kind: 'search'; query: string; found: WebSearchResult[] }
   | { kind: 'fetch'; id: number; start: number; page: WebPage }
-  | { kind: 'error'; message: string; toolError?: string; query?: string };
+  | { kind: 'error'; message: string; toolError?: string; query?: string; unknownId?: boolean };
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -190,7 +190,7 @@ export async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSe
         const id = Number(args.id);
         const result = results[id - 1];
         if (!Number.isInteger(id) || !result) {
-          return { kind: 'error', message: '错误：id 不是已有的搜索结果编号。' };
+          return { kind: 'error', message: '错误：id 不是已有的搜索结果编号。', unknownId: true };
         }
         let page = pages.get(id);
         if (!page) {
@@ -278,10 +278,13 @@ export async function runWebSearchLoop(input: WebSearchLoopInput): Promise<WebSe
       call => executeToolCall(call, inFlightFetches),
     );
     for (const [index, call] of response.toolCalls.entries()) {
+      let outcome = outcomes[index];
+      // 同一轮里先搜索再读新结果时，编号要等前面的搜索提交后才存在，这里补读一次。
+      if (outcome.kind === 'error' && outcome.unknownId) outcome = await executeToolCall(call, inFlightFetches);
       messages.push({
         role: 'tool',
         tool_call_id: call.id || `call_${round}_${index}`,
-        content: commitToolOutcome(outcomes[index]),
+        content: commitToolOutcome(outcome),
       });
     }
   }

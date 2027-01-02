@@ -66,9 +66,20 @@ const securityHeaders = [
     key: "Permissions-Policy",
     value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
   },
+  ...(isDev
+    ? []
+    : [
+        {
+          key: "Strict-Transport-Security",
+          // 不含 includeSubDomains：同域名下的其他自托管服务可能只有 HTTP。
+          value: "max-age=31536000",
+        },
+      ]),
 ];
 
 const nextConfig: NextConfig = {
+  // 隐藏 X-Powered-By: Next.js 响应头
+  poweredByHeader: false,
   // Docker 部署时使用 standalone 模式，生成最小化的独立运行包
   output: "standalone",
   // 数据库和用户媒体由运行时创建或挂载，不随服务端代码打包。

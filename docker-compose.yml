@@ -12,7 +12,12 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - "3000:3000"
+      # 默认对局域网开放；前面有反向代理时可设 LUMIMUSE_BIND_HOST=127.0.0.1，避免绕过代理直连。
+      - "${LUMIMUSE_BIND_HOST:+${LUMIMUSE_BIND_HOST}:}3000:3000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file:
       # 默认读取 README 指引创建的 .env.local；验证或 CI 可通过 LUMIMUSE_ENV_FILE 指向其他占位文件。
       - ${LUMIMUSE_ENV_FILE:-.env.local}

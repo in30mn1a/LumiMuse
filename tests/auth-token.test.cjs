@@ -102,7 +102,7 @@ function withTempCwd(t) {
     __resetAuthSecretCacheForTests();
     process.env.AUTH_SECRET = SECRET;
     process.env.ACCESS_PASSWORD = 'auth-token-test-password';
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return tmpDir;
 }

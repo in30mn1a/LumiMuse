@@ -212,12 +212,12 @@ function approve(ctx, proposal, itemIds = proposal.view.items.map(item => item.i
 
 const OWNER_EVIDENCE = { owner_quote: '帮我修改星夜主预设的条目、剥离标签和脚本' };
 
-test('工具注册：3 个预设只读工具和 1 个预设提案工具在各自列表里', () => {
+test('工具注册：预设只读工具与预设提案工具在各自列表里', () => {
   for (const name of ['list_presets', 'get_preset', 'read_preset_text']) {
     assert.ok(AGENT_READ_TOOLS.some(tool => tool.name === name && tool.kind === 'read'), name);
   }
   const writePresetTools = AGENT_WRITE_TOOLS.map(tool => tool.name).filter(name => name.includes('preset'));
-  assert.deepEqual(writePresetTools, ['create_preset_proposal']);
+  assert.deepEqual(writePresetTools, ['create_preset_proposal', 'create_preset']);
 });
 
 test('list_presets 返回计数、运行时标记和两种角色绑定方式', async t => {

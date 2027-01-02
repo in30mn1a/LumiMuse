@@ -11,7 +11,7 @@ function readStatus() {
   const db = getDb();
   const since = new Date(Date.now() - RECENT_ERROR_WINDOW_HOURS * 3600_000).toISOString();
   const snapshot = readActiveAgentIssueSnapshot(db, since);
-  const counts = { extraction: 0, profile: 0, embedding: 0, repairable: 0, errors: 0 };
+  const counts = { extraction: 0, profile: 0, embedding: 0, works: 0, repairable: 0, errors: 0 };
   for (const item of snapshot) counts[item.kind] += 1;
   const config = resolveAgentConfig(loadSettings());
   const provider = config.provider_id
@@ -23,6 +23,7 @@ function readStatus() {
       extraction: counts.extraction,
       profile: counts.profile,
       embedding: counts.embedding,
+      works: counts.works,
     },
     repairable_candidates: counts.repairable,
     recent_errors: counts.errors,

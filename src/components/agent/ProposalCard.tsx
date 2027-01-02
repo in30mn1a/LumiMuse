@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  proposalItemTarget,
+  classifyProposalItem,
   type ProposalEvidenceMemory,
   type ProposalEvidenceMessage,
   type ProposalItemView,
@@ -14,6 +14,7 @@ import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { refreshCharacterList } from '@/lib/character-list-cache';
 import { clearCachedMessages } from '@/lib/chat-message-cache';
+import { patchCharacterConversation } from '@/lib/character-context-cache';
 import ProposalCardItem from './ProposalCardItem';
 
 type DecideMode = 'apply' | 'continue' | 'reject';
@@ -38,7 +39,18 @@ function defaultSelection(view: ProposalView): Set<number> {
 
 function refreshChangedCharacters(previous: ProposalView, next: ProposalView): void {
   const changed = next.items.some(item => {
-    if (proposalItemTarget(item) !== 'character') return false;
+    const kind = classifyProposalItem(item).kind;
+    // 只有改角色行或分组的项才刷新侧边栏角色列表；全局模型提示词与对话属性不碰角色行
+    if (
+      kind !== 'character_create'
+      && kind !== 'character_update'
+      && kind !== 'character_task_models_update'
+      && kind !== 'character_config_update'
+      && kind !== 'character_group_rename'
+      && kind !== 'character_group_layout'
+    ) {
+      return false;
+    }
     const previousState = previous.items.find(before => before.id === item.id)?.state;
     return (previousState === 'pending' && item.state === 'applied')
       || (previousState === 'applied' && item.state === 'undone');
@@ -46,10 +58,26 @@ function refreshChangedCharacters(previous: ProposalView, next: ProposalView): v
   // 决定已成功，列表刷新失败不应把它显示为批准或撤销失败。
   if (changed) void refreshCharacterList().catch(() => {});
   // 消息正文变了：子对话会继承父对话的消息，无法只清一个对话，整个客户端消息缓存作废后重新读取。
-  const messageChanged = next.items.some(item => proposalItemTarget(item) === 'message'
+  const messageChanged = next.items.some(item => classifyProposalItem(item).kind === 'message_update'
     && previous.items.find(before => before.id === item.id)?.state !== item.state
     && (item.state === 'applied' || item.state === 'undone'));
   if (messageChanged) clearCachedMessages();
+
+  // 对话标题 / 忽略记忆变了：定向修补角色上下文缓存里的会话条目，不必刷新整个角色列表或清空消息缓存
+  for (const item of next.items) {
+    const descriptor = classifyProposalItem(item);
+    if (descriptor.kind !== 'conversation_update') continue;
+    const previousState = previous.items.find(before => before.id === item.id)?.state;
+    const { before, after } = descriptor;
+    if (previousState === 'pending' && item.state === 'applied') {
+      const patch: { title?: string; ignore_memory?: number } = {};
+      if (after.title !== undefined) patch.title = after.title;
+      if (after.ignore_memory !== undefined) patch.ignore_memory = after.ignore_memory ? 1 : 0;
+      if (Object.keys(patch).length > 0) patchCharacterConversation(before.character_id, before.id, patch);
+    } else if (previousState === 'applied' && item.state === 'undone') {
+      patchCharacterConversation(before.character_id, before.id, { title: before.title, ignore_memory: before.ignore_memory ? 1 : 0 });
+    }
+  }
 }
 
 async function postDecision(proposalId: number, body: unknown): Promise<ProposalView> {

@@ -71,7 +71,7 @@ test('POSIX stopServer terminates detached process group with active grandchild 
       }
     }
     if (fs.existsSync(workDir)) {
-      fs.rmSync(workDir, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -138,7 +138,7 @@ test('POSIX stopServer escalates to SIGKILL when child and grandchild ignore SIG
       }
     }
     if (fs.existsSync(workDir)) {
-      fs.rmSync(workDir, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -351,7 +351,7 @@ test('pruneStaleTempDirs removes matching stale directories and respects SMOKE_K
   t.after(() => {
     for (const dir of [staleA, staleB, inUse, unrelated]) {
       if (fs.existsSync(dir)) {
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     }
   });

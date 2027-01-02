@@ -1,6 +1,7 @@
 name: Deploy
 
 # CI 在 master push 上全部通过后，构建镜像推送到 GHCR，再通过受限 SSH 密钥触发服务器上的 deploy.sh。
+# 部署的是“最新的、CI 已通过的提交”，不一定是触发本次运行的提交；要退回旧版本请用下面的手动回滚。
 # 健康检查失败时 deploy.sh 自动回滚；手动回滚：在服务器执行 /opt/stack/deploy.sh rollback lumimuse [sha]。
 on:
   workflow_run:
@@ -11,7 +12,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: deploy-lumimuse
+  # 每组只保留一个排队中的运行，后到的会替换它。CI 未通过的触发不部署，放进单独的组，避免挤掉排队中的新版本。
+  group: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && 'deploy-lumimuse' || format('deploy-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -21,22 +23,45 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
     env:
       IMAGE: ghcr.io/in30mn1a/lumimuse
-      SHA: ${{ github.event.workflow_run.head_sha }}
 
     steps:
+      # 连续合并时，较早提交的 CI 可能更晚结束；直接部署触发者会用旧版本盖掉新版本。
+      # 把触发者也放进候选，避免运行列表尚未刷新时漏掉它。
+      - name: Resolve newest green commit
+        id: target
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRIGGER_RUN: ${{ github.event.workflow_run.run_number }}
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=50" \
+            --jq '[.workflow_runs[] | {run: .run_number, sha: .head_sha}] + [{run: (env.TRIGGER_RUN | tonumber), sha: env.TRIGGER_SHA}] | max_by(.run).sha')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Deploying $sha (triggered by $TRIGGER_SHA)"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ steps.target.outputs.sha }}
           persist-credentials: false
 
       - name: Build and push image
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.target.outputs.sha }}
         run: |
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # 同一提交重新构建会得到不同的镜像，让线上容器无谓重启
+          if docker manifest inspect "$IMAGE:$SHA" > /dev/null 2>&1; then
+            echo "$IMAGE:$SHA is already published"
+            exit 0
+          fi
           docker build \
             --build-arg LUMIMUSE_BUILD_SHA="$SHA" \
             --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
@@ -51,7 +76,7 @@ jobs:
     permissions:
       packages: read
     env:
-      SHA: ${{ github.event.workflow_run.head_sha }}
+      SHA: ${{ needs.build-and-push.outputs.sha }}
 
     steps:
       - name: Deploy to server

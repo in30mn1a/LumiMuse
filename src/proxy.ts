@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AUTH_COOKIE_NAME, verifyAuthToken } from './lib/auth-token';
-import { MUTATING_METHODS, validateSameOrigin } from './lib/csrf';
 import { getAuthMinIat } from './lib/settings';
+import { MUTATING_METHODS, validateSameOrigin } from './lib/csrf';
 
 const REQUEST_ID_HEADER = 'x-request-id';
 

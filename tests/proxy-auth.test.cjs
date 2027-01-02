@@ -429,49 +429,6 @@ test('/api/auth POST ignores malformed leftmost XFF prefixes and returns Retry-A
   assert.ok(Number.isInteger(retryAfter) && retryAfter > 0);
 });
 
-test('/api/auth POST isolates spoofed forwarding headers from direct users and uses progressive backoff', async () => {
-  setAuthEnv();
-  const realDateNow = Date.now;
-  let now = 1_750_000_100_000;
-  Date.now = () => now;
-
-  try {
-    const route = loadAuthRoute();
-
-    for (let i = 0; i < 10; i += 1) {
-      const res = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
-        'x-forwarded-for': `203.0.113.${i}`,
-      }));
-      assert.equal(res.status, 401);
-    }
-
-    const limitedUntrusted = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
-      'x-forwarded-for': '203.0.113.99',
-    }));
-    assert.equal(limitedUntrusted.status, 429);
-    assert.equal(limitedUntrusted.headers.get('retry-after'), '5');
-
-    // Direct user login is completely unaffected by spoofed forwarding traffic
-    const directLogin = await route.POST(jsonAuthRequest('POST', { password: 'correct-password' }));
-    assert.equal(directLogin.status, 200);
-
-    // After 5s, another untrusted failure escalates backoff to 10s
-    now += 5000;
-    const retryUntrusted = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
-      'x-real-ip': '203.0.113.100',
-    }));
-    assert.equal(retryUntrusted.status, 401);
-
-    const escalated = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
-      forwarded: 'for=203.0.113.101',
-    }));
-    assert.equal(escalated.status, 429);
-    assert.equal(escalated.headers.get('retry-after'), '10');
-  } finally {
-    Date.now = realDateNow;
-  }
-});
-
 function loadImportRoute(overrides = {}) {
   return requireFreshWithMocks('../src/app/api/import/route.ts', {
     '@/lib/db': { getDb: () => { throw new Error('db should not be called'); } },
@@ -777,4 +734,47 @@ test('/api/import POST rejects mismatched Origin or Sec-Fetch-Site: same-site wi
     body: '{invalid-json',
   }));
   assert.equal(nativeClientRes.status, 400);
+});
+
+test('/api/auth POST isolates spoofed forwarding headers from direct users and uses progressive backoff', async () => {
+  setAuthEnv();
+  const realDateNow = Date.now;
+  let now = 1_750_000_100_000;
+  Date.now = () => now;
+
+  try {
+    const route = loadAuthRoute();
+
+    for (let i = 0; i < 10; i += 1) {
+      const res = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
+        'x-forwarded-for': `203.0.113.${i}`,
+      }));
+      assert.equal(res.status, 401);
+    }
+
+    const limitedUntrusted = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
+      'x-forwarded-for': '203.0.113.99',
+    }));
+    assert.equal(limitedUntrusted.status, 429);
+    assert.equal(limitedUntrusted.headers.get('retry-after'), '5');
+
+    // Direct user login is completely unaffected by spoofed forwarding traffic
+    const directLogin = await route.POST(jsonAuthRequest('POST', { password: 'correct-password' }));
+    assert.equal(directLogin.status, 200);
+
+    // After 5s, another untrusted failure escalates backoff to 10s
+    now += 5000;
+    const retryUntrusted = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
+      'x-real-ip': '203.0.113.100',
+    }));
+    assert.equal(retryUntrusted.status, 401);
+
+    const escalated = await route.POST(jsonAuthRequest('POST', { password: 'wrong-password' }, {
+      forwarded: 'for=203.0.113.101',
+    }));
+    assert.equal(escalated.status, 429);
+    assert.equal(escalated.headers.get('retry-after'), '10');
+  } finally {
+    Date.now = realDateNow;
+  }
 });

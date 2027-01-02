@@ -18,6 +18,7 @@ import {
   withGlobalTaskModelPrompts,
 } from '@/lib/character-task-models';
 import { parseSseStream } from '@/lib/sse-parser';
+import { readErrorText } from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 
 type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary' | 'reply_suggestions';
@@ -131,7 +132,10 @@ async function collectSummary(
     signal,
   });
   if (!response.ok) {
-    const text = await response.text();
+    const text = await readErrorText(response, {
+      signal,
+      label: 'LLM 错误响应',
+    });
     throw new Error(`LLM API error ${response.status}: ${sanitizeUpstreamError(text, settings.api_key)}`);
   }
   if (!response.body) throw new Error('LLM 未返回响应体');

@@ -1,4 +1,9 @@
 import { sanitizeUpstreamError } from '@/lib/api-client';
+import {
+  MAX_MEDIUM_JSON_RESPONSE_BYTES,
+  readBoundedText,
+  readErrorText,
+} from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 
 /** 搜索来源共用的 JSON POST：出站走 ssrf-guard，错误正文去掉密钥后再抛。 */
@@ -16,10 +21,17 @@ export async function postSearchJson(
     body: JSON.stringify(body),
     signal,
   });
-  const text = await response.text();
   if (!response.ok) {
-    throw new Error(`${label} API error ${response.status}: ${sanitizeUpstreamError(text, apiKey)}`);
+    const errorText = await readErrorText(response, {
+      signal,
+      label: `${label} 错误响应`,
+    });
+    throw new Error(`${label} API error ${response.status}: ${sanitizeUpstreamError(errorText, apiKey)}`);
   }
+  const text = await readBoundedText(response, MAX_MEDIUM_JSON_RESPONSE_BYTES, {
+    signal,
+    label: `${label} 响应`,
+  });
   try {
     return JSON.parse(text);
   } catch {

@@ -4,6 +4,11 @@ import { DEFAULT_BACKGROUND_TASK_LEASE_SECONDS } from '@/lib/background-task-rec
 import { createDbTaskQueue } from '@/lib/db-task-queue';
 import { getDb } from '@/lib/db';
 import { sanitizeUpstreamError } from '@/lib/api-client';
+import {
+  MAX_LARGE_JSON_RESPONSE_BYTES,
+  readBoundedJson,
+  readErrorText,
+} from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
 import { Memory } from '@/types';
@@ -332,12 +337,21 @@ async function requestEmbeddings(input: string | string[], config: EmbeddingAdap
     });
 
     if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
+      const errorText = await readErrorText(response, {
+        signal: controller.signal,
+        label: 'embedding 错误响应',
+      }).catch(error => {
+        if (controller.signal.aborted) throw error;
+        return '';
+      });
       // 与聊天适配器同一脱敏边界：这条 message 会落进任务表 error_message、索引状态 API 和日志
       throw new Error(`embedding API error ${response.status}: ${sanitizeUpstreamError(errorText, config.api_key)}`);
     }
 
-    return await response.json();
+    return await readBoundedJson(response, MAX_LARGE_JSON_RESPONSE_BYTES, {
+      signal: controller.signal,
+      label: 'embedding 响应',
+    });
   } catch (error) {
     if (controller.signal.aborted) {
       if (externalSignal?.aborted) {

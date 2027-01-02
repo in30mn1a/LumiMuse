@@ -1,5 +1,10 @@
 import { Settings } from '@/types';
 import { safeFetch } from './ssrf-guard';
+import {
+  MAX_LARGE_JSON_RESPONSE_BYTES,
+  readBoundedJson,
+  readErrorText,
+} from './bounded-response';
 import { UpstreamApiError, withLlmRequestModel } from './upstream-error';
 import { parseSseStream } from './sse-parser';
 
@@ -203,7 +208,10 @@ export async function chatCompletionStream(
   const response = await fetchCompletionResponse(settings, body, callbacks.signal);
 
   if (!response.ok) {
-    const text = await response.text().catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
+    const text = await readErrorText(response, {
+      signal: callbacks.signal,
+      label: 'LLM 错误响应',
+    }).catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
     callbacks.onError(withLlmRequestModel(new UpstreamApiError(response.status, `API error ${response.status}: ${sanitizeUpstreamError(text, settings.api_key)}`), body.model));
     return;
   }
@@ -341,7 +349,10 @@ export async function completeRequest(
   const response = await fetchCompletionResponse(settings, body, options.signal);
 
   if (!response.ok) {
-    const text = await response.text().catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
+    const text = await readErrorText(response, {
+      signal: options.signal,
+      label: 'LLM 错误响应',
+    }).catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
     throw withLlmRequestModel(new UpstreamApiError(response.status, `API error ${response.status}: ${sanitizeUpstreamError(text, settings.api_key)}`), body.model);
   }
 
@@ -349,13 +360,16 @@ export async function completeRequest(
 
   if (!streaming) {
     try {
-      const data = await response.json() as {
+      const data = await readBoundedJson<{
         choices?: Array<{
           finish_reason?: string;
           message?: { content?: unknown; tool_calls?: unknown; reasoning_content?: unknown; reasoning_details?: unknown };
         }>;
         usage?: unknown;
-      };
+      }>(response, MAX_LARGE_JSON_RESPONSE_BYTES, {
+        signal: options.signal,
+        label: 'LLM 响应',
+      });
       const choice = data.choices?.[0];
       const text = typeof choice?.message?.content === 'string' ? choice.message.content : '';
       const toolCalls = parseToolCalls(choice?.message?.tool_calls);
@@ -485,12 +499,24 @@ export async function chatCompletion(
   const response = await fetchCompletionResponse(settings, body, signal);
 
   if (!response.ok) {
-    const text = await response.text().catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
+    const text = await readErrorText(response, {
+      signal,
+      label: 'LLM 错误响应',
+    }).catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
     throw withLlmRequestModel(new UpstreamApiError(response.status, `API error ${response.status}: ${sanitizeUpstreamError(text, settings.api_key)}`), body.model);
   }
 
   try {
-    const data = await response.json();
+    const data = await readBoundedJson<{
+      choices?: Array<{
+        finish_reason?: string;
+        message?: { content?: string; reasoning_content?: unknown };
+      }>;
+      usage?: unknown;
+    }>(response, MAX_LARGE_JSON_RESPONSE_BYTES, {
+      signal,
+      label: 'LLM 响应',
+    });
     const choice = data.choices?.[0];
     const content = choice?.message?.content;
     if (!content || (typeof content === 'string' && content.trim() === '')) {

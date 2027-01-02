@@ -286,7 +286,7 @@ function createNetwork() {
       return json(convs, 200, { 'X-Has-More': 'false' });
     }
     if (parsed.pathname === '/api/memories' && method === 'GET') {
-      return json([]);
+      return json({ count: 0, tokenEstimate: 0 });
     }
     if (parsed.pathname === '/api/messages' && method === 'POST') {
       const body = JSON.parse(init.body);

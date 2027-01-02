@@ -1,9 +1,9 @@
-// 角色级会话列表 + 记忆列表的浏览器本地缓存（内存 LRU + IndexedDB write-through）。
+// 角色级会话列表 + 记忆摘要的浏览器本地缓存（内存 LRU + IndexedDB write-through）。
 // 供切角色时 stale-while-revalidate：先秒开上次快照，再后台拉网络对齐。
 // 持久化失败静默降级为纯内存（复用 chat-cache-store 的失败即关闭语义）。
 // 不碰 LLM 注入语义；容量上限仅约束客户端存储，不是聊天链路 cap。
 
-import type { Conversation, MemoryListItem } from '@/types';
+import type { Conversation } from '@/types';
 import {
   createChatCachePersistence,
   createIndexedDbBackend,
@@ -11,19 +11,33 @@ import {
   type ChatCachePersistence,
 } from '@/lib/chat-cache-store';
 
+/** 聊天页只用活跃记忆的条数和估算 token，不需要记忆正文。 */
+export type MemorySummary = {
+  count: number;
+  tokenEstimate: number;
+};
+
+export const EMPTY_MEMORY_SUMMARY: MemorySummary = { count: 0, tokenEstimate: 0 };
+
 export type CharacterContextSnapshot = {
   conversations: Conversation[];
-  memories: MemoryListItem[];
+  memorySummary: MemorySummary;
   savedAt: number;
 };
 
 /** 角色上下文 LRU 上限（客户端存储策略，与注入条数无关） */
 export const MAX_CACHED_CHARACTER_CONTEXTS = 20;
 
-/** 持久层记录校验：角色上下文快照必须带 conversations / memories 两个数组。 */
+export function isValidMemorySummary(value: unknown): value is MemorySummary {
+  if (!value || typeof value !== 'object') return false;
+  const { count, tokenEstimate } = value as { count?: unknown; tokenEstimate?: unknown };
+  return [count, tokenEstimate].every(item => typeof item === 'number' && Number.isFinite(item) && item >= 0);
+}
+
+/** 持久层记录校验：必须带 conversations 数组和合法的记忆摘要；旧版带 memories 数组的快照会被跳过，由网络刷新。 */
 export function isValidCharacterContextSnapshot(snapshot: object): boolean {
-  const candidate = snapshot as { conversations?: unknown; memories?: unknown };
-  return Array.isArray(candidate.conversations) && Array.isArray(candidate.memories);
+  const candidate = snapshot as { conversations?: unknown; memorySummary?: unknown };
+  return Array.isArray(candidate.conversations) && isValidMemorySummary(candidate.memorySummary);
 }
 
 function copyConversation(conversation: Conversation): Conversation {
@@ -34,25 +48,10 @@ function copyConversations(conversations: Conversation[]): Conversation[] {
   return conversations.map(copyConversation);
 }
 
-function copyMemory(memory: MemoryListItem): MemoryListItem {
-  const copy: MemoryListItem = { ...memory };
-  if (Array.isArray(memory.tags)) {
-    copy.tags = [...memory.tags];
-  }
-  if (memory.metadata != null) {
-    copy.metadata = structuredClone(memory.metadata);
-  }
-  return copy;
-}
-
-function copyMemories(memories: MemoryListItem[]): MemoryListItem[] {
-  return memories.map(copyMemory);
-}
-
 function copySnapshot(snapshot: CharacterContextSnapshot): CharacterContextSnapshot {
   return {
     conversations: copyConversations(snapshot.conversations),
-    memories: copyMemories(snapshot.memories),
+    memorySummary: { ...snapshot.memorySummary },
     savedAt: snapshot.savedAt,
   };
 }
@@ -122,7 +121,7 @@ export function writeCharacterContext(
 ): void {
   characterContextStore.set(characterId, {
     conversations: snapshot.conversations,
-    memories: snapshot.memories,
+    memorySummary: snapshot.memorySummary,
     savedAt: snapshot.savedAt ?? Date.now(),
   });
 }
@@ -143,7 +142,7 @@ export function prependCharacterConversation(characterId: string, conversation: 
         conversation,
         ...previous.conversations.filter(item => item.id !== conversation.id),
       ],
-      memories: previous.memories,
+      memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
   });
@@ -161,7 +160,7 @@ export function patchCharacterConversation(
       conversations: previous.conversations.map(item => (
         item.id === conversationId ? { ...item, ...patch } : item
       )),
-      memories: previous.memories,
+      memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
   });
@@ -173,7 +172,7 @@ export function removeCharacterConversation(characterId: string, conversationId:
     if (!previous || !previous.conversations.some(item => item.id === conversationId)) return null;
     return {
       conversations: previous.conversations.filter(item => item.id !== conversationId),
-      memories: previous.memories,
+      memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
   });
@@ -194,7 +193,7 @@ export function reorderCharacterConversations(characterId: string, orderedIds: r
     if (!previous) return null;
     return {
       conversations: sortConversationsByIds(previous.conversations, orderedIds),
-      memories: previous.memories,
+      memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
   });
@@ -209,14 +208,13 @@ export function sortConversationsByIds<T extends { id: string }>(items: readonly
     .map(entry => entry.item);
 }
 
-/** 记忆列表整体替换（提取完成后的权威刷新）。列表与 characterId 不同源时拒绝；条目不存在则 no-op。 */
-export function updateCharacterMemories(characterId: string, memories: MemoryListItem[]): void {
-  if (memories.some(memory => memory.character_id !== characterId)) return;
+/** 记忆摘要替换（提取完成或关闭记忆弹窗后的权威刷新）；条目不存在则 no-op。 */
+export function updateCharacterMemorySummary(characterId: string, memorySummary: MemorySummary): void {
   characterContextStore.update(characterId, previous => {
     if (!previous) return null;
     return {
       conversations: previous.conversations,
-      memories,
+      memorySummary,
       savedAt: Date.now(),
     };
   });

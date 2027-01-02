@@ -6,8 +6,8 @@ import { useToast } from '@/components/ui/Toast';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import type { ReplySuggestionStatus } from '@/lib/reply-suggestions';
 import { fetchReplySuggestionsRefresh } from '@/lib/chat-stream-client';
-import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
-import { updateCharacterMemories } from '@/lib/character-context-cache';
+import { fetchCharacterMemorySummary } from '@/lib/memory-list-client';
+import { updateCharacterMemorySummary } from '@/lib/character-context-cache';
 import { useConversationRuntime } from './useConversationRuntime';
 import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
 import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
@@ -306,7 +306,7 @@ export function useChatSession({
       summarizing: runtime.summarizing,
       webSearching: runtime.webSearching,
       streamingUsage: runtime.streamingUsage,
-      memories: loader.memories,
+      memorySummary: loader.memorySummary,
       memoryExtractStatus: memory.memoryExtractStatus,
       serverUnextractedCount: paging.serverUnextractedCount,
       serverTotalTokens: paging.serverTotalTokens,
@@ -375,7 +375,7 @@ async function refreshMemories() {
   const { characterId } = chatRuntimeStore.getActiveContext();
   if (!characterId) return;
   try {
-    updateCharacterMemories(characterId, await fetchCharacterMemoryList(characterId));
+    updateCharacterMemorySummary(characterId, await fetchCharacterMemorySummary(characterId));
   } catch {
     // 下次提取完成或切换角色时会重新加载。
   }

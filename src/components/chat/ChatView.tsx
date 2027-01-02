@@ -135,7 +135,7 @@ export default function ChatView({
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
   const { visibleMessages, isStreamingHere } = messageList;
   const {
-    conversationLoadError, initialMessagesError, memories, memoryExtractStatus,
+    conversationLoadError, initialMessagesError, memorySummary, memoryExtractStatus,
     serverUnextractedCount, serverTotalTokens, streamingUsage,
   } = status;
   const { getActiveContext, handleSummarize, isMessageListNearBottom, scrollToBottom } = actions;
@@ -282,7 +282,7 @@ export default function ChatView({
     }
   };
 
-  const memoryCount = memories.length;
+  const memoryCount = memorySummary.count;
 
   const messageTokens = useMemo(() => {
     const localSum = countSummaryContextTokens(visibleMessages);
@@ -306,11 +306,10 @@ export default function ChatView({
   }, [character]);
 
   const memoriesTokens = useMemo(() => {
-    if (!memoryInjectEnabled || memories.length === 0) return 0;
-    const memText = memories.map((m, i) => `${i + 1}. ${m.content}`).join('\n');
-    const fullTokens = estimateClientTokens(memText);
+    if (!memoryInjectEnabled) return 0;
+    const fullTokens = memorySummary.tokenEstimate;
     return limitInject ? Math.min(fullTokens, memoryPackageBudget) : fullTokens;
-  }, [memories, memoryInjectEnabled, memoryPackageBudget, limitInject]);
+  }, [memorySummary, memoryInjectEnabled, memoryPackageBudget, limitInject]);
 
   const lastWorksCatalogInjection = useMemo(
     () => extractLastWorksCatalogInjection(visibleMessages),
@@ -341,11 +340,11 @@ export default function ChatView({
     {
       labelKey: 'token.memories',
       tokens: memoriesTokens,
-      detail: formatTemplate(t('token.memoriesDetail'), { count: memories.length }),
+      detail: formatTemplate(t('token.memoriesDetail'), { count: memoryCount }),
     },
     { labelKey: 'token.worksCatalog', tokens: worksCatalogTokens },
     { labelKey: 'token.messages', tokens: messageTokens },
-  ], [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memories.length, t]);
+  ], [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memoryCount, t]);
 
   const lastRealUsage = useMemo(
     () => streamingUsage ?? extractLastRealUsage(visibleMessages),

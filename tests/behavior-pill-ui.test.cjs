@@ -1114,7 +1114,7 @@ function installChatBackend(characterId, { existing = [], create, remove } = {})
       server.listed += 1;
       return json(server.conversations.filter(row => row.character_id === searchParams.get('character_id')));
     }
-    if (pathname === '/api/memories') return json([]);
+    if (pathname === '/api/memories') return json({ count: 0, tokenEstimate: 0 });
     if (pathname === '/api/messages') {
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
     }

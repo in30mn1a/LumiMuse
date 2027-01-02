@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
-import { updateCharacterMemories } from '@/lib/character-context-cache';
+import { updateCharacterMemorySummary } from '@/lib/character-context-cache';
 import { chatRuntimeStore } from '@/lib/chat-runtime-store';
-import { fetchCharacterMemoryList } from '@/lib/memory-list-client';
+import { fetchCharacterMemorySummary } from '@/lib/memory-list-client';
 
 type MemoryExtractStatus = 'idle' | 'extracting' | 'done' | 'failed';
 
@@ -152,13 +152,13 @@ export function useMemoryTaskPolling({
               const refreshSeq = (memoryRefreshSeqByCharRef.current.get(originCharacterId) ?? 0) + 1;
               memoryRefreshSeqByCharRef.current.set(originCharacterId, refreshSeq);
               try {
-                const list = await fetchCharacterMemoryList(originCharacterId, { signal: controller.signal });
+                const summary = await fetchCharacterMemorySummary(originCharacterId, { signal: controller.signal });
                 if (
                   !controller.signal.aborted
                   && memoryRefreshSeqByCharRef.current.get(originCharacterId) === refreshSeq
                 ) {
                   // 写入角色上下文缓存后，同角色下所有对话（含中途切过去的兄弟对话）都会自动刷新记忆列表
-                  updateCharacterMemories(originCharacterId, list);
+                  updateCharacterMemorySummary(originCharacterId, summary);
                 }
               } catch (error) {
                 const active = chatRuntimeStore.getActiveContext();

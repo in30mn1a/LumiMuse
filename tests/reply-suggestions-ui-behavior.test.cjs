@@ -189,7 +189,7 @@ function mockSessionFetch(t, initialMessages, refreshImpl) {
     if (url.pathname === '/api/conversations') {
       return Response.json([{ id: 'conv-1', character_id: 'char-1', title: 'c', created_at: '', updated_at: '' }]);
     }
-    if (url.pathname === '/api/memories') return Response.json([]);
+    if (url.pathname === '/api/memories') return Response.json({ count: 0, tokenEstimate: 0 });
     if (url.pathname === '/api/conversations/conv-1/reply-suggestions') {
       return refreshImpl(init?.signal);
     }

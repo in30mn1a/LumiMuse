@@ -13,6 +13,7 @@ import {
   writeCachedMessages,
 } from '@/lib/chat-message-cache';
 import {
+  EMPTY_MEMORY_SUMMARY,
   getCharacterContextSnapshot,
   hasCharacterContext,
   patchCharacterConversation,
@@ -358,7 +359,7 @@ export function useChatConversationActions({
         if (hasCharacterContext(originCharacterId)) {
           prependCharacterConversation(originCharacterId, conversation);
         } else {
-          writeCharacterContext(originCharacterId, { conversations: [conversation], memories: [] });
+          writeCharacterContext(originCharacterId, { conversations: [conversation], memorySummary: EMPTY_MEMORY_SUMMARY });
         }
         // 遵循 AC-ARM-02：对话既已落库，草稿位挂着的药丸跟到新建好的对话里，不残留到草稿位
         moveArmedPill(behaviorPillKey(null, originCharacterId), conversation.id);

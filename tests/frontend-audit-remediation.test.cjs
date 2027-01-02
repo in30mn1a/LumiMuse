@@ -330,7 +330,7 @@ test('ChatView automatic creation does not start a stream or select a conversati
   global.fetch = async (url, init) => {
     if (url === '/api/conversations' && init?.method === 'POST') return creation.promise;
     if (String(url).startsWith('/api/conversations?')) return json([]);
-    if (String(url).startsWith('/api/memories?')) return json([]);
+    if (String(url).startsWith('/api/memories?')) return json({ count: 0, tokenEstimate: 0 });
     if (url === '/api/settings') return json(DEFAULT_SETTINGS);
     if (url === '/api/chat') { chatRequests += 1; throw new Error('must not start a stale stream'); }
     return json({ messages: [], totalTokens: 0, unextractedCount: 0, hasMore: false });
@@ -489,7 +489,7 @@ test('ChatView refreshes the summarized conversation, not the one the owner swit
   global.fetch = async (url, init) => {
     const target = String(url);
     if (target.startsWith('/api/conversations?')) return json([chat('conv-a', 'A'), chat('conv-b', 'B')]);
-    if (target.startsWith('/api/memories?')) return json([]);
+    if (target.startsWith('/api/memories?')) return json({ count: 0, tokenEstimate: 0 });
     if (target === '/api/settings') return json(DEFAULT_SETTINGS);
     if (target === '/api/summarize' && init?.method === 'POST') return summary.promise;
     if (target.startsWith('/api/messages?')) {

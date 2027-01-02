@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -260,11 +261,10 @@ test.afterEach(() => {
   chatRuntimeStore.reset();
 });
 
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._load = originalLoad;
   Module._resolveFilename = originalResolveFilename;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 function renderHome(t) {

@@ -7,6 +7,7 @@ const ts = require('typescript');
 const React = require('react');
 const Database = require('better-sqlite3');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 global.sessionStorage = window.sessionStorage;
@@ -96,7 +97,11 @@ test.beforeEach(async () => {
   };
 });
 test.afterEach(() => { cleanup(); require('../src/lib/db.ts').__resetDbForTests(); delete global.fetch; });
-test.after(() => { delete global.sessionStorage; restoreDom(); Module._resolveFilename = originalResolve; });
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
+  delete global.sessionStorage;
+  Module._resolveFilename = originalResolve;
+});
 
 test('existing characters keep suggestions off after migration and new characters can opt in', async () => {
   const { __migrateForTests } = require('../src/lib/db.ts');
@@ -242,6 +247,7 @@ for (const failure of ['503', 'network']) test(`cleanup ${failure} failure prese
 test('unblurred tag drafts protect beforeunload and save includes the blur commit', async () => {
   const view = await mount();
   const user = userEvent.setup();
+  await user.click(view.getByRole('tab', { name: 'editor.tabImage' }));
   const input = view.getAllByPlaceholderText('1girl, silver hair, short hair, orange eyes, slender...').find(node => node.tagName === 'INPUT');
   await user.type(input, 'silver hair');
   const event = new window.Event('beforeunload', { cancelable: true });

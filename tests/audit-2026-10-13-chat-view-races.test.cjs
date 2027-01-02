@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 // 2026-10-13 外部审计的 ChatView 竞态回归（行为测试，渲染真实 ChatView + 真实数据 hook，只替换展示子组件与网络）：
 // F05 删除对话的迟到结果不得改写另一个角色 / 另一段对话的界面；
@@ -247,11 +248,10 @@ test.afterEach(() => {
   global.fetch = originalFetch;
   require(path.join(root, 'src/lib/chat-runtime-store.ts')).chatRuntimeStore.reset();
 });
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 // ── F05：删除对话的迟到结果 ───────────────────────────────────────────────────

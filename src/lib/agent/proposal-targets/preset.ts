@@ -11,6 +11,7 @@ import {
   createPresetEntry,
   deletePresetEntry,
   getPresetScript,
+  insertPresetRecord,
   isWhitelistedScriptPath,
   loadPresetEntryRecord,
   loadPresetRecord,
@@ -23,7 +24,9 @@ import {
   toPresetEntrySnapshot,
   updatePresetEntryFields,
   updatePresetExtensions,
+  updatePresetInfo,
   updatePresetSettings,
+  listPresetEntries,
   type PresetEntryFieldPatch,
 } from '../preset-edit';
 import {
@@ -34,11 +37,13 @@ import {
   type PresetEntryFullSnapshot,
   type PresetEntryRecord,
   type PresetEntrySnapshot,
+  type PresetInfoAfter,
   type PresetScriptAfter,
   type PresetSettingsAfter,
   type ProposalBefore,
   type ProposalItemDescriptor,
   type ProposalItemOp,
+  type ProposalRow,
 } from '../proposal-descriptor';
 import {
   MAX_REASON,
@@ -47,6 +52,7 @@ import {
   checkEvidence,
   emptyApplyResult,
   evidenceSchema,
+  checkUnscopedEvidence,
   savePreparedProposal,
   type ItemOutcome,
   type PreparedItem,
@@ -62,9 +68,11 @@ const presetTextEditSchema = z.strictObject({
   new_text: z.string().describe('替换后的文本；空字符串表示删除'),
 });
 
+const presetDescriptionSchema = z.string().max(512);
+
 const presetProposalItemSchema = z.strictObject({
-  target: z.enum(['entry', 'create_entry', 'delete_entry', 'settings', 'script'])
-    .describe('entry 修改条目；create_entry 新建条目；delete_entry 删除条目；settings 改标签剥离；script 改 SPreset 脚本'),
+  target: z.enum(['entry', 'create_entry', 'delete_entry', 'settings', 'script', 'info'])
+    .describe('entry 修改条目；create_entry 新建条目；delete_entry 删除条目；settings 改标签剥离；script 改 SPreset 脚本；info 改预设名称与说明'),
   entry_id: z.string().min(1).optional().describe('target=entry 或 delete_entry 必填，条目 ID（支持至少 8 位唯一前缀）'),
   script: z.string().min(1).optional().describe('target=script 必填，SPreset 脚本白名单路径'),
   edits: z.array(presetTextEditSchema).min(1).max(MAX_PRESET_TEXT_EDITS).optional()
@@ -72,7 +80,8 @@ const presetProposalItemSchema = z.strictObject({
   content: z.string().optional()
     .describe(`条目正文：用于 create_entry，或给原正文为空的 entry 填入正文（已有正文的条目请用 edits）；最多 ${MAX_LARGE_TEXT} 字`),
   enabled: z.boolean().optional().describe('用于 entry / create_entry：启用开关（create_entry 默认 true）'),
-  name: z.string().optional().describe(`用于 entry / create_entry（create_entry 必填）：条目名称，trim 后非空，最多 ${MAX_NAME} 字`),
+  name: z.string().optional().describe(`用于 info / entry / create_entry：名称，trim 后非空，最多 ${MAX_NAME} 字（info 必填时至少改 name 或 description 一项）`),
+  description: presetDescriptionSchema.optional().describe(`仅用于 info：预设说明（可留空字符串清空），最多 512 字`),
   role: z.enum(['system', 'user', 'assistant']).optional()
     .describe('用于 entry / create_entry：消息角色（create_entry 默认 system）'),
   sort_order: z.number().int().optional()
@@ -117,9 +126,10 @@ const PRESET_TARGET_ALLOWED_FIELDS: Record<PresetProposalTarget, ReadonlySet<str
   delete_entry: new Set(['entry_id']),
   settings: new Set(['story_plot_strip', 'strip_tags']),
   script: new Set(['script', 'edits']),
+  info: new Set(['name', 'description']),
 };
 const PRESET_OPTIONAL_TARGET_FIELDS = [
-  'entry_id', 'script', 'edits', 'content', 'enabled', 'name', 'role',
+  'entry_id', 'script', 'edits', 'content', 'enabled', 'name', 'description', 'role',
   'sort_order', 'injection_position', 'injection_depth', 'injection_order', 'is_marker', 'marker_key',
   'story_plot_strip', 'strip_tags',
 ] as const;
@@ -163,9 +173,50 @@ export function createPresetProposal(
 
     let op: ProposalItemOp = 'update';
     let before: ProposalBefore = null;
-    let after: PresetEntryAfter | PresetEntryCreateAfter | { deleted: true } | PresetSettingsAfter | PresetScriptAfter | null = null;
+    let after: PresetEntryAfter | PresetEntryCreateAfter | { deleted: true } | PresetSettingsAfter | PresetScriptAfter | PresetInfoAfter | null = null;
 
-    if (item.target === 'create_entry') {
+    if (item.target === 'info') {
+      const claimedBy = claimedTargets.get('info');
+      if (claimedBy !== undefined) {
+        itemErrors.push(`预设基本信息已在第 ${claimedBy} 项中修改，同一份提案里 info 只能出现一次`);
+      } else {
+        claimedTargets.set('info', seq);
+      }
+      const changes: PresetInfoAfter = {};
+      let fieldError = false;
+      if (item.name !== undefined) {
+        const trimmedName = item.name.trim();
+        if (!trimmedName) {
+          itemErrors.push('预设名称不能为空');
+          fieldError = true;
+        } else if (trimmedName.length > MAX_NAME) {
+          itemErrors.push(`预设名称不能超过 ${MAX_NAME} 字`);
+          fieldError = true;
+        } else if (trimmedName !== preset.name) {
+          changes.name = trimmedName;
+        }
+      }
+      if (item.description !== undefined) {
+        if (item.description.length > 512) {
+          itemErrors.push('预设说明不能超过 512 字');
+          fieldError = true;
+        } else if (item.description !== preset.description) {
+          changes.description = item.description;
+        }
+      }
+      if (!fieldError && Object.keys(changes).length === 0) {
+        itemErrors.push(`对预设「${preset.name}」的基本信息没有实际改动`);
+      }
+      before = {
+        preset_info: {
+          preset_id: preset.id,
+          preset_name: preset.name,
+          name: preset.name,
+          description: preset.description,
+        },
+      };
+      after = changes;
+    } else if (item.target === 'create_entry') {
       op = 'create';
       const trimmedName = item.name?.trim() ?? '';
       if (!trimmedName) {
@@ -463,6 +514,112 @@ export function createPresetProposal(
   return savePreparedProposal(db, null, summary, prepared, context);
 }
 
+const presetInitialEntrySchema = z.strictObject({
+  name: z.string().optional().describe(`条目名称，必填且 trim 后非空，最多 ${MAX_NAME} 字`),
+  role: z.enum(['system', 'user', 'assistant']).optional().describe('消息角色，默认 system'),
+  content: z.string().optional().describe(`条目正文（普通条目，最多 ${MAX_LARGE_TEXT} 字；占位标记不能设正文）`),
+  enabled: z.boolean().optional().describe('启用开关，默认 true'),
+  sort_order: z.number().int().optional().describe('排序号，省略时按顺序依次取 10, 20, 30…'),
+  injection_position: z.union([z.literal(0), z.literal(1)]).optional().describe('注入位置：0 相对位置（默认），1 聊天中注入'),
+  injection_depth: z.number().int().min(0).optional().describe('聊天中注入深度，默认 4'),
+  injection_order: z.number().int().optional().describe('聊天中注入顺序，默认 100'),
+  is_marker: z.boolean().optional().describe('是否为占位标记，默认 false'),
+  marker_key: presetMarkerKeySchema.nullable().optional().describe('占位标记类型（is_marker=true 必填，普通条目省略或 null）'),
+});
+
+export const createPresetSchema = z.strictObject({
+  summary: z.string().max(MAX_SUMMARY).describe('一句话概括这份新建预设提案'),
+  name: z.string().describe(`预设名称，trim 后 1..${MAX_NAME} 字`),
+  description: presetDescriptionSchema.optional().describe('预设说明，最多 512 字，默认空字符串'),
+  story_plot_strip: z.boolean().optional().describe('是否开启剧情标签剥离，默认 false'),
+  strip_tags: stripTagRulesSchema.optional().describe('剥离标签规则列表，默认 []'),
+  entries: z.array(presetInitialEntrySchema).max(100).optional()
+    .describe('初始条目列表（0..100 条）；省略 sort_order 时依次 10, 20, 30…'),
+  reason: z.string().max(MAX_REASON).describe('为什么新建这个预设，写给主人看'),
+  evidence: evidenceSchema.optional(),
+  confidence: z.number().min(0).max(1).describe('对这项建议的把握（0–1）'),
+});
+export type CreatePresetInput = z.infer<typeof createPresetSchema>;
+
+/** 从零新建提示词预设提案：创建时不写 prompt_presets / prompt_preset_entries，也不绑定角色外键。 */
+export function createPreset(
+  db: Database.Database,
+  input: CreatePresetInput,
+  context: ProposalCreateContext,
+): CreateProposalOutcome {
+  const errors: string[] = [];
+  const summary = input.summary.trim();
+  const reason = input.reason.trim();
+  if (!summary) errors.push('缺少提案概述（summary）');
+  if (!reason) errors.push('缺少理由');
+
+  const name = input.name.trim();
+  if (!name) errors.push('预设名称不能为空');
+  else if (name.length > MAX_NAME) errors.push(`预设名称不能超过 ${MAX_NAME} 字`);
+
+  const description = input.description ?? '';
+  if (description.length > 512) errors.push('预设说明不能超过 512 字');
+
+  const parsedTags = stripTagRulesSchema.safeParse(input.strip_tags ?? []);
+  if (!parsedTags.success) {
+    errors.push(`strip_tags 不合法：${parsedTags.error.issues.map(issue => issue.message).join('；')}`);
+  }
+
+  const entries: PresetEntryCreateAfter[] = [];
+  (input.entries ?? []).forEach((entry, index) => {
+    const label = `第 ${index + 1} 条初始条目`;
+    const trimmedName = entry.name?.trim() ?? '';
+    if (!trimmedName) errors.push(`${label}需要非空的 name`);
+    else if (trimmedName.length > MAX_NAME) errors.push(`${label}名称不能超过 ${MAX_NAME} 字`);
+
+    const isMarker = entry.is_marker ?? false;
+    const markerKey = entry.marker_key ?? null;
+    const content = entry.content ?? '';
+    if (isMarker) {
+      if (!markerKey) errors.push(`${label}：占位标记（is_marker: true）必须提供有效的 marker_key`);
+      if (content.length > 0) errors.push(`${label}：占位标记（marker）条目不能设置正文 content`);
+    } else {
+      if (markerKey !== null) errors.push(`${label}：普通条目不能设置 marker_key（若要创建占位标记，请同时设 is_marker: true）`);
+      if (content.length > MAX_LARGE_TEXT) errors.push(`${label}：正文长度（${content.length}）超过上限（${MAX_LARGE_TEXT}）`);
+    }
+
+    entries.push({
+      name: trimmedName,
+      role: entry.role ?? 'system',
+      content: isMarker ? '' : content,
+      enabled: entry.enabled ?? true,
+      is_marker: isMarker,
+      marker_key: isMarker ? markerKey : null,
+      injection_position: entry.injection_position ?? 0,
+      injection_depth: entry.injection_depth ?? 4,
+      injection_order: entry.injection_order ?? 100,
+      sort_order: entry.sort_order !== undefined ? entry.sort_order : (index + 1) * 10,
+    });
+  });
+
+  const evidence = checkUnscopedEvidence(db, input.evidence, context.sessionId, errors);
+  if (errors.length > 0) return { ok: false, errors };
+
+  return savePreparedProposal(db, null, summary, [{
+    op: 'create',
+    reason,
+    evidence,
+    confidence: input.confidence,
+    before: { preset_creation: { id: randomUUID() } },
+    after: {
+      name,
+      description,
+      story_plot_strip: input.story_plot_strip ?? false,
+      strip_tags: parsedTags.success ? parsedTags.data : [],
+      entries,
+    },
+    state: 'pending',
+    memoryTargets: [],
+    candidateTarget: null,
+    warning: null,
+  }], context);
+}
+
 // ─── 批准与撤销 ─────────────────────────────────────────────
 
 /** 比对条目当前值与快照；可选结构字段只在快照中存在时比对，以兼容旧版已落库提案。 */
@@ -528,10 +685,68 @@ function buildPresetEntryRestorePatch(after: PresetEntryAfter, original: PresetE
 
 export function applyPresetItem(
   db: Database.Database,
+  proposal: ProposalRow,
   descriptor: PresetDescriptor,
   now: string,
 ): ItemOutcome {
   switch (descriptor.kind) {
+    case 'preset_create': {
+      const id = descriptor.id;
+      if (proposal.character_id !== null) {
+        return { state: 'stale', detail: '新建预设提案不应绑定角色，没有创建' };
+      }
+      if (db.prepare('SELECT 1 FROM prompt_presets WHERE id = ?').get(id)) {
+        return { state: 'stale', detail: `预设 ID ${id} 已被使用，没有创建` };
+      }
+      insertPresetRecord(db, { id, ...descriptor.after }, now);
+      for (const entry of descriptor.after.entries) {
+        createPresetEntry(db, id, randomUUID(), entry, now);
+      }
+      const preset = loadPresetRecord(db, id)!;
+      const createdEntries = listPresetEntries(db, id);
+      return {
+        state: 'applied',
+        indexIds: [],
+        result: emptyApplyResult({
+          preset_creation: {
+            id: preset.id,
+            name: preset.name,
+            description: preset.description,
+            story_plot_strip: preset.story_plot_strip,
+            strip_tags: preset.strip_tags,
+            updated_at: preset.updated_at,
+            entries: createdEntries,
+          },
+        }),
+      };
+    }
+
+    case 'preset_info_update': {
+      const target = descriptor.before;
+      const preset = loadPresetRecord(db, target.preset_id);
+      if (!preset || preset.name !== target.name || preset.description !== target.description) {
+        return {
+          state: 'stale',
+          detail: `预设「${target.preset_name}」的基本信息在提案生成后已被改动或删除，没有修改`,
+        };
+      }
+      const patch: { name?: string; description?: string } = {};
+      if (descriptor.after.name !== undefined) patch.name = descriptor.after.name;
+      if (descriptor.after.description !== undefined) patch.description = descriptor.after.description;
+      updatePresetInfo(db, target.preset_id, patch, now);
+      return {
+        state: 'applied',
+        indexIds: [],
+        result: emptyApplyResult({
+          preset_info: {
+            preset_id: target.preset_id,
+            name: patch.name ?? preset.name,
+            description: patch.description ?? preset.description,
+          },
+        }),
+      };
+    }
+
     case 'preset_entry_create': {
       const target = descriptor.before;
       const preset = loadPresetRecord(db, target.preset_id);
@@ -674,11 +889,53 @@ export function applyPresetItem(
 
 export function undoPresetItem(
   db: Database.Database,
+  proposal: ProposalRow,
   descriptor: PresetDescriptor,
   result: ProposalApplyResult,
   now: string,
 ): void {
   switch (descriptor.kind) {
+    case 'preset_create': {
+      const id = descriptor.id;
+      const applied = result.preset_creation;
+      const preset = loadPresetRecord(db, id);
+      if (
+        proposal.character_id !== null || !applied || applied.id !== id || !preset
+        || preset.name !== applied.name
+        || preset.description !== applied.description
+        || preset.story_plot_strip !== applied.story_plot_strip
+        || JSON.stringify(preset.strip_tags) !== JSON.stringify(applied.strip_tags)
+        || JSON.stringify(listPresetEntries(db, id)) !== JSON.stringify(applied.entries)
+      ) {
+        throw new ProposalUndoConflict(`预设「${applied?.name ?? id}」（${id}）在创建后已被改动或删除，不能撤销`);
+      }
+      const boundDefault = db.prepare('SELECT 1 FROM characters WHERE active_preset_id = ? LIMIT 1').get(id);
+      const boundModel = db.prepare('SELECT 1 FROM character_model_preset_bindings WHERE preset_id = ? LIMIT 1').get(id);
+      if (boundDefault || boundModel) {
+        throw new ProposalUndoConflict(`预设「${preset.name}」已被角色绑定（默认或按模型绑定），请先解绑后再撤销创建`);
+      }
+      db.prepare('DELETE FROM prompt_preset_entries WHERE preset_id = ?').run(id);
+      db.prepare('DELETE FROM prompt_presets WHERE id = ?').run(id);
+      return;
+    }
+
+    case 'preset_info_update': {
+      const target = descriptor.before;
+      const applied = result.preset_info;
+      const preset = loadPresetRecord(db, target.preset_id);
+      if (
+        !applied || applied.preset_id !== target.preset_id || !preset
+        || preset.name !== applied.name || preset.description !== applied.description
+      ) {
+        throw new ProposalUndoConflict(`预设「${target.preset_name}」的基本信息在批准后又被改动或删除，不能撤销`);
+      }
+      const restore: { name?: string; description?: string } = {};
+      if ('name' in descriptor.after) restore.name = target.name;
+      if ('description' in descriptor.after) restore.description = target.description;
+      updatePresetInfo(db, target.preset_id, restore, now);
+      return;
+    }
+
     case 'preset_entry_create': {
       const target = descriptor.before;
       const applied = result.preset_entry_creation;

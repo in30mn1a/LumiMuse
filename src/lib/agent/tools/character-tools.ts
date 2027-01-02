@@ -1,5 +1,7 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
+import { normalizeAlternateGreetings } from '@/lib/alternate-greetings';
+import { listCharacterGroups } from '@/lib/character-group-store';
 import { QUERYABLE_TABLES } from '@/lib/agent/table-query';
 import { TASK_MODEL_PROMPT_SETTING_KEY, type TaskPromptKind } from '@/lib/task-model-prompts';
 import { defineReadTool } from './types';
@@ -44,31 +46,53 @@ function readGlobalPromptSummary(db: Database.Database, kind: TaskPromptKind): u
   }
 }
 
+function hasTable(db: Database.Database, tableName: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName));
+}
+
+function readGroupName(db: Database.Database, groupId: unknown): string | null {
+  if (typeof groupId !== 'string' || !groupId || !hasTable(db, 'character_groups')) return null;
+  const row = db.prepare('SELECT name FROM character_groups WHERE id = ?').get(groupId) as { name: string } | undefined;
+  return row?.name ?? null;
+}
+
 export const listCharactersTool = defineReadTool({
   name: 'list_characters',
-  description: '列出角色：ID、名称、活跃记忆数、对话数。按侧边栏顺序分页。',
+  description: '列出角色：ID、名称、所属分组（group_id / group_name）、活跃记忆数、对话数；并附带非空侧边栏分组列表 groups（含 id、name、sort_order、member_ids）。按侧边栏顺序分页。',
   schema: z.object({ ...pagingShape }),
   execute: (args, ctx) => runReadTool(ctx, () => {
+    const hasGroups = hasTable(ctx.db, 'character_groups');
     const rows = ctx.db.prepare(`
       SELECT
         c.id,
         c.name,
         c.sort_order,
         c.updated_at,
+        c.group_id,
+        ${hasGroups ? 'g.name' : 'NULL'} AS group_name,
         (SELECT COUNT(*) FROM memories m WHERE m.character_id = c.id AND m.status = 'active') AS active_memory_count,
         (SELECT COUNT(*) FROM conversations cv WHERE cv.character_id = c.id) AS conversation_count
       FROM characters c
+      ${hasGroups ? 'LEFT JOIN character_groups g ON g.id = c.group_id' : ''}
       ORDER BY c.sort_order ASC, c.updated_at DESC, c.id ASC
       LIMIT ? OFFSET ?
     `).all(args.limit + 1, args.offset) as Record<string, unknown>[];
     const page = pageFromOverfetch(rows, args.limit, args.offset);
-    return { ok: true, characters: page.items, has_more: page.has_more, next_offset: page.next_offset };
+    const groups = listCharacterGroups(ctx.db).map(group => ({
+      id: group.id,
+      name: group.name,
+      sort_order: group.sort_order,
+      member_ids: (ctx.db.prepare(
+        'SELECT id FROM characters WHERE group_id = ? ORDER BY sort_order ASC, id ASC',
+      ).all(group.id) as Array<{ id: string }>).map(member => member.id),
+    }));
+    return { ok: true, characters: page.items, groups, has_more: page.has_more, next_offset: page.next_offset };
   }),
 });
 
 export const getCharacterTool = defineReadTool({
   name: 'get_character',
-  description: '读取一个角色的完整设定（人设、开场白、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型系统提示词全局共享，只列字数。',
+  description: '读取一个角色的完整设定（人设、开场白、备用开场白、回复建议开关、所属分组、示例对话、生图标签等）和后台任务配置。任务配置只含 provider ID，留空表示回退主接口和主模型；各模型系统提示词全局共享，此处只列字数（读正文用 read_task_model_prompt，改任务模型或全局任务提示词用 create_task_model_proposal）。',
   schema: z.object({
     character_id: z.string().min(1).describe('角色 ID'),
   }),
@@ -85,6 +109,9 @@ export const getCharacterTool = defineReadTool({
       if (TASK_CONFIG_COLUMNS.has(column)) taskConfig[column] = value;
       else character[column] = value;
     }
+    character.alternate_greetings = normalizeAlternateGreetings(row.alternate_greetings);
+    character.reply_suggestions_enabled = Boolean(row.reply_suggestions_enabled);
+    character.group_name = readGroupName(ctx.db, row.group_id);
     const backgroundPrompts = readGlobalPromptSummary(ctx.db, 'background');
     const imagePrompts = readGlobalPromptSummary(ctx.db, 'image_prompt');
     taskConfig.background_system_prompt_by_model = backgroundPrompts;

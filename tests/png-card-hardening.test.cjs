@@ -14,6 +14,9 @@ require.extensions['.tsx'] = require.extensions['.ts'];
 const dbModule = require('../src/lib/db.ts');
 const routeAuth = require('../src/lib/route-auth.ts');
 const {
+  MAX_CARD_TEXT_CHUNKS,
+  MAX_TEXT_CHUNK_DECOMPRESSED_BYTES,
+  MAX_TOTAL_TEXT_DECOMPRESSED_BYTES,
   PNG_SIGNATURE,
   PngCardError,
   createFallbackCardPng,
@@ -657,6 +660,117 @@ test('when only an over-limit ccv3 chunk exists, error preserves the size-limit 
     assert.match(err.message, /上限|limit/i, `expected size limit reason to be preserved, got: ${err.message}`);
     return true;
   });
+});
+
+test('cumulative decompression budget caps multiple compressed chunks below the per-chunk limit', t => {
+  assert.equal(MAX_TOTAL_TEXT_DECOMPRESSED_BYTES, 32 * 1024 * 1024);
+  assert.equal(MAX_TEXT_CHUNK_DECOMPRESSED_BYTES, 32 * 1024 * 1024);
+
+  // 每个块解压 12 MiB（低于单块 32 MiB 上限），但 3 个块累计 36 MiB 超过总预算 32 MiB
+  const chunk12MiB = zlib.deflateSync(Buffer.alloc(12 * 1024 * 1024, 0x21)); // '!' 非法 Base64
+  const validCharaB64 = Buffer.from(JSON.stringify({ spec: 'chara_card_v2', data: { name: 'BlockedCompressed', first_mes: 'hi' } })).toString('base64');
+
+  const inflateCalls = [];
+  const origInflateSync = zlib.inflateSync;
+  t.mock.method(zlib, 'inflateSync', (buf, opts) => {
+    inflateCalls.push(opts?.maxOutputLength);
+    return origInflateSync(buf, opts);
+  });
+
+  const png = insertRawBeforeIend(createFallbackCardPng(), [
+    encodePngChunk('zTXt', Buffer.concat([Buffer.from('ccv3\0\0', 'latin1'), chunk12MiB])),
+    encodePngChunk('iTXt', Buffer.concat([Buffer.from('ccv3\0', 'latin1'), Buffer.from([1, 0, 0, 0]), chunk12MiB])),
+    encodePngChunk('zTXt', Buffer.concat([Buffer.from('ccv3\0\0', 'latin1'), chunk12MiB])),
+    makeItxtChunk('chara', validCharaB64, true),
+  ]);
+
+  assert.throws(() => extractPngCharacterCard(png), (err) => {
+    assert.ok(err instanceof PngCardError);
+    assert.match(err.message, /上限|大小|limit/i);
+    return true;
+  });
+
+  // 第 1 块用 32 MiB 上限解压 12 MiB -> 剩 20 MiB；
+  // 第 2 块用 20 MiB 上限解压 12 MiB -> 剩 8 MiB；
+  // 第 3 块用 8 MiB 上限触发 ERR_BUFFER_TOO_LARGE -> 扣完剩余 8 MiB，剩 0；
+  // 第 4 块（压缩 chara）预算为 0，直接拒绝对不再调用 zlib.inflateSync。
+  assert.deepEqual(inflateCalls, [
+    32 * 1024 * 1024,
+    20 * 1024 * 1024,
+    8 * 1024 * 1024,
+  ]);
+});
+
+test('repeated ERR_BUFFER_TOO_LARGE bomb chunks exhaust budget on the first bomb and skip further inflation', t => {
+  const bomb = zlib.deflateSync(Buffer.alloc(40 * 1024 * 1024, 0));
+
+  let inflateCount = 0;
+  const origInflateSync = zlib.inflateSync;
+  t.mock.method(zlib, 'inflateSync', (buf, opts) => {
+    inflateCount += 1;
+    return origInflateSync(buf, opts);
+  });
+
+  const chunks = [];
+  for (let i = 0; i < 6; i++) {
+    const keyword = i < 3 ? 'ccv3' : 'chara';
+    chunks.push(encodePngChunk('zTXt', Buffer.concat([
+      Buffer.from(`${keyword}\0\0`, 'latin1'),
+      bomb,
+    ])));
+  }
+  const png = insertRawBeforeIend(createFallbackCardPng(), chunks);
+
+  assert.throws(() => extractPngCharacterCard(png), (err) => {
+    assert.ok(err instanceof PngCardError);
+    assert.match(err.message, /上限|大小|limit/i);
+    return true;
+  });
+  assert.equal(inflateCount, 1, 'only the first bomb chunk should invoke zlib.inflateSync before budget reaches 0');
+});
+
+test('candidate card text chunks exceeding MAX_CARD_TEXT_CHUNKS are rejected before decompression while non-card chunks are ignored', t => {
+  assert.equal(MAX_CARD_TEXT_CHUNKS, 16);
+
+  const validCharaB64 = Buffer.from(JSON.stringify({ spec: 'chara_card_v2', data: { name: 'AtLimitCard', first_mes: 'ok' } })).toString('base64');
+  let inflateCount = 0;
+  const origInflateSync = zlib.inflateSync;
+  t.mock.method(zlib, 'inflateSync', (buf, opts) => {
+    inflateCount += 1;
+    return origInflateSync(buf, opts);
+  });
+
+  // 17 个候选块（9 个 ccv3 + 8 个 chara）> MAX_CARD_TEXT_CHUNKS (16)：解压前即拒绝
+  const tooManyChunks = [];
+  for (let i = 0; i < 9; i++) {
+    tooManyChunks.push(makeItxtChunk('ccv3', 'not-valid-base64!!!', true));
+  }
+  for (let i = 0; i < 7; i++) {
+    tooManyChunks.push(makeZtxtChunk('chara', 'not-valid-base64!!!'));
+  }
+  tooManyChunks.push(makeItxtChunk('chara', validCharaB64, true));
+
+  const tooManyPng = insertRawBeforeIend(createFallbackCardPng(), tooManyChunks);
+  assert.throws(() => extractPngCharacterCard(tooManyPng), (err) => {
+    assert.ok(err instanceof PngCardError);
+    assert.match(err.message, /上限|limit/i);
+    return true;
+  });
+  assert.equal(inflateCount, 0, 'exceeding MAX_CARD_TEXT_CHUNKS must reject before decompressing any chunk');
+
+  // 恰好 16 个候选块 + 20 个非角色卡 parameters 块：非角色卡块不计入上限，最后一个有效 chara 可正常提取
+  const atLimitChunks = [];
+  for (let i = 0; i < 20; i++) {
+    atLimitChunks.push(makeTtextChunk('parameters', `prompt-${i}`));
+  }
+  for (let i = 0; i < MAX_CARD_TEXT_CHUNKS - 1; i++) {
+    atLimitChunks.push(makeTtextChunk('ccv3', '!!!invalid!!!'));
+  }
+  atLimitChunks.push(makeItxtChunk('chara', validCharaB64, true));
+
+  const atLimitPng = insertRawBeforeIend(createFallbackCardPng(), atLimitChunks);
+  assert.equal(extractPngCharacterCard(atLimitPng).data.name, 'AtLimitCard');
+  assert.equal(inflateCount, 1);
 });
 
 // ── 3. 无头像提示与「非 PNG 头像」提示区分开 ──────────────────────────────────

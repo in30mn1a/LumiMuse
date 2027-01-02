@@ -745,7 +745,7 @@ test('next.config.ts disables X-Powered-By and emits HSTS only in production', a
   assert.equal(prodConfig.poweredByHeader, false);
   assert.deepEqual(prodHsts, {
     key: 'Strict-Transport-Security',
-    value: 'max-age=31536000; includeSubDomains',
+    value: 'max-age=31536000',
   });
 
   process.env.NODE_ENV = 'development';
@@ -758,11 +758,10 @@ test('next.config.ts disables X-Powered-By and emits HSTS only in production', a
   assert.equal(devHsts, undefined);
 });
 
-test('docker-compose.yml binds port 3000 to loopback by default and hardens container privileges', () => {
+test('docker-compose.yml keeps LAN access by default, allows an opt-in bind host and hardens container privileges', () => {
   const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
 
-  assert.match(compose, /\$\{LUMIMUSE_BIND_HOST:-127\.0\.0\.1\}:3000:3000/);
-  assert.doesNotMatch(compose, /^\s*-\s*["']?3000:3000["']?\s*$/m);
+  assert.ok(compose.includes('- "${LUMIMUSE_BIND_HOST:+${LUMIMUSE_BIND_HOST}:}3000:3000"'));
   assert.match(
     compose,
     /security_opt:\s*(?:\[\s*["']?no-new-privileges:true["']?\s*\]|\r?\n\s*-\s*["']?no-new-privileges:true["']?)/,

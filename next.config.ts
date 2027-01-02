@@ -71,7 +71,8 @@ const securityHeaders = [
     : [
         {
           key: "Strict-Transport-Security",
-          value: "max-age=31536000; includeSubDomains",
+          // 不含 includeSubDomains：同域名下的其他自托管服务可能只有 HTTP。
+          value: "max-age=31536000",
         },
       ]),
 ];

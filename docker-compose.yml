@@ -12,7 +12,8 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - "${LUMIMUSE_BIND_HOST:-127.0.0.1}:3000:3000"
+      # 默认对局域网开放；前面有反向代理时可设 LUMIMUSE_BIND_HOST=127.0.0.1，避免绕过代理直连。
+      - "${LUMIMUSE_BIND_HOST:+${LUMIMUSE_BIND_HOST}:}3000:3000"
     security_opt:
       - no-new-privileges:true
     cap_drop:

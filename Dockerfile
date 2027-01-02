@@ -52,7 +52,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 
 # 创建数据目录并设置权限
-RUN mkdir -p /app/data /app/data/thumbnails /app/public/generated /app/public/avatars /app/public/attachments \
+RUN mkdir -p /app/data /app/public/generated /app/public/avatars /app/public/attachments \
     && chown -R nextjs:nodejs /app/data /app/public
 
 COPY --chown=nextjs:nodejs docker-entrypoint.sh /docker-entrypoint.sh

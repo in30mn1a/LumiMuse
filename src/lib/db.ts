@@ -9,7 +9,6 @@ import {
   enableGeneratedImageFolderMigrationTracking,
   installGeneratedImageFolderMigrationTracking,
 } from '@/lib/generated-image-folder-migration';
-import { migrateGeneratedImageIndex } from '@/lib/generated-image-index';
 import { migrateCharacterTaskPromptsToGlobal, migrateGlobalBackgroundTaskSettings } from '@/lib/character-task-settings-migration';
 import { recoverAndWakeAtLeaseExpiry } from '@/lib/background-task-recovery';
 import { normalizeMemoryEngineSettings } from '@/lib/memory-runtime-policy';
@@ -625,7 +624,6 @@ function migrate(db: Database.Database): void {
     `);
   });
   migrateMessageSeq();
-  migrateGeneratedImageIndex(db);
 
   // 增量迁移：为 conversations 表添加链式引用列（「仅索引复制」）
   // parent_id + parent_seq_end：子对话继承父对话中 seq <= parent_seq_end 的消息，

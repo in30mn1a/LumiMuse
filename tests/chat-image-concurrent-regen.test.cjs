@@ -7,6 +7,7 @@ const React = require('react');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -164,9 +165,8 @@ function createImagePutFixture(t, generatedImages, metadata = {}) {
 
 const { chatRuntimeStore, seedChat, cachedMessages, updateCachedMessages, resetChat } = require('./helpers/chat-session-fixture.cjs');
 test.afterEach(() => { cleanup(); resetChat(); });
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('MessageBubble disables only the regenerating image card while keeping sibling image cards and bubble generation clickable', () => {

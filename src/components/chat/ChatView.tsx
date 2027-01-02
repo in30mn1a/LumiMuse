@@ -35,6 +35,7 @@ import {
 import { readRenderMarkdownCache, writeRenderMarkdownCache } from '@/lib/message-markdown';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 import { fetchExtractionStatus } from '@/lib/chat-stream-client';
+import { loadCharacterImageList } from '@/lib/character-image-list-cache';
 import { MenuIcon } from '@/components/ui/icons';
 import type { SidebarChat } from '@/components/sidebar/CharacterList';
 import { useToast } from '@/components/ui/Toast';
@@ -117,9 +118,12 @@ export default function ChatView({
 
   const characterId = character?.id ?? null;
 
-  // 进入角色页后仅预加载弹窗代码 chunk，不提前拉取图片列表或图片二进制
+  // 进入角色页即预热：图库列表 API + 弹窗 chunk + 首屏缩略图 HTTP cache
   useEffect(() => {
     if (!characterId) return;
+    void loadCharacterImageList(characterId).catch(() => {
+      // 预热失败静默：打开弹窗时仍会走正式加载路径
+    });
     void prefetchImageManagerModal();
   }, [characterId]);
 

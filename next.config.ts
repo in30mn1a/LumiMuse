@@ -73,7 +73,7 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // 数据库和用户媒体由运行时创建或挂载，不随服务端代码打包。
   outputFileTracingExcludes: {
-    "/*": ["./data/**/*", "./data/thumbnails/**/*", "./public/generated/**/*", "./public/avatars/**/*", "./public/attachments/**/*"],
+    "/*": ["./data/**/*", "./public/generated/**/*", "./public/avatars/**/*", "./public/attachments/**/*"],
   },
   // 本地使用时隐藏 Next.js 开发工具悬浮按钮
   devIndicators: false,

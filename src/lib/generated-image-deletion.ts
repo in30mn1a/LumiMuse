@@ -1,6 +1,5 @@
 import type { Database } from 'better-sqlite3';
 import { removeGeneratedImageReferences } from '@/lib/generated-image-assets';
-import { findMessagesByImageUrls } from '@/lib/generated-image-index';
 import { deleteUnreferencedLocalAssets as defaultDeleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
 
 export type DeleteImageTarget = {
@@ -55,7 +54,23 @@ export async function deleteGeneratedImages(
   );
 
   if (targetUrls.size > 0) {
-    const rows = findMessagesByImageUrls(db, targetUrls, characterId);
+    const rows = (scoped
+      ? db.prepare(`
+          SELECT messages.id, messages.metadata
+          FROM messages
+          INNER JOIN conversations ON conversations.id = messages.conversation_id
+          WHERE conversations.character_id = ?
+            AND messages.role = 'assistant'
+            AND messages.metadata IS NOT NULL
+            AND messages.metadata LIKE '%"generatedImages"%'
+        `).all(characterId)
+      : db.prepare(`
+          SELECT id, metadata
+          FROM messages
+          WHERE role = 'assistant'
+            AND metadata IS NOT NULL
+            AND metadata LIKE '%"generatedImages"%'
+        `).all()) as Array<{ id: string; metadata: string }>;
 
     const cleanup = db.transaction(() => {
       for (const row of rows) {

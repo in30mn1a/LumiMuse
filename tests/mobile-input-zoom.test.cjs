@@ -8,11 +8,12 @@ const ts = require('typescript');
 const postcss = require('postcss');
 const tailwindcss = require('@tailwindcss/postcss');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
-const { cleanup, fireEvent, render } = require('@testing-library/react');
+const { fireEvent, render } = require('@testing-library/react');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -45,9 +46,8 @@ function loadTypeScript(module, filename) {
   module._compile(output.outputText, filename);
 }
 
-test.after(() => {
-  cleanup();
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 function isInsideLayer(node) {

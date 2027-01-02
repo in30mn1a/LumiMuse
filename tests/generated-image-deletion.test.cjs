@@ -278,7 +278,7 @@ test('deleteGeneratedImages handles no-op targets cleanly', async t => {
   assert.deepEqual(emptyItems, { deletedCount: 0, deletedUrls: [] });
 });
 
-test('deleteGeneratedImages URL queries use idx_generated_image_index_url in both global and character-scoped modes', async t => {
+test('deleteGeneratedImages URL queries use idx_messages_generated_images in both global and character-scoped modes', async t => {
   const db = createTestDb(t);
   const prepared = [];
   const originalPrepare = db.prepare.bind(db);
@@ -295,17 +295,14 @@ test('deleteGeneratedImages URL queries use idx_generated_image_index_url in bot
     deleteUnreferencedLocalAssets: async () => [],
   });
 
-  const likeQueries = prepared.filter(sql => sql.includes('LIKE') && sql.includes('generatedImages'));
-  assert.equal(likeQueries.length, 0, 'deleteGeneratedImages must not scan messages with LIKE generatedImages');
-
-  const indexQueries = prepared.filter(sql => sql.includes('FROM generated_image_index'));
-  assert.equal(indexQueries.length, 2);
-  for (const sql of indexQueries) {
+  const imageQueries = prepared.filter(sql => sql.includes('generatedImages'));
+  assert.equal(imageQueries.length, 2);
+  for (const sql of imageQueries) {
     const bindCount = (sql.match(/\?/g) ?? []).length;
     const plan = originalPrepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(bindCount).fill('char-a'));
     assert.ok(
-      plan.some(row => String(row.detail).includes('idx_generated_image_index_url')),
-      `expected EXPLAIN QUERY PLAN to use idx_generated_image_index_url, got: ${JSON.stringify(plan)} for SQL: ${sql}`,
+      plan.some(row => String(row.detail).includes('idx_messages_generated_images')),
+      `expected EXPLAIN QUERY PLAN to use idx_messages_generated_images, got: ${JSON.stringify(plan)} for SQL: ${sql}`,
     );
   }
 });

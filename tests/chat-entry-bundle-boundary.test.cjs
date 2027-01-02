@@ -63,10 +63,10 @@ test('ChatView lazy-loads low-frequency modals that are not needed for first pai
     /prefetchImageManagerModal|import\('\.\/ImageManagerModal'\)/,
     'ImageManagerModal chunk should be prefetchable after character load for snappy open',
   );
-  assert.doesNotMatch(
+  assert.match(
     chatView,
-    /loadCharacterImageList|loadCharacterImagePage/,
-    'character image list must not be eagerly fetched on character switch before ImageManagerModal opens',
+    /loadCharacterImageList/,
+    'character image list should be prefetched on character enter so the manager opens from cache',
   );
   assert.match(
     chatView,

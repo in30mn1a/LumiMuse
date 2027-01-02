@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
 
 registerTsLoader({ jsx: true });
@@ -60,9 +61,8 @@ function props(overrides = {}) {
 }
 
 test.afterEach(cleanup);
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('saved empty conversation transitions from loading to a genuine empty state', () => {

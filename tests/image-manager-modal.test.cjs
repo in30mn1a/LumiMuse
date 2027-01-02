@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,27 +64,11 @@ function loadImageManagerModal(imageBlobCache, { useRealModal = false, images = 
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === '@/lib/image-blob-cache') return imageBlobCache;
     if (request === '@/lib/character-image-list-cache') {
-      const makePage = (page = 1, pageSize = 12) => {
-        const total = images.length;
-        const totalPages = Math.max(1, Math.ceil(total / pageSize));
-        const clamped = Math.min(Math.max(1, page), totalPages);
-        const start = (clamped - 1) * pageSize;
-        return {
-          items: images.slice(start, start + pageSize),
-          total,
-          page: clamped,
-          pageSize,
-          totalPages,
-          hasMore: clamped < totalPages,
-        };
-      };
       return {
-        DEFAULT_CHARACTER_IMAGE_PAGE_SIZE: 12,
-        getCharacterImagePageCache: (_charId, page = 1, pageSize = 12) => makePage(page, pageSize),
-        loadCharacterImagePage: async (_charId, options = {}) => makePage(options.page ?? 1, options.pageSize ?? 12),
-        setCharacterImagePageCache() {},
-        subscribeCharacterImagePage: () => () => {},
-        invalidateCharacterImageListCache() {},
+        getCharacterImageListCache: () => images,
+        loadCharacterImageList: async () => images,
+        setCharacterImageListCache() {},
+        subscribeCharacterImageList: () => () => {},
       };
     }
     if (request === '@/lib/i18n-context') {
@@ -125,17 +110,11 @@ function renderModal(imageBlobCache, options) {
   }));
 }
 
-test.afterEach(async () => {
-  cleanup();
-  await act(async () => {
-    await Promise.resolve();
-  });
-});
-test.after(() => {
+test.afterEach(() => cleanup());
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 test('gallery consumes a warmed blob when the cache fills between render and effect', async () => {
@@ -172,11 +151,11 @@ test('gallery falls back to the raw URL when warming produces no blob', async ()
   await waitFor(() => {
     const renderedImage = view.container.querySelector('img');
     assert.ok(renderedImage, 'the raw image should render after the cache miss');
-    assert.equal(renderedImage.getAttribute('src'), `${image.url}?w=384&fmt=webp`);
+    assert.equal(renderedImage.getAttribute('src'), image.url);
   });
 });
 
-test('gallery downloads ten images at full resolution without fetching blob URLs and only requests cache misses', async t => {
+test('gallery downloads ten images without fetching blob URLs and only requests cache misses', async t => {
   const cache = require('../src/lib/image-blob-cache.ts');
   const { resolveObjectURL } = require('node:buffer');
   const JSZip = require('jszip');
@@ -187,13 +166,13 @@ test('gallery downloads ten images at full resolution without fetching blob URLs
     cache.__setImageBlobCacheLimitsForTests();
     cache.resetImageBlobCache();
   });
-  cache.__setImageBlobCacheLimitsForTests(20);
+  // 模拟跨页选择时第一张已被淘汰，其余九张仍在内存。
+  cache.__setImageBlobCacheLimitsForTests(9);
   const requests = [];
   t.mock.method(global, 'fetch', async url => {
-    const urlStr = String(url);
-    requests.push(urlStr);
-    if (urlStr.startsWith('blob:')) throw new TypeError('Failed to fetch');
-    return new Response(urlStr, { headers: { 'Content-Type': 'image/png' } });
+    requests.push(url);
+    if (url.startsWith('blob:')) throw new TypeError('Failed to fetch');
+    return new Response(url, { headers: { 'Content-Type': 'image/png' } });
   });
   let archive;
   t.mock.method(window.HTMLAnchorElement.prototype, 'click', function () {
@@ -201,14 +180,11 @@ test('gallery downloads ten images at full resolution without fetching blob URLs
   });
   const view = renderModal(cache, { images });
   await waitFor(() => assert.equal(view.container.querySelectorAll('img').length, 10));
-  // Grid cards should have requested WebP thumbnails, not full-resolution originals
-  assert.ok(requests.every(u => u.endsWith('?w=384&fmt=webp')), `expected grid cards to request thumbnails, got: ${JSON.stringify(requests)}`);
   requests.length = 0;
   fireEvent.click(view.getByText('chat.imageSelectAll'));
   fireEvent.click(view.getByText('chat.imageDownloadSelected'));
   await view.findByText('chat.imageDownloadSelected');
-  // ZIP download must fetch full-resolution originals (never thumbnails or blob URLs)
-  assert.deepEqual(requests, images.map(i => i.url));
+  assert.deepEqual(requests, [images[0].url]);
   const zip = await JSZip.loadAsync(await archive.arrayBuffer());
   assert.equal(Object.keys(zip.files).length, images.length);
   for (const { url } of images) {

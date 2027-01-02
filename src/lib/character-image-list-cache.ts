@@ -1,32 +1,21 @@
 import type { UniqueGeneratedImageItem } from '@/lib/generated-image-assets';
 import { parseJsonResponse } from '@/lib/http';
-
-export const DEFAULT_CHARACTER_IMAGE_PAGE_SIZE = 12;
-
-export interface CharacterImagePage {
-  items: UniqueGeneratedImageItem[];
-  total: number;
-  page: number;
-  pageSize: number;
-  totalPages: number;
-  hasMore: boolean;
-}
+import { warmImageBlobs } from '@/lib/image-blob-cache';
 
 /**
- * 角色图库分页缓存（按 characterId + page + pageSize）：
- * - ImageManagerModal 每次打开会 remount；有缓存时先秒开上次分页结果，再后台 revalidate
- * - writeEpoch 按 characterId 递增：删除或本地写入后抬高 epoch，防止慢 GET 覆盖最新状态
- * - 不再预加载整页原图二进制，缩略图由渲染中的卡片按需请求 WebP 变体
+ * 角色图库列表缓存（按 characterId）：
+ * - ImageManagerModal 每次打开会 remount；有缓存时先秒开上次列表，再后台 revalidate
+ * - 慢网下不再因列表 API 还在路上就一直显示「加载中」
+ * - writeEpoch：本地写入（删除后写回）递增；在飞 GET 仅当 epoch 未变时才写回，
+ *   避免慢请求覆盖用户刚完成的删除结果
+ *
+ * 列表层只缓存元数据（url/引用）；图片二进制由 image-blob-cache（内存 + Cache API）负责。
  */
 
-const cache = new Map<string, CharacterImagePage>();
-const inflight = new Map<string, Promise<CharacterImagePage>>();
+const cache = new Map<string, UniqueGeneratedImageItem[]>();
+const inflight = new Map<string, Promise<UniqueGeneratedImageItem[]>>();
 const writeEpoch = new Map<string, number>();
-const listeners = new Map<string, Set<(page: CharacterImagePage) => void>>();
-
-function pageCacheKey(characterId: string, page: number, pageSize: number): string {
-  return `${characterId}:${page}:${pageSize}`;
-}
+const listeners = new Map<string, Set<(images: UniqueGeneratedImageItem[]) => void>>();
 
 function getEpoch(characterId: string): number {
   return writeEpoch.get(characterId) ?? 0;
@@ -36,112 +25,98 @@ function bumpEpoch(characterId: string): void {
   writeEpoch.set(characterId, getEpoch(characterId) + 1);
 }
 
-function notify(key: string, data: CharacterImagePage): void {
-  const set = listeners.get(key);
+function notify(characterId: string, images: UniqueGeneratedImageItem[]): void {
+  const set = listeners.get(characterId);
   if (!set) return;
-  for (const listener of set) listener(data);
+  for (const listener of set) listener(images);
 }
 
-export function getCharacterImagePageCache(
-  characterId: string,
-  page = 1,
-  pageSize = DEFAULT_CHARACTER_IMAGE_PAGE_SIZE,
-): CharacterImagePage | null {
-  return cache.get(pageCacheKey(characterId, page, pageSize)) ?? null;
+/** 预热首屏缩略图（宽高比 + 内存 blob），仅在浏览器环境执行 */
+function preloadThumbnails(images: UniqueGeneratedImageItem[]): void {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  // 与 ImageManagerModal 的 PAGE_SIZE 对齐：预热第一页即可
+  const urls: string[] = [];
+  for (const item of images.slice(0, 12)) {
+    if (!item.url) continue;
+    urls.push(item.url);
+  }
+  // 内存 blob 预热：probe 解码时顺带写入宽高比缓存，聊天气泡与图库都受益
+  warmImageBlobs(urls);
 }
 
-export function setCharacterImagePageCache(
+export function getCharacterImageListCache(characterId: string): UniqueGeneratedImageItem[] | null {
+  return cache.get(characterId) ?? null;
+}
+
+export function setCharacterImageListCache(
   characterId: string,
-  next: CharacterImagePage,
+  next: UniqueGeneratedImageItem[],
 ): void {
-  const key = pageCacheKey(characterId, next.page, next.pageSize);
-  cache.set(key, next);
+  cache.set(characterId, next);
   bumpEpoch(characterId);
-  notify(key, next);
+  notify(characterId, next);
 }
 
-export function subscribeCharacterImagePage(
+export function subscribeCharacterImageList(
   characterId: string,
-  page: number,
-  pageSize: number,
-  listener: (data: CharacterImagePage) => void,
+  listener: (images: UniqueGeneratedImageItem[]) => void,
 ): () => void {
-  const key = pageCacheKey(characterId, page, pageSize);
-  let set = listeners.get(key);
+  let set = listeners.get(characterId);
   if (!set) {
     set = new Set();
-    listeners.set(key, set);
+    listeners.set(characterId, set);
   }
   set.add(listener);
   return () => {
     set!.delete(listener);
-    if (set!.size === 0) listeners.delete(key);
+    if (set!.size === 0) listeners.delete(characterId);
   };
 }
 
 /**
- * 拉取角色图库的指定页。
- * - 默认同角色同页并发请求合并为同一 inflight
- * - force: 忽略在飞请求并抬高角色 epoch，发起新的 GET（删除等写操作后用）
+ * 拉取角色图库列表。
+ * - 默认同角色并发请求合并为同一 inflight
+ * - force: 忽略在飞请求，发起新的 GET（删除等写操作后用，避免返回预删除的 inflight）
+ * 成功后写入缓存并通知订阅者；若期间发生过 setCharacterImageListCache（epoch 变了）则丢弃写回。
  */
-export function loadCharacterImagePage(
+export function loadCharacterImageList(
   characterId: string,
-  options?: { page?: number; pageSize?: number; force?: boolean },
-): Promise<CharacterImagePage> {
-  const page = options?.page ?? 1;
-  const pageSize = options?.pageSize ?? DEFAULT_CHARACTER_IMAGE_PAGE_SIZE;
-  const key = pageCacheKey(characterId, page, pageSize);
-
+  options?: { force?: boolean },
+): Promise<UniqueGeneratedImageItem[]> {
   if (!options?.force) {
-    const existing = inflight.get(key);
+    const existing = inflight.get(characterId);
     if (existing) return existing;
   } else {
+    // 抬高 epoch，使既有在飞 GET 写回时被丢弃（避免 pre-delete / 旧列表盖住 force 结果）
     bumpEpoch(characterId);
   }
 
   const epochAtStart = getEpoch(characterId);
-  const params = new URLSearchParams({
-    page: String(page),
-    pageSize: String(pageSize),
-  });
 
-  const promise = fetch(`/api/characters/${characterId}/images?${params.toString()}`)
-    .then((response) => parseJsonResponse<CharacterImagePage>(response))
+  const promise = fetch(`/api/characters/${characterId}/images`)
+    .then((response) => parseJsonResponse<UniqueGeneratedImageItem[]>(response))
     .then((data) => {
       if (getEpoch(characterId) !== epochAtStart) {
-        return cache.get(key) ?? data;
+        return cache.get(characterId) ?? data;
       }
-      cache.set(key, data);
-      notify(key, data);
+      // 直接写 cache + 通知，不走 setCharacterImageListCache，避免无意义抬高 epoch
+      cache.set(characterId, data);
+      notify(characterId, data);
+      preloadThumbnails(data);
       return data;
     })
     .finally(() => {
-      if (inflight.get(key) === promise) {
-        inflight.delete(key);
+      // 仅清除自己：force 期间可能已有更新的 inflight 接手
+      if (inflight.get(characterId) === promise) {
+        inflight.delete(characterId);
       }
     });
 
-  inflight.set(key, promise);
+  inflight.set(characterId, promise);
   return promise;
 }
 
-/** 失效指定角色（或全部角色）的分页缓存并抬高 epoch。 */
-export function invalidateCharacterImageListCache(characterId?: string): void {
-  if (!characterId) {
-    resetCharacterImageListCache();
-    return;
-  }
-  bumpEpoch(characterId);
-  const prefix = `${characterId}:`;
-  for (const key of [...cache.keys()]) {
-    if (key.startsWith(prefix)) cache.delete(key);
-  }
-  for (const key of [...inflight.keys()]) {
-    if (key.startsWith(prefix)) inflight.delete(key);
-  }
-}
-
-/** 清空全部角色的缓存、在飞请求与订阅。 */
+/** 测试 / 调试用：清空全部角色的缓存、在飞请求与订阅。 */
 export function resetCharacterImageListCache(): void {
   cache.clear();
   inflight.clear();

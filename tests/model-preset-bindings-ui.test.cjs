@@ -6,6 +6,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -67,11 +68,10 @@ test.afterEach(async () => {
   delete global.fetch;
 });
 
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolve;
   Module._load = originalLoad;
-  restoreDom();
-  delete global.IS_REACT_ACT_ENVIRONMENT;
 });
 
 function renderControlled(initialValue) {

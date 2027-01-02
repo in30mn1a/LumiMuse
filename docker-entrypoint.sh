@@ -22,6 +22,6 @@ if [ "${NODE_ENV:-}" = "production" ]; then
   esac
 fi
 
-mkdir -p /app/data /app/data/thumbnails /app/public/generated /app/public/avatars /app/public/attachments
+mkdir -p /app/data /app/public/generated /app/public/avatars /app/public/attachments
 
 exec "$@"

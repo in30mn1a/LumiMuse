@@ -471,7 +471,7 @@ test('GET and DELETE /api/characters/[id]/images preserve results with large non
 
     const getRes = await route.GET({}, { params: Promise.resolve({ id: 'char-1' }) });
     assert.equal(getRes.status, 200);
-    const { items } = await getRes.json();
+    const items = await getRes.json();
     assert.deepEqual(items.map(item => item.url), [
       '/api/files/generated/b.png',
       '/api/files/generated/shared.png',
@@ -494,7 +494,7 @@ test('GET and DELETE /api/characters/[id]/images preserve results with large non
     assert.deepEqual(deletedAssetCalls, [['/api/files/generated/shared.png']]);
 
     const afterGetRes = await route.GET({}, { params: Promise.resolve({ id: 'char-1' }) });
-    const { items: afterItems } = await afterGetRes.json();
+    const afterItems = await afterGetRes.json();
     assert.deepEqual(afterItems.map(item => item.url), [
       '/api/files/generated/b.png',
       '/api/files/generated/a.png',
@@ -556,7 +556,7 @@ test('GET /api/characters/[id]/images scales with image count across 2,000 assis
 
     // Warm up
     const warmRes = await route.GET({}, { params: Promise.resolve({ id: 'char-bench' }) });
-    const { items: warmItems } = await warmRes.json();
+    const warmItems = await warmRes.json();
     assert.equal(warmItems.length, 10);
     assert.equal(warmItems[0].url, '/api/files/generated/bench-2000.png');
     assert.equal(warmItems[9].url, '/api/files/generated/bench-200.png');
@@ -565,7 +565,7 @@ test('GET /api/characters/[id]/images scales with image count across 2,000 assis
     for (let i = 0; i < 15; i += 1) {
       const start = performance.now();
       const res = await route.GET({}, { params: Promise.resolve({ id: 'char-bench' }) });
-      const { items } = await res.json();
+      const items = await res.json();
       samples.push(performance.now() - start);
       assert.equal(items.length, 10);
     }

@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { deleteUnreferencedLocalAssets } from '@/lib/local-asset-store';
-import { queryGlobalImagesPage } from '@/lib/generated-image-index';
+import {
+  collectUniqueGeneratedImageItems,
+  type GalleryImageItem,
+} from '@/lib/generated-image-assets';
 import {
   deleteGeneratedImages,
   parseDeleteImageTargets,
@@ -56,22 +59,97 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
 
   const characterId = params.get('characterId')?.trim() || '';
-  const query = params.get('q')?.trim() || '';
+  const query = params.get('q')?.trim().toLowerCase() || '';
   const fromMs = parseTimestampMs(params.get('from'), 'start');
   const toMs = parseTimestampMs(params.get('to'), 'end');
   const page = parsePositiveInt(params.get('page'), DEFAULT_PAGE);
   const pageSize = parsePositiveInt(params.get('pageSize'), DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
 
-  const result = queryGlobalImagesPage(db, {
-    characterId,
-    q: query,
-    fromMs,
-    toMs,
+  let sql = `
+    SELECT
+      messages.id AS messageId,
+      messages.created_at AS createdAt,
+      messages.metadata AS metadata,
+      conversations.id AS conversationId,
+      conversations.title AS conversationTitle,
+      conversations.character_id AS characterId,
+      characters.name AS characterName
+    FROM messages
+    INNER JOIN conversations ON conversations.id = messages.conversation_id
+    INNER JOIN characters ON characters.id = conversations.character_id
+    WHERE messages.role = 'assistant'
+      AND messages.metadata IS NOT NULL
+      AND messages.metadata LIKE '%"generatedImages"%'
+  `;
+  const sqlParams: unknown[] = [];
+
+  if (characterId) {
+    sql += ' AND conversations.character_id = ?';
+    sqlParams.push(characterId);
+  }
+
+  sql += ' ORDER BY messages.created_at DESC, messages.seq DESC';
+
+  const rows = db.prepare(sql).all(...sqlParams) as Array<{
+    messageId: string;
+    createdAt: string;
+    metadata: string;
+    conversationId: string;
+    conversationTitle: string;
+    characterId: string;
+    characterName: string;
+  }>;
+
+  const characterByConversation = new Map<string, { characterId: string; characterName: string }>();
+  for (const row of rows) {
+    if (!characterByConversation.has(row.conversationId)) {
+      characterByConversation.set(row.conversationId, {
+        characterId: row.characterId,
+        characterName: row.characterName,
+      });
+    }
+  }
+
+  const uniqueImages = collectUniqueGeneratedImageItems(rows);
+  const enriched: GalleryImageItem[] = [];
+
+  for (const item of uniqueImages) {
+    const owner = characterByConversation.get(item.conversationId);
+    if (!owner) continue;
+
+    if (query) {
+      const promptMatch = item.prompt.toLowerCase().includes(query);
+      const titleMatch = item.conversationTitle.toLowerCase().includes(query);
+      if (!promptMatch && !titleMatch) continue;
+    }
+
+    if (fromMs !== null || toMs !== null) {
+      const itemMs = parseTimestampMs(item.createdAt, 'exact');
+      if (itemMs === null) continue;
+      if (fromMs !== null && itemMs < fromMs) continue;
+      if (toMs !== null && itemMs > toMs) continue;
+    }
+
+    enriched.push({
+      ...item,
+      characterId: owner.characterId,
+      characterName: owner.characterName,
+    });
+  }
+
+  const total = enriched.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const offset = (page - 1) * pageSize;
+  const items = enriched.slice(offset, offset + pageSize);
+
+  return NextResponse.json({
+    items,
+    total,
     page,
     pageSize,
+    totalPages,
+    hasMore: offset + items.length < total,
   });
-
-  return NextResponse.json(result);
 }
 
 export async function DELETE(request: NextRequest) {

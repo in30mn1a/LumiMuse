@@ -1,20 +1,17 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { CharacterSummary } from '@/types';
 import type { UniqueGeneratedImageItem } from '@/lib/generated-image-assets';
 import {
-  DEFAULT_CHARACTER_IMAGE_PAGE_SIZE,
-  getCharacterImagePageCache,
-  invalidateCharacterImageListCache,
-  loadCharacterImagePage,
-  subscribeCharacterImagePage,
-  type CharacterImagePage,
+  getCharacterImageListCache,
+  loadCharacterImageList,
+  setCharacterImageListCache,
+  subscribeCharacterImageList,
 } from '@/lib/character-image-list-cache';
 import { forgetImageBlobs, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
 import { downloadImagesAsZip } from '@/lib/image-zip-download';
-import { DEFAULT_THUMBNAIL_WIDTH, getThumbnailUrlVariants, toThumbnailUrl, type ThumbnailWidth } from '@/lib/thumbnail-url';
 import { ChatIcon, ImageIcon, TrashIcon } from '@/components/ui/icons';
 import { ModalPagination } from '@/components/ui/PagePicker';
 import { useTranslation } from '@/lib/i18n-context';
@@ -22,7 +19,7 @@ import { formatTemplate } from '@/lib/i18n';
 import Modal from '@/components/ui/Modal';
 import IconButton from '@/components/ui/IconButton';
 
-const PAGE_SIZE = DEFAULT_CHARACTER_IMAGE_PAGE_SIZE;
+const PAGE_SIZE = 12;
 
 /** 大图控件只在紧凑视口隐藏，Tab 聚焦时仍可见。 */
 const PREVIEW_CONTROLS_HIDDEN_CLASS =
@@ -36,8 +33,6 @@ function isPageZoomed(): boolean {
 
 function CachedGalleryImage({
   url,
-  thumbnail,
-  thumbnailWidth,
   className,
   loading,
   alt,
@@ -45,22 +40,16 @@ function CachedGalleryImage({
   loadingLabel,
 }: {
   url: string;
-  thumbnail?: boolean;
-  thumbnailWidth?: ThumbnailWidth;
   className?: string;
   loading?: 'eager' | 'lazy';
   alt?: string;
   placeholderClassName?: string;
   loadingLabel?: string;
 }) {
-  const displayUrl = thumbnail
-    ? toThumbnailUrl(url, thumbnailWidth ?? DEFAULT_THUMBNAIL_WIDTH)
-    : url;
   return (
     <CachedGalleryImageInner
-      key={displayUrl}
+      key={url}
       url={url}
-      displayUrl={displayUrl}
       className={className}
       loading={loading}
       alt={alt}
@@ -72,7 +61,6 @@ function CachedGalleryImage({
 
 function CachedGalleryImageInner({
   url,
-  displayUrl,
   className,
   loading,
   alt = '',
@@ -80,25 +68,24 @@ function CachedGalleryImageInner({
   loadingLabel,
 }: {
   url: string;
-  displayUrl: string;
   className?: string;
   loading?: 'eager' | 'lazy';
   alt?: string;
   placeholderClassName?: string;
   loadingLabel?: string;
 }) {
-  const [src, setSrc] = useState(() => peekImageBlobUrl(displayUrl) || '');
+  const [src, setSrc] = useState(() => peekImageBlobUrl(url) || '');
 
   useEffect(() => {
     let cancelled = false;
-    void warmImageBlob(displayUrl).then((objectUrl) => {
+    void warmImageBlob(url).then((objectUrl) => {
       if (cancelled) return;
-      setSrc(objectUrl || displayUrl);
+      setSrc(objectUrl || url);
     });
     return () => {
       cancelled = true;
     };
-  }, [displayUrl]);
+  }, [url]);
 
   if (!src) {
     return (
@@ -158,90 +145,61 @@ export default function ImageManagerModal(props: Props) {
 
 type InnerProps = Omit<Props, 'open'>;
 
-function emptyPage(page = 1): CharacterImagePage {
-  return {
-    items: [],
-    total: 0,
-    page,
-    pageSize: PAGE_SIZE,
-    totalPages: 1,
-    hasMore: false,
-  };
-}
-
 /**
  * 角色图库管理弹窗内层。
- * 内部完全自管：服务端分页加载、跨页选中、批量删除、Lightbox 预览。
+ * 内部完全自管：加载、分页、选中、批量删除、Lightbox 预览。
  */
 function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatchDelete, showToast }: InnerProps) {
   const { t } = useTranslation();
   const characterId = character?.id ?? null;
-  const [page, setPage] = useState(1);
-  const [reloadToken, setReloadToken] = useState(0);
-  const [forceToken, setForceToken] = useState(0);
-
-  // 有缓存时秒开上次分页列表；无缓存才显示加载中（stale-while-revalidate）
-  const [pageData, setPageData] = useState<CharacterImagePage>(() => (
-    characterId ? (getCharacterImagePageCache(characterId, 1, PAGE_SIZE) ?? emptyPage(1)) : emptyPage(1)
+  // 有缓存时秒开上次列表；无缓存才显示加载中（stale-while-revalidate）
+  const [images, setImages] = useState<CharacterImage[]>(() => (
+    characterId ? (getCharacterImageListCache(characterId) ?? []) : []
   ));
-  const [settledKey, setSettledKey] = useState(() => (
-    characterId && getCharacterImagePageCache(characterId, 1, PAGE_SIZE) !== null
-      ? `${characterId}|1|0`
-      : ''
-  ));
-  const [selected, setSelected] = useState<Map<string, CharacterImage>>(() => new Map());
+  // 仅在「无任何可展示列表」时用整页 loading；已有缓存/已有图时静默对齐
+  const [loading, setLoading] = useState(() => {
+    if (!characterId) return false;
+    return getCharacterImageListCache(characterId) === null;
+  });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   // 手机上大图控件会挡住画面：默认隐藏，点一下图片切换显示
   const [previewControlsShown, setPreviewControlsShown] = useState(false);
   const previewTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [pageZoomed, setPageZoomed] = useState(isPageZoomed);
+  const [page, setPage] = useState(0);
   const [downloading, setDownloading] = useState(false);
 
-  const showToastRef = useRef(showToast);
-  const tRef = useRef(t);
-  useEffect(() => {
-    showToastRef.current = showToast;
-    tRef.current = t;
-  }, [showToast, t]);
+  const reload = useCallback(async (options?: { quiet?: boolean; force?: boolean }) => {
+    if (!characterId) return;
+    // quiet 或本地已有可展示列表时，不闪整页「加载中」
+    const shouldShowLoading = !options?.quiet && images.length === 0;
+    if (shouldShowLoading) setLoading(true);
+    try {
+      const data = await loadCharacterImageList(characterId, { force: options?.force });
+      setImages(data);
+    } catch {
+      showToast(t('chat.imageLoadFail'));
+    } finally {
+      setLoading(false);
+    }
+  }, [characterId, images.length, showToast, t]);
 
-  const requestKey = characterId ? `${characterId}|${page}|${reloadToken}` : '';
-  const loading = Boolean(characterId) && settledKey !== requestKey;
-
+  // 挂载时：有缓存 → quiet 后台对齐；无缓存 → 显示 loading 等首屏
   useEffect(() => {
     if (!characterId) return;
-    let cancelled = false;
-    const cached = getCharacterImagePageCache(characterId, page, PAGE_SIZE);
-    const shouldForce = forceToken > 0;
-    void (async () => {
-      if (cached && !shouldForce) {
-        setPageData(cached);
-        setSettledKey(requestKey);
-      }
-      try {
-        const data = await loadCharacterImagePage(characterId, {
-          page,
-          pageSize: PAGE_SIZE,
-          force: shouldForce,
-        });
-        if (cancelled) return;
-        setPageData(data);
-        setSettledKey(requestKey);
-      } catch {
-        if (cancelled) return;
-        setSettledKey(requestKey);
-        showToastRef.current(tRef.current('chat.imageLoadFail'));
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [characterId, forceToken, page, requestKey]);
+    const hasCache = getCharacterImageListCache(characterId) !== null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void reload({ quiet: hasCache });
+    // 仅在角色切换时拉一次；reload 身份会因 images.length 变化而变，不能放进 deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [characterId]);
 
-  // 与模块分页缓存同步（并发打开共享）
+  // 与模块缓存同步（删除后写回 / 并发打开共享）
   useEffect(() => {
     if (!characterId) return;
-    return subscribeCharacterImagePage(characterId, page, PAGE_SIZE, setPageData);
-  }, [characterId, page]);
+    return subscribeCharacterImageList(characterId, setImages);
+  }, [characterId]);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -251,22 +209,16 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
     return () => viewport.removeEventListener('resize', onResize);
   }, []);
 
-  const images = pageData.items;
-  const total = pageData.total;
-  const totalPages = Math.max(1, pageData.totalPages);
-  const allCurrentSelected = images.length > 0 && images.every(img => selected.has(img.url));
-
   const close = () => {
     setPreviewIndex(null);
-    setSelected(new Map());
-    setPage(1);
+    setSelected(new Set());
+    setPage(0);
     onClose();
   };
 
   const handleBatchDelete = async () => {
     if (selected.size === 0 || !character) return;
-    const selectedUrls = [...selected.keys()];
-    const items = selectedUrls.map(url => ({ url }));
+    const items = [...selected].map(url => ({ url }));
     try {
       const res = await fetch(`/api/characters/${character.id}/images`, {
         method: 'DELETE',
@@ -276,37 +228,20 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
       const data = await res.json() as { ok: boolean; deletedUrls?: string[] };
       if (!data.ok) throw new Error(t('chat.imageDeleteFail'));
       const deletedUrls = data.deletedUrls ?? [];
-      const selectedSet = new Set(selectedUrls);
-      setSelected(new Map());
+      setSelected(new Set());
       setPreviewIndex(null);
-
+      // 乐观写回缓存（抬高 epoch），再 force 拉权威列表，避免在飞 pre-delete GET 覆盖
       if (characterId) {
-        invalidateCharacterImageListCache(characterId);
-        const remainingOnPage = images.filter(img => !selectedSet.has(img.url));
-        const nextTotal = Math.max(0, total - selectedUrls.length);
-        setPageData(prev => ({
-          ...prev,
-          items: remainingOnPage,
-          total: nextTotal,
-          totalPages: Math.max(1, Math.ceil(nextTotal / PAGE_SIZE)),
-        }));
+        const remaining = images.filter(img => !selected.has(img.url));
+        setCharacterImageListCache(characterId, remaining);
+        setImages(remaining);
         try {
-          const urlsToForget = [
-            ...deletedUrls,
-            ...deletedUrls.flatMap(getThumbnailUrlVariants),
-          ];
-          await forgetImageBlobs(urlsToForget);
+          await forgetImageBlobs(deletedUrls);
         } catch (error) {
           console.warn('[image-cache] 图库删除已成功，但本地图片缓存失效失败：', error);
         }
-        const nextPage = remainingOnPage.length === 0 && page > 1 ? page - 1 : page;
-        setForceToken(token => token + 1);
-        if (nextPage !== page) {
-          setPage(nextPage);
-        } else {
-          setReloadToken(token => token + 1);
-        }
       }
+      await reload({ force: true, quiet: true });
       // 通知父组件刷新主消息列表（图片已从 metadata 中剥离）
       if (onAfterBatchDelete) await onAfterBatchDelete();
       showToast(formatTemplate(t('chat.imageBatchDeleted'), { count: items.length }), 'info');
@@ -319,7 +254,9 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
     if (selected.size === 0) return;
     setDownloading(true);
     try {
-      const selectedImages = [...selected.values()];
+      // 选中态以 img.url 为 key（与单选/全选/删除一致），这里必须同样用 url 过滤，
+      // 否则匹配不到任何图片，会导致打出空压缩包。
+      const selectedImages = images.filter(img => selected.has(img.url));
       const count = await downloadImagesAsZip(
         selectedImages,
         `lumimuse-${character?.name ?? 'images'}`,
@@ -332,6 +269,9 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
     }
   };
 
+  const totalPages = Math.max(1, Math.ceil(images.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages - 1);
+  const pageImages = images.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
   const previewImage = previewIndex !== null ? images[previewIndex] : null;
   const canPrev = previewIndex !== null && previewIndex > 0;
   const canNext = previewIndex !== null && previewIndex < images.length - 1;
@@ -373,7 +313,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border-light px-4 py-3 sm:px-5 sm:py-4">
             <div className="order-1 flex min-w-0 flex-1 items-center gap-3">
               <h3 className="section-title whitespace-nowrap text-lg">{t('chat.imageManagerTitle')}</h3>
-              <span className="chip whitespace-nowrap text-xs">{formatTemplate(t('chat.imageCount'), { count: total })}</span>
+              <span className="chip whitespace-nowrap text-xs">{formatTemplate(t('chat.imageCount'), { count: images.length })}</span>
             </div>
             <div className="order-3 flex w-full flex-wrap items-center justify-end gap-2 empty:hidden sm:order-2 sm:w-auto">
               {selected.size > 0 && (
@@ -404,19 +344,15 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
               {images.length > 0 && (
                 <button
                   onClick={() => {
-                    setSelected(prev => {
-                      const next = new Map(prev);
-                      if (allCurrentSelected) {
-                        for (const img of images) next.delete(img.url);
-                      } else {
-                        for (const img of images) next.set(img.url, img);
-                      }
-                      return next;
-                    });
+                    if (selected.size === images.length) {
+                      setSelected(new Set());
+                    } else {
+                      setSelected(new Set(images.map(img => img.url)));
+                    }
                   }}
                   className="soft-button soft-button-secondary whitespace-nowrap px-3 py-1.5 text-sm"
                 >
-                  {allCurrentSelected ? t('chat.imageUnselectAll') : t('chat.imageSelectAll')}
+                  {selected.size === images.length ? t('chat.imageUnselectAll') : t('chat.imageSelectAll')}
                 </button>
               )}
               <button onClick={close} className="rounded-xl p-2 text-text-muted hover:bg-warm-100" aria-label={t('common.close')}>
@@ -438,18 +374,18 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {images.map((img, indexInPage) => {
-                  const globalIndex = (page - 1) * PAGE_SIZE + indexInPage;
+                {pageImages.map((img, indexInPage) => {
+                  const globalIndex = currentPage * PAGE_SIZE + indexInPage;
                   const key = img.url;
                   const isSelected = selected.has(key);
                   const trimmedTitle = (img.conversationTitle ?? '').trim();
                   const positionLabel = formatTemplate(t('chat.imagePreviewAlt'), {
                     current: globalIndex + 1,
-                    total,
+                    total: images.length,
                   });
                   const imageAlt = trimmedTitle || positionLabel;
                   const viewLargeLabel = trimmedTitle
-                    ? `${t('chat.imageViewLarge')}: ${trimmedTitle} (${globalIndex + 1}/${total})`
+                    ? `${t('chat.imageViewLarge')}: ${trimmedTitle} (${globalIndex + 1}/${images.length})`
                     : `${t('chat.imageViewLarge')}: ${positionLabel}`;
                   return (
                     <div key={key} className="group relative aspect-square overflow-hidden rounded-xl">
@@ -458,13 +394,12 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                         className="focus-ring-photo-inset relative block h-full w-full rounded-xl"
                         onClick={() => {
                           setPreviewControlsShown(false);
-                          setPreviewIndex(indexInPage);
+                          setPreviewIndex(globalIndex);
                         }}
                         aria-label={viewLargeLabel}
                       >
                         <CachedGalleryImage
                           url={img.url}
-                          thumbnail
                           alt={imageAlt}
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                           // 首屏网格用 eager，避免 lazy 在弹窗刚打开时还不触发解码
@@ -480,9 +415,9 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                         onClick={e => {
                           e.stopPropagation();
                           setSelected(prev => {
-                            const next = new Map(prev);
+                            const next = new Set(prev);
                             if (next.has(key)) next.delete(key);
-                            else next.set(key, img);
+                            else next.add(key);
                             return next;
                           });
                         }}
@@ -520,16 +455,12 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
           </div>
 
           {/* 翻页栏 */}
-          {totalPages > 1 && (
+          {!loading && images.length > PAGE_SIZE && (
             <div className="shrink-0 border-t border-border-light px-2 py-3 sm:px-5">
               <ModalPagination
-                page={page}
+                page={currentPage + 1}
                 totalPages={totalPages}
-                onChange={target => {
-                  setPreviewIndex(null);
-                  setForceToken(0);
-                  setPage(target);
-                }}
+                onChange={target => setPage(target - 1)}
               />
             </div>
           )}
@@ -576,8 +507,8 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
                 url={previewImage.url}
                 className={`max-h-[84dvh] max-w-[90vw] rounded-2xl object-contain shadow-2xl ${previewTouchClass}`}
                 alt={formatTemplate(t('chat.imagePreviewAlt'), {
-                  current: (page - 1) * PAGE_SIZE + previewIndex! + 1,
-                  total,
+                  current: previewIndex! + 1,
+                  total: images.length,
                 })}
                 placeholderClassName={`flex h-[70dvh] w-[90vw] max-w-5xl items-center justify-center rounded-2xl bg-black/20 text-sm text-white/80 ${previewTouchClass}`}
                 loadingLabel={t('common.loading')}
@@ -602,7 +533,7 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
               }}
             >
               <span className="rounded-full bg-black/40 px-3 py-1 text-xs text-white/85 backdrop-blur-sm">
-                {(page - 1) * PAGE_SIZE + previewIndex! + 1} / {total}
+                {previewIndex! + 1} / {images.length}
               </span>
               <button
                 onClick={() => setPreviewIndex(null)}

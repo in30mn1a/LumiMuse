@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* 仅扫描源码，避免把隔离测试中 Chromium 的临时套接字注册为构建依赖。 */
+@import "tailwindcss" source("../");
 
 /* dark: 变体跟随应用内主题开关（html.dark），而不是操作系统的配色偏好 */
 @custom-variant dark (&:where(.dark, .dark *));

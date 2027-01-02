@@ -126,12 +126,7 @@ export function useNewChat({
       if (hasCharacterContext(originCharacterId)) {
         prependCharacterConversation(originCharacterId, conversation);
       } else {
-        writeCharacterContext(originCharacterId, {
-          conversations: [conversation],
-          totalConversations: 1,
-          hasMoreConversations: false,
-          memorySummary: EMPTY_MEMORY_SUMMARY,
-        });
+        writeCharacterContext(originCharacterId, { conversations: [conversation], memorySummary: EMPTY_MEMORY_SUMMARY });
       }
       if (isCurrent()) finishConversationListUpdate?.(originCharacterId);
       // 主开场白与备选开场白都必须取自补全后的完整详情 activeCharacter

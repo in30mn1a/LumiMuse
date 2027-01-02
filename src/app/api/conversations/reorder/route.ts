@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { readJsonObject } from '@/lib/request-json';
-import { CONVERSATION_LIST_ORDER } from '@/lib/conversation-order';
 
 /**
  * 批量更新某角色的对话排序
- * 请求体：{ character_id: string, ids: string[] }，按数组顺序写入 sort_order（0,1,2...）；
- * 若客户端只加载了前几页（ids 仅为子集），其余未加载会话保持原有相对顺序排在后面。
+ * 请求体：{ character_id: string, ids: string[] }，按数组顺序写入 sort_order（0,1,2...）
  */
 export async function PUT(request: NextRequest) {
   const body = await readJsonObject(request);
@@ -25,27 +23,21 @@ export async function PUT(request: NextRequest) {
   }
 
   const db = getDb();
-  const existingRows = db.prepare(
-    `SELECT id FROM conversations WHERE character_id = ? ORDER BY ${CONVERSATION_LIST_ORDER}`,
-  ).all(characterId) as { id: string }[];
-  const owned = new Set(existingRows.map(row => row.id));
+  const owned = new Set(
+    (db.prepare('SELECT id FROM conversations WHERE character_id = ?').all(characterId) as { id: string }[])
+      .map(row => row.id),
+  );
   // 只允许重排该角色自己的对话，防止误把别的角色的对话写进来
   if (!ids.every(id => owned.has(id))) {
     return NextResponse.json({ error: 'ids must belong to the character' }, { status: 400 });
   }
-
-  const orderedSet = new Set(ids);
-  const finalOrder = [
-    ...ids,
-    ...existingRows.map(row => row.id).filter(id => !orderedSet.has(id)),
-  ];
 
   const update = db.prepare('UPDATE conversations SET sort_order = ? WHERE id = ?');
   db.transaction((orderedIds: string[]) => {
     for (let i = 0; i < orderedIds.length; i++) {
       update.run(i, orderedIds[i]);
     }
-  })(finalOrder);
+  })(ids);
 
   return NextResponse.json({ ok: true });
 }

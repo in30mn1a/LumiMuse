@@ -203,25 +203,14 @@ function buildConversationPage(offset, limit) {
   return allConversations.slice(offset, offset + limit);
 }
 
-test('conversation loader fetches a single initial page, resolves deep-linked conversations on demand, and paginates on loadMore', async () => {
+test('conversation loader paginates character conversations until the preferred conversation is available', async () => {
   const originalFetch = global.fetch;
   const conversationRequests = [];
-  const detailRequests = [];
-  const memoryRequests = [];
 
   global.fetch = async input => {
     const url = new URL(String(input), 'http://test.local');
     if (url.pathname === '/api/memories') {
-      memoryRequests.push(url.search);
-      return jsonResponse({ count: 7, tokenEstimate: 210 });
-    }
-    if (url.pathname === '/api/conversations/conv-010') {
-      detailRequests.push(url.pathname);
-      return jsonResponse({
-        id: 'conv-010',
-        character_id: 'char-a',
-        title: 'Conversation 10',
-      });
+      return jsonResponse({ count: 0, tokenEstimate: 0 });
     }
     if (url.pathname === '/api/conversations') {
       conversationRequests.push(url.search);
@@ -261,28 +250,12 @@ test('conversation loader fetches a single initial page, resolves deep-linked co
 
     runtime.render();
     await new Promise(resolve => setTimeout(resolve, 20));
-    runtime.render();
 
     assert.equal(runtime.current.activeConvId, 'conv-010');
-    assert.equal(runtime.current.activeConversation?.id, 'conv-010');
-    assert.equal(runtime.current.activeConversation?.title, 'Conversation 10');
-    assert.equal(runtime.current.conversations.length, 20);
-    assert.equal(runtime.current.totalConversations, 120);
-    assert.equal(runtime.current.hasMoreConversations, true);
-    assert.deepEqual(runtime.current.memorySummary, { count: 7, tokenEstimate: 210 });
-    assert.deepEqual(conversationRequests, ['?character_id=char-a&limit=20&offset=0']);
-    assert.deepEqual(detailRequests, ['/api/conversations/conv-010']);
-    assert.deepEqual(memoryRequests, ['?character_id=char-a&summary=1']);
-
-    await runtime.current.loadMoreConversations();
-    runtime.render();
-
-    assert.equal(runtime.current.conversations.length, 40);
-    assert.equal(runtime.current.totalConversations, 120);
-    assert.equal(runtime.current.hasMoreConversations, true);
+    assert.equal(runtime.current.conversations.length, 120);
     assert.deepEqual(conversationRequests, [
-      '?character_id=char-a&limit=20&offset=0',
-      '?character_id=char-a&limit=20&offset=20',
+      '?character_id=char-a&limit=100&offset=0',
+      '?character_id=char-a&limit=100&offset=100',
     ]);
   } finally {
     global.fetch = originalFetch;
@@ -349,7 +322,7 @@ test('touchConversation bumps updated_at in place without reordering or fetching
 
     runtime.current.touchConversation('conv-target', '2026-07-13T12:00:00.000Z');
 
-    assert.equal(fetchCalls.length, fetchesBeforeTouch, 'touchConversation must not fetch conversations or memories');
+    assert.equal(fetchCalls.length, fetchesBeforeTouch, 'touchConversation must not fetch conversations or the memory summary');
     assert.deepEqual(runtime.current.conversations.map(item => item.id), ['conv-old', 'conv-target'], 'drag order must survive a chat bump');
     assert.equal(runtime.current.conversations[1].updated_at, '2026-07-13T12:00:00.000Z');
     assert.equal(runtime.current.conversations[1].title, 'Target');
@@ -421,14 +394,7 @@ function createConversationOrderHarness(t, { withCache = true } = {}) {
   const clearMessagesRef = { current: () => {} };
   const clearStreamingTextRef = { current: () => {} };
   cache.clearCharacterContext();
-  if (withCache) {
-    cache.writeCharacterContext(character.id, {
-      conversations: rows,
-      totalConversations: rows.length,
-      hasMoreConversations: false,
-      memorySummary: { count: 0, tokenEstimate: 0 },
-    });
-  }
+  if (withCache) cache.writeCharacterContext(character.id, { conversations: rows, memorySummary: { count: 0, tokenEstimate: 0 } });
   global.fetch = async (input, options) => {
     const url = new URL(String(input), 'http://test.local');
     if (url.pathname === '/api/memories') return jsonResponse(memorySummary);
@@ -477,7 +443,7 @@ function createConversationOrderHarness(t, { withCache = true } = {}) {
       conversationId = nextConversationId;
       runtime.render();
     },
-    setMemorySummary(summary) {
+    setMemoryResponse(summary) {
       memorySummary = summary;
     },
   };
@@ -511,12 +477,7 @@ test('conversation reorder discards an older revalidate without leaving loadingT
   await harness.waitForRead(1);
   assert.equal(runtime.current.loadingThread, true);
   // 在已有本地列表可用、首次网络读取尚未完成时进行排序。
-  cache.writeCharacterContext('char-order', {
-    conversations: rows,
-    totalConversations: rows.length,
-    hasMoreConversations: false,
-    memorySummary: { count: 0, tokenEstimate: 0 },
-  });
+  cache.writeCharacterContext('char-order', { conversations: rows, memorySummary: { count: 0, tokenEstimate: 0 } });
   const saving = runtime.current.reorderConversations(['b', 'c', 'a'], ['a', 'b', 'c']);
   writes[0].resolve(jsonResponse({ ok: true }));
   await saving;
@@ -581,8 +542,8 @@ test('conversation refresh waits or refetches after sorting and selects the new 
         await harness.resolveRead(1);
         assert.deepEqual(runtime.current.conversations.map(item => item.id), ['b', 'c', 'a']);
       }
-      const freshSummary = { count: 1, tokenEstimate: 42 };
-      harness.setMemorySummary(freshSummary);
+      const freshSummary = { count: 3, tokenEstimate: 42 };
+      harness.setMemoryResponse(freshSummary);
       writes[0].resolve(jsonResponse({ ok: true }));
       await saving;
       await new Promise(resolve => setImmediate(resolve));
@@ -740,9 +701,7 @@ test('conversation loader applies character context cache before network resolve
         updated_at: '2026-07-01T00:00:00.000Z',
       },
     ],
-    totalConversations: 1,
-    hasMoreConversations: false,
-    memorySummary: { count: 2, tokenEstimate: 88 },
+    memorySummary: { count: 1, tokenEstimate: 10 },
   });
 
   let releaseNetwork;
@@ -756,7 +715,7 @@ test('conversation loader applies character context cache before network resolve
     await networkGate;
     networkReached = true;
     if (url.pathname === '/api/memories') {
-      return jsonResponse({ count: 3, tokenEstimate: 120 });
+      return jsonResponse({ count: 2, tokenEstimate: 20 });
     }
     if (url.pathname === '/api/conversations') {
       return jsonResponse([
@@ -802,7 +761,7 @@ test('conversation loader applies character context cache before network resolve
     assert.equal(networkReached, false, 'network must still be gated');
     assert.equal(runtime.current.activeConvId, 'conv-cached');
     assert.equal(runtime.current.conversations[0]?.id, 'conv-cached');
-    assert.deepEqual(runtime.current.memorySummary, { count: 2, tokenEstimate: 88 });
+    assert.deepEqual(runtime.current.memorySummary, { count: 1, tokenEstimate: 10 });
     assert.equal(runtime.current.loadingThread, false);
 
     releaseNetwork();
@@ -811,7 +770,7 @@ test('conversation loader applies character context cache before network resolve
 
     assert.equal(runtime.current.activeConvId, 'conv-network');
     assert.equal(runtime.current.conversations[0]?.id, 'conv-network');
-    assert.deepEqual(runtime.current.memorySummary, { count: 3, tokenEstimate: 120 });
+    assert.deepEqual(runtime.current.memorySummary, { count: 2, tokenEstimate: 20 });
   } finally {
     global.fetch = originalFetch;
     clearCharacterContext();
@@ -968,9 +927,7 @@ test('conversation loader falls back to persisted character context after browse
               updated_at: '2026-07-01T00:00:00.000Z',
             },
           ],
-          totalConversations: 1,
-          hasMoreConversations: false,
-          memorySummary: { count: 4, tokenEstimate: 150 },
+          memorySummary: { count: 1, tokenEstimate: 10 },
           savedAt: 100,
         },
       }];
@@ -990,7 +947,7 @@ test('conversation loader falls back to persisted character context after browse
     await networkGate;
     networkReached = true;
     if (url.pathname === '/api/memories') {
-      return jsonResponse({ count: 5, tokenEstimate: 200 });
+      return jsonResponse({ count: 0, tokenEstimate: 0 });
     }
     if (url.pathname === '/api/conversations') {
       return jsonResponse([
@@ -1036,7 +993,7 @@ test('conversation loader falls back to persisted character context after browse
     assert.equal(networkReached, false, 'network must still be gated');
     assert.equal(runtime.current.activeConvId, 'conv-idb');
     assert.equal(runtime.current.conversations[0]?.id, 'conv-idb');
-    assert.deepEqual(runtime.current.memorySummary, { count: 4, tokenEstimate: 150 });
+    assert.deepEqual(runtime.current.memorySummary, { count: 1, tokenEstimate: 10 });
     assert.equal(runtime.current.loadingThread, false);
 
     releaseNetwork();
@@ -1068,12 +1025,7 @@ test('conversation loader keeps a manual selection when revalidate resolves late
     created_at: '2026-07-01T00:00:00.000Z',
     updated_at: '2026-07-01T00:00:00.000Z',
   }));
-  writeCharacterContext('char-keep', {
-    conversations: cachedConversations,
-    totalConversations: cachedConversations.length,
-    hasMoreConversations: false,
-    memorySummary: { count: 0, tokenEstimate: 0 },
-  });
+  writeCharacterContext('char-keep', { conversations: cachedConversations, memorySummary: { count: 0, tokenEstimate: 0 } });
 
   let releaseNetwork;
   const networkGate = new Promise(resolve => { releaseNetwork = resolve; });

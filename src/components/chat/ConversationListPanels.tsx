@@ -95,10 +95,6 @@ function ConversationItem({ conversation, active, reorderDisabled, onClick }: Co
 interface DrawerProps {
   open: boolean;
   conversations: Conversation[];
-  totalConversations?: number;
-  hasMore?: boolean;
-  loadingMore?: boolean;
-  onLoadMore?: () => void;
   activeConvId: string | null;
   onSelect: (id: string) => void;
   onNewChat?: () => void;
@@ -112,22 +108,8 @@ interface DrawerProps {
  * 对话切换抽屉（全断点）：
  * <lg 从底部滑出的抽屉；lg+ 居中弹窗（入口是 ChatHeader 的标题与侧栏的「全部 N 个对话」）。
  */
-export function ConversationDrawer({
-  open,
-  conversations,
-  totalConversations,
-  hasMore = false,
-  loadingMore = false,
-  onLoadMore,
-  activeConvId,
-  onSelect,
-  onNewChat,
-  onReorder,
-  reorderPending = false,
-  onClose,
-}: DrawerProps) {
+export function ConversationDrawer({ open, conversations, activeConvId, onSelect, onNewChat, onReorder, reorderPending = false, onClose }: DrawerProps) {
   const { t } = useTranslation();
-  const totalCount = Math.max(totalConversations ?? conversations.length, conversations.length);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 6 } }),
@@ -150,14 +132,6 @@ export function ConversationDrawer({
     onReorder(arrayMove(previousIds, oldIndex, newIndex), previousIds);
   };
 
-  const handleListScroll = (event: React.UIEvent<HTMLDivElement>) => {
-    if (!hasMore || loadingMore || !onLoadMore) return;
-    const { scrollTop, clientHeight, scrollHeight } = event.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight <= 64) {
-      onLoadMore();
-    }
-  };
-
   return (
     <Modal
       open={open}
@@ -175,7 +149,7 @@ export function ConversationDrawer({
         <div className="mb-3 flex items-center justify-between">
           <p className="text-sm font-semibold text-text-primary">
             {t('chat.quickResume')}
-            <span className="ml-1.5 font-normal text-text-muted">({totalCount})</span>
+            <span className="ml-1.5 font-normal text-text-muted">({conversations.length})</span>
           </p>
           <button
             onClick={onClose}
@@ -187,10 +161,7 @@ export function ConversationDrawer({
             </svg>
           </button>
         </div>
-        <div
-          onScroll={handleListScroll}
-          className="max-h-[55dvh] space-y-2 overflow-y-auto pb-1"
-        >
+        <div className="max-h-[55dvh] space-y-2 overflow-y-auto pb-1">
           {onNewChat && (
             <button
               type="button"
@@ -222,16 +193,6 @@ export function ConversationDrawer({
               </div>
             </SortableContext>
           </DndContext>
-          {hasMore && onLoadMore && (
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={onLoadMore}
-              className="flex min-h-11 w-full items-center justify-center rounded-2xl border border-border-light bg-surface/75 px-3 text-sm font-medium text-text-secondary transition-colors hover:bg-surface hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {loadingMore ? t('chat.loadingMoreConversations') : t('chat.loadMoreConversations')}
-            </button>
-          )}
           {conversations.length === 0 && (
             <div className="rounded-2xl border border-dashed border-border-light px-4 py-8 text-center text-sm text-text-muted">
               {t('chat.noConversationBody')}

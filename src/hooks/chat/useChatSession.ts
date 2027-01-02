@@ -8,7 +8,6 @@ import type { ReplySuggestionStatus } from '@/lib/reply-suggestions';
 import { fetchReplySuggestionsRefresh } from '@/lib/chat-stream-client';
 import { fetchCharacterMemorySummary } from '@/lib/memory-list-client';
 import { updateCharacterMemorySummary } from '@/lib/character-context-cache';
-import { getErrorMessage } from '@/lib/http';
 import { useConversationRuntime } from './useConversationRuntime';
 import { useConversationLoader } from '@/hooks/chat/useConversationLoader';
 import { useMessagePaging } from '@/hooks/chat/useMessagePaging';
@@ -292,14 +291,6 @@ export function useChatSession({
     navigation: {
       activeConvId,
       conversations: loader.conversations,
-      totalConversations: loader.totalConversations,
-      hasMore: loader.hasMoreConversations,
-      loadingMore: loader.loadingMoreConversations,
-      onLoadMore: () => {
-        loader.loadMoreConversations().catch(error => {
-          showToast(`${t('common.loadFailed')}: ${getErrorMessage(error)}`, 'error');
-        });
-      },
       onSelect: requestConversationSelection,
       onNewChat: requestNewChat,
       reorderPending: loader.reorderingConversations,

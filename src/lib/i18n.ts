@@ -101,8 +101,6 @@ const translations: Record<Lang, Record<string, string>> = {
     'chat.emptyConversationBody': '先发送一句话，看看这个角色会如何回应。',
     'chat.loadingOlder': '正在加载更早消息...',
     'chat.loadOlder': '↑ 加载更早消息',
-    'chat.loadMoreConversations': '加载更多对话',
-    'chat.loadingMoreConversations': '正在加载更多对话...',
 
     'input.send': '发送',
     'input.stop': '停止',
@@ -1646,8 +1644,6 @@ const translations: Record<Lang, Record<string, string>> = {
     'chat.emptyConversationBody': 'Send the first message and see how the character responds.',
     'chat.loadingOlder': 'Loading earlier messages...',
     'chat.loadOlder': '↑ Load earlier messages',
-    'chat.loadMoreConversations': 'Load more chats',
-    'chat.loadingMoreConversations': 'Loading more chats...',
 
     'input.send': 'Send',
     'input.stop': 'Stop',

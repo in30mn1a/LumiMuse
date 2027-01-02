@@ -157,7 +157,7 @@ export function useMemoryTaskPolling({
                   !controller.signal.aborted
                   && memoryRefreshSeqByCharRef.current.get(originCharacterId) === refreshSeq
                 ) {
-                  // 写入角色上下文缓存后，同角色下所有对话（含中途切过去的兄弟对话）都会自动刷新记忆计数与估算
+                  // 写入角色上下文缓存后，同角色下所有对话（含中途切过去的兄弟对话）都会自动刷新记忆列表
                   updateCharacterMemorySummary(originCharacterId, summary);
                 }
               } catch (error) {

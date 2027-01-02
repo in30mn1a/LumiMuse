@@ -32,11 +32,9 @@ require.extensions['.ts'] = function loadTs(module, filename) {
 };
 
 const {
-  EMPTY_MEMORY_SUMMARY,
   MAX_CACHED_CHARACTER_CONTEXTS,
   __getCharacterContextCacheSizeForTests,
   __setCharacterContextPersistenceForTests,
-  appendCharacterConversations,
   clearCharacterContext,
   hasCharacterContext,
   isValidCharacterContextSnapshot,
@@ -80,8 +78,8 @@ function conv(id, characterId = 'char-a') {
   };
 }
 
-function summary(count, tokenEstimate = count * 10) {
-  return { count, tokenEstimate };
+function summary(count) {
+  return { count, tokenEstimate: count * 10 };
 }
 
 test('character context returns null before write', () => {
@@ -93,82 +91,58 @@ test('character context stores independent snapshots per character', () => {
   clearCharacterContext();
   writeCharacterContext('char-a', {
     conversations: [conv('c1')],
-    totalConversations: 5,
-    hasMoreConversations: true,
-    memorySummary: summary(3, 42),
+    memorySummary: summary(1),
   });
   writeCharacterContext('char-b', {
     conversations: [conv('c2', 'char-b')],
-    totalConversations: 1,
-    hasMoreConversations: false,
-    memorySummary: summary(7, 99),
+    memorySummary: summary(2),
   });
 
   const a = readCharacterContext('char-a');
   const b = readCharacterContext('char-b');
   assert.equal(a.conversations[0].id, 'c1');
-  assert.equal(a.totalConversations, 5);
-  assert.equal(a.hasMoreConversations, true);
-  assert.deepEqual(a.memorySummary, { count: 3, tokenEstimate: 42 });
+  assert.deepEqual(a.memorySummary, summary(1));
   assert.equal(b.conversations[0].id, 'c2');
-  assert.equal(b.totalConversations, 1);
-  assert.equal(b.hasMoreConversations, false);
-  assert.deepEqual(b.memorySummary, { count: 7, tokenEstimate: 99 });
+  assert.deepEqual(b.memorySummary, summary(2));
 });
 
-test('character context snapshots are defensive copies without structuredClone', () => {
+test('character context snapshots are defensive copies', () => {
   clearCharacterContext();
   const conversations = [conv('c1')];
-  const memorySummary = summary(2, 30);
+  const memorySummary = summary(1);
   writeCharacterContext('char-a', { conversations, memorySummary });
 
   conversations[0].title = 'mutated';
-  memorySummary.count = 999;
+  memorySummary.count = 99;
 
   const cached = readCharacterContext('char-a');
   assert.equal(cached.conversations[0].title, 'c1');
-  assert.deepEqual(cached.memorySummary, { count: 2, tokenEstimate: 30 });
+  assert.deepEqual(cached.memorySummary, summary(1));
 
   cached.conversations[0].title = 'caller-mut';
-  cached.memorySummary.tokenEstimate = 999;
   assert.equal(readCharacterContext('char-a').conversations[0].title, 'c1');
-  assert.deepEqual(readCharacterContext('char-a').memorySummary, { count: 2, tokenEstimate: 30 });
 });
 
-test('update helpers patch one side without wiping the other and track pagination counts', () => {
+test('update helpers patch one side without wiping the other', () => {
   clearCharacterContext();
   writeCharacterContext('char-a', {
     conversations: [conv('c1')],
-    totalConversations: 3,
-    hasMoreConversations: true,
-    memorySummary: summary(1, 15),
+    memorySummary: summary(1),
   });
   prependCharacterConversation('char-a', conv('c2'));
   assert.deepEqual(readCharacterContext('char-a').conversations.map(c => c.id), ['c2', 'c1']);
-  assert.equal(readCharacterContext('char-a').totalConversations, 4);
-  assert.equal(readCharacterContext('char-a').hasMoreConversations, true);
-  assert.deepEqual(readCharacterContext('char-a').memorySummary, { count: 1, tokenEstimate: 15 });
+  assert.deepEqual(readCharacterContext('char-a').memorySummary, summary(1));
 
-  appendCharacterConversations('char-a', [conv('c1'), conv('c3'), conv('c4'), conv('other', 'char-b')], {
-    totalConversations: 4,
-    hasMoreConversations: false,
-  });
-  assert.deepEqual(readCharacterContext('char-a').conversations.map(c => c.id), ['c2', 'c1', 'c3', 'c4']);
-  assert.equal(readCharacterContext('char-a').totalConversations, 4);
-  assert.equal(readCharacterContext('char-a').hasMoreConversations, false);
-
-  updateCharacterMemorySummary('char-a', summary(9, 120));
-  assert.deepEqual(readCharacterContext('char-a').memorySummary, { count: 9, tokenEstimate: 120 });
-  assert.deepEqual(readCharacterContext('char-a').conversations.map(c => c.id), ['c2', 'c1', 'c3', 'c4']);
+  updateCharacterMemorySummary('char-a', summary(9));
+  assert.deepEqual(readCharacterContext('char-a').memorySummary, summary(9));
+  assert.deepEqual(readCharacterContext('char-a').conversations.map(c => c.id), ['c2', 'c1']);
 });
 
 test('targeted conversation helpers mutate only matching entries', () => {
   clearCharacterContext();
   writeCharacterContext('char-a', {
     conversations: [conv('c1'), conv('c2'), conv('c3')],
-    totalConversations: 5,
-    hasMoreConversations: true,
-    memorySummary: summary(2, 20),
+    memorySummary: summary(1),
   });
 
   patchCharacterConversation('char-a', 'c2', { title: 'renamed', ignore_memory: 1 });
@@ -189,9 +163,7 @@ test('targeted conversation helpers mutate only matching entries', () => {
   removeCharacterConversation('char-a', 'c1');
   snapshot = readCharacterContext('char-a');
   assert.deepEqual(snapshot.conversations.map(c => c.id), ['c3', 'c2']);
-  assert.equal(snapshot.totalConversations, 4);
-  assert.equal(snapshot.hasMoreConversations, true);
-  assert.deepEqual(snapshot.memorySummary, { count: 2, tokenEstimate: 20 }, 'memorySummary untouched by conversation helpers');
+  assert.deepEqual(snapshot.memorySummary, summary(1), 'memory summary untouched by conversation helpers');
 });
 
 test('targeted helpers are no-ops for missing entries, missing conversations, or cross-character data', () => {
@@ -199,22 +171,20 @@ test('targeted helpers are no-ops for missing entries, missing conversations, or
 
   // 条目不存在（未加载过 / 已被 LRU 淘汰）时全部 no-op，不得凭空创建半空快照
   prependCharacterConversation('char-none', conv('c1', 'char-none'));
-  appendCharacterConversations('char-none', [conv('c2', 'char-none')], { totalConversations: 1, hasMoreConversations: false });
   patchCharacterConversation('char-none', 'c1', { title: 'x' });
   removeCharacterConversation('char-none', 'c1');
   touchCharacterConversation('char-none', 'c1', '2026-07-19T12:00:00.000Z');
-  updateCharacterMemorySummary('char-none', summary(1, 10));
+  updateCharacterMemorySummary('char-none', summary(1));
   assert.equal(hasCharacterContext('char-none'), false);
   assert.equal(__getCharacterContextCacheSizeForTests(), 0);
 
-  writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: summary(1, 10) });
+  writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: summary(1) });
 
-  // 跨角色数据与非法摘要拒绝写入
+  // 跨角色数据拒绝写入（防止「切走后迟到的响应」把 B 的数据写进 A 的缓存）
   prependCharacterConversation('char-a', conv('cb', 'char-b'));
-  updateCharacterMemorySummary('char-a', { count: -1, tokenEstimate: 10 });
   const snapshot = readCharacterContext('char-a');
   assert.deepEqual(snapshot.conversations.map(c => c.id), ['c1']);
-  assert.deepEqual(snapshot.memorySummary, { count: 1, tokenEstimate: 10 });
+  assert.deepEqual(snapshot.memorySummary, summary(1));
 
   // 目标会话不在缓存列表中时 no-op
   patchCharacterConversation('char-a', 'c-missing', { title: 'x' });
@@ -228,7 +198,7 @@ test('character context enforces LRU max size', () => {
   for (let i = 0; i < MAX_CACHED_CHARACTER_CONTEXTS + 3; i += 1) {
     writeCharacterContext(`char-${i}`, {
       conversations: [conv(`c-${i}`, `char-${i}`)],
-      memorySummary: EMPTY_MEMORY_SUMMARY,
+      memorySummary: summary(0),
     });
   }
   assert.equal(__getCharacterContextCacheSizeForTests(), MAX_CACHED_CHARACTER_CONTEXTS);
@@ -238,8 +208,8 @@ test('character context enforces LRU max size', () => {
 
 test('clearCharacterContext removes one or all', () => {
   clearCharacterContext();
-  writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: EMPTY_MEMORY_SUMMARY });
-  writeCharacterContext('char-b', { conversations: [conv('c2', 'char-b')], memorySummary: EMPTY_MEMORY_SUMMARY });
+  writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: summary(0) });
+  writeCharacterContext('char-b', { conversations: [conv('c2', 'char-b')], memorySummary: summary(0) });
   clearCharacterContext('char-a');
   assert.equal(readCharacterContext('char-a'), null);
   assert.ok(readCharacterContext('char-b'));
@@ -250,41 +220,18 @@ test('clearCharacterContext removes one or all', () => {
 test('hasCharacterContext reports presence without copying', () => {
   clearCharacterContext();
   assert.equal(hasCharacterContext('char-a'), false);
-  writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: EMPTY_MEMORY_SUMMARY });
+  writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: summary(0) });
   assert.equal(hasCharacterContext('char-a'), true);
 });
 
-test('isValidCharacterContextSnapshot validates new shape and rejects legacy memories[] snapshots', () => {
-  assert.equal(
-    isValidCharacterContextSnapshot({
-      conversations: [],
-      totalConversations: 0,
-      hasMoreConversations: false,
-      memorySummary: { count: 0, tokenEstimate: 0 },
-    }),
-    true,
-  );
-  // Legacy IndexedDB snapshot shape must be rejected so it refreshes cleanly from server
+test('isValidCharacterContextSnapshot requires conversations and a valid memory summary', () => {
+  // 旧版快照带的是 memories 数组，应跳过并由网络刷新
   assert.equal(isValidCharacterContextSnapshot({ conversations: [], memories: [] }), false);
+  assert.equal(isValidCharacterContextSnapshot({ conversations: [], memorySummary: { count: Number.NaN, tokenEstimate: 0 } }), false);
+  assert.equal(isValidCharacterContextSnapshot({ conversations: [], memorySummary: summary(0) }), true);
   assert.equal(isValidCharacterContextSnapshot({ conversations: [] }), false);
-  assert.equal(
-    isValidCharacterContextSnapshot({
-      conversations: [conv('c1')],
-      totalConversations: 0,
-      hasMoreConversations: false,
-      memorySummary: { count: 0, tokenEstimate: 0 },
-    }),
-    false,
-  );
-  assert.equal(
-    isValidCharacterContextSnapshot({
-      conversations: [],
-      totalConversations: 0,
-      hasMoreConversations: false,
-      memorySummary: { count: -1, tokenEstimate: 0 },
-    }),
-    false,
-  );
+  assert.equal(isValidCharacterContextSnapshot({ memorySummary: summary(0) }), false);
+  assert.equal(isValidCharacterContextSnapshot({ conversations: 'x', memorySummary: summary(0) }), false);
 });
 
 test('write paths schedule write-through persistence', () => {
@@ -292,20 +239,14 @@ test('write paths schedule write-through persistence', () => {
   const fake = createRecordingPersistence();
   __setCharacterContextPersistenceForTests(fake);
   try {
-    writeCharacterContext('char-a', {
-      conversations: [conv('c1')],
-      totalConversations: 1,
-      hasMoreConversations: false,
-      memorySummary: summary(1, 10),
-    });
+    writeCharacterContext('char-a', { conversations: [conv('c1')], memorySummary: summary(1) });
     prependCharacterConversation('char-a', conv('c2'));
-    updateCharacterMemorySummary('char-a', summary(2, 25));
+    updateCharacterMemorySummary('char-a', summary(2));
 
     assert.equal(fake.calls.schedulePut.length, 3);
     assert.ok(fake.calls.schedulePut.every(call => call.id === 'char-a'));
-    assert.deepEqual(fake.calls.schedulePut[2].snapshot.memorySummary, { count: 2, tokenEstimate: 25 });
+    assert.deepEqual(fake.calls.schedulePut[2].snapshot.memorySummary, summary(2));
     assert.deepEqual(fake.calls.schedulePut[2].snapshot.conversations.map(c => c.id), ['c2', 'c1']);
-    assert.equal(fake.calls.schedulePut[2].snapshot.totalConversations, 2);
   } finally {
     resetPersistenceToNoop();
     clearCharacterContext();
@@ -318,7 +259,7 @@ test('clear and LRU eviction propagate to persistence', () => {
   __setCharacterContextPersistenceForTests(fake);
   try {
     for (let i = 0; i <= MAX_CACHED_CHARACTER_CONTEXTS; i += 1) {
-      writeCharacterContext(`char-${i}`, { conversations: [], memorySummary: EMPTY_MEMORY_SUMMARY });
+      writeCharacterContext(`char-${i}`, { conversations: [], memorySummary: summary(0) });
     }
     assert.deepEqual(fake.calls.remove, ['char-0']);
 
@@ -343,9 +284,7 @@ test('readCharacterContextAsync hydrates missing keys without overriding memory 
         id: 'char-persisted',
         snapshot: {
           conversations: [conv('c-persisted', 'char-persisted')],
-          totalConversations: 12,
-          hasMoreConversations: true,
-          memorySummary: summary(4, 60),
+          memorySummary: summary(1),
           savedAt: 100,
         },
       },
@@ -353,25 +292,19 @@ test('readCharacterContextAsync hydrates missing keys without overriding memory 
         id: 'char-live',
         snapshot: {
           conversations: [conv('c-stale', 'char-live')],
-          totalConversations: 1,
-          hasMoreConversations: false,
-          memorySummary: EMPTY_MEMORY_SUMMARY,
+          memorySummary: summary(0),
           savedAt: 100,
         },
       },
     ]);
     writeCharacterContext('char-live', {
       conversations: [conv('c-fresh', 'char-live')],
-      totalConversations: 1,
-      hasMoreConversations: false,
-      memorySummary: summary(1, 5),
+      memorySummary: summary(0),
     });
 
     const persisted = await readCharacterContextAsync('char-persisted');
     assert.equal(persisted.conversations[0].id, 'c-persisted');
-    assert.equal(persisted.totalConversations, 12);
-    assert.equal(persisted.hasMoreConversations, true);
-    assert.deepEqual(persisted.memorySummary, { count: 4, tokenEstimate: 60 });
+    assert.deepEqual(persisted.memorySummary, { count: 1, tokenEstimate: 10 });
 
     const live = await readCharacterContextAsync('char-live');
     assert.equal(live.conversations[0].id, 'c-fresh');

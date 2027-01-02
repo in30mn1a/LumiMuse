@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CharacterDisplay, Conversation } from '@/types';
-import { expectOkResponse, parseJsonArrayResponse, parseJsonResponse } from '@/lib/http';
+import { expectOkResponse, parseJsonArrayResponse } from '@/lib/http';
 import {
   EMPTY_MEMORY_SUMMARY,
-  appendCharacterConversations,
   getCharacterContextSnapshot,
   hasCharacterContext,
   hydrateCharacterContext,
@@ -18,68 +17,32 @@ import { chatRuntimeStore } from '@/lib/chat-runtime-store';
 import { fetchCharacterMemorySummary } from '@/lib/memory-list-client';
 
 const EMPTY_CONVERSATIONS: Conversation[] = [];
-const CONVERSATION_PAGE_LIMIT = 20;
+const CONVERSATION_PAGE_LIMIT = 100;
 const noopSubscribe = () => () => {};
-
-type ConversationPageResult = {
-  conversations: Conversation[];
-  totalConversations: number;
-  hasMoreConversations: boolean;
-};
 
 function getConversationLoadErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function parseTotalCountHeader(value: string | null, fallback: number): number {
-  if (value === null) return fallback;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
-  return Math.max(Math.floor(parsed), fallback);
-}
+async function fetchCharacterConversations(characterId: string): Promise<Conversation[]> {
+  const conversations: Conversation[] = [];
+  let offset = 0;
 
-async function fetchCharacterConversationPage(
-  characterId: string,
-  offset = 0,
-  limit = CONVERSATION_PAGE_LIMIT,
-): Promise<ConversationPageResult> {
-  const params = new URLSearchParams({
-    character_id: characterId,
-    limit: String(limit),
-    offset: String(offset),
-  });
-  const response = await fetch(`/api/conversations?${params.toString()}`);
-  const conversations = await parseJsonArrayResponse<Conversation>(response);
-  const minTotal = offset + conversations.length;
-  const totalConversations = parseTotalCountHeader(response.headers.get('X-Total-Count'), minTotal);
-  const hasMoreHeader = response.headers.get('X-Has-More');
-  const hasMoreConversations = conversations.length > 0 && (
-    hasMoreHeader !== null
-      ? hasMoreHeader === 'true'
-      : minTotal < totalConversations
-  );
+  while (true) {
+    const params = new URLSearchParams({
+      character_id: characterId,
+      limit: String(CONVERSATION_PAGE_LIMIT),
+      offset: String(offset),
+    });
+    const response = await fetch(`/api/conversations?${params.toString()}`);
+    const page = await parseJsonArrayResponse<Conversation>(response);
+    conversations.push(...page);
 
-  return {
-    conversations,
-    totalConversations,
-    hasMoreConversations,
-  };
-}
-
-async function fetchConversationDetail(
-  conversationId: string,
-  characterId: string,
-): Promise<Conversation | null> {
-  try {
-    const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}`);
-    if (!response.ok) return null;
-    const conversation = await parseJsonResponse<Conversation>(response);
-    if (!conversation || typeof conversation.id !== 'string' || conversation.character_id !== characterId) {
-      return null;
+    if (page.length === 0 || response.headers.get('X-Has-More') !== 'true') {
+      return conversations;
     }
-    return conversation;
-  } catch {
-    return null;
+
+    offset += page.length;
   }
 }
 
@@ -87,19 +50,12 @@ function resolveActiveConversationId(
   conversationList: readonly Conversation[],
   preferredConversationId: string | null,
   fallbackConversationId: string | null = null,
-  externalConversationId: string | null = null,
 ): string | null {
-  if (preferredConversationId && (
-    preferredConversationId === externalConversationId
-    || conversationList.some(item => item.id === preferredConversationId)
-  )) {
+  if (preferredConversationId && conversationList.some(item => item.id === preferredConversationId)) {
     return preferredConversationId;
   }
   // 显式意图不在列表时保留当前已选中的会话，避免网络迟到覆盖用户手动选择
-  if (fallbackConversationId && (
-    fallbackConversationId === externalConversationId
-    || conversationList.some(item => item.id === fallbackConversationId)
-  )) {
+  if (fallbackConversationId && conversationList.some(item => item.id === fallbackConversationId)) {
     return fallbackConversationId;
   }
   return conversationList[0]?.id || null;
@@ -141,10 +97,6 @@ export function useConversationLoader({
   );
 
   const conversations = contextSnapshot?.conversations ?? EMPTY_CONVERSATIONS;
-  const totalConversations = contextSnapshot
-    ? Math.max(contextSnapshot.totalConversations, contextSnapshot.conversations.length)
-    : 0;
-  const hasMoreConversations = contextSnapshot?.hasMoreConversations ?? false;
   const memorySummary = contextSnapshot?.memorySummary ?? EMPTY_MEMORY_SUMMARY;
 
   const [activeConvState, setActiveConvState] = useState<{ characterId: string | null; convId: string | null }>(() => ({
@@ -153,11 +105,6 @@ export function useConversationLoader({
       ? (conversationId ?? getCharacterContextSnapshot(characterId)?.conversations[0]?.id ?? null)
       : null,
   }));
-  const [externalConversation, setExternalConversation] = useState<Conversation | null>(null);
-  const [loadingMoreState, setLoadingMoreState] = useState<{ characterId: string | null; loading: boolean }>({
-    characterId: null,
-    loading: false,
-  });
   const [loadingThread, setLoadingThread] = useState(false);
   const [conversationLoadError, setConversationLoadError] = useState<string | null>(null);
 
@@ -167,7 +114,6 @@ export function useConversationLoader({
     : (characterId
       ? (conversationId ?? contextSnapshot?.conversations[0]?.id ?? null)
       : null);
-  const loadingMoreConversations = loadingMoreState.characterId === characterId && loadingMoreState.loading;
 
   const hydratedCharacterIdRef = useRef<string | null>(null);
   const characterIdRef = useRef<string | null>(characterId);
@@ -177,7 +123,6 @@ export function useConversationLoader({
   const conversationOrderRevisionRef = useRef(0);
   const reorderingCharacterIdRef = useRef<string | null>(null);
   const reorderingSettledRef = useRef<Promise<void> | null>(null);
-  const loadingMoreCharacterIdRef = useRef<string | null>(null);
   // 记录用户在当前外部导航意图下是否已手动切换过会话，防止后台 revalidate 用过时的外部 conversationId prop 把用户拉回去
   const manualOverrideRef = useRef(false);
 
@@ -201,65 +146,44 @@ export function useConversationLoader({
     chatRuntimeStore.setActiveContext(null, null);
   }, []);
 
-  const activeConversation = useMemo(() => {
-    if (!activeConvId) return null;
-    const found = conversations.find(conversation => conversation.id === activeConvId);
-    if (found) return found;
-    if (externalConversation && externalConversation.id === activeConvId && externalConversation.character_id === characterId) {
-      return externalConversation;
-    }
-    return null;
-  }, [activeConvId, characterId, conversations, externalConversation]);
+  const activeConversation = useMemo(
+    () => conversations.find(conversation => conversation.id === activeConvId) || null,
+    [activeConvId, conversations],
+  );
 
   const applyCharacterSnapshot = useCallback((
     targetCharacterId: string,
-    page: ConversationPageResult,
-    nextMemorySummary: MemorySummary,
+    conversationList: Conversation[],
+    memorySummary: MemorySummary,
     preferredConversationId: string | null,
-    options?: {
-      persist?: boolean;
-      fallbackActiveId?: string | null;
-      trustPreferred?: boolean;
-      externalConversation?: Conversation | null;
-    },
+    options?: { persist?: boolean; fallbackActiveId?: string | null; trustPreferred?: boolean },
   ) => {
     setConversationLoadError(null);
     if (options?.persist !== false) {
       writeCharacterContext(targetCharacterId, {
-        conversations: page.conversations,
-        totalConversations: page.totalConversations,
-        hasMoreConversations: page.hasMoreConversations,
-        memorySummary: nextMemorySummary,
+        conversations: conversationList,
+        memorySummary,
       });
     } else {
       touchCharacterContext(targetCharacterId);
     }
 
-    const matchedExternal = options?.externalConversation
-      && options.externalConversation.character_id === targetCharacterId
-      ? options.externalConversation
-      : null;
-    if (matchedExternal) {
-      setExternalConversation(matchedExternal);
-    }
-
     // trustPreferred：本地快照可能落后于服务器（如另一端新建的会话尚未入缓存）。
     // 外部显式指定的会话即使不在快照列表里也保持选中，交给 revalidate 确认；
-    // 网络权威列表不走此分支（preferred 不在权威列表且未命中单条查询 = 会话确实不存在）。
+    // 网络权威列表不走此分支（preferred 不在权威列表 = 会话确实不存在）。
     const nextActive = options?.trustPreferred && preferredConversationId
       ? preferredConversationId
       : resolveActiveConversationId(
-        page.conversations,
+        conversationList,
         preferredConversationId,
         options?.fallbackActiveId ?? null,
-        matchedExternal?.id ?? null,
       );
     selectActiveConvId(nextActive);
     hydratedCharacterIdRef.current = targetCharacterId;
     return nextActive;
   }, [selectActiveConvId]);
 
-  /** 后台 revalidate：拉首屏一页会话 + 记忆摘要，网络结果为准写回角色缓存。 */
+  /** 后台 revalidate：网络结果为准写回角色缓存。 */
   const revalidateCharacterState = useCallback(async (
     targetCharacterId: string,
     preferredConversationId: string | null,
@@ -274,36 +198,17 @@ export function useConversationLoader({
     }
 
     try {
-      const [page, nextMemorySummary] = await Promise.all([
-        fetchCharacterConversationPage(targetCharacterId, 0, CONVERSATION_PAGE_LIMIT),
+      const [conversationList, memorySummary] = await Promise.all([
+        fetchCharacterConversations(targetCharacterId),
         fetchCharacterMemorySummary(targetCharacterId),
       ]);
 
       if (loadCharacterStateSeqRef.current !== requestSeq || characterIdRef.current !== targetCharacterId) return;
       if (startedWhileReordering || conversationOrderRevisionRef.current !== orderRevision) return;
-
       // 若用户在等待网络期间手动切换了对话，则不再强行使用旧的 preferredConversationId 拉回
-      let effectivePreferred = manualOverrideRef.current ? null : preferredConversationId;
-      let fallbackActiveId = activeConvIdRef.current;
-      let resolvedExternal: Conversation | null = null;
-
-      // 搜索跳转或已选中的会话可能不在第一页：若服务端还有更多页，单条补查其元信息而不翻完整列表。
-      const candidateOutsideFirstPage = effectivePreferred ?? fallbackActiveId;
-      if (
-        candidateOutsideFirstPage
-        && page.hasMoreConversations
-        && !page.conversations.some(item => item.id === candidateOutsideFirstPage)
-      ) {
-        resolvedExternal = await fetchConversationDetail(candidateOutsideFirstPage, targetCharacterId);
-        if (loadCharacterStateSeqRef.current !== requestSeq || characterIdRef.current !== targetCharacterId) return;
-        if (startedWhileReordering || conversationOrderRevisionRef.current !== orderRevision) return;
-        effectivePreferred = manualOverrideRef.current ? null : preferredConversationId;
-        fallbackActiveId = activeConvIdRef.current;
-      }
-
-      applyCharacterSnapshot(targetCharacterId, page, nextMemorySummary, effectivePreferred, {
-        fallbackActiveId,
-        externalConversation: resolvedExternal,
+      const effectivePreferred = manualOverrideRef.current ? null : preferredConversationId;
+      applyCharacterSnapshot(targetCharacterId, conversationList, memorySummary, effectivePreferred, {
+        fallbackActiveId: activeConvIdRef.current,
       });
     } catch (error) {
       if (loadCharacterStateSeqRef.current === requestSeq && characterIdRef.current === targetCharacterId
@@ -348,7 +253,6 @@ export function useConversationLoader({
       queueMicrotask(() => {
         if (cancelled || loadCharacterStateSeqRef.current !== clearSeq || characterIdRef.current !== null) return;
         selectActiveConvId(null);
-        setExternalConversation(null);
         setLoadingThread(false);
         setConversationLoadError(null);
       });
@@ -368,11 +272,7 @@ export function useConversationLoader({
         if (cached) {
           applyCharacterSnapshot(
             characterId,
-            {
-              conversations: cached.conversations,
-              totalConversations: cached.totalConversations,
-              hasMoreConversations: cached.hasMoreConversations,
-            },
+            cached.conversations,
             cached.memorySummary,
             preferred,
             { persist: false, trustPreferred: true },
@@ -393,21 +293,11 @@ export function useConversationLoader({
           if (characterIdRef.current !== characterId) return;
           if (hydratedCharacterIdRef.current === characterId) return;
           const effectivePreferred = manualOverrideRef.current ? null : preferred;
-          applyCharacterSnapshot(
-            characterId,
-            {
-              conversations: persisted.conversations,
-              totalConversations: persisted.totalConversations,
-              hasMoreConversations: persisted.hasMoreConversations,
-            },
-            persisted.memorySummary,
-            effectivePreferred,
-            {
-              persist: false,
-              trustPreferred: true,
-              fallbackActiveId: activeConvIdRef.current,
-            },
-          );
+          applyCharacterSnapshot(characterId, persisted.conversations, persisted.memorySummary, effectivePreferred, {
+            persist: false,
+            trustPreferred: true,
+            fallbackActiveId: activeConvIdRef.current,
+          });
           setLoadingThread(false);
         });
       });
@@ -461,24 +351,22 @@ export function useConversationLoader({
       const orderRevision = conversationOrderRevisionRef.current;
       const backgroundSeqAtStart = loadCharacterStateSeqRef.current;
       try {
-        const [page, nextMemorySummary] = await Promise.all([
-          fetchCharacterConversationPage(requestedCharacterId, 0, CONVERSATION_PAGE_LIMIT),
+        const [conversationList, memorySummary] = await Promise.all([
+          fetchCharacterConversations(requestedCharacterId),
           fetchCharacterMemorySummary(requestedCharacterId),
         ]);
         if (refreshConversationStateSeqRef.current !== requestSeq || characterIdRef.current !== requestedCharacterId) return;
         if (conversationOrderRevisionRef.current !== orderRevision) continue;
         writeCharacterContext(requestedCharacterId, {
-          conversations: page.conversations,
-          totalConversations: page.totalConversations,
-          hasMoreConversations: page.hasMoreConversations,
-          memorySummary: nextMemorySummary,
+          conversations: conversationList,
+          memorySummary,
         });
         finishConversationListUpdate(requestedCharacterId, backgroundSeqAtStart);
 
         if (nextActiveId !== undefined && (isSelectionCurrent?.() ?? true)) {
-          selectActiveConvId(nextActiveId && page.conversations.some((item: Conversation) => item.id === nextActiveId)
+          selectActiveConvId(nextActiveId && conversationList.some((item: Conversation) => item.id === nextActiveId)
             ? nextActiveId
-            : page.conversations[0]?.id || null, { manual: true });
+            : conversationList[0]?.id || null, { manual: true });
         }
         return;
       } catch (error) {
@@ -490,45 +378,9 @@ export function useConversationLoader({
     }
   }, [finishConversationListUpdate, selectActiveConvId]);
 
-  /** 抽屉滚到底或点击「加载更多」时按需追加下一页会话。 */
-  const loadMoreConversations = useCallback(async () => {
-    const targetCharacterId = characterIdRef.current;
-    if (!targetCharacterId || loadingMoreCharacterIdRef.current === targetCharacterId) return;
-    const currentSnapshot = getCharacterContextSnapshot(targetCharacterId);
-    if (!currentSnapshot || !currentSnapshot.hasMoreConversations) return;
-
-    const offset = currentSnapshot.conversations.length;
-    const requestSeq = loadCharacterStateSeqRef.current;
-    const orderRevision = conversationOrderRevisionRef.current;
-    loadingMoreCharacterIdRef.current = targetCharacterId;
-    setLoadingMoreState({ characterId: targetCharacterId, loading: true });
-
-    try {
-      const page = await fetchCharacterConversationPage(targetCharacterId, offset, CONVERSATION_PAGE_LIMIT);
-      if (
-        characterIdRef.current !== targetCharacterId
-        || loadCharacterStateSeqRef.current !== requestSeq
-        || conversationOrderRevisionRef.current !== orderRevision
-      ) {
-        return;
-      }
-      appendCharacterConversations(targetCharacterId, page.conversations, {
-        totalConversations: page.totalConversations,
-        hasMoreConversations: page.hasMoreConversations,
-      });
-    } finally {
-      if (loadingMoreCharacterIdRef.current === targetCharacterId) {
-        loadingMoreCharacterIdRef.current = null;
-        setLoadingMoreState(prev => (
-          prev.characterId === targetCharacterId ? { characterId: targetCharacterId, loading: false } : prev
-        ));
-      }
-    }
-  }, []);
-
   /**
    * 聊天/重生成成功后的轻量更新：只 bump 指定对话的 updated_at，不改变列表顺序，
-   * 不重拉全部对话列表与 memories。支持传入发起流时的 originCharacterId，即使已切角色也能准确更新原角色缓存。
+   * 不重拉全部对话列表与记忆摘要。支持传入发起流时的 originCharacterId，即使已切角色也能准确更新原角色缓存。
    */
   const touchConversation = useCallback((
     conversationIdToTouch: string,
@@ -578,10 +430,6 @@ export function useConversationLoader({
 
   return {
     conversations,
-    totalConversations,
-    hasMoreConversations,
-    loadingMoreConversations,
-    loadMoreConversations,
     reorderConversations,
     reorderingConversations: reordering,
     creating,

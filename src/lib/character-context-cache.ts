@@ -11,20 +11,16 @@ import {
   type ChatCachePersistence,
 } from '@/lib/chat-cache-store';
 
+/** 聊天页只用活跃记忆的条数和估算 token，不需要记忆正文。 */
 export type MemorySummary = {
   count: number;
   tokenEstimate: number;
 };
 
-export const EMPTY_MEMORY_SUMMARY: MemorySummary = {
-  count: 0,
-  tokenEstimate: 0,
-};
+export const EMPTY_MEMORY_SUMMARY: MemorySummary = { count: 0, tokenEstimate: 0 };
 
 export type CharacterContextSnapshot = {
   conversations: Conversation[];
-  totalConversations: number;
-  hasMoreConversations: boolean;
   memorySummary: MemorySummary;
   savedAt: number;
 };
@@ -33,34 +29,15 @@ export type CharacterContextSnapshot = {
 export const MAX_CACHED_CHARACTER_CONTEXTS = 20;
 
 export function isValidMemorySummary(value: unknown): value is MemorySummary {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const candidate = value as { count?: unknown; tokenEstimate?: unknown };
-  return (
-    typeof candidate.count === 'number'
-    && Number.isFinite(candidate.count)
-    && candidate.count >= 0
-    && typeof candidate.tokenEstimate === 'number'
-    && Number.isFinite(candidate.tokenEstimate)
-    && candidate.tokenEstimate >= 0
-  );
+  if (!value || typeof value !== 'object') return false;
+  const { count, tokenEstimate } = value as { count?: unknown; tokenEstimate?: unknown };
+  return [count, tokenEstimate].every(item => typeof item === 'number' && Number.isFinite(item) && item >= 0);
 }
 
-/** 持久层记录校验：必须带 conversations、分页元数据与合法 memorySummary；旧版 memories[] 快照会被自动跳过并由网络刷新。 */
+/** 持久层记录校验：必须带 conversations 数组和合法的记忆摘要；旧版带 memories 数组的快照会被跳过，由网络刷新。 */
 export function isValidCharacterContextSnapshot(snapshot: object): boolean {
-  const candidate = snapshot as {
-    conversations?: unknown;
-    totalConversations?: unknown;
-    hasMoreConversations?: unknown;
-    memorySummary?: unknown;
-  };
-  return (
-    Array.isArray(candidate.conversations)
-    && typeof candidate.totalConversations === 'number'
-    && Number.isFinite(candidate.totalConversations)
-    && candidate.totalConversations >= candidate.conversations.length
-    && typeof candidate.hasMoreConversations === 'boolean'
-    && isValidMemorySummary(candidate.memorySummary)
-  );
+  const candidate = snapshot as { conversations?: unknown; memorySummary?: unknown };
+  return Array.isArray(candidate.conversations) && isValidMemorySummary(candidate.memorySummary);
 }
 
 function copyConversation(conversation: Conversation): Conversation {
@@ -71,19 +48,10 @@ function copyConversations(conversations: Conversation[]): Conversation[] {
   return conversations.map(copyConversation);
 }
 
-function copyMemorySummary(summary: MemorySummary): MemorySummary {
-  return {
-    count: summary.count,
-    tokenEstimate: summary.tokenEstimate,
-  };
-}
-
 function copySnapshot(snapshot: CharacterContextSnapshot): CharacterContextSnapshot {
   return {
     conversations: copyConversations(snapshot.conversations),
-    totalConversations: snapshot.totalConversations,
-    hasMoreConversations: snapshot.hasMoreConversations,
-    memorySummary: copyMemorySummary(snapshot.memorySummary),
+    memorySummary: { ...snapshot.memorySummary },
     savedAt: snapshot.savedAt,
   };
 }
@@ -149,30 +117,11 @@ export async function readCharacterContextAsync(
 
 export function writeCharacterContext(
   characterId: string,
-  snapshot: {
-    conversations: Conversation[];
-    totalConversations?: number;
-    hasMoreConversations?: boolean;
-    memorySummary?: MemorySummary;
-    savedAt?: number;
-  },
+  snapshot: Omit<CharacterContextSnapshot, 'savedAt'> & { savedAt?: number },
 ): void {
-  const conversations = snapshot.conversations;
-  const totalConversations = Math.max(
-    typeof snapshot.totalConversations === 'number' && Number.isFinite(snapshot.totalConversations)
-      ? snapshot.totalConversations
-      : conversations.length,
-    conversations.length,
-  );
-  const hasMoreConversations = Boolean(snapshot.hasMoreConversations) && conversations.length < totalConversations;
-  const memorySummary = isValidMemorySummary(snapshot.memorySummary)
-    ? snapshot.memorySummary
-    : EMPTY_MEMORY_SUMMARY;
   characterContextStore.set(characterId, {
-    conversations,
-    totalConversations,
-    hasMoreConversations,
-    memorySummary,
+    conversations: snapshot.conversations,
+    memorySummary: snapshot.memorySummary,
     savedAt: snapshot.savedAt ?? Date.now(),
   });
 }
@@ -188,47 +137,11 @@ export function prependCharacterConversation(characterId: string, conversation: 
   if (conversation.character_id !== characterId) return;
   characterContextStore.update(characterId, previous => {
     if (!previous) return null;
-    const alreadyPresent = previous.conversations.some(item => item.id === conversation.id);
-    const conversations = [
-      conversation,
-      ...previous.conversations.filter(item => item.id !== conversation.id),
-    ];
-    const totalConversations = alreadyPresent
-      ? Math.max(previous.totalConversations, conversations.length)
-      : Math.max(previous.totalConversations + 1, conversations.length);
     return {
-      conversations,
-      totalConversations,
-      hasMoreConversations: previous.hasMoreConversations && conversations.length < totalConversations,
-      memorySummary: previous.memorySummary,
-      savedAt: Date.now(),
-    };
-  });
-}
-
-/** 追加后续分页会话（去重且忽略跨角色条目）；条目不存在则 no-op。 */
-export function appendCharacterConversations(
-  characterId: string,
-  page: readonly Conversation[],
-  pagination: { totalConversations: number; hasMoreConversations: boolean },
-): void {
-  characterContextStore.update(characterId, previous => {
-    if (!previous) return null;
-    const seen = new Set(previous.conversations.map(item => item.id));
-    const appended: Conversation[] = [];
-    for (const item of page) {
-      if (item.character_id !== characterId || seen.has(item.id)) continue;
-      seen.add(item.id);
-      appended.push(item);
-    }
-    const conversations = appended.length > 0
-      ? [...previous.conversations, ...appended]
-      : previous.conversations;
-    const totalConversations = Math.max(pagination.totalConversations, conversations.length);
-    return {
-      conversations,
-      totalConversations,
-      hasMoreConversations: pagination.hasMoreConversations && conversations.length < totalConversations,
+      conversations: [
+        conversation,
+        ...previous.conversations.filter(item => item.id !== conversation.id),
+      ],
       memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
@@ -247,8 +160,6 @@ export function patchCharacterConversation(
       conversations: previous.conversations.map(item => (
         item.id === conversationId ? { ...item, ...patch } : item
       )),
-      totalConversations: previous.totalConversations,
-      hasMoreConversations: previous.hasMoreConversations,
       memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
@@ -259,12 +170,8 @@ export function patchCharacterConversation(
 export function removeCharacterConversation(characterId: string, conversationId: string): void {
   characterContextStore.update(characterId, previous => {
     if (!previous || !previous.conversations.some(item => item.id === conversationId)) return null;
-    const conversations = previous.conversations.filter(item => item.id !== conversationId);
-    const totalConversations = Math.max(conversations.length, previous.totalConversations - 1);
     return {
-      conversations,
-      totalConversations,
-      hasMoreConversations: previous.hasMoreConversations && conversations.length < totalConversations,
+      conversations: previous.conversations.filter(item => item.id !== conversationId),
       memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
@@ -286,8 +193,6 @@ export function reorderCharacterConversations(characterId: string, orderedIds: r
     if (!previous) return null;
     return {
       conversations: sortConversationsByIds(previous.conversations, orderedIds),
-      totalConversations: previous.totalConversations,
-      hasMoreConversations: previous.hasMoreConversations,
       memorySummary: previous.memorySummary,
       savedAt: Date.now(),
     };
@@ -303,15 +208,12 @@ export function sortConversationsByIds<T extends { id: string }>(items: readonly
     .map(entry => entry.item);
 }
 
-/** 记忆摘要替换（提取完成或关闭记忆弹窗后的权威刷新）；条目不存在或数据非法则 no-op。 */
+/** 记忆摘要替换（提取完成或关闭记忆弹窗后的权威刷新）；条目不存在则 no-op。 */
 export function updateCharacterMemorySummary(characterId: string, memorySummary: MemorySummary): void {
-  if (!isValidMemorySummary(memorySummary)) return;
   characterContextStore.update(characterId, previous => {
     if (!previous) return null;
     return {
       conversations: previous.conversations,
-      totalConversations: previous.totalConversations,
-      hasMoreConversations: previous.hasMoreConversations,
       memorySummary,
       savedAt: Date.now(),
     };

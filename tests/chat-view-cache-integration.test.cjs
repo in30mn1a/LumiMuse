@@ -549,12 +549,7 @@ test('消息首屏加载失败时显示错误和提示，不能当成空对话',
 
 test('对话与消息后台刷新失败时保留缓存内容并报告错误', async () => {
   const conv = makeConversation('char', 'conv', { title: 'cached' });
-  writeCharacterContext('char', {
-    conversations: [conv],
-    totalConversations: 1,
-    hasMoreConversations: false,
-    memorySummary: { count: 0, tokenEstimate: 0 },
-  });
+  writeCharacterContext('char', { conversations: [conv], memorySummary: { count: 0, tokenEstimate: 0 } });
   writeCachedMessages('conv', { messages: [makeMessage('conv', 'cached', 1)], hasMore: false, oldestSeq: 1 });
   const view = renderSingleConversation({
     '/api/conversations': () => json({ error: 'list offline' }, 503),
@@ -832,12 +827,7 @@ test('older character revalidation keeps a new chat in the list while its greeti
   let greetingRequested = false;
   let sidebarChat;
 
-  writeCharacterContext(character.id, {
-    conversations: [source],
-    totalConversations: 1,
-    hasMoreConversations: false,
-    memorySummary: { count: 0, tokenEstimate: 0 },
-  });
+  writeCharacterContext(character.id, { conversations: [source], memorySummary: { count: 0, tokenEstimate: 0 } });
   global.fetch = async (url, init = {}) => {
     const path = new URL(url, 'http://localhost').pathname;
     if (path === '/api/settings') return json({ model: 'm' });
@@ -1062,12 +1052,7 @@ test('a linked branch stays selected and discoverable after an older character l
   let oldListRequested = false;
   let sidebarChat;
 
-  writeCharacterContext(character.id, {
-    conversations: [source, sibling],
-    totalConversations: 2,
-    hasMoreConversations: false,
-    memorySummary: { count: 0, tokenEstimate: 0 },
-  });
+  writeCharacterContext(character.id, { conversations: [source, sibling], memorySummary: { count: 0, tokenEstimate: 0 } });
   global.fetch = async (url, init = {}) => {
     const path = new URL(url, 'http://localhost').pathname;
     if (path === '/api/settings') return json({ model: 'm' });
@@ -1282,15 +1267,13 @@ test('SWR network refresh after cache hit does not re-emit initial-load scroll i
   );
 });
 
-test('memory polling completion refreshes character memory summary across sibling conversations of the same character', async () => {
+test('memory polling completion refreshes character memories across sibling conversations of the same character', async () => {
   const { useMemoryTaskPolling } = require(path.join(root, 'src/hooks/chat/useMemoryTaskPolling.ts'));
   const pollGate = deferred();
-  const updatedSummary = { count: 1, tokenEstimate: 24 };
+  const updatedSummary = { count: 1, tokenEstimate: 10 };
 
   writeCharacterContext('char-mem', {
     conversations: [makeConversation('char-mem', 'conv-1'), makeConversation('char-mem', 'conv-2')],
-    totalConversations: 2,
-    hasMoreConversations: false,
     memorySummary: { count: 0, tokenEstimate: 0 },
   });
   chatRuntimeStore.setActiveContext('char-mem', 'conv-1');
@@ -1347,12 +1330,7 @@ test('user-driven conversation switch consumes search target and resists late re
   const consumedIds = [];
   let sidebarChat = null;
 
-  writeCharacterContext('char-nav', {
-    conversations: [convA, convB],
-    totalConversations: 2,
-    hasMoreConversations: false,
-    memorySummary: { count: 0, tokenEstimate: 0 },
-  });
+  writeCharacterContext('char-nav', { conversations: [convA, convB], memorySummary: { count: 0, tokenEstimate: 0 } });
 
   global.fetch = async (url) => {
     const u = new URL(url, 'http://localhost');
@@ -1857,7 +1835,7 @@ test('P2 regression: search jump target load succeeds regardless of response ord
   }
 });
 
-test('P2 regression: slower memory summary refresh from conv A cannot overwrite newer memory summary from conv B of same character', async () => {
+test('P2 regression: slower memory list refresh from conv A cannot overwrite newer memory list from conv B of same character', async () => {
   const { useMemoryTaskPolling } = require(path.join(root, 'src/hooks/chat/useMemoryTaskPolling.ts'));
   const memFetchA = deferred();
   const memFetchB = deferred();
@@ -1865,8 +1843,6 @@ test('P2 regression: slower memory summary refresh from conv A cannot overwrite 
 
   writeCharacterContext('char-mem-race', {
     conversations: [makeConversation('char-mem-race', 'conv-a'), makeConversation('char-mem-race', 'conv-b')],
-    totalConversations: 2,
-    hasMoreConversations: false,
     memorySummary: { count: 0, tokenEstimate: 0 },
   });
   chatRuntimeStore.setActiveContext('char-mem-race', 'conv-b');
@@ -1881,10 +1857,10 @@ test('P2 regression: slower memory summary refresh from conv A cannot overwrite 
       memFetchCount += 1;
       if (memFetchCount === 1) {
         await memFetchA.promise;
-        return json({ count: 1, tokenEstimate: 20 });
+        return json({ count: 1, tokenEstimate: 10 });
       }
       await memFetchB.promise;
-      return json({ count: 2, tokenEstimate: 55 });
+      return json({ count: 2, tokenEstimate: 20 });
     }
     if (u.pathname === '/api/messages') {
       return json({ messages: [], hasMore: false, oldestSeq: null, unextractedCount: 0, totalTokens: 0 });
@@ -1911,7 +1887,7 @@ test('P2 regression: slower memory summary refresh from conv A cannot overwrite 
     memFetchB.resolve();
     await pollB;
   });
-  assert.deepEqual(readCharacterContext('char-mem-race').memorySummary, { count: 2, tokenEstimate: 55 });
+  assert.deepEqual(readCharacterContext('char-mem-race').memorySummary, { count: 2, tokenEstimate: 20 });
 
   await act(async () => {
     memFetchA.resolve();
@@ -1919,8 +1895,8 @@ test('P2 regression: slower memory summary refresh from conv A cannot overwrite 
   });
   assert.deepEqual(
     readCharacterContext('char-mem-race').memorySummary,
-    { count: 2, tokenEstimate: 55 },
-    'slower stale memory summary refresh from conv A must not overwrite newer 2-memory summary from conv B',
+    { count: 2, tokenEstimate: 20 },
+    'slower stale memory refresh from conv A must not overwrite the newer summary from conv B',
   );
 });
 

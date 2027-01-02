@@ -359,12 +359,7 @@ export function useChatConversationActions({
         if (hasCharacterContext(originCharacterId)) {
           prependCharacterConversation(originCharacterId, conversation);
         } else {
-          writeCharacterContext(originCharacterId, {
-            conversations: [conversation],
-            totalConversations: 1,
-            hasMoreConversations: false,
-            memorySummary: EMPTY_MEMORY_SUMMARY,
-          });
+          writeCharacterContext(originCharacterId, { conversations: [conversation], memorySummary: EMPTY_MEMORY_SUMMARY });
         }
         // 遵循 AC-ARM-02：对话既已落库，草稿位挂着的药丸跟到新建好的对话里，不残留到草稿位
         moveArmedPill(behaviorPillKey(null, originCharacterId), conversation.id);

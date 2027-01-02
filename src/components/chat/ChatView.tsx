@@ -149,24 +149,12 @@ export default function ChatView({
     onSidebarChatChange?.(characterId ? {
       characterId,
       conversations,
-      totalConversations: navigation.totalConversations,
-      activeConversation,
       activeConversationId: activeConvId,
       onSelectConversation: requestConversationSelection,
       onNewChat: requestNewChat,
       onShowAll: openConvDrawer,
     } : null);
-  }, [
-    activeConvId,
-    activeConversation,
-    characterId,
-    conversations,
-    navigation.totalConversations,
-    onSidebarChatChange,
-    openConvDrawer,
-    requestConversationSelection,
-    requestNewChat,
-  ]);
+  }, [activeConvId, characterId, conversations, onSidebarChatChange, openConvDrawer, requestConversationSelection, requestNewChat]);
 
   // 切角色或切对话时，发起自旧上下文的操作确认框立即失效关闭，避免误删/误改新对话
   if (scopedModal !== null && (scopedModal.characterId !== characterId || scopedModal.convId !== activeConvId)) {
@@ -318,7 +306,7 @@ export default function ChatView({
   }, [character]);
 
   const memoriesTokens = useMemo(() => {
-    if (!memoryInjectEnabled || memorySummary.count === 0) return 0;
+    if (!memoryInjectEnabled) return 0;
     const fullTokens = memorySummary.tokenEstimate;
     return limitInject ? Math.min(fullTokens, memoryPackageBudget) : fullTokens;
   }, [memorySummary, memoryInjectEnabled, memoryPackageBudget, limitInject]);
@@ -352,11 +340,11 @@ export default function ChatView({
     {
       labelKey: 'token.memories',
       tokens: memoriesTokens,
-      detail: formatTemplate(t('token.memoriesDetail'), { count: memorySummary.count }),
+      detail: formatTemplate(t('token.memoriesDetail'), { count: memoryCount }),
     },
     { labelKey: 'token.worksCatalog', tokens: worksCatalogTokens },
     { labelKey: 'token.messages', tokens: messageTokens },
-  ], [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memorySummary.count, t]);
+  ], [systemPromptParts, memoriesTokens, worksCatalogTokens, messageTokens, memoryCount, t]);
 
   const lastRealUsage = useMemo(
     () => streamingUsage ?? extractLastRealUsage(visibleMessages),

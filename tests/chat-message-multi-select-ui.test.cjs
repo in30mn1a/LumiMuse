@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,6 +64,12 @@ Module._load = function loadWithMocks(request, parent, isMain) {
         React.createElement('span', null, message.content),
         React.createElement('button', { type: 'button', onClick: () => bubbleClicks.push(message.id) }, `edit-${message.id}`),
       ),
+    };
+  }
+  if (request === './StreamingMessageBubble') {
+    return {
+      __esModule: true,
+      default: () => React.createElement('div', { 'data-testid': 'streaming-bubble' }),
     };
   }
   return originalLoad.call(this, request, parent, isMain);
@@ -144,16 +151,24 @@ test.afterEach(() => {
   bubbleClicks.length = 0;
 });
 
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
-  restoreDom();
-  delete global.IS_REACT_ACT_ENVIRONMENT;
 });
 
 test('outside select mode messages render as plain bubbles without checkboxes', () => {
   const view = render(React.createElement(ChatMessageList, listProps()));
   assert.ok(view.getByTestId('bubble-m1'));
   assert.equal(view.queryAllByRole('checkbox').length, 0);
+});
+
+test('a reply inserted after a user message has vertical separation from that bubble', () => {
+  const view = render(React.createElement(ChatMessageList, listProps({
+    isStreamingHere: true,
+    streamingInsertAfterUserId: 'm1',
+  })));
+  const streamingBubble = view.getByTestId('streaming-bubble');
+  assert.match(streamingBubble.parentElement.className, /\bpt-4\b/);
 });
 
 test('select mode turns every message into one checkbox and blocks the bubble actions', async () => {

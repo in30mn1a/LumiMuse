@@ -14,7 +14,22 @@ const { getProposalView, listProposalViews } = require('../src/lib/agent/proposa
 const { applyProposalDecision, undoProposalItem } = require('../src/lib/agent/proposal-apply.ts');
 const { isCheckedByDefault, proposalItemFlags } = require('../src/lib/agent/proposal-flags.ts');
 const { createAgentSession, appendAgentMessage } = require('../src/lib/agent/store.ts');
-const { applyTextEdits, setPresetScript } = require('../src/lib/agent/preset-edit.ts');
+const {
+  applyTextEdits,
+  createPresetEntry,
+  deletePresetEntry,
+  getPresetScript,
+  isWhitelistedScriptPath,
+  listPresetScripts,
+  loadPresetEntryRecord,
+  loadPresetRecord,
+  maxPresetEntrySortOrder,
+  restoreDeletedPresetEntry,
+  setPresetScript,
+  updatePresetEntryFields,
+  updatePresetExtensions,
+  updatePresetSettings,
+} = require('../src/lib/agent/preset-edit.ts');
 const { MAX_LARGE_TEXT } = require('../src/lib/schemas.ts');
 
 const T0 = '2026-11-01T00:00:00.000Z';
@@ -212,12 +227,12 @@ function approve(ctx, proposal, itemIds = proposal.view.items.map(item => item.i
 
 const OWNER_EVIDENCE = { owner_quote: '帮我修改星夜主预设的条目、剥离标签和脚本' };
 
-test('工具注册：3 个预设只读工具和 1 个预设提案工具在各自列表里', () => {
+test('工具注册：预设只读工具与预设提案工具在各自列表里', () => {
   for (const name of ['list_presets', 'get_preset', 'read_preset_text']) {
     assert.ok(AGENT_READ_TOOLS.some(tool => tool.name === name && tool.kind === 'read'), name);
   }
   const writePresetTools = AGENT_WRITE_TOOLS.map(tool => tool.name).filter(name => name.includes('preset'));
-  assert.deepEqual(writePresetTools, ['create_preset_proposal']);
+  assert.deepEqual(writePresetTools, ['create_preset_proposal', 'create_preset']);
 });
 
 test('list_presets 返回计数、运行时标记和两种角色绑定方式', async t => {
@@ -952,4 +967,197 @@ test('entry 支持修改结构属性、空正文直接填入、marker 转换与�
     ctx.db.prepare('SELECT is_marker, marker_key FROM prompt_preset_entries WHERE id = ?').get(ENTRY_MARKER_ID),
     { is_marker: 1, marker_key: 'chatHistory' },
   );
+});
+
+test('SPreset 脚本白名单、枚举、读取与 ToolBindings 显示名回退边界', () => {
+  for (const allowed of [
+    'FinalRequestProcessing.script',
+    'OutputPreprocessing.script',
+    'OutputPreprocessing.toolCallFormatter.script',
+    'ChatSquash.squashed_post_script',
+    `ToolBindings.${TOOL_BINDING_KEY}.code`,
+  ]) {
+    assert.equal(isWhitelistedScriptPath(allowed), true, allowed);
+  }
+  for (const rejected of [
+    '',
+    'RegexBinding.script',
+    'ToolBindings.code',
+    'ToolBindings..code',
+    'ToolBindings.foo.bar',
+    'OutputPreprocessing.toolCallFormatter.enabled',
+  ]) {
+    assert.equal(isWhitelistedScriptPath(rejected), false, rejected);
+  }
+
+  // 缺失或非对象 SPreset
+  for (const emptyExt of [null, undefined, {}, { SPreset: null }, { SPreset: [] }, { SPreset: 'bad' }]) {
+    assert.deepEqual(listPresetScripts(emptyExt), []);
+    assert.equal(getPresetScript(emptyExt, 'FinalRequestProcessing.script'), null);
+    assert.equal(getPresetScript(emptyExt, `ToolBindings.${TOOL_BINDING_KEY}.code`), null);
+  }
+
+  // ToolBindings 显示名回退链：resolvedName -> name -> form.name -> key；忽略空 key、非对象、非字符串 code
+  const fallbackExt = {
+    SPreset: {
+      OutputPreprocessing: { enabled: true },
+      ToolBindings: {
+        '': { enabled: true, code: 'ignored' },
+        'not-an-object': null,
+        'non-string-code': { enabled: true, name: 'Bad', code: 123 },
+        'by-resolved': { enabled: true, resolvedName: '  解析名  ', name: '字段名', form: { name: '表单名' }, code: 'return 1;' },
+        'by-name': { enabled: false, resolvedName: '   ', name: '  普通名  ', form: { name: '表单名' }, code: 'return 2;' },
+        'by-form': { enabled: true, name: '', form: { name: '  表单名  ' }, code: 'return 3;' },
+        'by-key': { enabled: false, form: { name: '   ' }, code: 'return 4;' },
+      },
+    },
+  };
+  assert.deepEqual(
+    listPresetScripts(fallbackExt).map(item => ({ path: item.path, label: item.label, enabled: item.enabled })),
+    [
+      { path: 'ToolBindings.by-resolved.code', label: '工具「解析名」的代码', enabled: true },
+      { path: 'ToolBindings.by-name.code', label: '工具「普通名」的代码', enabled: false },
+      { path: 'ToolBindings.by-form.code', label: '工具「表单名」的代码', enabled: true },
+      { path: 'ToolBindings.by-key.code', label: '工具「by-key」的代码', enabled: false },
+    ],
+  );
+
+  // getPresetScript 非白名单、缺失节点、非字符串脚本节点均返回 null
+  assert.equal(getPresetScript(MAIN_EXTENSIONS, 'RegexBinding.script'), null);
+  assert.equal(getPresetScript({ SPreset: {} }, 'FinalRequestProcessing.script'), null);
+  assert.equal(getPresetScript({ SPreset: { FinalRequestProcessing: { script: 42 } } }, 'FinalRequestProcessing.script'), null);
+  assert.equal(getPresetScript({ SPreset: {} }, 'OutputPreprocessing.script'), null);
+  assert.equal(getPresetScript({ SPreset: {} }, 'OutputPreprocessing.toolCallFormatter.script'), null);
+  assert.equal(getPresetScript({ SPreset: { OutputPreprocessing: {} } }, 'OutputPreprocessing.toolCallFormatter.script'), null);
+  assert.equal(getPresetScript({ SPreset: {} }, 'ChatSquash.squashed_post_script'), null);
+  assert.equal(getPresetScript({ SPreset: {} }, 'ToolBindings.missing.code'), null);
+  assert.equal(getPresetScript(fallbackExt, 'ToolBindings.missing.code'), null);
+  assert.equal(getPresetScript(fallbackExt, 'ToolBindings.non-string-code.code'), null);
+  assert.equal(getPresetScript(fallbackExt, 'ToolBindings.by-key.code')?.label, '工具「by-key」的代码');
+});
+
+test('setPresetScript 覆盖全部五类白名单路径、保持不可变与同级键，并在非法路径或缺失节点时抛错', () => {
+  const original = structuredClone(MAIN_EXTENSIONS);
+  const paths = [
+    ['FinalRequestProcessing.script', '// updated final', ext => ext.SPreset.FinalRequestProcessing.script],
+    ['OutputPreprocessing.script', '// updated output', ext => ext.SPreset.OutputPreprocessing.script],
+    ['OutputPreprocessing.toolCallFormatter.script', '// updated formatter', ext => ext.SPreset.OutputPreprocessing.toolCallFormatter.script],
+    ['ChatSquash.squashed_post_script', '// updated squash', ext => ext.SPreset.ChatSquash.squashed_post_script],
+    [`ToolBindings.${TOOL_BINDING_KEY}.code`, '// updated tool', ext => ext.SPreset.ToolBindings[TOOL_BINDING_KEY].code],
+  ];
+
+  for (const [scriptPath, nextText, readValue] of paths) {
+    const beforeSnapshot = structuredClone(original);
+    const updated = setPresetScript(original, scriptPath, nextText);
+    assert.notEqual(updated, original);
+    assert.notEqual(updated.SPreset, original.SPreset);
+    assert.equal(readValue(updated), nextText);
+    // 原入参未被原地修改
+    assert.deepEqual(original, beforeSnapshot);
+    // 同级键与其他插件键原样保留
+    assert.deepEqual(updated.tavern_helper, original.tavern_helper);
+    assert.deepEqual(updated.SPreset.RegexBinding, original.SPreset.RegexBinding);
+    assert.deepEqual(updated.SPreset.MessageInjections, original.SPreset.MessageInjections);
+    assert.equal(updated.SPreset.FinalRequestProcessing.extraFlag, 42);
+    assert.deepEqual(updated.SPreset.ToolBindings['tool-fallback-name'], original.SPreset.ToolBindings['tool-fallback-name']);
+  }
+
+  // 非白名单路径与缺失 SPreset 抛错
+  assert.throws(() => setPresetScript(original, 'RegexBinding.script', 'x'), /不允许修改的脚本路径/);
+  assert.throws(() => setPresetScript(original, 'ToolBindings..code', 'x'), /不允许修改的脚本路径/);
+  assert.throws(() => setPresetScript({}, 'FinalRequestProcessing.script', 'x'), /缺少 SPreset 配置/);
+  assert.throws(() => setPresetScript({ SPreset: null }, 'FinalRequestProcessing.script', 'x'), /缺少 SPreset 配置/);
+
+  // 各类缺失节点或非字符串字段抛错
+  assert.throws(() => setPresetScript({ SPreset: {} }, 'FinalRequestProcessing.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { FinalRequestProcessing: { script: 1 } } }, 'FinalRequestProcessing.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: {} }, 'OutputPreprocessing.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { OutputPreprocessing: { script: null } } }, 'OutputPreprocessing.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: {} }, 'OutputPreprocessing.toolCallFormatter.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { OutputPreprocessing: {} } }, 'OutputPreprocessing.toolCallFormatter.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { OutputPreprocessing: { toolCallFormatter: { script: false } } } }, 'OutputPreprocessing.toolCallFormatter.script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: {} }, 'ChatSquash.squashed_post_script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { ChatSquash: { squashed_post_script: 0 } } }, 'ChatSquash.squashed_post_script', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: {} }, 'ToolBindings.missing.code', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { ToolBindings: {} } }, 'ToolBindings.missing.code', 'x'), /脚本路径不存在/);
+  assert.throws(() => setPresetScript({ SPreset: { ToolBindings: { bad: { code: 123 } } } }, 'ToolBindings.bad.code', 'x'), /脚本路径不存在/);
+});
+
+test('applyTextEdits 拒绝空 edits 数组与空 old_text', () => {
+  const emptyEdits = applyTextEdits('hello', []);
+  assert.equal(emptyEdits.ok, false);
+  assert.match(emptyEdits.error, /edits 不能为空/);
+
+  const emptyOldText = applyTextEdits('hello', [{ old_text: '', new_text: 'x' }]);
+  assert.equal(emptyOldText.ok, false);
+  assert.match(emptyOldText.error, /第 1 处.*old_text 不能为空/);
+});
+
+test('数据库读写与变更辅助函数在空补丁、非法 strip_tags 和缺失行时抛出清晰错误', t => {
+  const ctx = setup(t);
+
+  assert.equal(loadPresetRecord(ctx.db, 'missing-preset'), null);
+  assert.equal(loadPresetEntryRecord(ctx.db, PRESET_MAIN_ID, 'missing-entry'), null);
+  assert.equal(maxPresetEntrySortOrder(ctx.db, 'missing-preset'), 0);
+
+  // updatePresetEntryFields 空补丁与缺失条目
+  assert.throws(() => updatePresetEntryFields(ctx.db, PRESET_MAIN_ID, ENTRY_SECOND_ID, {}, T1), /没有可更新的字段/);
+  assert.throws(() => updatePresetEntryFields(ctx.db, PRESET_MAIN_ID, 'missing-entry', { enabled: true }, T1), /更新预设条目 missing-entry 失败/);
+
+  // deletePresetEntry 缺失条目
+  assert.throws(() => deletePresetEntry(ctx.db, PRESET_MAIN_ID, 'missing-entry', T1), /删除预设条目 missing-entry 失败/);
+
+  // updatePresetSettings 空补丁、非法 strip_tags 与缺失预设
+  assert.throws(() => updatePresetSettings(ctx.db, PRESET_MAIN_ID, {}, T1), /没有可更新的字段/);
+  assert.throws(() => updatePresetSettings(ctx.db, PRESET_MAIN_ID, { strip_tags: ['123bad'] }, T1), /strip_tags 不合法/);
+  assert.throws(() => updatePresetSettings(ctx.db, 'missing-preset', { story_plot_strip: true }, T1), /更新预设 missing-preset 剥离设置失败/);
+
+  // updatePresetExtensions 缺失预设
+  assert.throws(() => updatePresetExtensions(ctx.db, 'missing-preset', {}, T1), /更新预设 missing-preset extensions 失败/);
+
+  // 在外键未启用时验证缺失预设行触发时间戳更新失败守卫
+  const noFkDb = new Database(':memory:');
+  noFkDb.pragma('foreign_keys = OFF');
+  __migrateForTests(noFkDb);
+  t.after(() => noFkDb.close());
+
+  const orphanPresetId = 'orphan-preset-0000';
+  assert.throws(() => createPresetEntry(noFkDb, orphanPresetId, 'orphan-entry-1', {
+    name: '孤立条目',
+    role: 'system',
+    content: 'body',
+    is_marker: false,
+    marker_key: null,
+    injection_position: 0,
+    injection_depth: 4,
+    injection_order: 100,
+    enabled: true,
+    sort_order: 1,
+  }, T1), /更新预设 orphan-preset-0000 时间戳失败/);
+
+  assert.throws(() => updatePresetEntryFields(noFkDb, orphanPresetId, 'orphan-entry-1', {
+    is_marker: true,
+    marker_key: 'scenario',
+  }, T1), /更新预设 orphan-preset-0000 时间戳失败/);
+
+  assert.throws(() => deletePresetEntry(noFkDb, orphanPresetId, 'orphan-entry-1', T1), /更新预设 orphan-preset-0000 时间戳失败/);
+
+  assert.throws(() => restoreDeletedPresetEntry(noFkDb, orphanPresetId, {
+    id: 'orphan-entry-2',
+    name: '恢复孤立条目',
+    role: 'assistant',
+    content: 'restored',
+    is_marker: true,
+    marker_key: 'chatHistory',
+    is_system_prompt: true,
+    injection_position: 1,
+    injection_depth: 2,
+    injection_order: 10,
+    forbid_overrides: true,
+    injection_trigger: ['normal'],
+    enabled: false,
+    sort_order: 2,
+    created_at: T0,
+    updated_at: T0,
+  }, T1), /更新预设 orphan-preset-0000 时间戳失败/);
 });

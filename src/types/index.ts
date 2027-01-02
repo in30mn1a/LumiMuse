@@ -610,6 +610,15 @@ export interface PresetEntry {
   updated_at: string;
 }
 
+export type SerializedPresetEntry = Omit<
+  PresetEntry,
+  'id' | 'preset_id' | 'created_at' | 'updated_at' | 'injection_trigger'
+> & {
+  /** 源条目标识仅用于导入时重映射插件关联，不复用为新条目 ID。 */
+  id?: string;
+  injection_trigger: string[];
+};
+
 export interface PresetImportReport {
   preset_id: string;
   preset_name: string;

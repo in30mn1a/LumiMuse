@@ -6,8 +6,9 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
-installDomTestEnvironment();
+const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { act, cleanup, render } = require('@testing-library/react');
@@ -44,6 +45,11 @@ const {
   useScrollTargetVirtualizer,
 } = require(path.join(root, 'src/hooks/chat/useChatScrollController.ts'));
 const { chatRuntimeStore } = require(path.join(root, 'src/lib/chat-runtime-store.ts'));
+
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
+  Module._resolveFilename = originalResolveFilename;
+});
 
 /** 手动驱动的 rAF：让「逐帧重试」在测试里可以精确推进 */
 function installManualRaf() {

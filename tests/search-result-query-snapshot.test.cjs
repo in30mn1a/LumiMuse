@@ -6,6 +6,8 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
+const { installFakeTimers } = require('./helpers/fake-timers.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,10 +104,9 @@ function loadComponent(modulePath) {
 }
 
 test.afterEach(() => cleanup());
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 test('GlobalSearch selects an old result with the query snapshot that produced it', async () => {
@@ -263,8 +264,8 @@ test('closing the calendar cancels an in-flight date jump and restores keyword s
   assert.equal(dialog.queryByRole('combobox'), null);
 });
 
-test('Sidebar selects an old result with the query snapshot that produced it', async () => {
-  const user = userEvent.setup({ document });
+test('Sidebar selects an old result with the query snapshot that produced it', async t => {
+  const fakeTimers = installFakeTimers(t);
   const Sidebar = loadComponent('../src/components/sidebar/Sidebar.tsx');
   let selection = null;
   const view = render(React.createElement(Sidebar, {
@@ -274,11 +275,13 @@ test('Sidebar selects an old result with the query snapshot that produced it', a
   }));
 
   const input = within(view.container).getByRole('textbox');
-  await user.click(input);
-  await user.type(input, 'replacement query');
-  await user.click(within(view.container).getByText('old result'));
-  // Sidebar 延迟收起 blur 面板；在测试环境销毁前让该回调正常完成。
-  await act(async () => new Promise(resolve => setTimeout(resolve, 180)));
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: 'replacement query' } });
+  fireEvent.click(within(view.container).getByText('old result'));
+  // Sidebar 延迟收起 blur 面板；在测试环境销毁前通过虚拟时钟推进让该回调正常完成。
+  act(() => {
+    fakeTimers.tick(180);
+  });
 
   assert.deepEqual(selection, [
     'character-old',

@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from '
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { isSafeWebUrl, remarkSafeImages } from '@/lib/message-markdown';
 import { hasSummaryContent, type AgentAttachmentView, type AgentEventPayload, type AgentMessageView } from '@/lib/agent/messages';
 import { PROPOSAL_TOOL_NAMES } from '@/lib/agent/proposal-descriptor';
 import type { LiveSegment, LiveTurn } from '@/hooks/agent/useAgentChat';
@@ -282,6 +283,17 @@ const MD_COMPONENTS: React.ComponentProps<typeof ReactMarkdown>['components'] = 
   a: ({ href, children }) => (
     <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent-dark underline decoration-accent/40">{children}</a>
   ),
+  img: ({ src, alt }) => {
+    const url = typeof src === 'string' ? src : '';
+    if (isSafeWebUrl(url)) {
+      return (
+        <a href={url} target="_blank" rel="noopener noreferrer" className="text-accent-dark underline decoration-accent/40">
+          {alt || url}
+        </a>
+      );
+    }
+    return <>{alt || url}</>;
+  },
   table: ({ children }) => (
     <div className="mb-2 overflow-x-auto last:mb-0">
       <table className="w-full border-collapse text-xs">{children}</table>
@@ -293,7 +305,7 @@ const MD_COMPONENTS: React.ComponentProps<typeof ReactMarkdown>['components'] = 
   td: ({ children }) => <td className="px-2 py-1">{children}</td>,
 };
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm, remarkSafeImages];
 const PRETTY_JSON_CACHE_LIMIT = 500;
 const prettyJsonCache = new Map<string, string>();
 

@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 
-export const AGENT_ISSUE_KINDS = ['extraction', 'profile', 'embedding', 'repairable', 'errors'] as const;
+export const AGENT_ISSUE_KINDS = ['extraction', 'profile', 'embedding', 'works', 'repairable', 'errors'] as const;
 export type AgentIssueKind = typeof AGENT_ISSUE_KINDS[number];
 
 export interface AgentIssueSnapshot {
@@ -13,9 +13,14 @@ const SOURCES = {
   extraction: { table: 'memory_tasks', condition: "status = 'failed'", retry: true },
   profile: { table: 'character_memory_profile_update_tasks', condition: "status = 'failed'", retry: true },
   embedding: { table: 'memory_embedding_tasks', condition: "status = 'failed'", retry: true },
+  works: { table: 'character_works_update_tasks', condition: "status = 'failed'", retry: true },
   repairable: { table: 'memory_extraction_candidates', condition: "status = 'repairable'", retry: false },
   errors: { table: 'app_events', condition: "level = 'error'", retry: false },
 } as const;
+
+function hasTable(db: Database.Database, tableName: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName));
+}
 
 /** 参数均来自内部常量，不能传入模型提供的标识符。 */
 function versionSql(kind: AgentIssueKind, alias: string): string {
@@ -42,6 +47,7 @@ export function activeAgentTableSql(table: string): string | null {
 export function readActiveAgentIssueSnapshot(db: Database.Database, since: string): AgentIssueSnapshot[] {
   return AGENT_ISSUE_KINDS.flatMap(kind => {
     const source = SOURCES[kind];
+    if (!hasTable(db, source.table)) return [];
     const rows = db.prepare(`
       SELECT id, ${versionSql(kind, source.table)} AS version FROM ${source.table}
       WHERE ${source.condition} AND ${activeAgentIssueSql(kind)} ${kind === 'errors' ? 'AND ts >= ?' : ''}
@@ -53,6 +59,7 @@ export function readActiveAgentIssueSnapshot(db: Database.Database, since: strin
 
 export function activeAgentIssueCount(db: Database.Database, kind: AgentIssueKind, characterId?: string): number {
   const source = SOURCES[kind];
+  if (!hasTable(db, source.table)) return 0;
   return (db.prepare(`
     SELECT COUNT(*) AS count FROM ${source.table}
     WHERE ${source.condition} AND ${activeAgentIssueSql(kind)} ${characterId ? 'AND character_id = ?' : ''}
@@ -64,6 +71,7 @@ export function dismissAgentIssueSnapshot(db: Database.Database, snapshot: Agent
   db.transaction(() => {
     for (const item of snapshot) {
       const source = SOURCES[item.kind];
+      if (!hasTable(db, source.table)) continue;
       db.prepare(`
         INSERT INTO agent_status_dismissals (kind, source_id, source_version, dismissed_at)
         SELECT ?, id, ${versionSql(item.kind, source.table)}, ? FROM ${source.table}

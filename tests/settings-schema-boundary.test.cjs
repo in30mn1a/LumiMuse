@@ -566,3 +566,55 @@ test('/api/settings PUT clears masked api_key when api_base changes', async () =
   assert.equal(harness.settingsState.api_key, '');
   assert.equal(payload.api_key, '');
 });
+
+test('settingsUpdateSchema rejects non-finite temperature values and formats field errors', () => {
+  const { settingsUpdateSchema, formatZodFieldErrors } = require('../src/lib/schemas.ts');
+
+  for (const value of [Infinity, -Infinity, Number.NaN]) {
+    const parsed = settingsUpdateSchema.safeParse({ temperature: value });
+    assert.equal(parsed.success, false);
+    const formatted = formatZodFieldErrors(parsed.error);
+    assert.deepEqual(Object.keys(formatted), ['temperature']);
+    assert.ok(Array.isArray(formatted.temperature) && formatted.temperature.length > 0);
+    assert.equal(formatted._form, undefined);
+  }
+
+  // embedding_dimension explicitly preserves NaN while still rejecting +/-Infinity
+  assert.equal(
+    settingsUpdateSchema.safeParse({ memory_engine: { embedding_dimension: Number.NaN } }).success,
+    true,
+  );
+  for (const value of [Infinity, -Infinity]) {
+    assert.equal(
+      settingsUpdateSchema.safeParse({ memory_engine: { embedding_dimension: value } }).success,
+      false,
+    );
+  }
+});
+
+test('formatZodFieldErrors maps form-level errors to _form and omits empty field arrays', () => {
+  const { z } = require('zod');
+  const { formatZodFieldErrors } = require('../src/lib/zod-field-errors.ts');
+
+  const rootFailure = z.object({ temperature: z.number() }).safeParse('not-an-object');
+  assert.equal(rootFailure.success, false);
+  const rootFormatted = formatZodFieldErrors(rootFailure.error);
+  assert.deepEqual(Object.keys(rootFormatted), ['_form']);
+  assert.ok(Array.isArray(rootFormatted._form) && rootFormatted._form.length > 0);
+
+  const combinedSchema = z.object({ temperature: z.number() }).superRefine((value, ctx) => {
+    ctx.addIssue({ code: 'custom', message: 'root mismatch' });
+  });
+  const combinedFailure = combinedSchema.safeParse({ temperature: 'bad' });
+  assert.equal(combinedFailure.success, false);
+  const combinedFormatted = formatZodFieldErrors(combinedFailure.error);
+  assert.ok(Array.isArray(combinedFormatted.temperature) && combinedFormatted.temperature.length > 0);
+  assert.equal(combinedFormatted._form, undefined);
+
+  const formOnlyFailure = combinedSchema.safeParse({ temperature: 1 });
+  assert.equal(formOnlyFailure.success, false);
+  assert.deepEqual(formatZodFieldErrors(formOnlyFailure.error), {
+    _form: ['root mismatch'],
+  });
+});
+

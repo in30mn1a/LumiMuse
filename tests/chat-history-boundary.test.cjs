@@ -1273,3 +1273,144 @@ for (const [label, frames, partial] of [
     } else assert.equal(saved, undefined);
   });
 }
+
+test('loadSummaryAwareHistory filters v1 summarizedIds in SQL, tolerates malformed metadata, and orders summary first', () => {
+  const { loadSummaryAwareHistory } = require('../src/lib/conversation-history.ts');
+  const {
+    ascendingMessageOrderSqlForChain,
+    buildChainMessageScope,
+    resolveConversationChain,
+  } = require('../src/lib/conversation-chain.ts');
+  const probe = createDbProbe();
+  const db = dbModule.getDb();
+
+  insertMessage(probe.database, { id: 'malformed', role: 'user', content: 'malformed meta', seq: 1, metadata: '{broken' });
+  insertMessage(probe.database, { id: 'covered-u1', role: 'user', content: 'covered question', seq: 2 });
+  insertMessage(probe.database, {
+    id: 'older-sum',
+    role: 'system',
+    content: 'older summary',
+    seq: 3,
+    metadata: JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: ['covered-u1'] }),
+  });
+  insertMessage(probe.database, { id: 'uncovered-before', role: 'user', content: 'uncovered before summary', seq: 4 });
+  insertMessage(probe.database, {
+    id: 'latest-sum',
+    role: 'system',
+    content: 'latest summary',
+    seq: 5,
+    metadata: JSON.stringify({
+      isSummary: true,
+      summaryCoverageVersion: 1,
+      summarizedIds: ['malformed', 'covered-u1', 'older-sum', 42],
+    }),
+  });
+  insertMessage(probe.database, { id: 'uncovered-after', role: 'assistant', content: 'uncovered after summary', seq: 6 });
+
+  const chain = resolveConversationChain(db, 'conv-a');
+  const scope = buildChainMessageScope(chain);
+  const order = ascendingMessageOrderSqlForChain(chain);
+  const result = loadSummaryAwareHistory(db, scope, order);
+
+  assert.deepEqual(
+    result.map(message => message.id),
+    ['latest-sum', 'uncovered-before', 'uncovered-after'],
+  );
+  const historyQuery = probe.queries.find(query => query.sql.startsWith('SELECT * FROM messages WHERE'));
+  assert.ok(historyQuery);
+  assert.match(historyQuery.sql, /json_each\(\?\)/);
+  assert.deepEqual(historyQuery.calls, [['conv-a', 'latest-sum', JSON.stringify(['malformed', 'covered-u1', 'older-sum'])]]);
+  assert.deepEqual(historyQuery.rowCounts, [3]);
+});
+
+test('loadSummaryAwareHistory falls back to seq >= lastSummary.seq for legacy summaries', () => {
+  const { loadSummaryAwareHistory } = require('../src/lib/conversation-history.ts');
+  const {
+    ascendingMessageOrderSqlForChain,
+    buildChainMessageScope,
+    resolveConversationChain,
+  } = require('../src/lib/conversation-chain.ts');
+  const probe = createDbProbe();
+  const db = dbModule.getDb();
+
+  insertMessage(probe.database, { id: 'old-u1', role: 'user', content: 'before legacy summary', seq: 1 });
+  insertMessage(probe.database, {
+    id: 'legacy-sum',
+    role: 'system',
+    content: 'legacy summary',
+    seq: 2,
+    metadata: JSON.stringify({ isSummary: true, summarizedIds: ['old-u1'] }),
+  });
+  insertMessage(probe.database, { id: 'after-u2', role: 'user', content: 'after legacy summary', seq: 3 });
+
+  const chain = resolveConversationChain(db, 'conv-a');
+  const result = loadSummaryAwareHistory(
+    db,
+    buildChainMessageScope(chain),
+    ascendingMessageOrderSqlForChain(chain),
+  );
+
+  assert.deepEqual(result.map(message => message.id), ['legacy-sum', 'after-u2']);
+  const historyQuery = probe.queries.find(query => query.sql.startsWith('SELECT * FROM messages WHERE'));
+  assert.ok(historyQuery);
+  assert.match(historyQuery.sql, /AND seq >= \?/);
+  assert.doesNotMatch(historyQuery.sql, /json_each\(\?\)/);
+  assert.deepEqual(historyQuery.calls, [['conv-a', 2]]);
+});
+
+test('loadSummaryAwareHistory enforces inclusive and exclusive upper bounds across linked chains', () => {
+  const { loadSummaryAwareHistory } = require('../src/lib/conversation-history.ts');
+  const {
+    ascendingMessageOrderSqlForChain,
+    buildChainMessageScope,
+    resolveConversationChain,
+  } = require('../src/lib/conversation-chain.ts');
+  const probe = createDbProbe();
+  const db = dbModule.getDb();
+
+  probe.database.prepare("INSERT INTO conversations (id, character_id) VALUES ('conv-root', 'char-a')").run();
+  probe.database.prepare("UPDATE conversations SET parent_id = 'conv-root', parent_seq_end = 4 WHERE id = 'conv-a'").run();
+
+  insertMessage(probe.database, { id: 'root-covered', conversationId: 'conv-root', role: 'user', content: 'root covered', seq: 1 });
+  insertMessage(probe.database, { id: 'child-inserted', role: 'assistant', content: 'child inserted', seq: 2, createdAt: '2026-07-10T05:00:00.000Z' });
+  insertMessage(probe.database, {
+    id: 'root-sum',
+    conversationId: 'conv-root',
+    role: 'system',
+    content: 'root summary',
+    seq: 3,
+    createdAt: '2026-07-10T01:00:00.000Z',
+    metadata: JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: ['root-covered'] }),
+  });
+  insertMessage(probe.database, { id: 'root-after-fork', conversationId: 'conv-root', role: 'user', content: 'outside fork', seq: 5 });
+  insertMessage(probe.database, { id: 'child-anchor', role: 'user', content: 'anchor user', seq: 5 });
+  insertMessage(probe.database, {
+    id: 'child-later-sum',
+    role: 'system',
+    content: 'later summary',
+    seq: 6,
+    metadata: JSON.stringify({ isSummary: true, summaryCoverageVersion: 1, summarizedIds: ['root-covered', 'child-inserted', 'child-anchor'] }),
+  });
+
+  const chain = resolveConversationChain(db, 'conv-a');
+  const scope = buildChainMessageScope(chain);
+  const order = ascendingMessageOrderSqlForChain(chain);
+
+  const inclusive = loadSummaryAwareHistory(db, scope, order, { seq: 5, inclusive: true });
+  assert.deepEqual(
+    inclusive.map(message => message.id),
+    ['root-sum', 'child-inserted', 'child-anchor'],
+  );
+
+  const exclusive = loadSummaryAwareHistory(db, scope, order, { seq: 5, inclusive: false });
+  assert.deepEqual(
+    exclusive.map(message => message.id),
+    ['root-sum', 'child-inserted'],
+  );
+
+  const historyQueries = probe.queries.filter(query => query.sql.startsWith('SELECT * FROM messages WHERE'));
+  assert.equal(historyQueries.length, 2);
+  assert.match(historyQueries[0].sql, /AND seq <= \?/);
+  assert.match(historyQueries[1].sql, /AND seq < \?/);
+});
+

@@ -10,8 +10,9 @@ const isDev = process.env.NODE_ENV !== "production";
  * - script-src：开发模式开 'unsafe-eval'（HMR 需要），生产模式收紧
  * - script/style 都开 'unsafe-inline'：Next.js 仍会注入内联脚本与 styled-jsx；
  *   未来若全面切换到 nonce，可在此移除
- * - img-src：允许 data:/blob:（消息附件 base64、客户端预览）以及 https:
- *   （远程头像 / AI 生图回链 / 用户填入的图片 URL）
+ * - img-src：仅允许同源（本地上传、头像、生图、附件）以及 data:/blob:（客户端预览与 base64），
+ *   移除裸 https: 以阻止 Markdown 图片等途径触发第三方外传请求；
+ *   注意：收紧后，旧版导入角色卡中的远程 HTTPS 头像 URL 将不再自动加载，需改为本地保存的头像资源
  * - connect-src：浏览器端不出站——所有 LLM / SD WebUI 上游调用都在服务端
  *   API route 完成（前端 fetch 全部指向同源 /api/*），生产环境仅允许 'self'，
  *   移除裸 https: / wss:（防止页面被注入脚本后把本地数据外传到任意域）；
@@ -29,7 +30,7 @@ const cspDirectives: Array<[string, string]> = [
       : "'self' 'unsafe-inline'",
   ],
   ["style-src", "'self' 'unsafe-inline' https://fonts.googleapis.com"],
-  ["img-src", "'self' data: blob: https:"],
+  ["img-src", "'self' data: blob:"],
   ["font-src", "'self' data: https://fonts.gstatic.com"],
   // connect-src 收窄为数据外传防护：上游调用全在服务端，浏览器端只需同源。
   // 开发模式额外放开 ws:（Next.js HMR websocket，端口运行时分配无法穷举）。

@@ -1,10 +1,9 @@
 import { Settings } from '@/types';
 import { safeFetch } from './ssrf-guard';
 import {
-  MAX_ERROR_RESPONSE_BYTES,
   MAX_LARGE_JSON_RESPONSE_BYTES,
   readBoundedJson,
-  readBoundedText,
+  readErrorText,
 } from './bounded-response';
 import { UpstreamApiError, withLlmRequestModel } from './upstream-error';
 import { parseSseStream } from './sse-parser';
@@ -209,7 +208,7 @@ export async function chatCompletionStream(
   const response = await fetchCompletionResponse(settings, body, callbacks.signal);
 
   if (!response.ok) {
-    const text = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+    const text = await readErrorText(response, {
       signal: callbacks.signal,
       label: 'LLM 错误响应',
     }).catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
@@ -350,7 +349,7 @@ export async function completeRequest(
   const response = await fetchCompletionResponse(settings, body, options.signal);
 
   if (!response.ok) {
-    const text = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+    const text = await readErrorText(response, {
       signal: options.signal,
       label: 'LLM 错误响应',
     }).catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });
@@ -500,7 +499,7 @@ export async function chatCompletion(
   const response = await fetchCompletionResponse(settings, body, signal);
 
   if (!response.ok) {
-    const text = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+    const text = await readErrorText(response, {
       signal,
       label: 'LLM 错误响应',
     }).catch((error: unknown) => { throw withLlmRequestModel(error, body.model); });

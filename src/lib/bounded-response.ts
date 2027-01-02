@@ -8,6 +8,8 @@ export interface BoundedReadOptions {
   label?: string;
   /** 为 true 时，响应缺少 body 流会直接报错（用于图片/二进制下载路径）。 */
   requireBody?: boolean;
+  /** 为 true 时超限只保留开头 maxBytes 字节，不报错（用于错误正文）。 */
+  truncate?: boolean;
 }
 
 export class ResponseSizeLimitError extends Error {
@@ -68,9 +70,9 @@ export async function readBoundedBytes(
 ): Promise<Buffer> {
   const limit = assertValidMaxBytes(maxBytes);
   const label = options.label ?? '响应体';
-  const { signal, requireBody = false } = options;
+  const { signal, requireBody = false, truncate = false } = options;
 
-  assertDeclaredLengthWithinLimit(response, limit, label);
+  if (!truncate) assertDeclaredLengthWithinLimit(response, limit, label);
 
   if (signal?.aborted) {
     cancelResponseBody(response);
@@ -118,12 +120,15 @@ export async function readBoundedBytes(
       total += step.value.byteLength;
       if (total > limit) {
         await reader.cancel().catch(() => {});
-        throw new ResponseSizeLimitError(label, total, limit);
+        if (!truncate) throw new ResponseSizeLimitError(label, total, limit);
+        chunks.push(step.value);
+        break;
       }
       chunks.push(step.value);
     }
 
-    return Buffer.concat(chunks, total);
+    // 截断时最后一块会越过上限，由 concat 的长度参数裁掉。
+    return Buffer.concat(chunks, Math.min(total, limit));
   } finally {
     signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
@@ -138,9 +143,9 @@ export async function readBoundedText(
 ): Promise<string> {
   const limit = assertValidMaxBytes(maxBytes);
   const label = options.label ?? '响应体';
-  const { signal } = options;
+  const { signal, truncate = false } = options;
 
-  assertDeclaredLengthWithinLimit(response, limit, label);
+  if (!truncate) assertDeclaredLengthWithinLimit(response, limit, label);
 
   if (signal?.aborted) {
     cancelResponseBody(response);
@@ -158,12 +163,24 @@ export async function readBoundedText(
     signal?.throwIfAborted();
     const byteLength = Buffer.byteLength(text, 'utf8');
     if (byteLength > limit) {
+      if (truncate) return Buffer.from(text, 'utf8').subarray(0, limit).toString('utf8');
       throw new ResponseSizeLimitError(label, byteLength, limit);
     }
     return text;
   }
 
   return '';
+}
+
+/**
+ * 读取错误响应正文的开头部分。正文过大时截断而不是报错，
+ * 否则上游真正的状态码和原因会被「响应过大」盖掉。
+ */
+export function readErrorText(
+  response: Response,
+  options: Pick<BoundedReadOptions, 'signal' | 'label'> = {},
+): Promise<string> {
+  return readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, { ...options, truncate: true });
 }
 
 /** 以显式字节上限读取上游响应体并解析为 JSON。 */

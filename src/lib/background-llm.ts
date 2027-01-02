@@ -18,7 +18,7 @@ import {
   withGlobalTaskModelPrompts,
 } from '@/lib/character-task-models';
 import { parseSseStream } from '@/lib/sse-parser';
-import { MAX_ERROR_RESPONSE_BYTES, readBoundedText } from '@/lib/bounded-response';
+import { readErrorText } from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 
 type TaskName = 'extract' | 'profile' | 'works' | 'archive' | 'image_prompt' | 'summary' | 'reply_suggestions';
@@ -132,7 +132,7 @@ async function collectSummary(
     signal,
   });
   if (!response.ok) {
-    const text = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+    const text = await readErrorText(response, {
       signal,
       label: 'LLM 错误响应',
     });

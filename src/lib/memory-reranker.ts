@@ -1,10 +1,8 @@
 import { sanitizeUpstreamError } from '@/lib/api-client';
 import {
-  MAX_ERROR_RESPONSE_BYTES,
   MAX_MEDIUM_JSON_RESPONSE_BYTES,
   readBoundedJson,
-  readBoundedText,
-  ResponseSizeLimitError,
+  readErrorText,
 } from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 
@@ -106,11 +104,11 @@ export async function rerankDocuments(
     });
 
     if (!response.ok) {
-      const errorText = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+      const errorText = await readErrorText(response, {
         signal: controller.signal,
         label: 'reranker 错误响应',
       }).catch(error => {
-        if (error instanceof ResponseSizeLimitError || controller.signal.aborted) throw error;
+        if (controller.signal.aborted) throw error;
         return '';
       });
       throw new Error(`reranker API error ${response.status}: ${sanitizeUpstreamError(errorText, config.api_key)}`);

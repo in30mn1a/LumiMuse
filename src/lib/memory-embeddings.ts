@@ -5,11 +5,9 @@ import { createDbTaskQueue } from '@/lib/db-task-queue';
 import { getDb } from '@/lib/db';
 import { sanitizeUpstreamError } from '@/lib/api-client';
 import {
-  MAX_ERROR_RESPONSE_BYTES,
   MAX_LARGE_JSON_RESPONSE_BYTES,
   readBoundedJson,
-  readBoundedText,
-  ResponseSizeLimitError,
+  readErrorText,
 } from '@/lib/bounded-response';
 import { safeFetch } from '@/lib/ssrf-guard';
 import { normalizeMemoryRow } from '@/lib/memory-normalization';
@@ -339,11 +337,11 @@ async function requestEmbeddings(input: string | string[], config: EmbeddingAdap
     });
 
     if (!response.ok) {
-      const errorText = await readBoundedText(response, MAX_ERROR_RESPONSE_BYTES, {
+      const errorText = await readErrorText(response, {
         signal: controller.signal,
         label: 'embedding 错误响应',
       }).catch(error => {
-        if (error instanceof ResponseSizeLimitError || controller.signal.aborted) throw error;
+        if (controller.signal.aborted) throw error;
         return '';
       });
       // 与聊天适配器同一脱敏边界：这条 message 会落进任务表 error_message、索引状态 API 和日志

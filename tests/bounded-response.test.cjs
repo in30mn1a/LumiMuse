@@ -21,6 +21,9 @@ const { getLlmRequestModel } = require('../src/lib/upstream-error.ts');
 
 const originalLoad = Module._load;
 
+// 错误正文超过上限时，调用方仍要看到开头的真实原因。
+const OVERSIZED_ERROR = new TextEncoder().encode('quota exhausted ' + 'x'.repeat(MAX_ERROR_RESPONSE_BYTES));
+
 function createStreamResponse(chunks, { status = 200, contentLength = null, contentType = 'application/json' } = {}) {
   let index = 0;
   let pulls = 0;
@@ -229,7 +232,7 @@ test('/api/image-gen/nai-account cancels non-OK bodies and rejects oversized res
 
 test('postSearchJson enforces tight error cap and bounded success cap', async () => {
   const errStream = createStreamResponse(
-    [new Uint8Array(40 * 1024), new Uint8Array(40 * 1024), new Uint8Array(40 * 1024)],
+    [OVERSIZED_ERROR.subarray(0, 40 * 1024), new Uint8Array(40 * 1024), new Uint8Array(40 * 1024)],
     { status: 500, contentType: 'text/plain' },
   );
   const { postSearchJson: postSearchErr } = loadFreshWithMocks('../src/lib/search/search-http.ts', {
@@ -237,7 +240,7 @@ test('postSearchJson enforces tight error cap and bounded success cap', async ()
   });
   await assert.rejects(
     postSearchErr('Search', 'https://search.invalid/v1', 'secret-key-1234', {}, { q: 'test' }),
-    ResponseSizeLimitError,
+    /API error 500: quota exhausted/,
   );
   assert.equal(errStream.isCancelled(), true);
 
@@ -258,7 +261,7 @@ test('postSearchJson enforces tight error cap and bounded success cap', async ()
 
 test('rerankDocuments enforces error and success byte caps and cancels streams', async () => {
   const errStream = createStreamResponse(
-    [new Uint8Array(MAX_ERROR_RESPONSE_BYTES + 1), new Uint8Array(1024)],
+    [OVERSIZED_ERROR, new Uint8Array(1024)],
     { status: 502, contentType: 'text/plain' },
   );
   const { rerankDocuments: rerankErr } = loadFreshWithMocks('../src/lib/memory-reranker.ts', {
@@ -266,7 +269,7 @@ test('rerankDocuments enforces error and success byte caps and cancels streams',
   });
   await assert.rejects(
     rerankErr('query', [{ id: '1', text: 'doc' }], { api_base: 'https://rerank.invalid', model: 'm' }),
-    ResponseSizeLimitError,
+    /API error 502: quota exhausted/,
   );
   assert.equal(errStream.isCancelled(), true);
 
@@ -286,7 +289,7 @@ test('rerankDocuments enforces error and success byte caps and cancels streams',
 
 test('embedText enforces error and success byte caps and cancels streams', async () => {
   const errStream = createStreamResponse(
-    [new Uint8Array(MAX_ERROR_RESPONSE_BYTES + 1), new Uint8Array(1024)],
+    [OVERSIZED_ERROR, new Uint8Array(1024)],
     { status: 500, contentType: 'text/plain' },
   );
   const { embedText: embedErr } = loadFreshWithMocks('../src/lib/memory-embeddings.ts', {
@@ -294,7 +297,7 @@ test('embedText enforces error and success byte caps and cancels streams', async
   });
   await assert.rejects(
     embedErr('hello', { api_base: 'https://embed.invalid/v1', model: 'm' }),
-    ResponseSizeLimitError,
+    /API error 500: quota exhausted/,
   );
   assert.equal(errStream.isCancelled(), true);
 
@@ -316,18 +319,15 @@ test('api-client enforces bounded reads on error bodies and non-streaming JSON w
   const settings = { ...DEFAULT_SETTINGS, api_base: 'https://llm.invalid/v1', api_key: 'sk-test-secret', model: 'test-model' };
 
   // chatCompletionStream non-OK oversized error
-  const streamErr = createStreamResponse([new Uint8Array(MAX_ERROR_RESPONSE_BYTES + 1), new Uint8Array(1024)], { status: 500 });
+  const streamErr = createStreamResponse([OVERSIZED_ERROR, new Uint8Array(1024)], { status: 500 });
   const { chatCompletionStream } = loadFreshWithMocks('../src/lib/api-client.ts', {
     './ssrf-guard': { safeFetch: async () => streamErr.response },
   });
-  await assert.rejects(
-    chatCompletionStream(settings, [], { onChunk() {}, onDone() {}, onError() {} }),
-    error => {
-      assert.ok(error instanceof ResponseSizeLimitError);
-      assert.equal(getLlmRequestModel(error), 'test-model');
-      return true;
-    },
-  );
+  let streamError;
+  await chatCompletionStream(settings, [], { onChunk() {}, onDone() {}, onError(error) { streamError = error; } });
+  assert.equal(streamError.status, 500);
+  assert.match(streamError.message, /API error 500: quota exhausted/);
+  assert.equal(getLlmRequestModel(streamError), 'test-model');
   assert.equal(streamErr.isCancelled(), true);
 
   // completeRequest non-streaming oversized JSON
@@ -349,11 +349,11 @@ test('api-client enforces bounded reads on error bodies and non-streaming JSON w
   assert.equal(completeOk.isCancelled(), true);
 
   // chatCompletion oversized error & oversized JSON
-  const chatErr = createStreamResponse([new Uint8Array(MAX_ERROR_RESPONSE_BYTES + 1), new Uint8Array(1024)], { status: 502 });
+  const chatErr = createStreamResponse([OVERSIZED_ERROR, new Uint8Array(1024)], { status: 502 });
   const { chatCompletion: chatCompletionErr } = loadFreshWithMocks('../src/lib/api-client.ts', {
     './ssrf-guard': { safeFetch: async () => chatErr.response },
   });
-  await assert.rejects(chatCompletionErr(settings, []), ResponseSizeLimitError);
+  await assert.rejects(chatCompletionErr(settings, []), /API error 502: quota exhausted/);
   assert.equal(chatErr.isCancelled(), true);
 
   const chatOk = createStreamResponse([new Uint8Array(16)], {
@@ -375,7 +375,7 @@ test('background-llm summary enforces error byte cap even with injected mock tra
 
   const { prepareBackgroundTask } = require('../src/lib/background-llm.ts');
   const errStream = createStreamResponse(
-    [new Uint8Array(40 * 1024), new Uint8Array(40 * 1024), new Uint8Array(40 * 1024)],
+    [OVERSIZED_ERROR.subarray(0, 40 * 1024), new Uint8Array(40 * 1024), new Uint8Array(40 * 1024)],
     { status: 500, contentType: 'text/plain' },
   );
   const task = prepareBackgroundTask({
@@ -388,7 +388,7 @@ test('background-llm summary enforces error byte cap even with injected mock tra
   });
   await assert.rejects(
     task.complete([{ role: 'user', content: 'hi' }]),
-    ResponseSizeLimitError,
+    /API error 500: quota exhausted/,
   );
   assert.equal(errStream.isCancelled(), true);
 });

@@ -9,7 +9,8 @@ import { useTranslation } from '@/lib/i18n-context';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonArrayResponse, parseJsonResponse } from '@/lib/http';
-import { forgetImageBlobs, peekImageBlob } from '@/lib/image-blob-cache';
+import { forgetImageBlobs } from '@/lib/image-blob-cache';
+import { downloadImagesAsZip } from '@/lib/image-zip-download';
 import { getThumbnailUrlVariants } from '@/lib/thumbnail-url';
 import { resetCharacterImageListCache } from '@/lib/character-image-list-cache';
 import { clearCachedMessages } from '@/lib/chat-message-cache';
@@ -32,7 +33,6 @@ import CachedGalleryImage from '@/components/gallery/CachedGalleryImage';
 export const GALLERY_JUMP_STORAGE_KEY = 'lumimuse_gallery_jump';
 
 const PAGE_SIZE = 24;
-const DOWNLOAD_CONCURRENCY = 5;
 
 export interface GalleryApiResponse {
   items: GalleryImageItem[];
@@ -53,26 +53,6 @@ function localDateBoundaryIso(dateStr: string, boundary: 'start' | 'end'): strin
     ? new Date(year, month - 1, day, 0, 0, 0, 0)
     : new Date(year, month - 1, day, 23, 59, 59, 999);
   return local.toISOString();
-}
-
-async function fetchImagesWithConcurrency(images: GalleryImageItem[]): Promise<Array<{ blob: Blob; url: string }>> {
-  const results: Array<{ blob: Blob; url: string }> = [];
-
-  for (let i = 0; i < images.length; i += DOWNLOAD_CONCURRENCY) {
-    const batch = images.slice(i, i + DOWNLOAD_CONCURRENCY);
-    const blobs = await Promise.all(
-      batch.map(async img => {
-        const cached = peekImageBlob(img.url);
-        if (cached) return { blob: cached, url: img.url };
-        const res = await fetch(img.url);
-        if (!res.ok) throw new Error(`Failed to load ${img.url}`);
-        return { blob: await res.blob(), url: img.url };
-      }),
-    );
-    results.push(...blobs);
-  }
-
-  return results;
 }
 
 export default function GalleryView() {
@@ -270,29 +250,10 @@ export default function GalleryView() {
     if (selected.size === 0 || downloading) return;
     setDownloading(true);
     try {
-      const { default: JSZip } = await import('jszip');
-      const zip = new JSZip();
       // 取全部已选条目（包含其它页已选但当前页未展示的图片），与按钮上的数量一致
       const selectedImages = [...selected.values()];
-      const blobs = await fetchImagesWithConcurrency(selectedImages);
-      for (const { blob, url } of blobs) {
-        const ext = url.split('.').pop()?.split('?')[0] ?? 'png';
-        const name = url.split('/').pop()?.split('?')[0] ?? `image.${ext}`;
-        zip.file(name, blob);
-      }
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
-      const downloadUrl = URL.createObjectURL(zipBlob);
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const timeStr = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-      a.download = `lumimuse-gallery-${dateStr}-${timeStr}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(downloadUrl);
-      showToast(formatTemplate(t('chat.imageDownloaded'), { count: blobs.length }), 'info');
+      const count = await downloadImagesAsZip(selectedImages, 'lumimuse-gallery');
+      showToast(formatTemplate(t('chat.imageDownloaded'), { count }), 'info');
     } catch (error) {
       showToast(error instanceof Error ? error.message : t('chat.imageDownloadFail'), 'error');
     } finally {

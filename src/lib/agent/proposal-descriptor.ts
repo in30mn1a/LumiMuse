@@ -5,7 +5,7 @@
  * 所有读取/校验/标注/批准/撤销/卡片渲染都通过 classifyProposalItem() 获得强类型判别联合，
  * 避免在多处散落 `'key' in before` 探测或对 `after: unknown` 做强制类型断言。
  */
-import type { CharacterModelPresetBinding, MemoryCategory, MemoryKind, MemoryChatInjectionMode, PresetMarkerKey, ReasoningEffort, WorkEntry, WorkStatus, WorkType } from '@/types';
+import type { CharacterModelPresetBinding, MemoryCategory, MemoryKind, MemoryChatInjectionMode, PresetEntry, PresetMarkerKey, ReasoningEffort, WorkEntry, WorkStatus, WorkType } from '@/types';
 import type { MemoryBusinessSnapshot } from '@/lib/memory-mutations';
 import type { CharacterStoredTaskModelFields } from '@/lib/character-task-models';
 import type { TaskPromptKind } from '@/lib/task-model-prompts';
@@ -152,25 +152,9 @@ export interface PresetTextEdit {
   new_text: string;
 }
 
-export interface PresetEntryRecord {
-  id: string;
-  preset_id: string;
-  name: string;
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-  is_marker: boolean;
-  marker_key: PresetMarkerKey | null;
-  is_system_prompt: boolean;
-  injection_position: 0 | 1;
-  injection_depth: number;
-  injection_order: number;
-  forbid_overrides: boolean;
+export type PresetEntryRecord = Omit<PresetEntry, 'injection_trigger'> & {
   injection_trigger: string[];
-  enabled: boolean;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-}
+};
 
 /**
  * 提案生成时的条目快照：用于批准过期检测与撤销冲突检测。

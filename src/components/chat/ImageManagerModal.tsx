@@ -12,7 +12,8 @@ import {
   subscribeCharacterImagePage,
   type CharacterImagePage,
 } from '@/lib/character-image-list-cache';
-import { forgetImageBlobs, peekImageBlob, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
+import { forgetImageBlobs, peekImageBlobUrl, warmImageBlob } from '@/lib/image-blob-cache';
+import { downloadImagesAsZip } from '@/lib/image-zip-download';
 import { DEFAULT_THUMBNAIL_WIDTH, getThumbnailUrlVariants, toThumbnailUrl, type ThumbnailWidth } from '@/lib/thumbnail-url';
 import { ChatIcon, ImageIcon, TrashIcon } from '@/components/ui/icons';
 import { ModalPagination } from '@/components/ui/PagePicker';
@@ -22,7 +23,6 @@ import Modal from '@/components/ui/Modal';
 import IconButton from '@/components/ui/IconButton';
 
 const PAGE_SIZE = DEFAULT_CHARACTER_IMAGE_PAGE_SIZE;
-const DOWNLOAD_CONCURRENCY = 5;
 
 /** 大图控件只在紧凑视口隐藏，Tab 聚焦时仍可见。 */
 const PREVIEW_CONTROLS_HIDDEN_CLASS =
@@ -140,26 +140,6 @@ interface Props {
   onAfterBatchDelete?: () => void | Promise<void>;
   /** 显示 toast，由父组件提供（沿用原有提示机制） */
   showToast: (message: string, type?: 'error' | 'info') => void;
-}
-
-async function fetchImagesWithConcurrency(images: CharacterImage[]): Promise<Array<{ blob: Blob; url: string }>> {
-  const results: Array<{ blob: Blob; url: string }> = [];
-
-  for (let i = 0; i < images.length; i += DOWNLOAD_CONCURRENCY) {
-    const batch = images.slice(i, i + DOWNLOAD_CONCURRENCY);
-    const blobs = await Promise.all(
-      batch.map(async img => {
-        const cached = peekImageBlob(img.url);
-        if (cached) return { blob: cached, url: img.url };
-        const res = await fetch(img.url);
-        if (!res.ok) throw new Error(`Failed to load ${img.url}`);
-        return { blob: await res.blob(), url: img.url };
-      }),
-    );
-    results.push(...blobs);
-  }
-
-  return results;
 }
 
 /**
@@ -339,29 +319,12 @@ function ImageManagerModalInner({ character, onClose, onJumpToImage, onAfterBatc
     if (selected.size === 0) return;
     setDownloading(true);
     try {
-      // 动态加载 jszip，避免图库弹窗首开就拖入压缩库
-      const { default: JSZip } = await import('jszip');
-      const zip = new JSZip();
       const selectedImages = [...selected.values()];
-      const blobs = await fetchImagesWithConcurrency(selectedImages);
-      for (const { blob, url } of blobs) {
-        const ext = url.split('.').pop()?.split('?')[0] ?? 'png';
-        const name = url.split('/').pop()?.split('?')[0] ?? `image.${ext}`;
-        zip.file(name, blob);
-      }
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
-      const downloadUrl = URL.createObjectURL(zipBlob);
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const timeStr = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-      a.download = `lumimuse-${character?.name ?? 'images'}-${dateStr}-${timeStr}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(downloadUrl);
-      showToast(formatTemplate(t('chat.imageDownloaded'), { count: blobs.length }), 'info');
+      const count = await downloadImagesAsZip(
+        selectedImages,
+        `lumimuse-${character?.name ?? 'images'}`,
+      );
+      showToast(formatTemplate(t('chat.imageDownloaded'), { count }), 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('chat.imageDownloadFail'));
     } finally {

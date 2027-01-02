@@ -181,7 +181,7 @@ test('/api/summarize POST redacts sensitive upstream error details', async () =>
   const payload = await response.json();
 
   assert.equal(response.status, 500);
-  assert.match(payload.error, /^LLM API error 502:/);
+  assert.match(payload.error, /^模型接口报错 502：/);
   assert.match(payload.error, /\[REDACTED\]/);
   assert.doesNotMatch(payload.error, /sk-upstream-secret-123456789/);
   assert.doesNotMatch(payload.error, /plain-secret/);

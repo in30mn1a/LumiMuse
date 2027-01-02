@@ -108,14 +108,14 @@ export async function copyLocalAssetUrl(
     && options.generatedCharacterId
     && !GENERATED_CHARACTER_ID_PATTERN.test(options.generatedCharacterId)
   ) {
-    throw new Error('Invalid generated character directory');
+    throw new Error('角色图片目录无效');
   }
   const targetPath = path.resolve(targetDir, ...targetRelativePath.split('/'));
   const allowedPrefix = targetDir.endsWith(path.sep) ? targetDir : `${targetDir}${path.sep}`;
   if (targetPath !== targetDir && !targetPath.startsWith(allowedPrefix)) return url;
 
   const directory = path.dirname(targetPath);
-  if (await hasLinkedParent(targetDir, targetPath)) throw new Error('Invalid linked asset directory');
+  if (await hasLinkedParent(targetDir, targetPath)) throw new Error('目标目录包含符号链接，已拒绝写入');
   const created = await mkdir(directory, { recursive: true });
   if (created && asset.dir === 'generated' && options.generatedCharacterId) {
     options.createdGeneratedDirectory = directory;

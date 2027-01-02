@@ -928,7 +928,7 @@ for (const [label, targetId] of [
   test(`runChat rejects regenerating ${label} before calling the LLM`, async () => {
     const probe = await runRegenerateProbe(targetId);
 
-    assert.deepEqual(probe.errors, ['Regenerate target message not found']);
+    assert.deepEqual(probe.errors, ['要重新生成的回复不存在']);
     assert.deepEqual(probe.done, []);
     assert.equal(probe.llmCalls, 0);
     assert.deepEqual(snapshotTables(probe.database), probe.before);
@@ -945,7 +945,7 @@ for (const [label, anchorId] of [
       chatOptions: { insertAssistantAfterUserId: anchorId, skipUserInsert: true },
     });
 
-    assert.deepEqual(probe.errors, ['Insert anchor user message not found']);
+    assert.deepEqual(probe.errors, ['要回复的用户消息不存在']);
     assert.deepEqual(probe.done, []);
     assert.equal(probe.llmCalls, 0);
     assert.deepEqual(snapshotTables(probe.database), probe.before);
@@ -958,7 +958,7 @@ test('runChat reports an error instead of done when the regenerate target is del
   });
 
   assert.equal(probe.llmCalls, 1);
-  assert.deepEqual(probe.errors, ['Regenerate target message not found']);
+  assert.deepEqual(probe.errors, ['要重新生成的回复不存在']);
   assert.deepEqual(probe.done, []);
   // 生成确实跑了，历史消息的 token_count 懒修复属正常写入；这里只看身份与正文
   assert.deepEqual(
@@ -1029,7 +1029,7 @@ test('runChat saves a regenerated inherited target whose seq shifted during gene
 test('runChat rejects regenerating a parent message after the fork point of a linked conversation', async () => {
   const probe = await runRegenerateProbe('root-after-fork', LINKED_CHAIN_PROBE);
 
-  assert.deepEqual(probe.errors, ['Regenerate target message not found']);
+  assert.deepEqual(probe.errors, ['要重新生成的回复不存在']);
   assert.equal(probe.llmCalls, 0);
   assert.deepEqual(snapshotTables(probe.database), probe.before);
 });

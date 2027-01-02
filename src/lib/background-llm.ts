@@ -136,7 +136,7 @@ async function collectSummary(
       signal,
       label: 'LLM 错误响应',
     });
-    throw new Error(`LLM API error ${response.status}: ${sanitizeUpstreamError(text, settings.api_key)}`);
+    throw new Error(`模型接口报错 ${response.status}：${sanitizeUpstreamError(text, settings.api_key)}`);
   }
   if (!response.body) throw new Error('LLM 未返回响应体');
 

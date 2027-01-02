@@ -10,7 +10,7 @@ export async function POST(
   const { id } = await params;
   try {
     const character = await duplicateCharacter(getDb(), id);
-    if (!character) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (!character) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
     return NextResponse.json(character, { status: 201 });
   } catch (err) {
     return NextResponse.json(

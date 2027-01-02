@@ -206,12 +206,12 @@ test('/api/memories DELETE rejects invalid JSON and non-object bodies without to
 
   const invalidJson = await route.DELETE(invalidJsonRequest());
   assert.equal(invalidJson.status, 400);
-  assert.deepEqual(await invalidJson.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await invalidJson.json(), { error: '请求体不是有效 JSON' });
 
   for (const body of [null, [], 'mem-1', 42]) {
     const response = await route.DELETE(jsonRequest(body));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'Body must be a JSON object' });
+    assert.deepEqual(await response.json(), { error: '请求体必须是 JSON 对象' });
   }
 });
 
@@ -224,24 +224,24 @@ test('/api/memories DELETE validates ids array, size limit, item types, and char
   for (const body of [{}, { ids: 'mem-1' }, { ids: [] }]) {
     const response = await route.DELETE(jsonRequest(body));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'ids must be a non-empty array' });
+    assert.deepEqual(await response.json(), { error: 'ids 必须是非空数组' });
   }
 
   const tooManyIds = Array.from({ length: 501 }, (_, index) => `mem-${index}`);
   const overLimitResponse = await route.DELETE(jsonRequest({ ids: tooManyIds }));
   assert.equal(overLimitResponse.status, 400);
-  assert.deepEqual(await overLimitResponse.json(), { error: 'Too many ids (max 500)' });
+  assert.deepEqual(await overLimitResponse.json(), { error: 'ids 过多（最多 500 个）' });
 
   for (const badIds of [['mem-1', ''], ['mem-1', 123], [null]]) {
     const response = await route.DELETE(jsonRequest({ ids: badIds }));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'Each id must be a non-empty string' });
+    assert.deepEqual(await response.json(), { error: 'ids 的每一项都必须是非空字符串' });
   }
 
   for (const badCharId of [123, null, {}, []]) {
     const response = await route.DELETE(jsonRequest({ ids: ['mem-1'], character_id: badCharId }));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'character_id must be a string' });
+    assert.deepEqual(await response.json(), { error: 'character_id 必须是字符串' });
   }
 });
 
@@ -288,7 +288,7 @@ test('/api/memories DELETE returns 403 and leaves rows untouched when body or qu
     character_id: 'char-a',
   }));
   assert.equal(bodyMismatch.status, 403);
-  assert.deepEqual(await bodyMismatch.json(), { error: 'Forbidden' });
+  assert.deepEqual(await bodyMismatch.json(), { error: '记忆不属于该角色' });
   assert.deepEqual(listMemoryIds(db), ['mem-a1', 'mem-b1']);
 
   // Query character_id mismatch
@@ -297,7 +297,7 @@ test('/api/memories DELETE returns 403 and leaves rows untouched when body or qu
     'http://test.local/api/memories?character_id=char-b',
   ));
   assert.equal(queryMismatch.status, 403);
-  assert.deepEqual(await queryMismatch.json(), { error: 'Forbidden' });
+  assert.deepEqual(await queryMismatch.json(), { error: '记忆不属于该角色' });
   assert.deepEqual(listMemoryIds(db), ['mem-a1', 'mem-b1']);
 });
 
@@ -318,7 +318,7 @@ test('/api/memories DELETE gives query character_id precedence over body charact
     'http://test.local/api/memories?character_id=char-b',
   ));
   assert.equal(queryOverridesToReject.status, 403);
-  assert.deepEqual(await queryOverridesToReject.json(), { error: 'Forbidden' });
+  assert.deepEqual(await queryOverridesToReject.json(), { error: '记忆不属于该角色' });
   assert.deepEqual(listMemoryIds(db), ['mem-a1']);
 
   // Matching query overrides mismatched body -> 200, row deleted
@@ -365,7 +365,7 @@ test('/api/memories DELETE returns 409 with summaryIds for active archive summar
   const payload = await response.json();
 
   assert.equal(response.status, 409);
-  assert.equal(payload.error, 'Cannot delete an active archive summary; undo its archive batch first');
+  assert.equal(payload.error, '不能删除仍在使用的归档摘要，请先撤销对应的归档批次');
   assert.deepEqual([...payload.summaryIds].sort(), ['sum-active-1', 'sum-active-2']);
   assert.deepEqual(listMemoryIds(db), ['mem-normal', 'sum-active-1', 'sum-active-2']);
 });
@@ -420,7 +420,7 @@ test('/api/memories POST returns 400 for invalid JSON and schema errors without 
 
   const invalidJsonResponse = await route.POST(invalidJsonRequest());
   assert.equal(invalidJsonResponse.status, 400);
-  assert.deepEqual(await invalidJsonResponse.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await invalidJsonResponse.json(), { error: '请求体不是有效 JSON' });
 
   const invalidSchemaResponse = await route.POST(jsonRequest({
     character_id: '',
@@ -429,7 +429,7 @@ test('/api/memories POST returns 400 for invalid JSON and schema errors without 
   }));
   const payload = await invalidSchemaResponse.json();
   assert.equal(invalidSchemaResponse.status, 400);
-  assert.equal(payload.error, 'Invalid request body');
+  assert.equal(payload.error, '请求体格式无效');
   assert.ok(Array.isArray(payload.fieldErrors.character_id) && payload.fieldErrors.character_id.length > 0);
   assert.ok(Array.isArray(payload.fieldErrors.category) && payload.fieldErrors.category.length > 0);
   assert.ok(Array.isArray(payload.fieldErrors.content) && payload.fieldErrors.content.length > 0);
@@ -469,7 +469,7 @@ test('/api/memory-index GET returns 200 emptyStatusResponse when tables are miss
     target_provider: null,
     target_model: null,
     target_dimension: null,
-    error: 'memory index tables are not ready',
+    error: '记忆索引的数据表尚未就绪',
   });
 
   // Also cover non-Error thrown value matching missing-table regex and omitted character_id
@@ -491,7 +491,7 @@ test('/api/memory-index GET returns 200 emptyStatusResponse when tables are miss
   const payload = await withoutCharResponse.json();
   assert.equal(payload.ok, false);
   assert.equal(payload.character_id, null);
-  assert.equal(payload.error, 'memory index tables are not ready');
+  assert.equal(payload.error, '记忆索引的数据表尚未就绪');
 });
 
 test('/api/memory-index GET redacts SqliteError and system errors on 500 while passing through plain Error', async () => {
@@ -511,7 +511,7 @@ test('/api/memory-index GET redacts SqliteError and system errors on 500 while p
   );
   assert.equal(sqliteResponse.status, 500);
   assert.deepEqual(await sqliteResponse.json(), {
-    error: 'Failed to read memory index status',
+    error: '读取记忆索引状态失败',
     detail: 'internal error',
   });
 
@@ -529,7 +529,7 @@ test('/api/memory-index GET redacts SqliteError and system errors on 500 while p
   const plainResponse = await plainErrorRoute.GET(requestFor('http://test.local/api/memory-index'));
   assert.equal(plainResponse.status, 500);
   assert.deepEqual(await plainResponse.json(), {
-    error: 'Failed to read memory index status',
+    error: '读取记忆索引状态失败',
     detail: 'embedding config invalid',
   });
 });
@@ -554,7 +554,7 @@ test('/api/memory-index POST rejects non-string and whitespace-only character_id
       'http://test.local/api/memory-index',
     ));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'character_id must be a string' });
+    assert.deepEqual(await response.json(), { error: 'character_id 必须是字符串' });
   }
 
   for (const emptyBodyCharId of ['', '   ', '\t\n']) {
@@ -563,7 +563,7 @@ test('/api/memory-index POST rejects non-string and whitespace-only character_id
       'http://test.local/api/memory-index',
     ));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'character_id must not be empty' });
+    assert.deepEqual(await response.json(), { error: 'character_id 不能为空' });
   }
 
   for (const queryUrl of [
@@ -572,7 +572,7 @@ test('/api/memory-index POST rejects non-string and whitespace-only character_id
   ]) {
     const response = await route.POST(jsonRequest({ action: 'rebuild' }, queryUrl));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'character_id must not be empty' });
+    assert.deepEqual(await response.json(), { error: 'character_id 不能为空' });
   }
 
   // Even if body character_id is valid, whitespace-only query character_id is rejected
@@ -581,7 +581,7 @@ test('/api/memory-index POST rejects non-string and whitespace-only character_id
     'http://test.local/api/memory-index?character_id=%20%20',
   ));
   assert.equal(mixedEmptyQuery.status, 400);
-  assert.deepEqual(await mixedEmptyQuery.json(), { error: 'character_id must not be empty' });
+  assert.deepEqual(await mixedEmptyQuery.json(), { error: 'character_id 不能为空' });
 });
 
 test('/api/memory-index POST returns 400 when runMemoryIndexCommand returns { ok: false }', async () => {
@@ -631,7 +631,7 @@ test('/api/memory-index POST returns 503 on missing-table errors and redacted 50
   assert.deepEqual(await missingResponse.json(), {
     ok: false,
     queued: 0,
-    error: 'memory tables are not ready',
+    error: '记忆索引的数据表尚未就绪',
   });
 
   const sqliteErrorRoute = requireFreshWithMocks('../src/app/api/memory-index/route.ts', {
@@ -655,7 +655,7 @@ test('/api/memory-index POST returns 503 on missing-table errors and redacted 50
   assert.deepEqual(await sqliteResponse.json(), {
     ok: false,
     queued: 0,
-    error: 'Failed to queue memory index rebuild',
+    error: '处理记忆索引任务失败',
     detail: 'internal error',
   });
 
@@ -678,7 +678,7 @@ test('/api/memory-index POST returns 503 on missing-table errors and redacted 50
   assert.deepEqual(await plainResponse.json(), {
     ok: false,
     queued: 0,
-    error: 'Failed to queue memory index rebuild',
+    error: '处理记忆索引任务失败',
     detail: 'queue worker unavailable',
   });
 });

@@ -15,7 +15,7 @@ export async function handleImageGeneration(
   if (!body.ok) return body.response;
   const { override } = body.data;
   if (override !== undefined && (!override || typeof override !== 'object' || Array.isArray(override))) {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    return NextResponse.json({ error: '请求体格式无效' }, { status: 400 });
   }
 
   const settings = loadImageSettings();
@@ -26,7 +26,7 @@ export async function handleImageGeneration(
   const parsed = imageGenBodySchema.safeParse(body.data);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { error: '请求体格式无效', fieldErrors: formatZodFieldErrors(parsed.error) },
       { status: 400 },
     );
   }

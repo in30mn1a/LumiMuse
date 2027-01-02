@@ -12,7 +12,7 @@ export async function GET(
   const { id, entryId } = await params;
   const entry = getEntry(entryId);
   if (!entry || entry.preset_id !== id) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    return NextResponse.json({ error: '预设条目不存在' }, { status: 404 });
   }
   return NextResponse.json({ ...entry, token_count: estimateTokens(entry.content) });
 }
@@ -25,7 +25,7 @@ export async function PATCH(
   const { id, entryId } = await params;
   const existing = getEntry(entryId);
   if (!existing || existing.preset_id !== id) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    return NextResponse.json({ error: '预设条目不存在' }, { status: 404 });
   }
 
   // PATCH 允许部分字段：对 upsertSchema 做 partial
@@ -61,7 +61,7 @@ export async function DELETE(
   const { id, entryId } = await params;
   const existing = getEntry(entryId);
   if (!existing || existing.preset_id !== id) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    return NextResponse.json({ error: '预设条目不存在' }, { status: 404 });
   }
   deleteEntry(entryId);
   return NextResponse.json({ ok: true });

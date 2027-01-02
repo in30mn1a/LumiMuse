@@ -98,55 +98,59 @@ test('点击建议填入输入框：空草稿直接填入，已有草稿换行�
 test('建议按钮与刷新按钮：功能未开启且无建议时不显示；刷新/发送图标区点击区不小于 40×40', () => {
   const baseProps = {
     visibleMessages: [],
-    quickReplies: undefined,
-    onQuickReply: () => {},
-    hiddenMessageId: null,
-    streamingTargetId: null,
-    streamingInsertAfterUserId: null,
-    highlightedId: null,
-    activeScrollTargetId: null,
-    searchHighlight: null,
-    isStreamingHere: false,
-    hasOlderMessages: false,
-    loadingOlderMessages: false,
     showTimestamps: false,
     renderMarkdown: false,
     character: { id: 'c1', name: '小光' },
     versionInfoByMessageId: new Map(),
-    messagesEndRef: React.createRef(),
-    topSentinelRef: React.createRef(),
-    scrollContainerRef: React.createRef(),
-    onLoadOlder: () => {},
-    onEdit: () => {},
-    onDelete: () => {},
-    onRegenerate: () => {},
-    onSwitchVersion: () => {},
-    onGenerateImage: () => {},
-    generatingImageMessageIds: new Set(),
-    onDeleteImage: () => {},
-    onEditImagePrompt: () => {},
-    onSetPrimaryImage: () => {},
-    onDeleteWebSearch: () => {},
+    history: {
+      hasOlderMessages: false,
+      loadingOlderMessages: false,
+      onLoadOlder: () => {},
+    },
+    streaming: {
+      isStreamingHere: false,
+      hiddenMessageId: null,
+      streamingTargetId: null,
+      streamingInsertAfterUserId: null,
+    },
+    scroll: {
+      messagesEndRef: React.createRef(),
+      topSentinelRef: React.createRef(),
+      scrollContainerRef: React.createRef(),
+      highlightedId: null,
+      activeScrollTargetId: null,
+      searchHighlight: null,
+    },
+    actions: {
+      onEdit: () => {},
+      onDelete: () => {},
+      onRegenerate: () => {},
+      onSwitchVersion: () => {},
+      onDeleteWebSearch: () => {},
+    },
+    images: {
+      onGenerateImage: () => {},
+      generatingImageMessageIds: new Set(),
+      onDeleteImage: () => {},
+      onEditImagePrompt: () => {},
+      onSetPrimaryImage: () => {},
+    },
   };
 
-  // 未开启功能（canRefreshQuickReplies=false）且没有建议：整个建议区（含刷新、错误提示）都不渲染
+  // 未开启功能（canRefresh=false）且没有建议：整个建议区（含刷新、错误提示）都不渲染
   const renderList = props => render(React.createElement(I18nProvider, null, React.createElement(ChatMessageList, props)));
   const offView = renderList({
     ...baseProps,
-    canRefreshQuickReplies: false,
-    onRefreshQuickReplies: undefined,
-    quickReplyStatus: 'idle',
+    quickReplies: { canRefresh: false, onRefresh: undefined, status: 'idle', onSend: () => {} },
   });
   assert.ok(offView.queryByRole('button', { name: new RegExp(zh['chat.refreshSuggestions']) }) === null);
   assert.equal(offView.container.querySelector('[role="group"]') === null, true);
   offView.unmount();
 
-  // 末条是用户发言（canRefreshQuickReplies=false）且加载中状态残留：没有建议也不显示刷新
+  // 末条是用户发言（canRefresh=false）且加载中状态残留：没有建议也不显示刷新
   const tailUserView = renderList({
     ...baseProps,
-    canRefreshQuickReplies: false,
-    onRefreshQuickReplies: undefined,
-    quickReplyStatus: 'loading',
+    quickReplies: { canRefresh: false, onRefresh: undefined, status: 'loading', onSend: () => {} },
   });
   assert.equal(tailUserView.container.textContent.includes(zh['chat.refreshingSuggestions']), false);
   tailUserView.unmount();
@@ -154,10 +158,13 @@ test('建议按钮与刷新按钮：功能未开启且无建议时不显示；�
   // 开启功能且有建议：刷新按钮 + 发送图标都有 min-h-10/min-w-10（40×40 起点）
   const onView = renderList({
     ...baseProps,
-    quickReplies: ['第一条', '第二条'],
-    quickReplyStatus: 'ready',
-    canRefreshQuickReplies: true,
-    onRefreshQuickReplies: () => {},
+    quickReplies: {
+      items: ['第一条', '第二条'],
+      status: 'ready',
+      canRefresh: true,
+      onRefresh: () => {},
+      onSend: () => {},
+    },
   });
   const refreshBtn = onView.getByRole('button', { name: zh['chat.refreshSuggestions'] });
   assert.ok(refreshBtn.className.includes('min-h-[40px]'), `刷新按钮需 min-h-[40px]，实际: ${refreshBtn.className}`);
@@ -251,28 +258,28 @@ test('useChatSession：刷新 loading 和刷新失败都保留原三条建议，
 
   const character = { id: 'char-1', name: '小满', reply_suggestions_enabled: true };
   const { result } = renderHook(() => useChatSession({ character, conversationId: 'conv-1' }));
-  await waitFor(() => assert.deepEqual(result.current.messageList.quickReplies, ['原建议一', '原建议二', '原建议三']));
+  await waitFor(() => assert.deepEqual(result.current.messageList.quickReplies.items, ['原建议一', '原建议二', '原建议三']));
 
   // 1. 开始刷新：进入 loading，但原三条建议仍在
   act(() => {
-    void result.current.messageList.onRefreshQuickReplies();
+    void result.current.messageList.quickReplies.onRefresh();
   });
-  await waitFor(() => assert.equal(result.current.messageList.quickReplyStatus, 'loading'));
-  assert.deepEqual(result.current.messageList.quickReplies, ['原建议一', '原建议二', '原建议三'], 'loading 期间原三条必须保留');
+  await waitFor(() => assert.equal(result.current.messageList.quickReplies.status, 'loading'));
+  assert.deepEqual(result.current.messageList.quickReplies.items, ['原建议一', '原建议二', '原建议三'], 'loading 期间原三条必须保留');
 
   // 2. 刷新失败：原三条仍保留，状态变 error
   mode = 'fail';
   deferredResolve(Response.json({ error: 'upstream failed' }, { status: 502 }));
-  await waitFor(() => assert.equal(result.current.messageList.quickReplyStatus, 'error'));
-  assert.deepEqual(result.current.messageList.quickReplies, ['原建议一', '原建议二', '原建议三'], '失败期间原三条必须保留');
+  await waitFor(() => assert.equal(result.current.messageList.quickReplies.status, 'error'));
+  assert.deepEqual(result.current.messageList.quickReplies.items, ['原建议一', '原建议二', '原建议三'], '失败期间原三条必须保留');
 
   // 3. 再次刷新成功：替换为新三条
   mode = 'ok';
   await act(async () => {
-    await result.current.messageList.onRefreshQuickReplies();
+    await result.current.messageList.quickReplies.onRefresh();
   });
-  assert.deepEqual(result.current.messageList.quickReplies, ['新建议一', '新建议二', '新建议三']);
-  assert.equal(result.current.messageList.quickReplyStatus, 'ready');
+  assert.deepEqual(result.current.messageList.quickReplies.items, ['新建议一', '新建议二', '新建议三']);
+  assert.equal(result.current.messageList.quickReplies.status, 'ready');
 });
 
 test('useChatSession：当前没有建议时（如重新打开页面后）点刷新也显示生成中，取消后恢复，成功后给出建议', async t => {
@@ -283,23 +290,23 @@ test('useChatSession：当前没有建议时（如重新打开页面后）点刷
 
   const character = { id: 'char-1', name: '小满', reply_suggestions_enabled: true };
   const { result } = renderHook(() => useChatSession({ character, conversationId: 'conv-1' }));
-  await waitFor(() => assert.equal(result.current.messageList.canRefreshQuickReplies, true));
-  assert.equal(result.current.messageList.quickReplies, undefined);
+  await waitFor(() => assert.equal(result.current.messageList.quickReplies.canRefresh, true));
+  assert.equal(result.current.messageList.quickReplies.items, undefined);
 
-  act(() => { void result.current.messageList.onRefreshQuickReplies(); });
-  assert.equal(result.current.messageList.quickReplyStatus, 'loading');
+  act(() => { void result.current.messageList.quickReplies.onRefresh(); });
+  assert.equal(result.current.messageList.quickReplies.status, 'loading');
 
   act(() => { chatRuntimeStore.abortSuggestionRefresh('conv-1'); });
-  assert.equal(result.current.messageList.quickReplyStatus, 'idle');
+  assert.equal(result.current.messageList.quickReplies.status, 'idle');
   assert.equal(chatRuntimeStore.getConvSnapshot('conv-1').replySuggestionTargetId, null);
 
-  act(() => { void result.current.messageList.onRefreshQuickReplies(); });
-  assert.equal(result.current.messageList.quickReplyStatus, 'loading');
+  act(() => { void result.current.messageList.quickReplies.onRefresh(); });
+  assert.equal(result.current.messageList.quickReplies.status, 'loading');
   await act(async () => {
     resolveRefresh(Response.json({ messageId: 'a-last', version: 0, items: ['新建议一', '新建议二', '新建议三'] }));
   });
-  await waitFor(() => assert.deepEqual(result.current.messageList.quickReplies, ['新建议一', '新建议二', '新建议三']));
-  assert.equal(result.current.messageList.quickReplyStatus, 'ready');
+  await waitFor(() => assert.deepEqual(result.current.messageList.quickReplies.items, ['新建议一', '新建议二', '新建议三']));
+  assert.equal(result.current.messageList.quickReplies.status, 'ready');
 });
 
 test('useChatSession：角色未开启回复建议功能时，即使历史接口或运行时残留状态也不显示刷新', async t => {
@@ -310,6 +317,6 @@ test('useChatSession：角色未开启回复建议功能时，即使历史接口
   const character = { id: 'char-1', name: '小满', reply_suggestions_enabled: false };
   const { result } = renderHook(() => useChatSession({ character, conversationId: 'conv-1' }));
   await waitFor(() => assert.equal(result.current.activeConversation?.id, 'conv-1'));
-  assert.equal(result.current.messageList.canRefreshQuickReplies, false);
-  assert.equal(result.current.messageList.quickReplies, undefined);
+  assert.equal(result.current.messageList.quickReplies.canRefresh, false);
+  assert.equal(result.current.messageList.quickReplies.items, undefined);
 });

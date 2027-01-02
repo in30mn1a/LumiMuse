@@ -3,7 +3,7 @@
 import { useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
-import { parseJsonResponse } from '@/lib/http';
+import { fetchModelList } from '@/lib/model-list-client';
 import { ChevronDownIcon, PinIcon } from '@/components/ui/icons';
 import { usePopupList } from '@/components/ui/usePopupList';
 import { sortModelsByPinned } from '@/lib/pinned-models';
@@ -19,8 +19,7 @@ const PICKER_TRIGGER = 'flex h-9 max-w-full cursor-pointer items-center gap-1 ro
 
 /** 默认读取当前主接口的模型列表 */
 async function fetchMainModels(): Promise<string[]> {
-  const data = await parseJsonResponse<{ models?: string[] }>(await fetch('/api/models'));
-  return data.models ?? [];
+  return (await fetchModelList()).models;
 }
 
 interface ModelPickerProps {

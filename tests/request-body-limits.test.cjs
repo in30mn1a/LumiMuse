@@ -431,7 +431,7 @@ test('readJsonObject returns 413 instead of 400 when proxy truncated the body be
   ));
   assert.equal(belowResult.ok, false);
   assert.equal(belowResult.response.status, 413);
-  assert.notEqual((await belowResult.response.json()).error, 'Invalid JSON body');
+  assert.notEqual((await belowResult.response.json()).error, '请求体不是有效 JSON');
 
   const nearProxyLimit = Buffer.from('{"prompt":"' + 'a'.repeat(2.5 * 1024 * 1024) + '', 'utf8');
   const aboveRouteLimit = await readJsonObject(createRawStreamingRequest(
@@ -441,7 +441,7 @@ test('readJsonObject returns 413 instead of 400 when proxy truncated the body be
   ), 11 * 1024 * 1024);
   assert.equal(aboveRouteLimit.ok, false);
   assert.equal(aboveRouteLimit.response.status, 413);
-  assert.notEqual((await aboveRouteLimit.response.json()).error, 'Invalid JSON body');
+  assert.notEqual((await aboveRouteLimit.response.json()).error, '请求体不是有效 JSON');
 });
 
 test('readJsonObject returns 413 for chunked bodies over 11 MiB matching proxyClientMaxBodySize', async () => {
@@ -578,7 +578,7 @@ test('direct-json routes behind proxy return explicit 413 instead of Invalid JSO
     ));
     assert.equal(response.status, 413, `${routePath} should return 413 on proxy-truncated body`);
     const text = await response.text();
-    assert.ok(!text.includes('Invalid JSON body'), `${routePath} returned Invalid JSON body: ${text}`);
+    assert.ok(!text.includes('请求体不是有效 JSON'), `${routePath} returned 请求体不是有效 JSON: ${text}`);
   }
 });
 
@@ -588,11 +588,11 @@ test('/api/chat keeps exact error shapes for invalid JSON and invalid schema aft
   });
   const badJson = await route.POST(createRawStreamingRequest('http://test.local/api/chat', [Buffer.from('{bad')]));
   assert.equal(badJson.status, 400);
-  assert.deepEqual(await badJson.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await badJson.json(), { error: '请求体不是有效 JSON' });
 
   const badSchema = await route.POST(createRawStreamingRequest('http://test.local/api/chat', [Buffer.from('{}')]));
   assert.equal(badSchema.status, 400);
   const body = await badSchema.json();
-  assert.equal(body.error, 'Invalid request body');
+  assert.equal(body.error, '请求体格式无效');
   assert.ok(Array.isArray(body.fieldErrors.conversation_id));
 });

@@ -53,12 +53,12 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (isMissingTableError(error)) {
       return NextResponse.json(
-        emptyStatusResponse(characterId || null, 'memory index tables are not ready'),
+        emptyStatusResponse(characterId || null, '记忆索引的数据表尚未就绪'),
       );
     }
 
     return NextResponse.json(
-      { error: 'Failed to read memory index status', detail: publicErrorMessage(error, 'internal error') },
+      { error: '读取记忆索引状态失败', detail: publicErrorMessage(error, 'internal error') },
       { status: 500 },
     );
   }
@@ -71,7 +71,7 @@ export async function POST(request: NextRequest) {
   if (!parsedBody.ok) return parsedBody.response;
   const body = parsedBody.data;
   if (body.action === undefined) {
-    return NextResponse.json({ error: 'memory index action is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 action' }, { status: 400 });
   }
   const rawAction = body.action;
   const rawBodyCharacterId = typeof body.character_id === 'string' ? body.character_id : undefined;
@@ -82,14 +82,14 @@ export async function POST(request: NextRequest) {
     typeof rawAction === 'string' ? rawAction.trim() : rawAction,
   );
   if (!actionResult.success) {
-    return NextResponse.json({ error: 'unsupported memory index action' }, { status: 400 });
+    return NextResponse.json({ error: '不支持的 action' }, { status: 400 });
   }
   const action = actionResult.data;
   if (body.character_id !== undefined && typeof body.character_id !== 'string') {
-    return NextResponse.json({ error: 'character_id must be a string' }, { status: 400 });
+    return NextResponse.json({ error: 'character_id 必须是字符串' }, { status: 400 });
   }
   if (rawBodyCharacterId?.trim() === '' || rawQueryCharacterId?.trim() === '') {
-    return NextResponse.json({ error: 'character_id must not be empty' }, { status: 400 });
+    return NextResponse.json({ error: 'character_id 不能为空' }, { status: 400 });
   }
 
   try {
@@ -98,13 +98,13 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (isMissingTableError(error)) {
       return NextResponse.json(
-        { ok: false, queued: 0, error: 'memory tables are not ready' },
+        { ok: false, queued: 0, error: '记忆索引的数据表尚未就绪' },
         { status: 503 },
       );
     }
 
     return NextResponse.json(
-      { ok: false, queued: 0, error: 'Failed to queue memory index rebuild', detail: publicErrorMessage(error, 'internal error') },
+      { ok: false, queued: 0, error: '处理记忆索引任务失败', detail: publicErrorMessage(error, 'internal error') },
       { status: 500 },
     );
   }

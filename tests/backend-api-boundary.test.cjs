@@ -515,7 +515,7 @@ test('/api/conversations/[id] GET returns 200 for an existing conversation and 4
     params: Promise.resolve({ id: 'conv-missing' }),
   });
   assert.equal(missingResponse.status, 404);
-  assert.deepEqual(await missingResponse.json(), { error: 'Not found' });
+  assert.deepEqual(await missingResponse.json(), { error: '对话不存在' });
 });
 
 test('/api/conversations/[id] DELETE rejects linked parent with 409 HAS_LINKED_CHILDREN and returns 404 for missing id', async t => {
@@ -556,7 +556,7 @@ test('/api/conversations/[id] DELETE rejects linked parent with 409 HAS_LINKED_C
     params: Promise.resolve({ id: 'conv-missing' }),
   });
   assert.equal(missingResponse.status, 404);
-  assert.deepEqual(await missingResponse.json(), { error: 'Not found' });
+  assert.deepEqual(await missingResponse.json(), { error: '对话不存在' });
 });
 
 test('/api/conversations/[id] PUT returns 400 on invalid JSON, schema failures, and empty payloads', async t => {
@@ -574,7 +574,7 @@ test('/api/conversations/[id] PUT returns 400 on invalid JSON, schema failures, 
     { params: Promise.resolve({ id: 'conv-00' }) },
   );
   assert.equal(invalidJsonResponse.status, 400);
-  assert.deepEqual(await invalidJsonResponse.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await invalidJsonResponse.json(), { error: '请求体不是有效 JSON' });
 
   const invalidSchemaResponse = await route.PUT(
     jsonRequest({ title: 123, ignore_memory: 'yes' }),
@@ -582,7 +582,7 @@ test('/api/conversations/[id] PUT returns 400 on invalid JSON, schema failures, 
   );
   const invalidSchemaPayload = await invalidSchemaResponse.json();
   assert.equal(invalidSchemaResponse.status, 400);
-  assert.equal(invalidSchemaPayload.error, 'Invalid request body');
+  assert.equal(invalidSchemaPayload.error, '请求体格式无效');
   assert.ok(invalidSchemaPayload.fieldErrors && Object.keys(invalidSchemaPayload.fieldErrors).length > 0);
 
   const emptyPayloadResponse = await route.PUT(
@@ -590,7 +590,7 @@ test('/api/conversations/[id] PUT returns 400 on invalid JSON, schema failures, 
     { params: Promise.resolve({ id: 'conv-00' }) },
   );
   assert.equal(emptyPayloadResponse.status, 400);
-  assert.deepEqual(await emptyPayloadResponse.json(), { error: 'No fields to update' });
+  assert.deepEqual(await emptyPayloadResponse.json(), { error: '没有可更新的字段' });
 
   assert.deepEqual(db.prepare('SELECT * FROM conversations WHERE id = ?').get('conv-00'), before);
 });
@@ -920,7 +920,7 @@ test('/api/messages/[id] PUT rejects imageUpdateIds additions exceeding MAX_MESS
   assert.equal(response.status, 400);
   assert.equal(
     payload.error,
-    `A message can contain at most ${MAX_MESSAGE_GENERATED_IMAGES} generated images`,
+    `一条消息最多包含 ${MAX_MESSAGE_GENERATED_IMAGES} 张生成的图片`,
   );
   assert.equal(
     db.prepare('SELECT metadata FROM messages WHERE id = ?').get('msg-img-cap').metadata,

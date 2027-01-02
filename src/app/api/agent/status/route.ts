@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
   const body = await readJsonObject(request);
   if (!body.ok) return body.response;
   const parsed = dismissSchema.safeParse(body.data);
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  if (!parsed.success) return NextResponse.json({ error: '请求体格式无效' }, { status: 400 });
   dismissAgentIssueSnapshot(getDb(), parsed.data.dismissal_snapshot, new Date().toISOString());
   return readStatus();
 }

@@ -37,21 +37,21 @@ export async function PUT(request: NextRequest) {
   const body = parsed.data;
 
   if (!isTaskPromptKind(body.kind)) {
-    return NextResponse.json({ error: 'Invalid kind' }, { status: 400 });
+    return NextResponse.json({ error: 'kind 无效' }, { status: 400 });
   }
   const model = typeof body.model === 'string' ? body.model.trim() : '';
   if (!model || model.length > MAX_TASK_MODEL_NAME || isReservedPromptModelKey(model)) {
-    return NextResponse.json({ error: 'Invalid model' }, { status: 400 });
+    return NextResponse.json({ error: 'model 无效' }, { status: 400 });
   }
   if (typeof body.prompt !== 'string' || body.prompt.length > MAX_TASK_PROMPT_CHARS) {
-    return NextResponse.json({ error: 'Invalid prompt' }, { status: 400 });
+    return NextResponse.json({ error: `prompt 必须是文本，且不超过 ${MAX_TASK_PROMPT_CHARS} 字` }, { status: 400 });
   }
 
   const db = getDb();
   if (body.prompt !== '') {
     const current = loadTaskModelPrompts(db, body.kind);
     if (!Object.hasOwn(current, model) && Object.keys(current).length >= MAX_TASK_PROMPT_MODELS) {
-      return NextResponse.json({ error: 'Too many model prompts' }, { status: 400 });
+      return NextResponse.json({ error: `单独设置提示词的模型过多（最多 ${MAX_TASK_PROMPT_MODELS} 个）` }, { status: 400 });
     }
   }
 

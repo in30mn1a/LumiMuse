@@ -19,7 +19,7 @@ const config = [
   },
   {
     files: [
-      'src/app/characters/*/page.tsx',
+      'src/components/characters/CharacterIdentityTab.tsx',
       'src/components/ui/ComposerActions.tsx',
       'src/components/chat/ChatView.tsx',
       'src/components/chat/ImageGenPanel.tsx',

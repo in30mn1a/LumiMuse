@@ -11,7 +11,7 @@ export async function PUT(
 ) {
   const { id } = await params;
   const preset = getPreset(id);
-  if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!preset) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
 
   const body = await readJsonObject(request);
   if (!body.ok) return body.response;
@@ -19,7 +19,7 @@ export async function PUT(
   const parsed = promptPresetEntriesReorderSchema.safeParse(body.data);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { error: '请求体格式无效', fieldErrors: formatZodFieldErrors(parsed.error) },
       { status: 400 },
     );
   }
@@ -27,7 +27,7 @@ export async function PUT(
   const reordered = reorderEntries(id, parsed.data.ids);
   if (!reordered) {
     return NextResponse.json(
-      { error: 'ids must be unique entry IDs belonging to this preset' },
+      { error: 'ids 只能包含该预设的条目，且不能重复' },
       { status: 400 },
     );
   }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { fetchModelList } from '@/lib/model-list-client';
 import { sanitizePinnedModels, togglePinnedModel as togglePinnedInList } from '@/lib/pinned-models';
 import { useToast } from '@/components/ui/Toast';
 import type { ReasoningEffort, Settings } from '@/types';
@@ -182,15 +183,8 @@ export function useAgentModel(refreshKey: number, onSaved?: () => void): AgentMo
   }, [modelFailureRevision]);
 
   const loadModels = useCallback(async (): Promise<string[]> => {
-    const body: Record<string, string> = {};
-    if (providerId) body.provider_id = providerId;
-    const data = await parseJsonResponse<{ models?: string[]; error?: string | null }>(await fetch('/api/models', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }));
-    const models = Array.isArray(data.models) ? data.models : [];
-    if (models.length === 0 && data.error) throw new Error(data.error);
+    const { models, error } = await fetchModelList({ providerId });
+    if (models.length === 0 && error) throw new Error(error);
     return models;
   }, [providerId]);
 

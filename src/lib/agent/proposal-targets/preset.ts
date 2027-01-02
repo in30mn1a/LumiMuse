@@ -28,6 +28,7 @@ import {
   updatePresetSettings,
   listPresetEntries,
   type PresetEntryFieldPatch,
+  type PresetRecord,
 } from '../preset-edit';
 import {
   MAX_PROPOSAL_ITEMS,
@@ -134,6 +135,373 @@ const PRESET_OPTIONAL_TARGET_FIELDS = [
   'story_plot_strip', 'strip_tags',
 ] as const;
 
+type PresetProposalItem = CreatePresetProposalInput['items'][number];
+
+/** 同一份提案内各项共享的状态。 */
+interface PresetProposalScope {
+  db: Database.Database;
+  preset: PresetRecord;
+  /** 已处理的目标 → 首次出现的项序号，防止同一目标在一份提案里出现两次 */
+  claimedTargets: Map<string, number>;
+  /** 同一份提案里连续新建多条且省略 sort_order 时，依次 +10 顺延，与手动新建接口一致 */
+  nextAutoSortOrder: number;
+}
+
+interface PreparedPresetChange {
+  op: ProposalItemOp;
+  before: ProposalBefore;
+  after: PresetEntryAfter | PresetEntryCreateAfter | { deleted: true } | PresetSettingsAfter | PresetScriptAfter | PresetInfoAfter;
+}
+
+/** 校验一项并给出改动前后的快照。问题写入 errors；返回 null 时必定已写入至少一条错误。 */
+type PresetItemPreparer = (
+  scope: PresetProposalScope,
+  item: PresetProposalItem,
+  seq: number,
+  errors: string[],
+) => PreparedPresetChange | null;
+
+function claimTarget(
+  scope: PresetProposalScope,
+  key: string,
+  seq: number,
+  errors: string[],
+  duplicateMessage: (claimedBy: number) => string,
+): void {
+  const claimedBy = scope.claimedTargets.get(key);
+  if (claimedBy !== undefined) errors.push(duplicateMessage(claimedBy));
+  else scope.claimedTargets.set(key, seq);
+}
+
+/** 解析 entry_id 并认领该条目；entry 与 delete_entry 共用，所以同一条目不能既改又删。 */
+function claimEntry(
+  scope: PresetProposalScope,
+  item: PresetProposalItem,
+  seq: number,
+  errors: string[],
+): PresetEntryRecord | null {
+  const { db, preset } = scope;
+  if (item.entry_id === undefined) {
+    errors.push(`${item.target} 项需要 entry_id`);
+    return null;
+  }
+  const resolvedEntry = resolvePresetEntryId(db, preset.id, item.entry_id);
+  if (!resolvedEntry.ok) {
+    errors.push(resolvedEntry.error);
+    return null;
+  }
+  const entry = loadPresetEntryRecord(db, preset.id, resolvedEntry.id);
+  if (!entry) {
+    errors.push(`条目 ${resolvedEntry.id} 不存在或不属于预设 ${preset.id}`);
+    return null;
+  }
+  claimTarget(scope, `entry:${entry.id}`, seq, errors, claimedBy => (
+    `条目 ${entry.id} 已在第 ${claimedBy} 项中处理，同一条目在一份提案里只能出现一次`
+  ));
+  return entry;
+}
+
+/** 返回 trim 后的名称；不合法时写入错误并返回 null。 */
+function validateRename(rawName: string, label: string, errors: string[]): string | null {
+  const name = rawName.trim();
+  if (!name) errors.push(`${label}不能为空`);
+  else if (name.length > MAX_NAME) errors.push(`${label}不能超过 ${MAX_NAME} 字`);
+  else return name;
+  return null;
+}
+
+const prepareInfoUpdate: PresetItemPreparer = (scope, item, seq, errors) => {
+  const { preset } = scope;
+  claimTarget(scope, 'info', seq, errors, claimedBy => (
+    `预设基本信息已在第 ${claimedBy} 项中修改，同一份提案里 info 只能出现一次`
+  ));
+
+  const changes: PresetInfoAfter = {};
+  const errorsBeforeFields = errors.length;
+  if (item.name !== undefined) {
+    const name = validateRename(item.name, '预设名称', errors);
+    if (name !== null && name !== preset.name) changes.name = name;
+  }
+  if (item.description !== undefined) {
+    if (item.description.length > 512) errors.push('预设说明不能超过 512 字');
+    else if (item.description !== preset.description) changes.description = item.description;
+  }
+  if (errors.length === errorsBeforeFields && Object.keys(changes).length === 0) {
+    errors.push(`对预设「${preset.name}」的基本信息没有实际改动`);
+  }
+  return {
+    op: 'update',
+    before: {
+      preset_info: {
+        preset_id: preset.id,
+        preset_name: preset.name,
+        name: preset.name,
+        description: preset.description,
+      },
+    },
+    after: changes,
+  };
+};
+
+const prepareEntryCreation: PresetItemPreparer = (scope, item, _seq, errors) => {
+  const { preset } = scope;
+  const trimmedName = item.name?.trim() ?? '';
+  if (!trimmedName) {
+    errors.push('create_entry 项需要非空的 name');
+  } else if (trimmedName.length > MAX_NAME) {
+    errors.push(`条目名称不能超过 ${MAX_NAME} 字`);
+  }
+
+  const isMarker = item.is_marker ?? false;
+  const markerKey = item.marker_key ?? null;
+  const content = item.content ?? '';
+  if (isMarker) {
+    if (!markerKey) errors.push('占位标记（is_marker: true）必须提供有效的 marker_key');
+    if (content.length > 0) errors.push('占位标记（marker）条目不能设置正文 content');
+  } else {
+    if (markerKey !== null) errors.push('普通条目不能设置 marker_key（若要创建占位标记，请同时设 is_marker: true）');
+    if (content.length > MAX_LARGE_TEXT) {
+      errors.push(`条目正文长度（${content.length}）超过上限（${MAX_LARGE_TEXT}）`);
+    }
+  }
+
+  const sortOrder = item.sort_order !== undefined ? item.sort_order : scope.nextAutoSortOrder;
+  if (item.sort_order === undefined) scope.nextAutoSortOrder += 10;
+
+  return {
+    op: 'create',
+    before: {
+      preset_entry_creation: {
+        preset_id: preset.id,
+        preset_name: preset.name,
+        id: randomUUID(),
+      },
+    },
+    after: {
+      name: trimmedName,
+      role: item.role ?? 'system',
+      content: isMarker ? '' : content,
+      enabled: item.enabled ?? true,
+      is_marker: isMarker,
+      marker_key: isMarker ? markerKey : null,
+      injection_position: item.injection_position ?? 0,
+      injection_depth: item.injection_depth ?? 4,
+      injection_order: item.injection_order ?? 100,
+      sort_order: sortOrder,
+    },
+  };
+};
+
+const prepareEntryDeletion: PresetItemPreparer = (scope, item, seq, errors) => {
+  const entry = claimEntry(scope, item, seq, errors);
+  if (!entry) return null;
+  return {
+    op: 'retire',
+    before: {
+      preset_entry_deletion: {
+        preset_id: scope.preset.id,
+        preset_name: scope.preset.name,
+        entry: toPresetEntryFullSnapshot(entry),
+      },
+    },
+    after: { deleted: true },
+  };
+};
+
+/** 校验正文改动，返回要写入的字段；没有改动或校验失败时返回空对象。 */
+function resolveEntryContentChange(
+  item: PresetProposalItem,
+  entry: PresetEntryRecord,
+  isMarker: boolean,
+  errors: string[],
+): Pick<PresetEntryAfter, 'content' | 'edits'> {
+  if (item.edits === undefined && item.content === undefined) return {};
+  if (item.edits !== undefined && item.content !== undefined) {
+    errors.push('edits 和 content 不能同时提供');
+    return {};
+  }
+  if (isMarker) {
+    errors.push(`条目「${entry.name}」（${entry.id}）是占位标记（marker），没有正文，不能修改正文`);
+    return {};
+  }
+
+  if (item.edits !== undefined) {
+    const edited = applyTextEdits(entry.content, item.edits);
+    if (!edited.ok) {
+      errors.push(edited.error);
+      return {};
+    }
+    // 普通条目沿用 promptPresetEntryUpsertSchema 的 MAX_LARGE_TEXT 上限；
+    // 导入的超大条目（如酒馆十几万字条目）已超过该值，允许在其基础上小幅增改而不截断。
+    const maxContentLength = entry.content.length <= MAX_LARGE_TEXT
+      ? MAX_LARGE_TEXT
+      : entry.content.length + MAX_LARGE_TEXT;
+    if (edited.text.length > maxContentLength) {
+      errors.push(`条目正文长度（${edited.text.length}）超过上限（${maxContentLength}）`);
+      return {};
+    }
+    return { content: edited.text, edits: item.edits };
+  }
+
+  const content = item.content ?? '';
+  if (entry.content.length > 0) {
+    errors.push('已有正文的条目请用 edits 定位替换，不要用 content 整段覆盖');
+    return {};
+  }
+  if (content.length > MAX_LARGE_TEXT) {
+    errors.push(`条目正文长度（${content.length}）超过上限（${MAX_LARGE_TEXT}）`);
+    return {};
+  }
+  return content !== entry.content ? { content } : {};
+}
+
+const prepareEntryUpdate: PresetItemPreparer = (scope, item, seq, errors) => {
+  const entry = claimEntry(scope, item, seq, errors);
+  if (!entry) return null;
+
+  const changes: PresetEntryAfter = {};
+  const errorsBeforeFields = errors.length;
+  if (item.name !== undefined) {
+    const name = validateRename(item.name, '条目名称', errors);
+    if (name !== null && name !== entry.name) changes.name = name;
+  }
+  if (item.enabled !== undefined && item.enabled !== entry.enabled) {
+    changes.enabled = item.enabled;
+  }
+  if (item.role !== undefined && item.role !== entry.role) {
+    changes.role = item.role;
+  }
+  if (item.sort_order !== undefined && item.sort_order !== entry.sort_order) {
+    changes.sort_order = item.sort_order;
+  }
+  if (item.injection_position !== undefined && item.injection_position !== entry.injection_position) {
+    changes.injection_position = item.injection_position;
+  }
+  if (item.injection_depth !== undefined && item.injection_depth !== entry.injection_depth) {
+    changes.injection_depth = item.injection_depth;
+  }
+  if (item.injection_order !== undefined && item.injection_order !== entry.injection_order) {
+    changes.injection_order = item.injection_order;
+  }
+
+  const nextIsMarker = item.is_marker ?? entry.is_marker;
+  // 把 marker 改为普通条目且未显式给 marker_key 时，自动清空 marker_key 避免脏状态
+  const nextMarkerKey = item.marker_key !== undefined
+    ? item.marker_key
+    : (item.is_marker === false ? null : entry.marker_key);
+  if (nextIsMarker && !nextMarkerKey) {
+    errors.push('占位标记（is_marker: true）必须提供有效的 marker_key');
+  } else if (!nextIsMarker && nextMarkerKey !== null) {
+    errors.push('普通条目不能设置 marker_key（若要改为占位标记，请同时设 is_marker: true）');
+  } else {
+    if (nextIsMarker !== entry.is_marker) changes.is_marker = nextIsMarker;
+    if (nextMarkerKey !== entry.marker_key) changes.marker_key = nextMarkerKey;
+  }
+
+  Object.assign(changes, resolveEntryContentChange(item, entry, nextIsMarker, errors));
+
+  if (errors.length === errorsBeforeFields && Object.keys(changes).length === 0) {
+    errors.push(`对条目「${entry.name}」（${entry.id}）没有实际改动`);
+  }
+  return {
+    op: 'update',
+    before: {
+      preset_entry: {
+        preset_id: scope.preset.id,
+        preset_name: scope.preset.name,
+        entry: toPresetEntrySnapshot(entry),
+      },
+    },
+    after: changes,
+  };
+};
+
+const prepareSettingsUpdate: PresetItemPreparer = (scope, item, seq, errors) => {
+  const { preset } = scope;
+  claimTarget(scope, 'settings', seq, errors, claimedBy => (
+    `预设剥离设置已在第 ${claimedBy} 项中修改，同一份提案里只能出现一次`
+  ));
+
+  const changes: PresetSettingsAfter = {};
+  const errorsBeforeFields = errors.length;
+  if (item.story_plot_strip !== undefined && item.story_plot_strip !== preset.story_plot_strip) {
+    changes.story_plot_strip = item.story_plot_strip;
+  }
+  if (item.strip_tags !== undefined) {
+    const parsedTags = stripTagRulesSchema.safeParse(item.strip_tags);
+    if (!parsedTags.success) {
+      const detail = parsedTags.error.issues
+        .map(issue => (issue.path.length > 0 ? `strip_tags[${issue.path.join('.')}]: ${issue.message}` : issue.message))
+        .join('；');
+      errors.push(`strip_tags 不合法：${detail}`);
+    } else if (JSON.stringify(parsedTags.data) !== JSON.stringify(preset.strip_tags)) {
+      changes.strip_tags = parsedTags.data;
+    }
+  }
+  if (errors.length === errorsBeforeFields && Object.keys(changes).length === 0) {
+    errors.push(`对预设「${preset.name}」的剥离设置没有实际改动`);
+  }
+  return {
+    op: 'update',
+    before: {
+      preset_settings: {
+        preset_id: preset.id,
+        preset_name: preset.name,
+        story_plot_strip: preset.story_plot_strip,
+        strip_tags: preset.strip_tags,
+      },
+    },
+    after: changes,
+  };
+};
+
+const prepareScriptUpdate: PresetItemPreparer = (scope, item, seq, errors) => {
+  const { preset } = scope;
+  if (item.script === undefined) errors.push('script 项需要 script');
+  if (item.edits === undefined) errors.push('script 项需要 edits');
+  if (item.script === undefined) return null;
+  if (!isWhitelistedScriptPath(item.script)) {
+    errors.push(`脚本路径不在白名单内：${item.script}`);
+    return null;
+  }
+  const scriptInfo = getPresetScript(preset.extensions, item.script);
+  if (!scriptInfo) {
+    errors.push(`预设「${preset.name}」不存在脚本路径：${item.script}`);
+    return null;
+  }
+  claimTarget(scope, `script:${scriptInfo.path}`, seq, errors, claimedBy => (
+    `脚本 ${scriptInfo.path} 已在第 ${claimedBy} 项中修改，同一脚本在一份提案里只能出现一次`
+  ));
+  if (item.edits === undefined) return null;
+  const edited = applyTextEdits(scriptInfo.content, item.edits);
+  if (!edited.ok) {
+    errors.push(edited.error);
+    return null;
+  }
+  return {
+    op: 'update',
+    before: {
+      preset_script: {
+        preset_id: preset.id,
+        preset_name: preset.name,
+        path: scriptInfo.path,
+        label: scriptInfo.label,
+        content: scriptInfo.content,
+      },
+    },
+    after: { content: edited.text, edits: item.edits },
+  };
+};
+
+const PRESET_ITEM_PREPARERS: Record<PresetProposalTarget, PresetItemPreparer> = {
+  info: prepareInfoUpdate,
+  create_entry: prepareEntryCreation,
+  delete_entry: prepareEntryDeletion,
+  entry: prepareEntryUpdate,
+  settings: prepareSettingsUpdate,
+  script: prepareScriptUpdate,
+};
+
 /**
  * 创建预设提示词修改提案，沿用提案批准流程，创建时不写 prompt_presets / prompt_preset_entries。
  * 提案不绑定角色（character_id = NULL），依据只能是 owner_quote 或「无原文依据」note。
@@ -152,10 +520,13 @@ export function createPresetProposal(
   const summary = input.summary.trim();
   if (!summary) errors.push('缺少提案概述（summary）');
 
-  const claimedTargets = new Map<string, number>();
+  const scope: PresetProposalScope = {
+    db,
+    preset,
+    claimedTargets: new Map(),
+    nextAutoSortOrder: maxPresetEntrySortOrder(db, preset.id) + 10,
+  };
   const prepared: PreparedItem[] = [];
-  // 同一份提案里连续新建多条且省略 sort_order 时，依次 +10 顺延，与手动新建接口一致
-  let nextAutoSortOrder = maxPresetEntrySortOrder(db, preset.id) + 10;
 
   input.items.forEach((item, index) => {
     const seq = index + 1;
@@ -170,337 +541,14 @@ export function createPresetProposal(
     }
 
     const evidence = checkEvidence(db, null, item.evidence, true, context.sessionId, itemErrors);
+    const change = PRESET_ITEM_PREPARERS[item.target](scope, item, seq, itemErrors);
 
-    let op: ProposalItemOp = 'update';
-    let before: ProposalBefore = null;
-    let after: PresetEntryAfter | PresetEntryCreateAfter | { deleted: true } | PresetSettingsAfter | PresetScriptAfter | PresetInfoAfter | null = null;
-
-    if (item.target === 'info') {
-      const claimedBy = claimedTargets.get('info');
-      if (claimedBy !== undefined) {
-        itemErrors.push(`预设基本信息已在第 ${claimedBy} 项中修改，同一份提案里 info 只能出现一次`);
-      } else {
-        claimedTargets.set('info', seq);
-      }
-      const changes: PresetInfoAfter = {};
-      let fieldError = false;
-      if (item.name !== undefined) {
-        const trimmedName = item.name.trim();
-        if (!trimmedName) {
-          itemErrors.push('预设名称不能为空');
-          fieldError = true;
-        } else if (trimmedName.length > MAX_NAME) {
-          itemErrors.push(`预设名称不能超过 ${MAX_NAME} 字`);
-          fieldError = true;
-        } else if (trimmedName !== preset.name) {
-          changes.name = trimmedName;
-        }
-      }
-      if (item.description !== undefined) {
-        if (item.description.length > 512) {
-          itemErrors.push('预设说明不能超过 512 字');
-          fieldError = true;
-        } else if (item.description !== preset.description) {
-          changes.description = item.description;
-        }
-      }
-      if (!fieldError && Object.keys(changes).length === 0) {
-        itemErrors.push(`对预设「${preset.name}」的基本信息没有实际改动`);
-      }
-      before = {
-        preset_info: {
-          preset_id: preset.id,
-          preset_name: preset.name,
-          name: preset.name,
-          description: preset.description,
-        },
-      };
-      after = changes;
-    } else if (item.target === 'create_entry') {
-      op = 'create';
-      const trimmedName = item.name?.trim() ?? '';
-      if (!trimmedName) {
-        itemErrors.push('create_entry 项需要非空的 name');
-      } else if (trimmedName.length > MAX_NAME) {
-        itemErrors.push(`条目名称不能超过 ${MAX_NAME} 字`);
-      }
-
-      const isMarker = item.is_marker ?? false;
-      const markerKey = item.marker_key ?? null;
-      const content = item.content ?? '';
-      if (isMarker) {
-        if (!markerKey) itemErrors.push('占位标记（is_marker: true）必须提供有效的 marker_key');
-        if (content.length > 0) itemErrors.push('占位标记（marker）条目不能设置正文 content');
-      } else {
-        if (markerKey !== null) itemErrors.push('普通条目不能设置 marker_key（若要创建占位标记，请同时设 is_marker: true）');
-        if (content.length > MAX_LARGE_TEXT) {
-          itemErrors.push(`条目正文长度（${content.length}）超过上限（${MAX_LARGE_TEXT}）`);
-        }
-      }
-
-      const sortOrder = item.sort_order !== undefined ? item.sort_order : nextAutoSortOrder;
-      if (item.sort_order === undefined) nextAutoSortOrder += 10;
-
-      before = {
-        preset_entry_creation: {
-          preset_id: preset.id,
-          preset_name: preset.name,
-          id: randomUUID(),
-        },
-      };
-      after = {
-        name: trimmedName,
-        role: item.role ?? 'system',
-        content: isMarker ? '' : content,
-        enabled: item.enabled ?? true,
-        is_marker: isMarker,
-        marker_key: isMarker ? markerKey : null,
-        injection_position: item.injection_position ?? 0,
-        injection_depth: item.injection_depth ?? 4,
-        injection_order: item.injection_order ?? 100,
-        sort_order: sortOrder,
-      };
-    } else if (item.target === 'delete_entry') {
-      op = 'retire';
-      if (item.entry_id === undefined) {
-        itemErrors.push('delete_entry 项需要 entry_id');
-      } else {
-        const resolvedEntry = resolvePresetEntryId(db, preset.id, item.entry_id);
-        if (!resolvedEntry.ok) {
-          itemErrors.push(resolvedEntry.error);
-        } else {
-          const entry = loadPresetEntryRecord(db, preset.id, resolvedEntry.id);
-          if (!entry) {
-            itemErrors.push(`条目 ${resolvedEntry.id} 不存在或不属于预设 ${preset.id}`);
-          } else {
-            const claimKey = `entry:${entry.id}`;
-            const claimedBy = claimedTargets.get(claimKey);
-            if (claimedBy !== undefined) {
-              itemErrors.push(`条目 ${entry.id} 已在第 ${claimedBy} 项中处理，同一条目在一份提案里只能出现一次`);
-            } else {
-              claimedTargets.set(claimKey, seq);
-            }
-            before = {
-              preset_entry_deletion: {
-                preset_id: preset.id,
-                preset_name: preset.name,
-                entry: toPresetEntryFullSnapshot(entry),
-              },
-            };
-            after = { deleted: true };
-          }
-        }
-      }
-    } else if (item.target === 'entry') {
-      if (item.entry_id === undefined) {
-        itemErrors.push('entry 项需要 entry_id');
-      } else {
-        const resolvedEntry = resolvePresetEntryId(db, preset.id, item.entry_id);
-        if (!resolvedEntry.ok) {
-          itemErrors.push(resolvedEntry.error);
-        } else {
-          const entry = loadPresetEntryRecord(db, preset.id, resolvedEntry.id);
-          if (!entry) {
-            itemErrors.push(`条目 ${resolvedEntry.id} 不存在或不属于预设 ${preset.id}`);
-          } else {
-            const claimKey = `entry:${entry.id}`;
-            const claimedBy = claimedTargets.get(claimKey);
-            if (claimedBy !== undefined) {
-              itemErrors.push(`条目 ${entry.id} 已在第 ${claimedBy} 项中处理，同一条目在一份提案里只能出现一次`);
-            } else {
-              claimedTargets.set(claimKey, seq);
-            }
-
-            const changes: PresetEntryAfter = {};
-            let fieldError = false;
-            if (item.name !== undefined) {
-              const trimmedName = item.name.trim();
-              if (!trimmedName) {
-                itemErrors.push('条目名称不能为空');
-                fieldError = true;
-              } else if (trimmedName.length > MAX_NAME) {
-                itemErrors.push(`条目名称不能超过 ${MAX_NAME} 字`);
-                fieldError = true;
-              } else if (trimmedName !== entry.name) {
-                changes.name = trimmedName;
-              }
-            }
-            if (item.enabled !== undefined && item.enabled !== entry.enabled) {
-              changes.enabled = item.enabled;
-            }
-            if (item.role !== undefined && item.role !== entry.role) {
-              changes.role = item.role;
-            }
-            if (item.sort_order !== undefined && item.sort_order !== entry.sort_order) {
-              changes.sort_order = item.sort_order;
-            }
-            if (item.injection_position !== undefined && item.injection_position !== entry.injection_position) {
-              changes.injection_position = item.injection_position;
-            }
-            if (item.injection_depth !== undefined && item.injection_depth !== entry.injection_depth) {
-              changes.injection_depth = item.injection_depth;
-            }
-            if (item.injection_order !== undefined && item.injection_order !== entry.injection_order) {
-              changes.injection_order = item.injection_order;
-            }
-
-            const nextIsMarker = item.is_marker ?? entry.is_marker;
-            // 把 marker 改为普通条目且未显式给 marker_key 时，自动清空 marker_key 避免脏状态
-            const nextMarkerKey = item.marker_key !== undefined
-              ? item.marker_key
-              : (item.is_marker === false ? null : entry.marker_key);
-            if (nextIsMarker && !nextMarkerKey) {
-              itemErrors.push('占位标记（is_marker: true）必须提供有效的 marker_key');
-              fieldError = true;
-            } else if (!nextIsMarker && nextMarkerKey !== null) {
-              itemErrors.push('普通条目不能设置 marker_key（若要改为占位标记，请同时设 is_marker: true）');
-              fieldError = true;
-            } else {
-              if (nextIsMarker !== entry.is_marker) changes.is_marker = nextIsMarker;
-              if (nextMarkerKey !== entry.marker_key) changes.marker_key = nextMarkerKey;
-            }
-
-            if (item.edits !== undefined && item.content !== undefined) {
-              itemErrors.push('edits 和 content 不能同时提供');
-              fieldError = true;
-            } else if (item.edits !== undefined) {
-              if (nextIsMarker) {
-                itemErrors.push(`条目「${entry.name}」（${entry.id}）是占位标记（marker），没有正文，不能修改正文`);
-                fieldError = true;
-              } else {
-                const edited = applyTextEdits(entry.content, item.edits);
-                if (!edited.ok) {
-                  itemErrors.push(edited.error);
-                  fieldError = true;
-                } else {
-                  // 普通条目沿用 promptPresetEntryUpsertSchema 的 MAX_LARGE_TEXT 上限；
-                  // 导入的超大条目（如酒馆十几万字条目）已超过该值，允许在其基础上小幅增改而不截断。
-                  const maxContentLength = entry.content.length <= MAX_LARGE_TEXT
-                    ? MAX_LARGE_TEXT
-                    : entry.content.length + MAX_LARGE_TEXT;
-                  if (edited.text.length > maxContentLength) {
-                    itemErrors.push(`条目正文长度（${edited.text.length}）超过上限（${maxContentLength}）`);
-                    fieldError = true;
-                  } else {
-                    changes.content = edited.text;
-                    changes.edits = item.edits;
-                  }
-                }
-              }
-            } else if (item.content !== undefined) {
-              if (nextIsMarker) {
-                itemErrors.push(`条目「${entry.name}」（${entry.id}）是占位标记（marker），没有正文，不能修改正文`);
-                fieldError = true;
-              } else if (entry.content.length > 0) {
-                itemErrors.push('已有正文的条目请用 edits 定位替换，不要用 content 整段覆盖');
-                fieldError = true;
-              } else if (item.content.length > MAX_LARGE_TEXT) {
-                itemErrors.push(`条目正文长度（${item.content.length}）超过上限（${MAX_LARGE_TEXT}）`);
-                fieldError = true;
-              } else if (item.content !== entry.content) {
-                changes.content = item.content;
-              }
-            }
-
-            if (!fieldError && Object.keys(changes).length === 0) {
-              itemErrors.push(`对条目「${entry.name}」（${entry.id}）没有实际改动`);
-            }
-            before = {
-              preset_entry: {
-                preset_id: preset.id,
-                preset_name: preset.name,
-                entry: toPresetEntrySnapshot(entry),
-              },
-            };
-            after = changes;
-          }
-        }
-      }
-    } else if (item.target === 'settings') {
-      const claimedBy = claimedTargets.get('settings');
-      if (claimedBy !== undefined) {
-        itemErrors.push(`预设剥离设置已在第 ${claimedBy} 项中修改，同一份提案里只能出现一次`);
-      } else {
-        claimedTargets.set('settings', seq);
-      }
-
-      const changes: PresetSettingsAfter = {};
-      let fieldError = false;
-      if (item.story_plot_strip !== undefined && item.story_plot_strip !== preset.story_plot_strip) {
-        changes.story_plot_strip = item.story_plot_strip;
-      }
-      if (item.strip_tags !== undefined) {
-        const parsedTags = stripTagRulesSchema.safeParse(item.strip_tags);
-        if (!parsedTags.success) {
-          const detail = parsedTags.error.issues
-            .map(issue => (issue.path.length > 0 ? `strip_tags[${issue.path.join('.')}]: ${issue.message}` : issue.message))
-            .join('；');
-          itemErrors.push(`strip_tags 不合法：${detail}`);
-          fieldError = true;
-        } else if (JSON.stringify(parsedTags.data) !== JSON.stringify(preset.strip_tags)) {
-          changes.strip_tags = parsedTags.data;
-        }
-      }
-      if (!fieldError && Object.keys(changes).length === 0) {
-        itemErrors.push(`对预设「${preset.name}」的剥离设置没有实际改动`);
-      }
-      before = {
-        preset_settings: {
-          preset_id: preset.id,
-          preset_name: preset.name,
-          story_plot_strip: preset.story_plot_strip,
-          strip_tags: preset.strip_tags,
-        },
-      };
-      after = changes;
-    } else {
-      if (item.script === undefined) itemErrors.push('script 项需要 script');
-      if (item.edits === undefined) itemErrors.push('script 项需要 edits');
-      if (item.script !== undefined) {
-        if (!isWhitelistedScriptPath(item.script)) {
-          itemErrors.push(`脚本路径不在白名单内：${item.script}`);
-        } else {
-          const scriptInfo = getPresetScript(preset.extensions, item.script);
-          if (!scriptInfo) {
-            itemErrors.push(`预设「${preset.name}」不存在脚本路径：${item.script}`);
-          } else {
-            const claimKey = `script:${scriptInfo.path}`;
-            const claimedBy = claimedTargets.get(claimKey);
-            if (claimedBy !== undefined) {
-              itemErrors.push(`脚本 ${scriptInfo.path} 已在第 ${claimedBy} 项中修改，同一脚本在一份提案里只能出现一次`);
-            } else {
-              claimedTargets.set(claimKey, seq);
-            }
-            if (item.edits !== undefined) {
-              const edited = applyTextEdits(scriptInfo.content, item.edits);
-              if (!edited.ok) {
-                itemErrors.push(edited.error);
-              } else {
-                before = {
-                  preset_script: {
-                    preset_id: preset.id,
-                    preset_name: preset.name,
-                    path: scriptInfo.path,
-                    label: scriptInfo.label,
-                    content: scriptInfo.content,
-                  },
-                };
-                after = { content: edited.text, edits: item.edits };
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (itemErrors.length === 0) {
+    if (change && itemErrors.length === 0) {
       prepared.push({
-        op,
+        ...change,
         reason,
         evidence,
         confidence: item.confidence,
-        before,
-        after,
         state: 'pending',
         memoryTargets: [],
         candidateTarget: null,

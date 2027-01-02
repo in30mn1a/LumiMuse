@@ -8,7 +8,7 @@ import { workConflictResponse } from './works-route-helpers';
 /** 某角色的片单；`include_dismissed=1` 时连同已移除条目一起返回（界面的「已移除」区要用）。 */
 export async function GET(request: NextRequest) {
   const characterId = request.nextUrl.searchParams.get('character_id');
-  if (!characterId) return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+  if (!characterId) return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
   const includeDismissed = request.nextUrl.searchParams.get('include_dismissed') === '1';
   return NextResponse.json(listWorks(getDb(), characterId, { includeDismissed }));
 }
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
   const input = parsed.data;
   const db = getDb();
   if (!db.prepare('SELECT 1 FROM characters WHERE id = ?').get(input.character_id)) {
-    return NextResponse.json({ error: 'Character not found' }, { status: 404 });
+    return NextResponse.json({ error: '角色不存在' }, { status: 404 });
   }
 
   const existing = findMatchingWork(db, input.character_id, input.work_type, [input.title, ...(input.aliases ?? [])]);

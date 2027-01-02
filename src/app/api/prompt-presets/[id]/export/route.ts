@@ -25,10 +25,10 @@ export async function GET(
   const { id } = await params;
   const format = (request.nextUrl.searchParams.get('format') || 'lumimuse').toLowerCase();
   const preset = getPreset(id);
-  if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!preset) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
   if (format === 'lumimuse') {
     const payload = buildLumiMusePresetExport(id);
-    if (!payload) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (!payload) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
     return new NextResponse(JSON.stringify(payload, null, 2), {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -38,7 +38,7 @@ export async function GET(
   }
   if (format === 'sillytavern' || format === 'st') {
     const payload = buildSillyTavernPresetExport(id);
-    if (!payload) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (!payload) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
     return new NextResponse(JSON.stringify(payload, null, 2), {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -46,5 +46,5 @@ export async function GET(
       },
     });
   }
-  return NextResponse.json({ error: 'Unknown format' }, { status: 400 });
+  return NextResponse.json({ error: 'format 无效，只支持 lumimuse 或 sillytavern' }, { status: 400 });
 }

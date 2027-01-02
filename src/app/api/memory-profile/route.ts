@@ -68,7 +68,7 @@ function failedTaskResponse(
 export async function GET(request: NextRequest) {
   const characterId = parseCharacterId(request.nextUrl.searchParams.get('character_id'));
   if (!characterId) {
-    return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
   }
   const versionsLimit = parseBoundedInteger(request.nextUrl.searchParams.get('versions_limit'), 50, 100);
   const versionsOffset = parseOffset(request.nextUrl.searchParams.get('versions_offset'));
@@ -85,7 +85,7 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     return NextResponse.json(
-      { error: 'Failed to read memory profile', detail: getErrorMessage(error) },
+      { error: '读取记忆画像失败', detail: getErrorMessage(error) },
       { status: 500 },
     );
   }
@@ -97,7 +97,7 @@ export async function POST(request: NextRequest) {
   const rawBody = parsedBody.value;
 
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-    return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
+    return NextResponse.json({ error: '请求体必须是 JSON 对象' }, { status: 400 });
   }
 
   const body = rawBody as {
@@ -113,8 +113,8 @@ export async function POST(request: NextRequest) {
 
   try {
     if (action === 'enqueue') {
-      if (!characterId) return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
-      if (!isPatch(body.patch)) return NextResponse.json({ error: 'patch must be an object' }, { status: 400 });
+      if (!characterId) return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
+      if (!isPatch(body.patch)) return NextResponse.json({ error: 'patch 必须是对象' }, { status: 400 });
       const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'api';
       const task = enqueueMemoryProfileUpdate(characterId, body.patch, reason);
       const processResult = await processMemoryProfileUpdateTasks({ taskId: task.id, characterId });
@@ -147,19 +147,19 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'rollback') {
-      if (!characterId) return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+      if (!characterId) return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
       const versionId = Number(body.version_id);
       if (!Number.isInteger(versionId) || versionId <= 0) {
-        return NextResponse.json({ error: 'version_id must be a positive integer' }, { status: 400 });
+        return NextResponse.json({ error: 'version_id 必须是正整数' }, { status: 400 });
       }
       return NextResponse.json({ ok: true, profile: rollbackMemoryProfile(characterId, versionId) });
     }
 
     if (action === 'delete_version') {
-      if (!characterId) return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+      if (!characterId) return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
       const versionId = Number(body.version_id);
       if (!Number.isInteger(versionId) || versionId <= 0) {
-        return NextResponse.json({ error: 'version_id must be a positive integer' }, { status: 400 });
+        return NextResponse.json({ error: 'version_id 必须是正整数' }, { status: 400 });
       }
       return NextResponse.json({
         ok: true,
@@ -168,7 +168,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'init') {
-      if (!characterId) return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+      if (!characterId) return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
       const existingProfile = readMemoryProfile(characterId);
       const profile = existingProfile ?? getOrCreateMemoryProfile(characterId);
       const created = !existingProfile;
@@ -182,7 +182,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'init_from_memories') {
-      if (!characterId) return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+      if (!characterId) return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
       const db = getDb();
 
       // 读取角色信息
@@ -328,10 +328,10 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({ error: 'Unsupported action' }, { status: 400 });
+    return NextResponse.json({ error: '不支持的 action' }, { status: 400 });
   } catch (error) {
     return NextResponse.json(
-      { error: 'Failed to update memory profile', detail: getErrorMessage(error) },
+      { error: '处理记忆画像失败', detail: getErrorMessage(error) },
       { status: 500 },
     );
   }

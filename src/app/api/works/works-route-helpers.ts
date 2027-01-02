@@ -35,8 +35,8 @@ export function workConflictResponse(existing: WorkEntry): NextResponse {
   return NextResponse.json(
     {
       error: dismissed
-        ? 'A matching entry was removed; restore it instead'
-        : 'A matching entry already exists; edit it instead',
+        ? '同名作品已被移除，请直接恢复那一条'
+        : '片单里已有同名作品，请直接编辑那一条',
       code: dismissed ? 'work_dismissed' : 'work_exists',
       work: existing,
     },

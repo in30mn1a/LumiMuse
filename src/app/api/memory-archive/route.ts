@@ -60,7 +60,7 @@ function readStringIds(body: Record<string, unknown>, key: string): string[] | n
 export async function GET(request: NextRequest) {
   const characterId = request.nextUrl.searchParams.get('character_id')?.trim();
   if (!characterId) {
-    return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
   }
 
   try {
@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return NextResponse.json(
       // DB / 意外异常收口：SqliteError message 含 SQL 与库文件路径
-      { error: 'Failed to list memory archive batches', detail: publicErrorMessage(error, 'internal error') },
+      { error: '读取归档记录失败', detail: publicErrorMessage(error, 'internal error') },
       { status: 500 },
     );
   }
@@ -82,17 +82,17 @@ export async function POST(request: NextRequest) {
   if (!parsedBody.ok) return parsedBody.response;
   const rawBody = parsedBody.value;
   if (!isObject(rawBody)) {
-    return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
+    return NextResponse.json({ error: '请求体必须是 JSON 对象' }, { status: 400 });
   }
 
   const action = rawBody.action;
   if (action !== 'preview' && action !== 'execute' && action !== 'undo' && action !== 'ai_archive' && action !== 'batch_details' && action !== 'cleanup_orphaned') {
-    return NextResponse.json({ error: 'action must be preview, execute, undo, ai_archive, batch_details, or cleanup_orphaned' }, { status: 400 });
+    return NextResponse.json({ error: 'action 无效，只支持 preview、execute、undo、ai_archive、batch_details 或 cleanup_orphaned' }, { status: 400 });
   }
 
   const characterId = readNonEmptyString(rawBody, 'character_id');
   if (!characterId) {
-    return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
   }
 
   const requestedBatchId = readNonEmptyString(rawBody, 'batch_id');
@@ -101,7 +101,7 @@ export async function POST(request: NextRequest) {
 
   if (action === 'batch_details') {
     if (!requestedBatchId) {
-      return NextResponse.json({ error: 'batch_id is required for batch_details' }, { status: 400 });
+      return NextResponse.json({ error: '缺少 batch_id' }, { status: 400 });
     }
     const db = getDb();
     // 查该批次下的 covered 记忆 + summary 记忆
@@ -158,7 +158,7 @@ export async function POST(request: NextRequest) {
 
   if (action === 'undo') {
     if (!requestedBatchId) {
-      return NextResponse.json({ error: 'batch_id is required for undo' }, { status: 400 });
+      return NextResponse.json({ error: '缺少 batch_id' }, { status: 400 });
     }
     try {
       const db = getDb();
@@ -170,7 +170,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, result });
     } catch (error) {
       return NextResponse.json(
-        { error: 'Failed to undo memory archive batch', detail: publicErrorMessage(error, 'internal error') },
+        { error: '撤销归档批次失败', detail: publicErrorMessage(error, 'internal error') },
         { status: 500 },
       );
     }
@@ -208,7 +208,7 @@ export async function POST(request: NextRequest) {
     // 调用 LLM
     const task = prepareBackgroundTask({ db, settings: loadSettings(), characterId, task: 'archive' });
     if (!task) {
-      return NextResponse.json({ ok: false, error: 'LLM provider is not configured' }, { status: 400 });
+      return NextResponse.json({ ok: false, error: '请先配置 LLM API' }, { status: 400 });
     }
 
     let response: string;
@@ -223,7 +223,7 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json(
         // 上游 LLM 错误（chatCompletion 抛出前已脱敏）透传；DB / 意外异常收口
-        { ok: false, error: `LLM call failed: ${publicErrorMessage(err, '上游调用失败')}` },
+        { ok: false, error: `模型调用失败：${publicErrorMessage(err, '上游调用失败')}` },
         { status: 500 },
       );
     }
@@ -248,7 +248,7 @@ export async function POST(request: NextRequest) {
       parsed = value;
     } catch {
       return NextResponse.json(
-        { ok: false, error: 'Failed to parse AI archive response', raw_response: response.slice(0, 500) },
+        { ok: false, error: '无法解析模型返回的归档方案', raw_response: response.slice(0, 500) },
         { status: 500 },
       );
     }
@@ -283,18 +283,18 @@ export async function POST(request: NextRequest) {
 
   const coveredMemoryIds = readStringIds(rawBody, 'covered_memory_ids');
   if (!coveredMemoryIds) {
-    return NextResponse.json({ error: 'covered_memory_ids must be a non-empty string array' }, { status: 400 });
+    return NextResponse.json({ error: 'covered_memory_ids 必须是非空字符串数组' }, { status: 400 });
   }
   if (coveredMemoryIds.length > 500) {
-    return NextResponse.json({ error: 'Too many covered_memory_ids (max 500)' }, { status: 400 });
+    return NextResponse.json({ error: 'covered_memory_ids 过多（最多 500 个）' }, { status: 400 });
   }
 
   const summaryContent = readNonEmptyString(rawBody, 'summary_content');
   if (!summaryContent) {
-    return NextResponse.json({ error: 'summary_content is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 summary_content' }, { status: 400 });
   }
   if (summaryContent.length > MAX_SUMMARY_CONTENT_LENGTH) {
-    return NextResponse.json({ error: 'summary_content is too long' }, { status: 400 });
+    return NextResponse.json({ error: `summary_content 过长（最多 ${MAX_SUMMARY_CONTENT_LENGTH} 字）` }, { status: 400 });
   }
 
   const db = getDb();
@@ -302,11 +302,11 @@ export async function POST(request: NextRequest) {
   if (!sourceResult.ok) {
     return sourceResult.reason === 'not_found'
       ? NextResponse.json(
-        { error: 'Some covered memories were not found', code: COVERED_NOT_ARCHIVABLE_CODE },
+        { error: '部分要归档的记忆不存在', code: COVERED_NOT_ARCHIVABLE_CODE },
         { status: 404 },
       )
       : NextResponse.json(
-        { error: 'covered_memory_ids must reference active, non-summary memories', code: COVERED_NOT_ARCHIVABLE_CODE },
+        { error: '只能归档活跃的普通记忆，不能包含归档摘要', code: COVERED_NOT_ARCHIVABLE_CODE },
         { status: 400 },
       );
   }

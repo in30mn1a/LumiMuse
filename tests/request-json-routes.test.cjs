@@ -221,24 +221,24 @@ test('parseJsonBody keeps schema error shape and batch memory delete keeps legac
 
   const emptyBody = await post('../src/app/api/conversations/route.ts', '');
   assert.equal(emptyBody.status, 400);
-  assert.deepEqual(await emptyBody.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await emptyBody.json(), { error: '请求体不是有效 JSON' });
 
   const schemaError = await post('../src/app/api/conversations/route.ts', { title: 123 });
   assert.equal(schemaError.status, 400);
   const schemaPayload = await schemaError.json();
-  assert.equal(schemaPayload.error, 'Invalid request body');
+  assert.equal(schemaPayload.error, '请求体格式无效');
   assert.ok(Array.isArray(schemaPayload.fieldErrors.character_id));
   assert.ok(Array.isArray(schemaPayload.fieldErrors.title));
 
   for (const invalid of [null, [], '"hello"', '42']) {
     const batchDelete = await post('../src/app/api/memories/route.ts', invalid, 'DELETE');
     assert.equal(batchDelete.status, 400);
-    assert.deepEqual(await batchDelete.json(), { error: 'Body must be a JSON object' });
+    assert.deepEqual(await batchDelete.json(), { error: '请求体必须是 JSON 对象' });
   }
 
   const batchInvalidJson = await post('../src/app/api/memories/route.ts', '{bad', 'DELETE');
   assert.equal(batchInvalidJson.status, 400);
-  assert.deepEqual(await batchInvalidJson.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await batchInvalidJson.json(), { error: '请求体不是有效 JSON' });
 });
 
 test('every one of the 29 parseJsonBody call sites rejects bodies over its configured cap with 413', async t => {

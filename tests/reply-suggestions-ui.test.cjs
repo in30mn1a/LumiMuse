@@ -68,47 +68,57 @@ test.after(async () => {
   Module._resolveFilename = originalResolveFilename;
 });
 
-function baseListProps(overrides = {}) {
+function baseListProps(quickReplies = {}) {
   return {
     visibleMessages: [],
-    quickReplies: undefined,
-    quickReplyStatus: 'idle',
-    quickReplyFailureReason: null,
-    canRefreshQuickReplies: false,
-    onRefreshQuickReplies: undefined,
-    onInsertQuickReply: undefined,
-    onQuickReply: () => {},
-    hiddenMessageId: null,
-    streamingTargetId: null,
-    streamingInsertAfterUserId: null,
-    highlightedId: null,
-    activeScrollTargetId: null,
-    searchHighlight: null,
-    isStreamingHere: false,
-    hasOlderMessages: false,
-    loadingOlderMessages: false,
     showTimestamps: false,
     renderMarkdown: false,
-    streamingText: '',
     character: { id: 'c1', name: '小光', reply_suggestions_enabled: true },
-    streamingBubble: null,
     versionInfoByMessageId: new Map(),
-    messagesEndRef: React.createRef(),
-    topSentinelRef: React.createRef(),
-    scrollContainerRef: React.createRef(),
-    onLoadOlder: () => {},
-    onEdit: () => {},
-    onDelete: () => {},
-    onRegenerate: () => {},
-    onRegenerateFromHere: () => {},
-    onSwitchVersion: () => {},
-    onGenerateImage: () => {},
-    generatingImageMessageIds: new Set(),
-    onDeleteImage: () => {},
-    onEditImagePrompt: () => {},
-    onSetPrimaryImage: () => {},
-    onDeleteWebSearch: () => {},
-    ...overrides,
+    history: {
+      hasOlderMessages: false,
+      loadingOlderMessages: false,
+      onLoadOlder: () => {},
+    },
+    streaming: {
+      isStreamingHere: false,
+      hiddenMessageId: null,
+      streamingTargetId: null,
+      streamingInsertAfterUserId: null,
+    },
+    scroll: {
+      messagesEndRef: React.createRef(),
+      topSentinelRef: React.createRef(),
+      scrollContainerRef: React.createRef(),
+      highlightedId: null,
+      activeScrollTargetId: null,
+      searchHighlight: null,
+    },
+    actions: {
+      onEdit: () => {},
+      onDelete: () => {},
+      onRegenerate: () => {},
+      onRegenerateFromHere: () => {},
+      onSwitchVersion: () => {},
+      onDeleteWebSearch: () => {},
+    },
+    images: {
+      onGenerateImage: () => {},
+      generatingImageMessageIds: new Set(),
+      onDeleteImage: () => {},
+      onEditImagePrompt: () => {},
+      onSetPrimaryImage: () => {},
+    },
+    quickReplies: {
+      items: undefined,
+      status: 'idle',
+      failureReason: null,
+      canRefresh: false,
+      onRefresh: undefined,
+      onInsert: undefined,
+      onSend: () => {},
+      ...quickReplies,
+    },
   };
 }
 
@@ -123,12 +133,12 @@ test('clicking suggestion chip text inserts and focuses ChatInput without sendin
       'div',
       null,
       React.createElement(ChatMessageList, baseListProps({
-        quickReplies: ['一起去海边吧', '晚点再聊'],
-        quickReplyStatus: 'ready',
-        canRefreshQuickReplies: true,
-        onRefreshQuickReplies: () => {},
-        onInsertQuickReply: text => inputRef.current?.insertDraft(text),
-        onQuickReply: text => quickSent.push(text),
+        items: ['一起去海边吧', '晚点再聊'],
+        status: 'ready',
+        canRefresh: true,
+        onRefresh: () => {},
+        onInsert: text => inputRef.current?.insertDraft(text),
+        onSend: text => quickSent.push(text),
       })),
       React.createElement(ChatInput, {
         ref: inputRef,
@@ -161,7 +171,7 @@ test('clicking suggestion chip text inserts and focuses ChatInput without sendin
   assert.equal(removedPill, false);
   assert.ok(view.getByText('温柔语气'));
 
-  // Clicking SendIcon sends immediately via onQuickReply
+  // Clicking SendIcon sends immediately via quickReplies.onSend
   fireEvent.click(sendBtn);
   assert.deepEqual(quickSent, ['晚点再聊']);
 
@@ -171,11 +181,11 @@ test('clicking suggestion chip text inserts and focuses ChatInput without sendin
 test('ChatMessageList displays visible parse-failure fallback with working refresh button and loading state', () => {
   let refreshes = 0;
   const view = render(React.createElement(ChatMessageList, baseListProps({
-    quickReplies: undefined,
-    quickReplyStatus: 'error',
-    quickReplyFailureReason: 'missing_marker',
-    canRefreshQuickReplies: true,
-    onRefreshQuickReplies: () => { refreshes += 1; },
+    items: undefined,
+    status: 'error',
+    failureReason: 'missing_marker',
+    canRefresh: true,
+    onRefresh: () => { refreshes += 1; },
   })));
 
   assert.ok(view.getByText(zh['chat.suggestionsMissingMarker']));
@@ -184,10 +194,10 @@ test('ChatMessageList displays visible parse-failure fallback with working refre
   assert.equal(refreshes, 1);
 
   view.rerender(React.createElement(ChatMessageList, baseListProps({
-    quickReplies: undefined,
-    quickReplyStatus: 'loading',
-    canRefreshQuickReplies: true,
-    onRefreshQuickReplies: () => { refreshes += 1; },
+    items: undefined,
+    status: 'loading',
+    canRefresh: true,
+    onRefresh: () => { refreshes += 1; },
   })));
   assert.ok(view.getByText(zh['chat.refreshingSuggestions']));
   assert.equal(view.queryByRole('button', { name: zh['chat.refreshSuggestions'] }), null);

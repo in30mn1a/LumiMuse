@@ -654,6 +654,8 @@ test('memory index and reranker remain independently configurable without a glob
 test('settings source has no unassociated label elements', () => {
   for (const relativePath of [
     'src/app/settings/page.tsx',
+    'src/components/settings/GenerationSettingsSection.tsx',
+    'src/components/settings/MaintenanceSection.tsx',
     'src/components/settings/ImageGenSettingsSection.tsx',
     'src/components/settings/memory/MemoryEngineSection.tsx',
   ]) {

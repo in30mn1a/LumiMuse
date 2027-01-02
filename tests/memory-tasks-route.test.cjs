@@ -520,7 +520,7 @@ test('/api/memory-tasks POST rejects malformed JSON instead of treating it as an
   const payload = await response.json();
 
   assert.equal(response.status, 400);
-  assert.deepEqual(payload, { error: 'Invalid JSON body' });
+  assert.deepEqual(payload, { error: '请求体不是有效 JSON' });
 });
 
 test('/api/memory-tasks POST rejects non-object JSON bodies', async () => {
@@ -530,7 +530,7 @@ test('/api/memory-tasks POST rejects non-object JSON bodies', async () => {
   const payload = await response.json();
 
   assert.equal(response.status, 400);
-  assert.deepEqual(payload, { error: 'Invalid request body' });
+  assert.deepEqual(payload, { error: '请求体格式无效' });
 });
 
 test('/api/memory-tasks POST matches message-count semantics for non-boolean processed flags', async () => {

@@ -244,7 +244,7 @@ test('/api/memory-archive execute rejects overlong summary_content before writin
   `).all();
 
   assert.equal(response.status, 400);
-  assert.equal(payload.error, 'summary_content is too long');
+  assert.equal(payload.error, 'summary_content 过长（最多 8192 字）');
   assert.equal(summary, undefined);
   assert.deepEqual(sourceRows, [
     { id: 'mem-overlong-a', status: 'active' },
@@ -293,7 +293,7 @@ test('/api/memory-archive ai_archive rejects missing configuration without calli
   const route = archiveRouteWithLlm(db, assert.fail, { settings: { api_base: '  ' } });
   const response = await route.POST(jsonRequest({ action: 'ai_archive', character_id: 'char-a' }));
   assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), { ok: false, error: 'LLM provider is not configured' });
+  assert.deepEqual(await response.json(), { ok: false, error: '请先配置 LLM API' });
   assert.deepEqual(memoryStatuses(db), { 'mem-ai-a': 'active' });
 });
 
@@ -603,7 +603,7 @@ test('/api/memory-archive batch_details validates required batch_id', async t =>
   ]) {
     const response = await route.POST(jsonRequest(body));
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'batch_id is required for batch_details' });
+    assert.deepEqual(await response.json(), { error: '缺少 batch_id' });
   }
 });
 
@@ -730,7 +730,7 @@ test('/api/memory-archive GET validates character_id, lists character-scoped und
   ]) {
     const missingRes = await route.GET(jsonRequest(null, url));
     assert.equal(missingRes.status, 400);
-    assert.deepEqual(await missingRes.json(), { error: 'character_id is required' });
+    assert.deepEqual(await missingRes.json(), { error: '缺少 character_id' });
   }
 
   insertMemory(db, 'regular-a');
@@ -810,7 +810,7 @@ test('/api/memory-archive GET validates character_id, lists character-scoped und
   const errorRes = await route.GET(jsonRequest(null, 'http://test.local/api/memory-archive?character_id=char-a'));
   assert.equal(errorRes.status, 500);
   assert.deepEqual(await errorRes.json(), {
-    error: 'Failed to list memory archive batches',
+    error: '读取归档记录失败',
     detail: 'internal error',
   });
 });

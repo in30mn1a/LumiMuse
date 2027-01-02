@@ -12,7 +12,7 @@ export async function GET(
   const { id } = await params;
   const db = getDb();
   const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
-  if (!conversation) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!conversation) return NextResponse.json({ error: '对话不存在' }, { status: 404 });
   return NextResponse.json(conversation);
 }
 
@@ -28,7 +28,7 @@ export async function DELETE(
   if (children.length > 0) {
     return NextResponse.json(
       {
-        error: 'Conversation is referenced by linked copies',
+        error: '这段对话被索引副本引用，请先删除那些副本',
         code: 'HAS_LINKED_CHILDREN',
         children,
       },
@@ -46,7 +46,7 @@ export async function DELETE(
     db.prepare('DELETE FROM memory_tasks WHERE conversation_id = ?').run(id);
     return result.changes;
   })();
-  if (changes === 0) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (changes === 0) return NextResponse.json({ error: '对话不存在' }, { status: 404 });
 
   // 清理该对话独有的本地文件
   const deletedUrls = await deleteUnreferencedLocalAssets(db, fileUrls);
@@ -78,7 +78,7 @@ export async function PUT(
   }
 
   if (updates.length === 0) {
-    return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+    return NextResponse.json({ error: "没有可更新的字段" }, { status: 400 });
   }
 
   const now = new Date().toISOString();

@@ -16,7 +16,7 @@ const http = read('src/lib/http.ts');
 assert(http.includes('export async function parseJsonResponse'), '统一 HTTP 工具会把非 2xx 响应转为错误');
 assert(http.includes('export function getErrorMessage'), '统一 HTTP 工具会规范化错误消息');
 
-const settingsPage = read('src/app/settings/page.tsx');
+const settingsPage = read('src/hooks/settings/useSettingsDraft.ts') + read('src/hooks/settings/useSettingsSave.ts');
 const settingsProviders = read('src/hooks/settings/useSettingsProviders.ts');
 const settingsAuth = read('src/hooks/settings/useSettingsAuth.ts');
 assert(settingsPage.includes('parseJsonResponse'), '设置页使用统一 HTTP 错误处理工具');

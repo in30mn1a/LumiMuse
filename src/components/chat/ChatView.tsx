@@ -133,7 +133,7 @@ export default function ChatView({
     clientTimezone,
   });
   const { activeConvId, conversations, onSelect: requestConversationSelection, onNewChat: requestNewChat } = navigation;
-  const { visibleMessages, isStreamingHere } = messageList;
+  const { visibleMessages, streaming: { isStreamingHere } } = messageList;
   const {
     conversationLoadError, initialMessagesError, memorySummary, memoryExtractStatus,
     serverUnextractedCount, serverTotalTokens, streamingUsage,
@@ -603,19 +603,24 @@ export default function ChatView({
           <ErrorBoundary>
             <ChatMessageList
               {...messageList}
-              onInsertQuickReply={handleInsertQuickReply}
-              showTimestamps={showTimestamps}
-              renderMarkdown={renderMarkdown}
               character={character}
               versionInfoByMessageId={versionInfoByMessageId}
-              onDelete={requestDeleteMessage}
-              onBranchFromHere={requestBranchFromMessage}
-              branchDisabled={isStreamingHere || status.duplicating}
-              regenerateDisabled={isStreamingHere || status.duplicating}
-              onDeleteWebSearch={requestDeleteWebSearch}
-              selectMode={selectingMessages}
-              selectedIds={selectedMessageIdSet}
-              onToggleSelect={toggleSelectedMessage}
+              showTimestamps={showTimestamps}
+              renderMarkdown={renderMarkdown}
+              actions={{
+                ...messageList.actions,
+                onDelete: requestDeleteMessage,
+                onBranchFromHere: requestBranchFromMessage,
+                branchDisabled: isStreamingHere || status.duplicating,
+                regenerateDisabled: isStreamingHere || status.duplicating,
+                onDeleteWebSearch: requestDeleteWebSearch,
+              }}
+              quickReplies={{ ...messageList.quickReplies, onInsert: handleInsertQuickReply }}
+              selection={{
+                selectMode: selectingMessages,
+                selectedIds: selectedMessageIdSet,
+                onToggleSelect: toggleSelectedMessage,
+              }}
             />
           </ErrorBoundary>
 

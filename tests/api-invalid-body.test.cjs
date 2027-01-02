@@ -127,7 +127,7 @@ test('/api/settings PUT returns 400 for invalid JSON', async () => {
 
   const response = await route.PUT(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/characters/reorder PUT returns 400 for invalid JSON', async () => {
@@ -138,7 +138,7 @@ test('/api/characters/reorder PUT returns 400 for invalid JSON', async () => {
 
   const response = await route.PUT(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/characters/reorder PUT returns 400 for a non-object body', async () => {
@@ -149,7 +149,7 @@ test('/api/characters/reorder PUT returns 400 for a non-object body', async () =
 
   const response = await route.PUT(jsonRequest([]));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/providers/activate POST returns 400 for invalid JSON', async () => {
@@ -160,7 +160,7 @@ test('/api/providers/activate POST returns 400 for invalid JSON', async () => {
 
   const response = await route.POST(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/providers/activate POST returns 400 for a non-object body', async () => {
@@ -171,7 +171,7 @@ test('/api/providers/activate POST returns 400 for a non-object body', async () 
 
   const response = await route.POST(jsonRequest([]));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/characters/[id]/images DELETE returns 400 for invalid JSON', async () => {
@@ -189,7 +189,7 @@ test('/api/characters/[id]/images DELETE returns 400 for invalid JSON', async ()
 
   const response = await route.DELETE(invalidJsonRequest(), { params: Promise.resolve({ id: 'char-1' }) });
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/characters/[id]/images DELETE returns 400 for a non-object body', async () => {
@@ -207,7 +207,7 @@ test('/api/characters/[id]/images DELETE returns 400 for a non-object body', asy
 
   const response = await route.DELETE(jsonRequest([]), { params: Promise.resolve({ id: 'char-1' }) });
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/image-gen/delete POST returns 400 for invalid JSON', async () => {
@@ -221,7 +221,7 @@ test('/api/image-gen/delete POST returns 400 for invalid JSON', async () => {
 
   const response = await route.POST(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/image-gen/delete POST returns 400 for a non-object body', async () => {
@@ -235,7 +235,7 @@ test('/api/image-gen/delete POST returns 400 for a non-object body', async () =>
 
   const response = await route.POST(jsonRequest([]));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/characters/generate POST returns 400 for invalid JSON', async () => {
@@ -248,7 +248,7 @@ test('/api/characters/generate POST returns 400 for invalid JSON', async () => {
 
   const response = await route.POST(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/characters/generate POST returns 400 for a non-object body', async () => {
@@ -261,7 +261,7 @@ test('/api/characters/generate POST returns 400 for a non-object body', async ()
 
   const response = await route.POST(jsonRequest([]));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/characters/generate POST omits character chat sampling', async t => {
@@ -503,7 +503,7 @@ test('/api/settings PUT returns 400 for a non-object body', async () => {
 
   const response = await route.PUT(jsonRequest([]));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/summarize POST returns 400 for invalid JSON', async () => {
@@ -514,7 +514,7 @@ test('/api/summarize POST returns 400 for invalid JSON', async () => {
 
   const response = await route.POST(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/summarize POST uses NextResponse.json for structured error responses', async () => {
@@ -540,8 +540,8 @@ test('/api/summarize POST uses NextResponse.json for structured error responses'
   const payload = await response.json();
 
   assert.equal(response.status, 400);
-  assert.deepEqual(payload, { error: 'Missing conversation_id' });
-  assert.deepEqual(calls, [{ body: { error: 'Missing conversation_id' }, init: { status: 400 } }]);
+  assert.deepEqual(payload, { error: '缺少 conversation_id' });
+  assert.deepEqual(calls, [{ body: { error: '缺少 conversation_id' }, init: { status: 400 } }]);
 });
 
 test('/api/image-gen POST returns 400 for invalid JSON', async () => {
@@ -554,7 +554,7 @@ test('/api/image-gen POST returns 400 for invalid JSON', async () => {
 
   const response = await route.POST(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/image-gen POST returns 400 for a non-object override', async () => {
@@ -567,7 +567,7 @@ test('/api/image-gen POST returns 400 for a non-object override', async () => {
 
   const response = await route.POST(jsonRequest({ prompt: 'portrait', override: [] }));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/image-gen/prompt POST returns 400 for invalid JSON', async () => {
@@ -580,7 +580,7 @@ test('/api/image-gen/prompt POST returns 400 for invalid JSON', async () => {
 
   const response = await route.POST(invalidJsonRequest());
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/image-gen/prompt POST schema rejects missing conversation_id before loading settings', async () => {
@@ -595,7 +595,7 @@ test('/api/image-gen/prompt POST schema rejects missing conversation_id before l
   const payload = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(payload.error, 'Invalid request body');
+  assert.equal(payload.error, '请求体格式无效');
   assert.ok(payload.fieldErrors.conversation_id.length > 0);
 });
 
@@ -626,7 +626,7 @@ test('/api/memory-index POST returns 400 for invalid JSON without rebuilding', a
 
   const response = await route.POST(invalidJsonRequest('http://test.local/api/memory-index?character_id=char-1'));
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/memory-index POST returns 400 when the request has no body', async () => {
@@ -640,7 +640,7 @@ test('/api/memory-index POST returns 400 when the request has no body', async ()
     'http://test.local/api/memory-index?character_id=char-1',
   ));
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/memory-index POST returns 400 for a non-object body', async () => {
@@ -652,7 +652,7 @@ test('/api/memory-index POST returns 400 for a non-object body', async () => {
 
   const response = await route.POST(jsonRequest([], 'http://test.local/api/memory-index?character_id=char-1'));
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/memory-index POST requires an explicit action for an empty object', async () => {
@@ -667,7 +667,7 @@ test('/api/memory-index POST requires an explicit action for an empty object', a
     'http://test.local/api/memory-index?character_id=char-1',
   ));
 
-  await assertJsonError(response, 400, 'memory index action is required');
+  await assertJsonError(response, 400, '缺少 action');
 });
 
 test('/api/memory-index POST rejects actions outside the enum without rebuilding', async () => {
@@ -682,7 +682,7 @@ test('/api/memory-index POST rejects actions outside the enum without rebuilding
     'http://test.local/api/memory-index?character_id=char-1',
   ));
 
-  await assertJsonError(response, 400, 'unsupported memory index action');
+  await assertJsonError(response, 400, '不支持的 action');
 });
 
 test('/api/conversations/[id]/reset-extraction POST returns 400 for invalid JSON without updating metadata', async () => {
@@ -693,7 +693,7 @@ test('/api/conversations/[id]/reset-extraction POST returns 400 for invalid JSON
 
   const response = await route.POST(invalidJsonRequest(), { params: Promise.resolve({ id: 'conv-1' }) });
 
-  await assertJsonError(response, 400, 'Invalid JSON body');
+  await assertJsonError(response, 400, '请求体不是有效 JSON');
 });
 
 test('/api/conversations/[id]/reset-extraction POST rejects actions outside the enum without updating metadata', async () => {
@@ -707,7 +707,7 @@ test('/api/conversations/[id]/reset-extraction POST rejects actions outside the 
     { params: Promise.resolve({ id: 'conv-1' }) },
   );
 
-  await assertJsonError(response, 400, 'Invalid request body');
+  await assertJsonError(response, 400, '请求体格式无效');
 });
 
 test('/api/conversations/[id]/reset-extraction POST accepts an empty object as default reset', async () => {
@@ -802,7 +802,7 @@ test('/api/conversations/[id]/reset-extraction POST rolls back all metadata upda
   const payload = await response.json();
 
   assert.equal(response.status, 500);
-  assert.equal(payload.error, 'Failed to reset extraction state');
+  assert.equal(payload.error, '更新消息的提取状态失败');
   assert.deepEqual(rows.map(row => JSON.parse(row.metadata)), [
     { memory_extracted: true, keep: 'one' },
     { memory_extracted: true, keep: 'two' },

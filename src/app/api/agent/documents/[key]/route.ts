@@ -26,7 +26,7 @@ type RouteContext = { params: Promise<{ key: string }> };
 /** 文档当前内容和一页版本历史（`versions_offset` 翻页）。 */
 export async function GET(request: NextRequest, { params }: RouteContext) {
   const { key } = await params;
-  if (!isAgentDocumentKey(key)) return NextResponse.json({ error: 'Document not found' }, { status: 404 });
+  if (!isAgentDocumentKey(key)) return NextResponse.json({ error: '文档不存在' }, { status: 404 });
   const offset = Number(request.nextUrl.searchParams.get('versions_offset'));
   const db = getDb();
   return NextResponse.json({
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
 /** 保存、恢复旧版本，或撤销最新一次 Agent 追加的笔记。 */
 export async function PUT(request: NextRequest, { params }: RouteContext) {
   const { key } = await params;
-  if (!isAgentDocumentKey(key)) return NextResponse.json({ error: 'Document not found' }, { status: 404 });
+  if (!isAgentDocumentKey(key)) return NextResponse.json({ error: '文档不存在' }, { status: 404 });
   const parsed = await parseJsonBody(
     request,
     key === 'memory' ? memoryDocumentUpdateSchema : agentDocumentUpdateSchema,
@@ -52,7 +52,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     return NextResponse.json({ error: '笔记已更新，草稿已保留。请重新打开该页签，核对最新内容和版本后再保存。' }, { status: 409 });
   }
   if ('undo_version_id' in parsed.data) {
-    if (key !== 'memory') return NextResponse.json({ error: 'Only Agent memory can be undone' }, { status: 400 });
+    if (key !== 'memory') return NextResponse.json({ error: '只有 Agent 笔记可以撤销' }, { status: 400 });
     const { undo_version_id: versionId, session_id: sessionId } = parsed.data;
     // 运行中的一轮会按自己的顺序写入会话消息，此时插入撤销事件会打乱对话记录
     if (sessionId && isAgentRunActive(sessionId)) {
@@ -69,14 +69,14 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     })();
     if (!result.ok) {
       return NextResponse.json({
-        error: result.code === 'not_found' ? 'Agent note version not found' : '笔记之后已有编辑，请在 Agent 设置中查看和恢复版本。',
+        error: result.code === 'not_found' ? '笔记版本不存在' : '笔记之后已有编辑，请在 Agent 设置中查看和恢复版本。',
       }, { status: result.code === 'not_found' ? 404 : 409 });
     }
     return NextResponse.json({ document: result.document });
   }
   if ('restore_version_id' in parsed.data) {
     const restored = restoreAgentDocumentVersion(db, key, parsed.data.restore_version_id, now);
-    if (!restored) return NextResponse.json({ error: 'Version not found' }, { status: 404 });
+    if (!restored) return NextResponse.json({ error: '文档版本不存在' }, { status: 404 });
     return NextResponse.json({ document: restored });
   }
   return NextResponse.json({ document: saveAgentDocument(db, key, parsed.data.content, 'user', now) });

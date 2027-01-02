@@ -180,7 +180,7 @@ test('DELETE /api/memories/[id] 缺少 character_id 时返回 400 且不删除',
   const payload = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(payload.error, 'character_id is required');
+  assert.equal(payload.error, '缺少 character_id');
   assert.equal(memoryExists(db, 'mem-no-character'), true);
 });
 
@@ -200,7 +200,7 @@ test('DELETE /api/memories/[id] 拒绝删除 active archive summary', async () =
   const payload = await response.json();
 
   assert.equal(response.status, 409);
-  assert.equal(payload.error, 'Cannot delete an active archive summary; undo its archive batch first');
+  assert.equal(payload.error, '不能删除仍在使用的归档摘要，请先撤销对应的归档批次');
   assert.equal(memoryExists(db, 'summary-active'), true);
 });
 
@@ -217,7 +217,7 @@ test('DELETE /api/memories/[id] character_id 不匹配时返回 403 且不删除
   const payload = await response.json();
 
   assert.equal(response.status, 403);
-  assert.equal(payload.error, 'Forbidden');
+  assert.equal(payload.error, '记忆不属于该角色');
   assert.equal(memoryExists(db, 'mem-wrong-character'), true);
 });
 

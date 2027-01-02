@@ -577,7 +577,7 @@ test('quick reply suggestions and character token stats appear once full detail 
   const view = render(React.createElement(ChatView, { ...props, character: makeSummary('A') }));
   await flush();
 
-  assert.equal(latestList.quickReplies, undefined, 'summary must not enable suggestions before detail arrives');
+  assert.equal(latestList.quickReplies.items, undefined, 'summary must not enable suggestions before detail arrives');
   const summaryTokenCount = latestHeader.status.props.tokenCount;
 
   const fullA = makeFull('A', {
@@ -591,7 +591,7 @@ test('quick reply suggestions and character token stats appear once full detail 
   });
   view.rerender(React.createElement(ChatView, { ...props, character: fullA }));
 
-  await waitFor(() => assert.deepEqual(latestList.quickReplies, ['建议一', '建议二']));
+  await waitFor(() => assert.deepEqual(latestList.quickReplies.items, ['建议一', '建议二']));
   await waitFor(() => assert.equal(
     latestHeader.status.props.tokenCount - summaryTokenCount,
     50 + 30,

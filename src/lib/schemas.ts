@@ -297,10 +297,10 @@ export function validateChatAttachmentTotals(attachments: ChatBody['attachments'
   }
 
   if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-    return { error: 'Attachments too large', status: 413 };
+    return { error: '附件总大小超过上限，请减少附件后再发', status: 413 };
   }
   if (totalTextAttachmentChars > MAX_TOTAL_TEXT_ATTACHMENT_CHARS) {
-    return { error: 'Text attachments too large', status: 413 };
+    return { error: `文本附件总长超过 ${MAX_TOTAL_TEXT_ATTACHMENT_CHARS} 字符，请拆分或精简后再发`, status: 413 };
   }
   return null;
 }

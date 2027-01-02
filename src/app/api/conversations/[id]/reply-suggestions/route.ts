@@ -21,21 +21,21 @@ export async function POST(
   const raw = await readTextWithLimit(request, DEFAULT_MAX_JSON_BYTES);
   if (!raw.ok) {
     return raw.reason === 'too_large'
-      ? NextResponse.json({ error: 'Request body too large' }, { status: 413 })
-      : NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+      ? NextResponse.json({ error: '请求体过大' }, { status: 413 })
+      : NextResponse.json({ error: '请求体不是有效 JSON' }, { status: 400 });
   }
   if (raw.text.trim()) {
     try {
       rawBody = JSON.parse(raw.text);
     } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+      return NextResponse.json({ error: '请求体不是有效 JSON' }, { status: 400 });
     }
   }
 
   const parsed = replySuggestionsRefreshBodySchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { error: '请求体格式无效', fieldErrors: formatZodFieldErrors(parsed.error) },
       { status: 400 },
     );
   }
@@ -85,7 +85,7 @@ export async function POST(
       );
     }
     if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-      return NextResponse.json({ error: 'Request aborted' }, { status: 499 });
+      return NextResponse.json({ error: '请求已取消' }, { status: 499 });
     }
     structuredLog('error', 'chat.reply_suggestions.failed', {
       requestId,
@@ -96,7 +96,7 @@ export async function POST(
       status: 'failed',
     }, error);
     return NextResponse.json(
-      { error: publicErrorMessage(error, 'Failed to generate reply suggestions') },
+      { error: publicErrorMessage(error, '刷新回复建议失败') },
       { status: 502 },
     );
   }

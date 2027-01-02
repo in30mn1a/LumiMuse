@@ -103,11 +103,11 @@ export async function POST(req: NextRequest) {
   // 同时把扩展名等价类（jpg/jpeg）规范化后再核对，避免 .png 文件其实是 jpeg。
   const detected = detectImageFormat(buffer, 'upload');
   if (!detected) {
-    return NextResponse.json({ error: 'Invalid file type' }, { status: 400 });
+    return NextResponse.json({ error: '文件内容与图片格式不符' }, { status: 400 });
   }
   const normalizedExt = rawExt === 'jpg' ? 'jpeg' : rawExt;
   if (detected !== normalizedExt) {
-    return NextResponse.json({ error: 'Invalid file type' }, { status: 400 });
+    return NextResponse.json({ error: '文件内容与图片格式不符' }, { status: 400 });
   }
 
   const filename = `${crypto.randomUUID()}.${rawExt}`;

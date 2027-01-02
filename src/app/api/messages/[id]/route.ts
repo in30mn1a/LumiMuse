@@ -38,7 +38,7 @@ export async function PUT(
   const db = getDb();
 
   const existing = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '消息不存在' }, { status: 404 });
   if (body.imageCancellation) {
     const cancellation = body.imageCancellation;
     db.transaction(() => {
@@ -149,7 +149,7 @@ export async function PUT(
   } catch (error) {
     if (!(error instanceof GeneratedImageLimitError)) throw error;
     return NextResponse.json({
-      error: 'A message can contain at most ' + MAX_MESSAGE_GENERATED_IMAGES + ' generated images',
+      error: '一条消息最多包含 ' + MAX_MESSAGE_GENERATED_IMAGES + ' 张生成的图片',
     }, { status: 400 });
   }
 
@@ -170,7 +170,7 @@ export async function DELETE(
   const db = getDb();
 
   const existing = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '消息不存在' }, { status: 404 });
   const previousFileUrls = collectMessageLocalAssetUrls(existing);
 
   // 如果消息有多个版本，只删除当前激活版本，保留其他版本
@@ -214,7 +214,7 @@ export async function DELETE(
   const result = db.transaction(() => {
     return db.prepare('DELETE FROM messages WHERE id = ?').run(id);
   })();
-  if (result.changes === 0) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (result.changes === 0) return NextResponse.json({ error: '消息不存在' }, { status: 404 });
   const deletedUrls = await deleteUnreferencedLocalAssets(db, previousFileUrls);
   return NextResponse.json({
     ok: true,

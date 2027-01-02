@@ -275,7 +275,7 @@ test('/api/conversations/[id]/duplicate still rejects a non-empty malformed JSON
     );
 
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: 'Invalid JSON body' });
+    assert.deepEqual(await response.json(), { error: '请求体不是有效 JSON' });
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM conversations').get().count, 1);
   } finally {
     db.close();

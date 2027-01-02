@@ -11,6 +11,7 @@ interface ApiSettingsSectionProps {
   modelError: string | null;
   update: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
   onFetchModels: () => void;
+  onClearModelList: () => void;
   t: (key: string) => string;
 }
 
@@ -22,6 +23,7 @@ export function ApiSettingsSection({
   modelError,
   update,
   onFetchModels,
+  onClearModelList,
   t,
 }: ApiSettingsSectionProps) {
   return (
@@ -39,7 +41,7 @@ export function ApiSettingsSection({
           <input
             id="settings-api-base"
             value={settings.api_base}
-            onChange={event => update('api_base', event.target.value)}
+            onChange={event => { update('api_base', event.target.value); onClearModelList(); }}
             className="input-rich"
             placeholder={t('settings.apiBasePlaceholder')}
           />
@@ -51,7 +53,7 @@ export function ApiSettingsSection({
             id="settings-api-key"
             type="password"
             value={settings.api_key}
-            onChange={event => update('api_key', event.target.value)}
+            onChange={event => { update('api_key', event.target.value); onClearModelList(); }}
             className="input-rich"
           />
           <p className="mt-2 text-xs text-text-muted">{t('settings.apiKeyHint')}</p>

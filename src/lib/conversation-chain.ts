@@ -64,7 +64,7 @@ export function resolveConversationChain(
     const row = stmt.get(cursor) as ChainRow | undefined;
     if (!row) {
       if (cursor === conversationId) break;
-      throw new ConversationChainError(`Conversation chain parent not found: ${cursor}`);
+      throw new ConversationChainError(`索引副本引用的原对话不存在：${cursor}`);
     }
 
     const parentId = row.parent_id;
@@ -74,10 +74,10 @@ export function resolveConversationChain(
       || typeof parentSeqEnd !== 'number'
       || !Number.isInteger(parentSeqEnd)
       || parentSeqEnd < 0) {
-      throw new ConversationChainError(`Invalid conversation chain link at: ${cursor}`);
+      throw new ConversationChainError(`对话的引用关系无效：${cursor}`);
     }
     if (visited.has(parentId)) {
-      throw new ConversationChainError(`Conversation chain cycle detected at: ${parentId}`);
+      throw new ConversationChainError(`对话的引用关系出现循环：${parentId}`);
     }
 
     const effectiveSeqEnd: number = descendantSeqEnd === null

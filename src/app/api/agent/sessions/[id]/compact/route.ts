@@ -19,7 +19,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
   const { id } = await params;
   const db = getDb();
   if (!getAgentSession(db, id)) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   }
   const run = startAgentRun(id);
   if (!run) {
@@ -69,7 +69,7 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
   if (!parsed.ok) return parsed.response;
   const db = getDb();
   if (!getAgentSession(db, id)) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   }
   if (isAgentRunActive(id)) {
     return NextResponse.json({ error: '这个会话正在运行，请等它结束或先停止', code: 'agent_busy' }, { status: 409 });

@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
 
   const { conversation_id } = parsed.data;
   if (!conversation_id) {
-    return NextResponse.json({ error: 'Missing conversation_id' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 conversation_id' }, { status: 400 });
   }
 
   const db = getDb();
@@ -35,12 +35,12 @@ export async function POST(request: NextRequest) {
   // 获取对话和角色信息
   const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversation_id) as { character_id: string; title: string } | undefined;
   if (!conversation) {
-    return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+    return NextResponse.json({ error: '对话不存在' }, { status: 404 });
   }
 
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as Character | undefined;
   if (!character) {
-    return NextResponse.json({ error: 'Character not found' }, { status: 404 });
+    return NextResponse.json({ error: '角色不存在' }, { status: 404 });
   }
 
   // 获取所有消息（链式子对话要沿 parent 链展开，历史消息物理存在父对话里）

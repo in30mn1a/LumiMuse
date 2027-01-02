@@ -21,7 +21,7 @@ type RouteContext = { params: Promise<{ id: string }> };
  * 片单按角色隔离，拿着别的角色的条目 id 既读不到也改不了。
  */
 function missingCharacterIdResponse(): NextResponse {
-  return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+  return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
 }
 
 /** 名称比较用的键：与写库时一样先去外层书名号，再归一化。 */
@@ -53,8 +53,8 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
 
   const db = getDb();
   const work = getWork(db, id);
-  if (!work) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  if (work.character_id !== claimed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  if (!work) return NextResponse.json({ error: '片单条目不存在' }, { status: 404 });
+  if (work.character_id !== claimed) return NextResponse.json({ error: '片单条目不属于该角色' }, { status: 403 });
 
   if (request.nextUrl.searchParams.get('include_sources') !== '1') return NextResponse.json(work);
   return NextResponse.json({ ...work, sources: loadWorkSources(db, work) });
@@ -71,15 +71,15 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
   if (!parsed.ok) return parsed.response;
   const patch = parsed.data;
   if (Object.values(patch).every(value => value === undefined)) {
-    return NextResponse.json({ error: 'No fields to update' }, { status: 400 });
+    return NextResponse.json({ error: '没有可更新的字段' }, { status: 400 });
   }
   const claimed = request.nextUrl.searchParams.get('character_id');
   if (!claimed) return missingCharacterIdResponse();
 
   const db = getDb();
   const current = getWork(db, id);
-  if (!current) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  if (current.character_id !== claimed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  if (!current) return NextResponse.json({ error: '片单条目不存在' }, { status: 404 });
+  if (current.character_id !== claimed) return NextResponse.json({ error: '片单条目不属于该角色' }, { status: 403 });
 
   const willBeActive = patch.dismissed === undefined ? current.dismissed_at === null : !patch.dismissed;
   const restoring = patch.dismissed === false && current.dismissed_at !== null;

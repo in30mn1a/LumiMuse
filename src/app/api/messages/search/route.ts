@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
   const timeZone = isValidClientTimezone(clientZone) ? clientZone : loadSettings().client_timezone;
   if (month !== null) {
     if (!characterId || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month)) {
-      return NextResponse.json({ error: 'Expected characterId and month (YYYY-MM)' }, { status: 400 });
+      return NextResponse.json({ error: '缺少 characterId，或 month 不是 YYYY-MM 格式' }, { status: 400 });
     }
     const [year, monthNumber] = month.split('-').map(Number);
     return NextResponse.json({ days: listMessageDays(getDb(), characterId, year, monthNumber, timeZone) });

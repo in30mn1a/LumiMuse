@@ -44,7 +44,7 @@ export async function POST(
   }
   const parsed = duplicateBodySchema.safeParse(bodyData);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    return NextResponse.json({ error: '请求体格式无效' }, { status: 400 });
   }
   const { mode = 'full', upToMessageId, upToSeq } = parsed.data;
 
@@ -60,7 +60,7 @@ export async function POST(
   } | undefined;
 
   if (!original) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    return NextResponse.json({ error: '对话不存在' }, { status: 404 });
   }
 
   const newId = crypto.randomUUID().slice(0, 12);
@@ -77,7 +77,7 @@ export async function POST(
       `SELECT id, seq FROM messages WHERE (${scope.sql}) AND id = ?`
     ).get(...scope.params, upToMessageId) as { id: string; seq: number } | undefined;
     if (!targetMessage) {
-      return NextResponse.json({ error: 'Message not found' }, { status: 404 });
+      return NextResponse.json({ error: '消息不存在' }, { status: 404 });
     }
     cutoffSeq = targetMessage.seq;
   } else if (upToSeq !== undefined) {

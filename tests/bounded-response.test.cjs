@@ -388,7 +388,7 @@ test('background-llm summary enforces error byte cap even with injected mock tra
   });
   await assert.rejects(
     task.complete([{ role: 'user', content: 'hi' }]),
-    /API error 500: quota exhausted/,
+    /模型接口报错 500：quota exhausted/,
   );
   assert.equal(errStream.isCancelled(), true);
 });

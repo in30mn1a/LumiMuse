@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
   const fromSeq = fromSeqParam !== null && Number.isFinite(Number(fromSeqParam)) ? Number(fromSeqParam) : null;
 
   if (!conversationId) {
-    return NextResponse.json({ error: 'Missing conversation_id' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 conversation_id' }, { status: 400 });
   }
 
   const db = getDb();
@@ -181,7 +181,7 @@ export async function DELETE(request: NextRequest) {
 
   const db = getDb();
   const conversation = db.prepare('SELECT id FROM conversations WHERE id = ?').get(conversation_id);
-  if (!conversation) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+  if (!conversation) return NextResponse.json({ error: '对话不存在' }, { status: 404 });
 
   const scope = buildChainMessageScope(resolveConversationChain(db, conversation_id));
   const { deletedIds, previousFileUrls } = db.transaction(() => {

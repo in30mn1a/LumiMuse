@@ -417,7 +417,7 @@ test('/api/upload requires the full PNG signature while generated images accept 
   const response = await route.POST(uploadRequest({ file: imageFile({ bytes }) }));
 
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error, 'Invalid file type');
+  assert.equal((await response.json()).error, '文件内容与图片格式不符');
   assert.deepEqual(writes, []);
   assert.equal(detectImageFormat(bytes, 'generated'), 'png');
 });

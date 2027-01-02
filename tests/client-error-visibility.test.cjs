@@ -82,9 +82,9 @@ test('ChatView write handlers validate failed responses before local mutation or
 
 test('successful deletion and maintenance operations isolate cache invalidation failures from authoritative state commits', () => {
   const convActionsHook = readProjectFile('src/hooks/chat/useChatConversationActions.ts');
-  const characterPage = readProjectFile('src/app/characters/[id]/page.tsx');
+  const characterActions = readProjectFile('src/hooks/characters/useCharacterEditorActions.ts');
   const imageHook = readProjectFile('src/hooks/chat/useChatImageGeneration.ts');
-  const settingsPage = readProjectFile('src/app/settings/page.tsx');
+  const maintenanceSection = readProjectFile('src/components/settings/MaintenanceSection.tsx');
 
   const conversationDelete = sliceBetween(convActionsHook, 'const handleDeleteConv = useCallback', '  const handleSummarize');
   assert.match(
@@ -92,7 +92,7 @@ test('successful deletion and maintenance operations isolate cache invalidation 
     /try \{\s*await forgetImageBlobs\(data\.deletedUrls \?\? \[\]\);\s*\} catch \(error\) \{\s*console\.warn\([^;]+;\s*\}\s*clearCachedMessages\(targetConvId\);/,
   );
 
-  const characterDelete = sliceBetween(characterPage, 'const handleDelete = async', '  const handleDuplicate');
+  const characterDelete = sliceBetween(characterActions, 'const handleDelete = async', '  const handleDuplicate');
   assert.match(
     characterDelete,
     /try \{\s*await forgetImageBlobs\(data\.deletedUrls \?\? \[\]\);\s*\} catch \(error\) \{\s*console\.warn\([^;]+;\s*\}[\s\S]*clearCharacterContext\(id\);/,
@@ -104,7 +104,7 @@ test('successful deletion and maintenance operations isolate cache invalidation 
     /try \{\s*await forgetImageBlobs\(updated\.deletedUrls \?\? \[\]\);\s*\} catch \(error\) \{\s*console\.warn\([^;]+;\s*\}\s*applyToState\(\);/,
   );
 
-  const maintenanceCleanup = sliceBetween(settingsPage, 'const handleCleanup = async', '  const fileOrphanCount');
+  const maintenanceCleanup = sliceBetween(maintenanceSection, 'const handleCleanup = async', '  const fileOrphanCount');
   assert.match(
     maintenanceCleanup,
     /try \{\s*await forgetImageBlobs\(data\.deletedUrls \?\? \[\]\);\s*\} catch \(error\) \{\s*console\.warn\([^;]+;\s*\}\s*setCleanedCount\(data\.dbDeleted\);/,
@@ -126,7 +126,7 @@ test('automatic image generation records inline failure state without blocking c
 });
 
 test('maintenance preview and cleanup failures show inline errors and do not report success', () => {
-  const source = readProjectFile('src/app/settings/page.tsx');
+  const source = readProjectFile('src/components/settings/MaintenanceSection.tsx');
   const maintenanceStart = source.indexOf('function MaintenanceSection');
   assert.notEqual(maintenanceStart, -1, 'missing MaintenanceSection');
   const maintenance = source.slice(maintenanceStart);
@@ -145,18 +145,18 @@ test('maintenance preview and cleanup failures show inline errors and do not rep
 });
 
 test('settings page initial /api/settings failure has a visible error path', () => {
-  const source = readProjectFile('src/app/settings/page.tsx');
-  const loadEffect = sliceBetween(source, "fetch('/api/settings')", '  const loadMemoryPanelState');
+  const source = readProjectFile('src/hooks/settings/useSettingsDraft.ts');
+  const loadEffect = sliceBetween(source, "fetch('/api/settings')", '  useEffect(() => {');
 
   assert.match(loadEffect, /parseJsonResponse<Partial<SettingsWithMemoryEngine>>/);
   assert.match(loadEffect, /showToast\(`\$\{tRef\.current\('settings.loadFailed'\)\}: \$\{getErrorMessage\(err\)\}`, 'error'\)/);
 });
 
 test('character and memories pages validate initial loads and surface failures', () => {
-  const characterPage = readProjectFile('src/app/characters/[id]/page.tsx');
+  const characterDraft = readProjectFile('src/hooks/characters/useCharacterDraft.ts');
   const memoriesPage = readProjectFile('src/app/memories/page.tsx');
 
-  const characterLoad = sliceBetween(characterPage, 'useEffect(() => {', '  // beforeunload');
+  const characterLoad = sliceBetween(characterDraft, 'useEffect(() => {', '  // beforeunload');
   assert.match(characterLoad, /parseJsonResponse<Character>/);
   assert.match(characterLoad, /showToast\(`\$\{t\('common\.loadFailed'\)\}: \$\{getErrorMessage\(error\)\}`, 'error'\)/);
   assert.doesNotMatch(characterLoad, /\.then\(r => r\.json\(\)\)\.then\(setCharacter\)/);

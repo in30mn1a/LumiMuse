@@ -13,13 +13,13 @@ export async function PUT(request: NextRequest) {
   const characterId = body.data.character_id;
   const ids = body.data.ids;
   if (typeof characterId !== 'string' || !characterId) {
-    return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
   }
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id): id is string => typeof id === 'string')) {
-    return NextResponse.json({ error: 'ids must be a non-empty array' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 必须是非空数组' }, { status: 400 });
   }
   if (new Set(ids).size !== ids.length) {
-    return NextResponse.json({ error: 'ids must be unique' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 不能重复' }, { status: 400 });
   }
 
   const db = getDb();
@@ -29,7 +29,7 @@ export async function PUT(request: NextRequest) {
   );
   // 只允许重排该角色自己的对话，防止误把别的角色的对话写进来
   if (!ids.every(id => owned.has(id))) {
-    return NextResponse.json({ error: 'ids must belong to the character' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 只能包含该角色的对话' }, { status: 400 });
   }
 
   const update = db.prepare('UPDATE conversations SET sort_order = ? WHERE id = ?');

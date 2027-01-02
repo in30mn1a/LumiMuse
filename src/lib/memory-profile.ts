@@ -37,6 +37,9 @@ export type MemoryProfilePatch = Partial<Pick<
   | 'pinned_summary'
 >>;
 
+/** 画像快照的 7 个业务字段（不含 character_id / updated_at）。 */
+export type MemoryProfileBusinessFields = Pick<CharacterMemoryProfile, keyof MemoryProfilePatch>;
+
 export interface MemoryProfileUpdateTask {
   id: number;
   character_id: string;
@@ -324,12 +327,44 @@ function hasPatchChanges(patch: MemoryProfilePatch): boolean {
   return PATCH_FIELDS.some(field => Object.prototype.hasOwnProperty.call(patch, field));
 }
 
-function hasProfileContent(profile: CharacterMemoryProfile): boolean {
+function hasProfileContent(profile: MemoryProfileBusinessFields): boolean {
   return PROFILE_CONTENT_FIELDS.some(field => {
     const value = profile[field];
     if (Array.isArray(value)) return value.length > 0;
     return typeof value === 'string' && value.trim().length > 0;
   });
+}
+
+function isPlainRecordValue(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * 画像业务字段的单一规范化真源：与 normalizeRow + patchMemoryProfile 实际落库后读回的 7 个字段逐字符一致
+ * （文本 String 化、open_threads 去空白去空项）。供回滚执行与 Agent 回滚提案预览共用，避免预览与实际写入不一致。
+ */
+export function normalizeMemoryProfileBusinessSnapshot(value: unknown): MemoryProfileBusinessFields {
+  const row = normalizeRow((isPlainRecordValue(value) ? value : {}) as unknown as MemoryProfileRow);
+  return {
+    profile_name: String(row.profile_name ?? ''),
+    relationship_state: String(row.relationship_state ?? ''),
+    recent_story_state: String(row.recent_story_state ?? ''),
+    emotional_baseline: String(row.emotional_baseline ?? ''),
+    open_threads: normalizeOpenThreads(row.open_threads),
+    user_profile_summary: String(row.user_profile_summary ?? ''),
+    pinned_summary: String(row.pinned_summary ?? ''),
+  };
+}
+
+/** 从版本表 snapshot_json 解析并规范化 7 个业务字段；坏 JSON 兜底为全空。 */
+export function normalizeProfileSnapshotForRollback(snapshotJson: string): MemoryProfileBusinessFields {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(snapshotJson);
+  } catch {
+    parsed = {};
+  }
+  return normalizeMemoryProfileBusinessSnapshot(parsed);
 }
 
 // ── 画像的信息时刻（source_time）──
@@ -344,7 +379,7 @@ function normalizeSourceTime(value: unknown): string | null {
   return ms === null ? null : new Date(ms).toISOString();
 }
 
-interface ProfileSource {
+export interface ProfileSource {
   time: string | null;
   messageIds: ProfileSourceMessageIds | null;
 }
@@ -384,6 +419,67 @@ function versionSourceTime(row: MemoryProfileVersionRow, snapshot: () => Charact
 function writeProfileSource(characterId: string, source: ProfileSource, db: Database.Database): void {
   db.prepare('UPDATE character_memory_profiles SET source_time = ?, source_msg_ids = ? WHERE character_id = ?')
     .run(source.time, source.messageIds ? JSON.stringify(source.messageIds) : null, characterId);
+}
+
+/** 手动修改画像（无来源对话）应用后的信息时刻与来源：与队列任务一致取「旧值」与「写入时刻」较晚者，不回退未来的 source_time。 */
+export function resolveNextManualProfileSource(
+  characterId: string,
+  now: string,
+  db: Database.Database = getDb(),
+): ProfileSource {
+  const row = selectProfileRow(characterId, db);
+  const incomingTime = normalizeSourceTime(now) ?? now;
+  if (!row) return { time: incomingTime, messageIds: null };
+  const previousSource: ProfileSource = {
+    time: profileRowSourceTime(row),
+    messageIds: parseProfileSourceMessageIds(row.source_msg_ids),
+  };
+  return latestProfileSource(previousSource, { time: incomingTime, messageIds: null });
+}
+
+// ── 初始化画像撤销代数（防在途 source_text 任务重建/污染已撤销的初始化画像）──
+// 只按代数识别「本任务读 seed 之后发生过初始化撤销」，不清其它任务的 claim_token，避免误杀同批认领但尚未开始读画像的合法任务。
+const memoryDbInitUndoGenerations = new WeakMap<Database.Database, Map<string, number>>();
+const fileDbInitUndoGenerations = new Map<string, Map<string, number>>();
+
+function initUndoGenerationMap(db: Database.Database): Map<string, number> {
+  if (db.name === ':memory:') {
+    let map = memoryDbInitUndoGenerations.get(db);
+    if (!map) {
+      map = new Map();
+      memoryDbInitUndoGenerations.set(db, map);
+    }
+    return map;
+  }
+  let map = fileDbInitUndoGenerations.get(db.name);
+  if (!map) {
+    map = new Map();
+    fileDbInitUndoGenerations.set(db.name, map);
+  }
+  return map;
+}
+
+export function markProfileInitUndone(characterId: string, db: Database.Database = getDb()): void {
+  const map = initUndoGenerationMap(db);
+  map.set(characterId, (map.get(characterId) ?? 0) + 1);
+}
+
+export function getProfileInitUndoGeneration(characterId: string, db: Database.Database = getDb()): number {
+  return initUndoGenerationMap(db).get(characterId) ?? 0;
+}
+
+function emptyInMemoryProfile(characterId: string): CharacterMemoryProfile {
+  return {
+    character_id: characterId,
+    profile_name: '',
+    relationship_state: '',
+    recent_story_state: '',
+    emotional_baseline: '',
+    open_threads: [],
+    user_profile_summary: '',
+    pinned_summary: '',
+    updated_at: '',
+  };
 }
 
 export function parseMemoryProfilePatchResponse(response: string): MemoryProfilePatch {
@@ -821,8 +917,17 @@ export async function processMemoryProfileUpdateTasks(options: {
 
   for (const task of tasks) {
     try {
-      const currentProfileRow = getOrCreateProfileRow(task.character_id, db);
-      const currentProfile = normalizeRow(currentProfileRow);
+      // 循环顶部先确认认领仍有效：已失活的任务绝不创建空白画像行，也不调用 LLM。
+      if (!profileTaskQueue.confirmClaim(db, task)) {
+        skipped += 1;
+        continue;
+      }
+
+      const undoGenBefore = getProfileInitUndoGeneration(task.character_id, db);
+      const existingProfileRow = selectProfileRow(task.character_id, db);
+      const startingRollbackRevision = existingProfileRow?.rollback_revision ?? 0;
+      // 尚无画像行时不向 DB 插空行，只用内存虚拟空画像供本次生成参考；真正写入前再按需建行。
+      const currentProfile = existingProfileRow ? normalizeRow(existingProfileRow) : emptyInMemoryProfile(task.character_id);
       const generatePatch = options.generatePatch || generateMemoryProfilePatchWithLlm;
       const patch = task.source_text
         ? normalizeGeneratedPatch(await generatePatch(task, currentProfile))
@@ -831,33 +936,72 @@ export async function processMemoryProfileUpdateTasks(options: {
       if (!hasPatchChanges(patch)) {
         const result = db.transaction(() => {
           if (!profileTaskQueue.confirmClaim(db, task)) {
-            return { applied: false, profile: getOrCreateMemoryProfile(task.character_id, db) };
+            return { profile: readMemoryProfile(task.character_id, db) };
           }
 
           profileTaskQueue.complete(db, task, {
             errorMessage: 'empty profile patch skipped',
           });
-          return { applied: true, profile: getOrCreateMemoryProfile(task.character_id, db) };
+          return { profile: readMemoryProfile(task.character_id, db) };
         })();
         skipped += 1;
-        profiles.push(result.profile);
+        if (result.profile) profiles.push(result.profile);
         continue;
       }
 
       const result = db.transaction(() => {
         if (!profileTaskQueue.confirmClaim(db, task)) {
-          return { applied: false, profile: getOrCreateMemoryProfile(task.character_id, db) };
+          return { applied: false, profile: readMemoryProfile(task.character_id, db) };
         }
 
-        const latestProfileRow = getOrCreateProfileRow(task.character_id, db);
+        // 只有生成前真实读到过画像行（seed）的任务才会因「撤销初始化」而跳过；
+        // 从无画像（空画像）起步的任务从未读过 seed，中途经历「初始化 → 撤销初始化」不应被误杀。
+        if (task.source_text && existingProfileRow && getProfileInitUndoGeneration(task.character_id, db) !== undoGenBefore) {
+          profileTaskQueue.complete(db, task, {
+            errorMessage: 'profile init undone during generation; generated patch skipped',
+          });
+          return { applied: false, profile: readMemoryProfile(task.character_id, db) };
+        }
+
+        const existingLatestRow = selectProfileRow(task.character_id, db);
+        // 跨进程兜底：生成前存在画像行、生成期间被删除时，不重建空白行也不写入派生内容。
+        if (task.source_text && existingProfileRow && !existingLatestRow) {
+          profileTaskQueue.complete(db, task, {
+            errorMessage: 'profile deleted during generation; generated patch skipped',
+          });
+          return { applied: false, profile: null };
+        }
+
+        // 数据库尚无画像行时，先剔除与空画像默认值完全相同的字段（"" 或 []）；若全是默认值则不建空画像行、不建空版本。
+        let effectivePatch: MemoryProfilePatch = patch;
+        if (!existingLatestRow) {
+          const nonDefaultPatch: Record<string, unknown> = {};
+          for (const field of PATCH_FIELDS) {
+            if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+            const value = patch[field];
+            const isEmptyDefault = field === 'open_threads'
+              ? Array.isArray(value) && value.length === 0
+              : value === '';
+            if (!isEmptyDefault) nonDefaultPatch[field] = value;
+          }
+          effectivePatch = nonDefaultPatch as MemoryProfilePatch;
+          if (!hasPatchChanges(effectivePatch)) {
+            profileTaskQueue.complete(db, task, {
+              errorMessage: 'empty profile patch skipped',
+            });
+            return { applied: false, profile: null };
+          }
+        }
+
+        const latestProfileRow = existingLatestRow ?? getOrCreateProfileRow(task.character_id, db);
         const latestProfile = normalizeRow(latestProfileRow);
-        if (task.source_text && latestProfileRow.rollback_revision !== currentProfileRow.rollback_revision) {
+        if (task.source_text && latestProfileRow.rollback_revision !== startingRollbackRevision) {
           profileTaskQueue.complete(db, task, {
             errorMessage: 'profile rolled back during generation; generated patch skipped',
           });
           return { applied: false, profile: latestProfile };
         }
-        const applicablePatch = { ...patch };
+        const applicablePatch: MemoryProfilePatch = { ...effectivePatch };
         let conflicted = false;
         if (task.source_text) {
           for (const field of PATCH_FIELDS) {
@@ -895,7 +1039,7 @@ export async function processMemoryProfileUpdateTasks(options: {
       } else {
         skipped += 1;
       }
-      profiles.push(result.profile);
+      if (result.profile) profiles.push(result.profile);
     } catch (error) {
       failed += 1;
       const message = error instanceof Error ? error.message : String(error);
@@ -967,24 +1111,16 @@ export function rollbackMemoryProfile(
   `).get(versionId, characterId) as MemoryProfileVersionRow | undefined;
   if (!row) throw new Error(`memory profile version ${versionId} not found for character ${characterId}`);
 
-  const version = normalizeVersionRow(row);
+  const targetSnapshot = normalizeProfileSnapshotForRollback(row.snapshot_json);
   return db.transaction(() => {
-    if (!hasProfileContent(version.snapshot)) {
+    if (!hasProfileContent(targetSnapshot)) {
       return getOrCreateMemoryProfile(characterId, db);
     }
-    const restored = patchMemoryProfile(characterId, {
-      profile_name: version.snapshot.profile_name,
-      relationship_state: version.snapshot.relationship_state,
-      recent_story_state: version.snapshot.recent_story_state,
-      emotional_baseline: version.snapshot.emotional_baseline,
-      open_threads: version.snapshot.open_threads,
-      user_profile_summary: version.snapshot.user_profile_summary,
-      pinned_summary: version.snapshot.pinned_summary,
-    }, db);
+    const restored = patchMemoryProfile(characterId, { ...targetSnapshot, open_threads: [...targetSnapshot.open_threads] }, db);
     // 内容回到该版本，信息时刻也随之回到该版本。回滚不新建版本，
     // 改为把跳过的更新版本标为 superseded：按时间挑历史画像时不能再挑回主人已经撤销的内容。
     writeProfileSource(characterId, {
-      time: versionSourceTime(row, () => version.snapshot),
+      time: versionSourceTime(row, () => normalizeVersionRow(row).snapshot),
       messageIds: parseProfileSourceMessageIds(row.source_msg_ids),
     }, db);
     db.prepare('UPDATE character_memory_profiles SET rollback_revision = rollback_revision + 1 WHERE character_id = ?')
@@ -993,7 +1129,7 @@ export function rollbackMemoryProfile(
       UPDATE character_memory_profile_versions
       SET superseded = CASE WHEN version_number > ? THEN 1 ELSE 0 END
       WHERE character_id = ? AND version_number >= ?
-    `).run(version.version_number, characterId, version.version_number);
+    `).run(row.version_number, characterId, row.version_number);
     return restored;
   })();
 }

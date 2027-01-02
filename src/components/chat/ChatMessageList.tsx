@@ -292,6 +292,15 @@ function ChatMessageList(
 
   const innerContainerRef = useRef<HTMLDivElement | null>(null);
   const previousLayoutRef = useRef<CommittedChatLayout | null>(null);
+  const activeStreamingRowElRef = useRef<HTMLDivElement | null>(null);
+
+  const activeStreamingRowId = isStreamingHere
+    ? (streamingTargetId ?? streamingInsertAfterUserId)
+    : null;
+  const activeStreamingRowIndex = useMemo(
+    () => (activeStreamingRowId ? filtered.findIndex(m => m.id === activeStreamingRowId) : -1),
+    [activeStreamingRowId, filtered],
+  );
 
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual intentionally returns imperative helpers used only inside this list.
   const virtualizer = useVirtualizer({
@@ -408,16 +417,12 @@ function ChatMessageList(
   // 但纯文本追加偶尔会在同一帧内多次变化，直接订阅文本通道按帧触发 re-measure，
   // 让虚拟列表 totalSize / 后续 row 偏移及时跟上，同时不触发 ChatView / ChatMessageList 重渲染。
   useEffect(() => {
-    const activeRowId = streamingTargetId ?? streamingInsertAfterUserId;
-    if (!isStreamingHere || !activeRowId || !activeConvId) return;
+    if (!isStreamingHere || activeStreamingRowIndex === -1 || !activeConvId) return;
 
     const measureActiveRow = () => {
-      const idx = filtered.findIndex(m => m.id === activeRowId);
-      if (idx === -1) return;
-      // virtualItems 已渲染时才会有真实 DOM；不在窗口内则无需测量
-      if (!virtualizer.getVirtualItems().some(v => v.index === idx)) return;
-      const el = document.querySelector(`[data-virtual-index="${idx}"]`) as HTMLElement | null;
-      if (el) virtualizer.measureElement(el);
+      const el = activeStreamingRowElRef.current;
+      if (!el || !el.isConnected) return;
+      virtualizer.measureElement(el);
     };
 
     let measureRafId: number | null = null;
@@ -441,11 +446,19 @@ function ChatMessageList(
         cancelAnimationFrame(measureRafId);
       }
     };
-  }, [activeConvId, streamingTargetId, streamingInsertAfterUserId, isStreamingHere, filtered, virtualizer]);
+  }, [activeConvId, activeStreamingRowIndex, isStreamingHere, virtualizer]);
 
   // 暴露给 React 的 row ref —— 同时收集与解绑 virtualizer 测量需要的 element。
   const setRowRef = useCallback(
     (node: HTMLDivElement | null) => {
+      virtualizer.measureElement(node);
+    },
+    [virtualizer],
+  );
+
+  const setActiveStreamingRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      activeStreamingRowElRef.current = node;
       virtualizer.measureElement(node);
     },
     [virtualizer],
@@ -518,10 +531,11 @@ function ChatMessageList(
               ? !hasOlderMessages
               : !isSameDay(prevMessage!.created_at, message.created_at);
             const isStreamingTarget = isStreamingHere && streamingTargetId === message.id;
+            const isActiveStreamingRow = activeStreamingRowIndex === virtualItem.index;
             return (
               <div
                 key={virtualItem.key}
-                ref={setRowRef}
+                ref={isActiveStreamingRow ? setActiveStreamingRowRef : setRowRef}
                 data-index={virtualItem.index}
                 data-virtual-index={virtualItem.index}
                 style={{
@@ -602,7 +616,7 @@ function ChatMessageList(
                   {isStreamingHere
                     && !streamingTargetId
                     && streamingInsertAfterUserId === message.id
-                    && streamingBubble}
+                    && <div className="pt-4">{streamingBubble}</div>}
                 </div>
               </div>
             );

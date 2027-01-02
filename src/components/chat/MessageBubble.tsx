@@ -14,7 +14,7 @@ import { sanitizeGeneratedImages, type GeneratedImage, type GeneratedImageVersio
 import { BranchIcon, CheckIcon, ClockIcon, CopyIcon, PencilIcon, RefreshIcon, TrashIcon, ReplyIcon, SummaryIcon, ImageIcon } from '@/components/ui/icons';
 import ReservedChatImage from '@/components/chat/ReservedChatImage';
 import ImageGenCard from '@/components/chat/ImageGenCard';
-import MessageMarkdown from '@/components/chat/MessageMarkdown';
+import MessageMarkdown, { StreamingMessageMarkdown } from '@/components/chat/MessageMarkdown';
 
 interface VersionInfo {
   total: number;
@@ -730,12 +730,16 @@ function MessageBubbleInner({
               style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere' }}
             >
               {renderMarkdown ? (
-                <MessageMarkdown
-                  // 编辑、切换版本后换掉整个实例，上一版正文渲染出错的状态不会留下来
-                  key={isStreaming ? 'streaming' : message.content}
-                  content={isStreaming ? message.content + '▍' : message.content}
-                  highlightRanges={isStreaming ? null : highlightRanges}
-                />
+                isStreaming ? (
+                  <StreamingMessageMarkdown key="streaming" content={message.content} />
+                ) : (
+                  <MessageMarkdown
+                    // 编辑、切换版本后换掉整个实例，上一版正文渲染出错的状态不会留下来
+                    key={message.content}
+                    content={message.content}
+                    highlightRanges={highlightRanges}
+                  />
+                )
               ) : isStreaming ? message.content + '▍' : highlightedContent ?? message.content}
             </div>
           </>

@@ -21,21 +21,21 @@ export async function GET(request: NextRequest) {
 
   if (type !== 'all' && type !== 'character') {
     return NextResponse.json(
-      { error: 'Invalid type. Expected "all" or "character".' },
+      { error: 'type 无效，只支持 all 或 character' },
       { status: 400 },
     );
   }
 
   if (format !== 'backup' && format !== 'st_json' && format !== 'st_png') {
     return NextResponse.json(
-      { error: 'Invalid format. Expected "backup", "st_json", or "st_png".' },
+      { error: 'format 无效，只支持 backup、st_json 或 st_png' },
       { status: 400 },
     );
   }
 
   if (type === 'character' && !id) {
     return NextResponse.json(
-      { error: 'Missing id. Character export requires type=character&id=...' },
+      { error: '缺少 id，导出角色需要 type=character&id=...' },
       { status: 400 },
     );
   }
@@ -43,14 +43,14 @@ export async function GET(request: NextRequest) {
   if (format === 'st_json' || format === 'st_png') {
     if (type !== 'character' || !id) {
       return NextResponse.json(
-        { error: 'SillyTavern card export requires type=character&id=...' },
+        { error: '导出 SillyTavern 角色卡需要 type=character&id=...' },
         { status: 400 },
       );
     }
 
     if (format === 'st_json') {
       const exported = exportSillyTavernCardJson(getDb(), id);
-      if (!exported) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      if (!exported) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
       return new Response(JSON.stringify(exported.card, null, 2), {
         headers: {
           'Content-Type': 'application/json',
@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
     }
 
     const exported = await exportSillyTavernCardPng(getDb(), id);
-    if (!exported) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (!exported) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
     if (exported.status === 'non_png_avatar') {
       return NextResponse.json({
         error: '角色头像不是 PNG 格式，请在导出对话框中将头像转换为 PNG 后再下载',
@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
     includeEmbeddings: searchParams.get('include_embeddings') === '1',
   };
   const payload = exportBackup(getDb(), type === 'character' && id ? { id } : 'all', parts);
-  if (!payload) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!payload) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
 
   const labels = [
     parts.includeCharacter && 'chars',
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
   const id = searchParams.get('id');
   const format = searchParams.get('format') || 'st_png';
   if (format !== 'st_png' || !id) {
-    return NextResponse.json({ error: 'POST export requires format=st_png&id=...' }, { status: 400 });
+    return NextResponse.json({ error: 'POST 导出需要 format=st_png&id=...' }, { status: 400 });
   }
 
   const parsed = await readJsonValue(request, MAX_CARRIER_PNG_BYTES * 2);
@@ -144,7 +144,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const exported = await exportSillyTavernCardPng(getDb(), id, { carrierPng });
-    if (!exported) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (!exported) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
     if (exported.status !== 'ok') {
       return NextResponse.json({ error: '无法生成 PNG 角色卡' }, { status: 400 });
     }

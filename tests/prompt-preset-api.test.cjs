@@ -336,7 +336,7 @@ test('POST /api/prompt-presets/import imports valid SillyTavern JSON and rejects
   ));
   assert.equal(invalidJsonResponse.status, 400);
   const invalidJsonBody = await invalidJsonResponse.json();
-  assert.equal(invalidJsonBody.error, 'Invalid JSON body');
+  assert.equal(invalidJsonBody.error, '请求体不是有效 JSON');
 
   const schemaErrorResponse = await importRoute.POST(new NextRequest(
     'http://localhost/api/prompt-presets/import',
@@ -348,7 +348,7 @@ test('POST /api/prompt-presets/import imports valid SillyTavern JSON and rejects
   ));
   assert.equal(schemaErrorResponse.status, 400);
   const schemaErrorBody = await schemaErrorResponse.json();
-  assert.equal(schemaErrorBody.error, 'Invalid request body');
+  assert.equal(schemaErrorBody.error, '请求体格式无效');
   assert.ok(schemaErrorBody.fieldErrors && schemaErrorBody.fieldErrors.json);
 
   const parserErrorResponse = await importRoute.POST(new NextRequest(
@@ -395,7 +395,7 @@ test('POST /api/prompt-presets creates presets visible in GET and validates inpu
   ));
   assert.equal(invalidJsonResponse.status, 400);
   const invalidJsonBody = await invalidJsonResponse.json();
-  assert.equal(invalidJsonBody.error, 'Invalid JSON body');
+  assert.equal(invalidJsonBody.error, '请求体不是有效 JSON');
 
   const emptyNameResponse = await presetsRoute.POST(new NextRequest(
     'http://localhost/api/prompt-presets',
@@ -407,7 +407,7 @@ test('POST /api/prompt-presets creates presets visible in GET and validates inpu
   ));
   assert.equal(emptyNameResponse.status, 400);
   const emptyNameBody = await emptyNameResponse.json();
-  assert.equal(emptyNameBody.error, 'Invalid request body');
+  assert.equal(emptyNameBody.error, '请求体格式无效');
   assert.ok(emptyNameBody.fieldErrors && emptyNameBody.fieldErrors.name);
 });
 
@@ -456,7 +456,7 @@ test('GET and POST /api/prompt-presets/[id]/entries list sorted entries and hand
     missingParams,
   );
   assert.equal(getMissing.status, 404);
-  assert.equal((await getMissing.json()).error, 'Not found');
+  assert.equal((await getMissing.json()).error, '预设不存在');
 
   const postMissing = await entriesRoute.POST(
     new NextRequest('http://localhost/api/prompt-presets/missing-preset-id/entries', {
@@ -467,7 +467,7 @@ test('GET and POST /api/prompt-presets/[id]/entries list sorted entries and hand
     missingParams,
   );
   assert.equal(postMissing.status, 404);
-  assert.equal((await postMissing.json()).error, 'Not found');
+  assert.equal((await postMissing.json()).error, '预设不存在');
 
   const postInvalidJson = await entriesRoute.POST(
     new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries`, {
@@ -478,7 +478,7 @@ test('GET and POST /api/prompt-presets/[id]/entries list sorted entries and hand
     { params: Promise.resolve({ id: preset.id }) },
   );
   assert.equal(postInvalidJson.status, 400);
-  assert.equal((await postInvalidJson.json()).error, 'Invalid JSON body');
+  assert.equal((await postInvalidJson.json()).error, '请求体不是有效 JSON');
 
   const postSchemaError = await entriesRoute.POST(
     new NextRequest(`http://localhost/api/prompt-presets/${preset.id}/entries`, {
@@ -490,7 +490,7 @@ test('GET and POST /api/prompt-presets/[id]/entries list sorted entries and hand
   );
   assert.equal(postSchemaError.status, 400);
   const postSchemaErrorBody = await postSchemaError.json();
-  assert.equal(postSchemaErrorBody.error, 'Invalid request body');
+  assert.equal(postSchemaErrorBody.error, '请求体格式无效');
   assert.ok(postSchemaErrorBody.fieldErrors && postSchemaErrorBody.fieldErrors.name);
   assert.ok(postSchemaErrorBody.fieldErrors && postSchemaErrorBody.fieldErrors.role);
 });
@@ -548,14 +548,14 @@ test('GET /api/prompt-presets/[id]/export supports sillytavern/st formats and re
     { params: Promise.resolve({ id: preset.id }) },
   );
   assert.equal(unknownFormatResponse.status, 400);
-  assert.equal((await unknownFormatResponse.json()).error, 'Unknown format');
+  assert.equal((await unknownFormatResponse.json()).error, 'format 无效，只支持 lumimuse 或 sillytavern');
 
   const missingPresetResponse = await exportRoute.GET(
     new NextRequest('http://localhost/api/prompt-presets/missing-preset-id/export?format=sillytavern'),
     { params: Promise.resolve({ id: 'missing-preset-id' }) },
   );
   assert.equal(missingPresetResponse.status, 404);
-  assert.equal((await missingPresetResponse.json()).error, 'Not found');
+  assert.equal((await missingPresetResponse.json()).error, '预设不存在');
 });
 
 test('entries GET returns exact js-tiktoken token_count per entry and total_enabled_tokens', async () => {

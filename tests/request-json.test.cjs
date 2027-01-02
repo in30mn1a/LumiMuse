@@ -82,7 +82,7 @@ test('parseJsonBody returns 400 Invalid JSON body when request.json() throws', a
 
   assert.equal(result.ok, false);
   assert.equal(result.response.status, 400);
-  assert.deepEqual(await result.response.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await result.response.json(), { error: '请求体不是有效 JSON' });
 });
 
 test('parseJsonBody returns 400 Invalid request body with _form fieldErrors for non-object JSON', async () => {
@@ -92,7 +92,7 @@ test('parseJsonBody returns 400 Invalid request body with _form fieldErrors for 
     assert.equal(result.ok, false);
     assert.equal(result.response.status, 400);
     const body = await result.response.json();
-    assert.equal(body.error, 'Invalid request body');
+    assert.equal(body.error, '请求体格式无效');
     assert.ok(Array.isArray(body.fieldErrors?._form) && body.fieldErrors._form.length > 0);
   }
 });
@@ -104,7 +104,7 @@ test('parseJsonBody returns 400 Invalid request body with fieldErrors for invali
   assert.equal(result.ok, false);
   assert.equal(result.response.status, 400);
   const body = await result.response.json();
-  assert.equal(body.error, 'Invalid request body');
+  assert.equal(body.error, '请求体格式无效');
   assert.ok(Array.isArray(body.fieldErrors?.title) && body.fieldErrors.title.length > 0);
   assert.ok(Array.isArray(body.fieldErrors?.count) && body.fieldErrors.count.length > 0);
 });
@@ -123,12 +123,12 @@ test('readJsonObject remains exported and rejects invalid JSON and non-object pa
   const syntaxErr = await readJsonObject(jsonRequest(new SyntaxError('bad json')));
   assert.equal(syntaxErr.ok, false);
   assert.equal(syntaxErr.response.status, 400);
-  assert.deepEqual(await syntaxErr.response.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await syntaxErr.response.json(), { error: '请求体不是有效 JSON' });
 
   const nonObject = await readJsonObject(jsonRequest([]));
   assert.equal(nonObject.ok, false);
   assert.equal(nonObject.response.status, 400);
-  assert.deepEqual(await nonObject.response.json(), { error: 'Invalid request body' });
+  assert.deepEqual(await nonObject.response.json(), { error: '请求体格式无效' });
 
   const ok = await readJsonObject(jsonRequest({ a: 1 }));
   assert.equal(ok.ok, true);
@@ -165,7 +165,7 @@ test('parseJsonBody enforces the default 2 MiB limit on streaming bodies with 41
   assert.equal(result.ok, false);
   assert.equal(result.response.status, 413);
   const payload = await result.response.json();
-  assert.equal(payload.error, 'Request body too large');
+  assert.equal(payload.error, '请求体过大');
 });
 
 test('parseJsonBody enforces an explicit maxBytes option for larger routes and accepts bodies within it', async () => {

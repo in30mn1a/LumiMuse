@@ -20,7 +20,7 @@ export async function GET(
   const { id } = await params;
   const db = getDb();
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as { id: string } | undefined;
-  if (!character) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!character) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
   return NextResponse.json(presentCharacter(attachCharacterPresetBindings(character) as Record<string, unknown>));
 }
 
@@ -36,13 +36,13 @@ export async function PUT(
   const db = getDb();
 
   const existing = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as Character | undefined;
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
 
   if (body.model_preset_bindings !== undefined) {
     const missingPresetId = findMissingBindingPresetId(body.model_preset_bindings);
     if (missingPresetId) {
       return NextResponse.json(
-        { error: 'Invalid request body', fieldErrors: { model_preset_bindings: `preset not found: ${missingPresetId}` } },
+        { error: '请求体格式无效', fieldErrors: { model_preset_bindings: `preset not found: ${missingPresetId}` } },
         { status: 400 },
       );
     }
@@ -171,7 +171,7 @@ export async function DELETE(
   if (changes === 0 && cleanupCreatedAt !== null && cleanupCreatedAt !== undefined) {
     return NextResponse.json({ ok: true, deleted: false });
   }
-  if (changes === 0) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (changes === 0) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
 
   const deletedUrls = await deleteUnreferencedLocalAssets(db, fileUrls);
   return NextResponse.json({ ok: true, ...(cleanupCreatedAt !== null && cleanupCreatedAt !== undefined ? { deleted: true } : {}), deletedUrls });

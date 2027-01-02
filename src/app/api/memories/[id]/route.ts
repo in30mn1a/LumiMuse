@@ -35,16 +35,16 @@ export async function PUT(
   const existing = db.prepare('SELECT character_id FROM memories WHERE id = ?').get(id) as
     | { character_id: string }
     | undefined;
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '记忆不存在' }, { status: 404 });
 
   const claimed = pickClaimedCharacterId(request, body);
   if (claimed !== null && claimed !== existing.character_id) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    return NextResponse.json({ error: '记忆不属于该角色' }, { status: 403 });
   }
 
   const result = applyMemoryUpdate(db, id, body, new Date().toISOString());
-  if (result === 'not_found') return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  if (result === 'no_fields') return NextResponse.json({ error: 'No fields to update' }, { status: 400 });
+  if (result === 'not_found') return NextResponse.json({ error: '记忆不存在' }, { status: 404 });
+  if (result === 'no_fields') return NextResponse.json({ error: '没有可更新的字段' }, { status: 400 });
 
   const updated = db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as Memory;
   return NextResponse.json(normalizeMemoryRow(updated));
@@ -61,7 +61,7 @@ export async function DELETE(
   const existing = db.prepare('SELECT character_id FROM memories WHERE id = ?').get(id) as
     | { character_id: string }
     | undefined;
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '记忆不存在' }, { status: 404 });
 
   let body: Record<string, unknown> | null = null;
   if (!request.nextUrl.searchParams.get('character_id')) {
@@ -71,10 +71,10 @@ export async function DELETE(
 
   const claimed = pickClaimedCharacterId(request, body);
   if (claimed === null) {
-    return NextResponse.json({ error: 'character_id is required' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 character_id' }, { status: 400 });
   }
   if (claimed !== null && claimed !== existing.character_id) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    return NextResponse.json({ error: '记忆不属于该角色' }, { status: 403 });
   }
 
   const protectedSummary = db.prepare(`
@@ -85,12 +85,12 @@ export async function DELETE(
   `).get(id);
   if (protectedSummary) {
     return NextResponse.json(
-      { error: 'Cannot delete an active archive summary; undo its archive batch first' },
+      { error: '不能删除仍在使用的归档摘要，请先撤销对应的归档批次' },
       { status: 409 },
     );
   }
 
   const result = db.prepare('DELETE FROM memories WHERE id = ?').run(id);
-  if (result.changes === 0) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (result.changes === 0) return NextResponse.json({ error: '记忆不存在' }, { status: 404 });
   return NextResponse.json({ ok: true });
 }

@@ -144,14 +144,14 @@ export async function buildPresetPreview(
   input: PresetPreviewInput,
 ): Promise<PresetPreviewResult> {
   const preset = getPreset(presetId, db);
-  if (!preset) return { ok: false, code: 'preset_not_found', error: 'Not found' };
+  if (!preset) return { ok: false, code: 'preset_not_found', error: '预设不存在' };
 
   const { characterId, conversationId, regenerateAssistantId, userName } = input;
   const generationType = input.generationType ?? 'normal';
 
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Character | undefined;
   if (!character) {
-    return { ok: false, code: 'character_not_found', error: 'Character not found' };
+    return { ok: false, code: 'character_not_found', error: '角色不存在' };
   }
 
   let contextMessages: Message[] = [];
@@ -160,13 +160,13 @@ export async function buildPresetPreview(
       | { id: string; character_id: string }
       | undefined;
     if (!conversation) {
-      return { ok: false, code: 'conversation_not_found', error: 'Conversation not found' };
+      return { ok: false, code: 'conversation_not_found', error: '对话不存在' };
     }
     if (conversation.character_id !== characterId) {
       return {
         ok: false,
         code: 'conversation_character_mismatch',
-        error: 'Conversation does not belong to the selected character',
+        error: '对话不属于所选角色',
       };
     }
     contextMessages = loadConversationMessagesReadOnly(db, conversationId);
@@ -180,7 +180,7 @@ export async function buildPresetPreview(
       return {
         ok: false,
         code: 'regenerate_conversation_required',
-        error: 'conversationId is required for regenerate preview',
+        error: '预览重新生成时缺少 conversationId',
       };
     }
     const chain = resolveConversationChain(db, conversationId);
@@ -194,7 +194,7 @@ export async function buildPresetPreview(
       return {
         ok: false,
         code: 'regenerate_target_not_found',
-        error: 'Regenerate target message not found',
+        error: '要重新生成的回复不存在',
       };
     }
     if (regenerateTarget) {

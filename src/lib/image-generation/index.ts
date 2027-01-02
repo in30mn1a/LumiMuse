@@ -45,7 +45,7 @@ export async function generateImage(
   io: ImageGenerationIO = {},
 ): Promise<string> {
   if (characterId !== undefined && !GENERATED_CHARACTER_ID_PATTERN.test(characterId)) {
-    throw new ImageGenerationInputError('Invalid generated character directory');
+    throw new ImageGenerationInputError('角色图片目录无效');
   }
   if (!Object.hasOwn(engines, cfg.engine)) {
     throw new ImageGenerationInputError(`不支持的引擎: ${cfg.engine}`);

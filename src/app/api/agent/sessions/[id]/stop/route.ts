@@ -12,7 +12,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function POST(_request: NextRequest, { params }: RouteContext) {
   const { id } = await params;
   if (!getAgentSession(getDb(), id)) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   }
   return NextResponse.json({ stopped: abortAgentRun(id) });
 }

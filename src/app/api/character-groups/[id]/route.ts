@@ -18,10 +18,10 @@ export async function PATCH(
 
   const name = normalizeCharacterGroupName(body.data.name);
   if (!name) {
-    return NextResponse.json({ error: 'Invalid request body', fieldErrors: { name: ['invalid group name'] } }, { status: 400 });
+    return NextResponse.json({ error: '请求体格式无效', fieldErrors: { name: ['invalid group name'] } }, { status: 400 });
   }
 
   const group = renameCharacterGroup(getDb(), id, name);
-  if (!group) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!group) return NextResponse.json({ error: '分组不存在' }, { status: 404 });
   return NextResponse.json(group);
 }

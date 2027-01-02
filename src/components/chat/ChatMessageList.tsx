@@ -33,36 +33,48 @@ export interface SearchHighlight {
   ranges: readonly TextHighlightRange[];
 }
 
-interface Props {
-  activeConvId?: string | null;
-  visibleMessages: Message[];
-  quickReplies?: readonly string[];
-  quickReplyStatus?: ReplySuggestionStatus;
-  quickReplyFailureReason?: ReplySuggestionFailureReason | null;
-  canRefreshQuickReplies?: boolean;
-  onRefreshQuickReplies?: () => void;
-  onInsertQuickReply?: (text: string) => void;
-  onQuickReply: (text: string) => void;
+/** 快捷回复：建议条目、刷新状态和点选回调 */
+export interface ChatQuickReplies {
+  items?: readonly string[];
+  status?: ReplySuggestionStatus;
+  failureReason?: ReplySuggestionFailureReason | null;
+  canRefresh?: boolean;
+  onRefresh?: () => void;
+  /** 点建议正文时填入输入框；不传则直接发送 */
+  onInsert?: (text: string) => void;
+  onSend: (text: string) => void;
+}
+
+/** 消息载入：首次加载、加载失败和向上翻页 */
+export interface ChatMessageHistory {
+  loadingThread?: boolean;
+  loadFailed?: boolean;
+  hasOlderMessages: boolean;
+  loadingOlderMessages: boolean;
+  onLoadOlder: () => void;
+}
+
+/** 流式状态：当前对话是否在生成，以及占位气泡放在哪里 */
+export interface ChatStreamingState {
+  isStreamingHere: boolean;
   hiddenMessageId: string | null;
   streamingTargetId: string | null;
   streamingInsertAfterUserId: string | null;
-  highlightedId: string | null;
-  activeScrollTargetId: string | null;
-  searchHighlight: SearchHighlight | null;
-  isStreamingHere: boolean;
   webSearching?: boolean;
-  hasOlderMessages: boolean;
-  loadingOlderMessages: boolean;
-  showTimestamps: boolean;
-  renderMarkdown: boolean;
-  loadingThread?: boolean;
-  loadFailed?: boolean;
-  character: CharacterSummary;
-  versionInfoByMessageId: Map<string, VersionInfo | undefined>;
+}
+
+/** 滚动定位：滚动容器的锚点，以及跳转目标和高亮 */
+export interface ChatScrollState {
   messagesEndRef: Ref<HTMLDivElement>;
   topSentinelRef: Ref<HTMLDivElement>;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
-  onLoadOlder: () => void;
+  highlightedId: string | null;
+  activeScrollTargetId: string | null;
+  searchHighlight: SearchHighlight | null;
+}
+
+/** 消息操作：逐个传给 MessageBubble，每个回调都要保持引用稳定 */
+export interface ChatMessageActions {
   onEdit: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onEditAndRegenerate?: (id: string, content: string, attachments?: Array<{ type: string; name: string; data?: string; url?: string; mimeType: string }>) => void | boolean | Promise<void | boolean>;
   onDelete: (id: string) => void;
@@ -72,13 +84,21 @@ interface Props {
   onRegenerate: (id: string) => void;
   onRegenerateFromHere: (id: string) => void;
   onSwitchVersion: (id: string, versionIndex: number) => void;
+  onDeleteWebSearch: (id: string, searchId: string | null) => void;
+}
+
+/** 消息配图：生成进度和图片操作，同样逐个传给 MessageBubble */
+export interface ChatMessageImages {
   onGenerateImage: (id: string, existingPrompt?: string, replaceImageId?: string) => void;
   generatingImageMessageIds: ReadonlySet<string>;
   generatingImageIdsByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
   onDeleteImage: (messageId: string, imgId: string, versionId?: string) => void;
   onEditImagePrompt: (messageId: string, imgId: string, newPrompt: string) => void;
   onSetPrimaryImage: (messageId: string, imgId: string, versionId: string) => void;
-  onDeleteWebSearch: (id: string, searchId: string | null) => void;
+}
+
+/** 多选删除 */
+export interface ChatMessageSelection {
   /** 多选模式：每条消息变成一个可勾选的整体，气泡内的操作按钮不再响应 */
   selectMode?: boolean;
   selectedIds?: ReadonlySet<string>;
@@ -86,7 +106,28 @@ interface Props {
   onToggleSelect?: (id: string, extendRange: boolean) => void;
 }
 
+/**
+ * 组对象可以每次渲染新建，组件内的 hook 依赖只用解构出来的字段。
+ * 不要把整个组写进依赖数组，否则流式输出时会反复触发。
+ */
+interface Props {
+  activeConvId?: string | null;
+  visibleMessages: Message[];
+  character: CharacterSummary;
+  versionInfoByMessageId: Map<string, VersionInfo | undefined>;
+  showTimestamps: boolean;
+  renderMarkdown: boolean;
+  history: ChatMessageHistory;
+  streaming: ChatStreamingState;
+  scroll: ChatScrollState;
+  actions: ChatMessageActions;
+  images: ChatMessageImages;
+  quickReplies?: ChatQuickReplies;
+  selection?: ChatMessageSelection;
+}
+
 const EMPTY_SELECTION: ReadonlySet<string> = new Set();
+const NO_QUICK_REPLIES: ChatQuickReplies = { onSend: () => {} };
 
 /** 读屏用的消息摘要：多选时每条消息只暴露一个勾选框，名字需要能分辨是哪条 */
 function selectionPreview(content: string): string {
@@ -204,52 +245,66 @@ function ChatMessageList(
   {
     activeConvId = null,
     visibleMessages,
-    quickReplies,
-    quickReplyStatus = 'idle',
-    quickReplyFailureReason = null,
-    canRefreshQuickReplies = false,
-    onRefreshQuickReplies,
-    onInsertQuickReply,
-    onQuickReply,
-    hiddenMessageId,
-    streamingTargetId,
-    streamingInsertAfterUserId,
-    highlightedId,
-    activeScrollTargetId,
-    searchHighlight,
-    isStreamingHere,
-    webSearching = false,
-    hasOlderMessages,
-    loadingOlderMessages,
-    showTimestamps,
-    renderMarkdown,
-    loadingThread = false,
-    loadFailed = false,
     character,
     versionInfoByMessageId,
-    messagesEndRef,
-    topSentinelRef,
-    scrollContainerRef,
-    onLoadOlder,
-    onEdit,
-    onEditAndRegenerate,
-    onDelete,
-    onBranchFromHere,
-    branchDisabled = false,
-    regenerateDisabled = false,
-    onRegenerate,
-    onRegenerateFromHere,
-    onSwitchVersion,
-    onGenerateImage,
-    generatingImageMessageIds,
-    generatingImageIdsByMessage,
-    onDeleteImage,
-    onEditImagePrompt,
-    onSetPrimaryImage,
-    onDeleteWebSearch,
-    selectMode = false,
-    selectedIds = EMPTY_SELECTION,
-    onToggleSelect,
+    showTimestamps,
+    renderMarkdown,
+    history: {
+      loadingThread = false,
+      loadFailed = false,
+      hasOlderMessages,
+      loadingOlderMessages,
+      onLoadOlder,
+    },
+    streaming: {
+      isStreamingHere,
+      hiddenMessageId,
+      streamingTargetId,
+      streamingInsertAfterUserId,
+      webSearching = false,
+    },
+    scroll: {
+      messagesEndRef,
+      topSentinelRef,
+      scrollContainerRef,
+      highlightedId,
+      activeScrollTargetId,
+      searchHighlight,
+    },
+    actions: {
+      onEdit,
+      onEditAndRegenerate,
+      onDelete,
+      onBranchFromHere,
+      branchDisabled = false,
+      regenerateDisabled = false,
+      onRegenerate,
+      onRegenerateFromHere,
+      onSwitchVersion,
+      onDeleteWebSearch,
+    },
+    images: {
+      onGenerateImage,
+      generatingImageMessageIds,
+      generatingImageIdsByMessage,
+      onDeleteImage,
+      onEditImagePrompt,
+      onSetPrimaryImage,
+    },
+    quickReplies: {
+      items: quickReplies,
+      status: quickReplyStatus = 'idle',
+      failureReason: quickReplyFailureReason = null,
+      canRefresh: canRefreshQuickReplies = false,
+      onRefresh: onRefreshQuickReplies,
+      onInsert: onInsertQuickReply,
+      onSend: onQuickReply,
+    } = NO_QUICK_REPLIES,
+    selection: {
+      selectMode = false,
+      selectedIds = EMPTY_SELECTION,
+      onToggleSelect,
+    } = {},
   }: Props,
 ) {
   const { t } = useTranslation();

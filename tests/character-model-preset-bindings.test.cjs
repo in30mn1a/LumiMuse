@@ -162,18 +162,19 @@ test('GET/PUT character model preset bindings replace-all and keep-on-omit', asy
 });
 
 test('character editor exposes model preset bindings and per-character memory injection mode', () => {
-  const page = fs.readFileSync(path.join(root, 'src/app/characters/[id]/page.tsx'), 'utf8');
+  const promptTab = fs.readFileSync(path.join(root, 'src/components/characters/CharacterPromptTab.tsx'), 'utf8');
+  const actions = fs.readFileSync(path.join(root, 'src/hooks/characters/useCharacterEditorActions.ts'), 'utf8');
   const field = fs.readFileSync(path.join(root, 'src/components/ui/ModelPresetBindingsField.tsx'), 'utf8');
   const i18n = fs.readFileSync(path.join(root, 'src/lib/i18n.ts'), 'utf8');
-  assert.match(page, /ModelPresetBindingsField/);
-  assert.match(page, /preset\.modelBindDuplicate/);
-  assert.match(page, /character-memory-chat-injection-mode/);
-  assert.match(page, /character\.memory_chat_injection_mode \?\? 'full'/);
-  assert.match(page, /memory_chat_injection_mode: event\.target\.value/);
+  assert.match(promptTab, /ModelPresetBindingsField/);
+  assert.match(actions, /preset\.modelBindDuplicate/);
+  assert.match(promptTab, /character-memory-chat-injection-mode/);
+  assert.match(promptTab, /character\.memory_chat_injection_mode \?\? 'full'/);
+  assert.match(promptTab, /memory_chat_injection_mode: event\.target\.value/);
   for (const mode of ['full', 'local', 'hybrid', 'vector']) {
-    assert.match(page, new RegExp(`<option value="${mode}">`));
+    assert.match(promptTab, new RegExp(`<option value="${mode}">`));
   }
-  assert.doesNotMatch(page, /inherit.{0,40}memory|memory.{0,40}inherit/i);
+  assert.doesNotMatch(promptTab, /inherit.{0,40}memory|memory.{0,40}inherit/i);
   assert.match(field, /select-rich/);
   assert.doesNotMatch(field, /datalist/);
   assert.doesNotMatch(field, /list=/);
@@ -188,17 +189,18 @@ test('character editor exposes model preset bindings and per-character memory in
 });
 
 test('character editor auto-deletes unsaved newly created blank characters on cancel and uses TagChipInput', () => {
-  const page = fs.readFileSync(path.join(root, 'src/app/characters/[id]/page.tsx'), 'utf8');
+  const actions = fs.readFileSync(path.join(root, 'src/hooks/characters/useCharacterEditorActions.ts'), 'utf8');
+  const imageTab = fs.readFileSync(path.join(root, 'src/components/characters/CharacterImageTab.tsx'), 'utf8');
   const charList = fs.readFileSync(path.join(root, 'src/components/sidebar/CharacterList.tsx'), 'utf8');
   const tagChip = fs.readFileSync(path.join(root, 'src/components/ui/TagChipInput.tsx'), 'utf8');
 
   assert.match(charList, /sessionStorage\.setItem\('lumimuse_new_character_id',\s*newCharacter\.id\)/);
-  assert.match(page, /sessionStorage\.getItem\('lumimuse_new_character_id'\)\s*===\s*id/);
-  assert.match(page, /sessionStorage\.removeItem\('lumimuse_new_character_id'\)/);
-  assert.match(page, /const discardAndLeave = async \(\) =>/);
-  assert.match(page, /fetch\(`\/api\/characters\/\$\{id\}`,\s*\{\s*method:\s*'DELETE'/);
-  assert.match(page, /<TagChipInput[\s\S]*?value=\{character\.image_tags \|\| ''\}/);
-  assert.match(page, /<TagChipInput[\s\S]*?value=\{character\.user_image_tags \|\| ''\}/);
+  assert.match(actions, /sessionStorage\.getItem\('lumimuse_new_character_id'\)\s*===\s*id/);
+  assert.match(actions, /sessionStorage\.removeItem\('lumimuse_new_character_id'\)/);
+  assert.match(actions, /const discardAndLeave = async \(\) =>/);
+  assert.match(actions, /fetch\(`\/api\/characters\/\$\{id\}`,\s*\{\s*method:\s*'DELETE'/);
+  assert.match(imageTab, /<TagChipInput[\s\S]*?value=\{character\.image_tags \|\| ''\}/);
+  assert.match(imageTab, /<TagChipInput[\s\S]*?value=\{character\.user_image_tags \|\| ''\}/);
   assert.match(tagChip, /export default function TagChipInput/);
 });
 

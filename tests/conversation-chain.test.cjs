@@ -147,14 +147,14 @@ test('resolveConversationChain fails fast for cycles and broken parent links', (
   insertConversation(cycleDb, 'b', 'a', 1);
   assert.throws(
     () => resolveConversationChain(cycleDb, 'a'),
-    /cycle detected/,
+    /引用关系出现循环/,
   );
 
   const missingDb = createDb();
   insertConversation(missingDb, 'child', 'missing-parent', 1);
   assert.throws(
     () => resolveConversationChain(missingDb, 'child'),
-    /parent not found/,
+    /引用的原对话不存在/,
   );
 });
 
@@ -170,7 +170,7 @@ test('resolveConversationChain rejects inconsistent or invalid boundaries', () =
     insertConversation(db, row.id, row.parentId, row.parentSeqEnd);
     assert.throws(
       () => resolveConversationChain(db, row.id),
-      /Invalid conversation chain link/,
+      /对话的引用关系无效/,
       row.id,
     );
   }

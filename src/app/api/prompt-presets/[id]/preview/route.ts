@@ -15,7 +15,7 @@ export async function POST(
 ) {
   const { id } = await params;
   const db = getDb();
-  if (!getPreset(id, db)) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!getPreset(id, db)) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
 
   const body = await readJsonObject(request);
   if (!body.ok) return body.response;
@@ -23,7 +23,7 @@ export async function POST(
   const parsed = promptPresetPreviewSchema.safeParse(body.data);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) },
+      { error: '请求体格式无效', fieldErrors: formatZodFieldErrors(parsed.error) },
       { status: 400 },
     );
   }

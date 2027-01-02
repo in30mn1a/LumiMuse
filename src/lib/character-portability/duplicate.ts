@@ -61,7 +61,7 @@ function sortConversationsByChain(rows: ConversationRow[]): ConversationRow[] {
 
     while (!done.has(cursor.id)) {
       if (pathIds.has(cursor.id)) {
-        throw new Error(`Conversation chain cycle detected at: ${cursor.id}`);
+        throw new Error(`对话的引用关系出现循环：${cursor.id}`);
       }
       pathIds.add(cursor.id);
       path.push(cursor);
@@ -73,11 +73,11 @@ function sortConversationsByChain(rows: ConversationRow[]): ConversationRow[] {
         || typeof parentSeqEnd !== 'number'
         || !Number.isInteger(parentSeqEnd)
         || parentSeqEnd < 0) {
-        throw new Error(`Invalid conversation chain link at: ${cursor.id}`);
+        throw new Error(`对话的引用关系无效：${cursor.id}`);
       }
       const parent = byId.get(parentId);
       if (!parent) {
-        throw new Error(`Conversation chain parent not found: ${parentId}`);
+        throw new Error(`索引副本引用的原对话不存在：${parentId}`);
       }
       cursor = parent;
     }

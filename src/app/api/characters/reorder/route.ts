@@ -28,7 +28,7 @@ const layoutSchema = z.array(layoutItemSchema).max(MAX_LAYOUT_ITEMS);
 function parseLayout(raw: unknown, allowEmpty = false): { ok: true; items: CharacterLayoutEntry[] } | { ok: false; error: string } {
   const parsed = layoutSchema.safeParse(raw);
   if (!parsed.success || (!allowEmpty && parsed.data.length === 0)) {
-    return { ok: false, error: allowEmpty ? 'baseItems must be a layout array' : 'items must be a non-empty layout array' };
+    return { ok: false, error: allowEmpty ? 'baseItems 必须是布局数组' : 'items 必须是非空的布局数组' };
   }
 
   const seenCharacters = new Set<string>();
@@ -37,14 +37,14 @@ function parseLayout(raw: unknown, allowEmpty = false): { ok: true; items: Chara
   for (const item of parsed.data) {
     const ids = item.type === 'character' ? [item.id] : item.members;
     for (const id of ids) {
-      if (seenCharacters.has(id)) return { ok: false, error: `duplicate character id: ${id}` };
+      if (seenCharacters.has(id)) return { ok: false, error: `角色 ID 重复：${id}` };
       seenCharacters.add(id);
     }
     if (item.type === 'character') {
       items.push({ type: 'character', id: item.id });
       continue;
     }
-    if (seenGroups.has(item.id)) return { ok: false, error: `duplicate group id: ${item.id}` };
+    if (seenGroups.has(item.id)) return { ok: false, error: `分组 ID 重复：${item.id}` };
     seenGroups.add(item.id);
     items.push({
       type: 'group',
@@ -71,14 +71,14 @@ export async function PUT(request: NextRequest) {
     const base = body.data.baseItems === undefined ? null : parseLayout(body.data.baseItems, true);
     if (base && !base.ok) return NextResponse.json({ error: base.error }, { status: 400 });
     if (!applyCharacterLayoutToDb(getDb(), layout.items, base?.items)) {
-      return NextResponse.json({ error: 'Character layout has changed' }, { status: 409 });
+      return NextResponse.json({ error: '角色列表已有变化，请刷新后重试' }, { status: 409 });
     }
     return NextResponse.json({ ok: true });
   }
 
   const ids = body.data.ids;
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id): id is string => typeof id === 'string')) {
-    return NextResponse.json({ error: 'ids must be a non-empty array' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 必须是非空数组' }, { status: 400 });
   }
   const db = getDb();
 

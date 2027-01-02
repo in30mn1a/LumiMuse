@@ -124,23 +124,23 @@ export async function DELETE(request: NextRequest) {
 
   const rawBody = parsedBody.value;
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-    return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
+    return NextResponse.json({ error: '请求体必须是 JSON 对象' }, { status: 400 });
   }
 
   const body = rawBody as { ids?: unknown; character_id?: unknown };
 
   const ids = body.ids;
   if (!Array.isArray(ids) || ids.length === 0) {
-    return NextResponse.json({ error: 'ids must be a non-empty array' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 必须是非空数组' }, { status: 400 });
   }
   if (ids.length > 500) {
-    return NextResponse.json({ error: 'Too many ids (max 500)' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 过多（最多 500 个）' }, { status: 400 });
   }
   if (!ids.every(id => typeof id === 'string' && id.length > 0)) {
-    return NextResponse.json({ error: 'Each id must be a non-empty string' }, { status: 400 });
+    return NextResponse.json({ error: 'ids 的每一项都必须是非空字符串' }, { status: 400 });
   }
   if (body.character_id !== undefined && typeof body.character_id !== 'string') {
-    return NextResponse.json({ error: 'character_id must be a string' }, { status: 400 });
+    return NextResponse.json({ error: 'character_id 必须是字符串' }, { status: 400 });
   }
 
   // 归属校验：若请求声明了 character_id，确认所有待删记录都属于该角色
@@ -150,7 +150,7 @@ export async function DELETE(request: NextRequest) {
     const placeholders = ids.map(() => '?').join(',');
     const rows = db.prepare(`SELECT DISTINCT character_id FROM memories WHERE id IN (${placeholders})`).all(...ids) as { character_id: string }[];
     if (rows.some(r => r.character_id !== claimedCharId)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      return NextResponse.json({ error: '记忆不属于该角色' }, { status: 403 });
     }
   }
 
@@ -165,7 +165,7 @@ export async function DELETE(request: NextRequest) {
   if (activeSummaries.length > 0) {
     return NextResponse.json(
       {
-        error: 'Cannot delete an active archive summary; undo its archive batch first',
+        error: '不能删除仍在使用的归档摘要，请先撤销对应的归档批次',
         summaryIds: activeSummaries.map(row => row.id),
       },
       { status: 409 },

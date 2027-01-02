@@ -235,7 +235,7 @@ export async function GET(request: NextRequest) {
   const stuckThresholdMs = parseStuckThreshold(request.nextUrl.searchParams.get('stuck_threshold_ms'));
 
   if (!conversationId) {
-    return NextResponse.json({ error: 'Missing conversation_id' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 conversation_id' }, { status: 400 });
   }
 
   const db = getDb();
@@ -283,7 +283,7 @@ export async function POST(request: NextRequest) {
 
   const parsed = memoryTasksPostBodySchema.safeParse(body.data);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Missing conversation_id' }, { status: 400 });
+    return NextResponse.json({ error: '缺少 conversation_id' }, { status: 400 });
   }
   const { conversation_id } = parsed.data;
 

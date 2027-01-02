@@ -303,7 +303,7 @@ test('/api/image-gen rejects non-object request bodies before loading settings',
   const body = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(body.error, 'Invalid request body');
+  assert.equal(body.error, '请求体格式无效');
 });
 
 test('/api/image-gen rejects unsafe override configuration fields', async t => {
@@ -326,7 +326,7 @@ test('/api/image-gen rejects unsafe override configuration fields', async t => {
   const body = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(body.error, 'Invalid request body');
+  assert.equal(body.error, '请求体格式无效');
   assert.deepEqual(harness.safeFetchCalls, []);
   harness.assertNoOutput();
 });
@@ -479,7 +479,7 @@ test('/api/image-gen rejects unsafe character directory segments before calling 
   const body = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(body.error, 'Invalid request body');
+  assert.equal(body.error, '请求体格式无效');
   assert.deepEqual(harness.safeFetchCalls, []);
   harness.assertNoOutput();
 });
@@ -1158,7 +1158,7 @@ test('direct image generation rejects unsafe character paths before submitting',
     generateImage(sdSettings(), { prompt: 'cat', characterId: '../escape' }, {
       transport: async () => { sent = true; throw new Error('unexpected request'); },
     }),
-    /Invalid generated character directory/,
+    /角色图片目录无效/,
   );
   assert.equal(sent, false);
 });

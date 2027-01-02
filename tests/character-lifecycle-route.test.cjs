@@ -1030,7 +1030,7 @@ test('/api/characters/[id]/duplicate fails fast instead of silently dropping bro
         `).run();
         db.pragma('foreign_keys = ON');
       },
-      error: /parent not found/,
+      error: /引用的原对话不存在/,
     },
     {
       name: 'cycle',
@@ -1050,7 +1050,7 @@ test('/api/characters/[id]/duplicate fails fast instead of silently dropping bro
           WHERE id = 'conv-source'
         `).run();
       },
-      error: /cycle detected/,
+      error: /引用关系出现循环/,
     },
   ]) {
     const db = createCharacterDb();

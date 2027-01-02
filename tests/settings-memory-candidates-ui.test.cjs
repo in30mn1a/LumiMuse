@@ -99,7 +99,7 @@ test('settings memory profile panel hides manual read/create/process controls', 
 test('settings memory controls keep shared configuration but no longer own chat injection mode', () => {
   const settingsPage = readProjectFile('src/app/settings/page.tsx');
   const memoryEngineSection = readProjectFile('src/components/settings/memory/MemoryEngineSection.tsx');
-  const characterEditor = readProjectFile('src/app/characters/[id]/page.tsx');
+  const characterEditor = readProjectFile('src/components/characters/CharacterPromptTab.tsx');
 
   assert.doesNotMatch(settingsPage, /MEMORY_MODE_PRESETS|handleMemoryModeChange|resolveMemoryModePreset/);
   assert.doesNotMatch(memoryEngineSection, /MemoryModePreset|onMemoryModeChange|memoryModePreset/);
@@ -208,14 +208,14 @@ test('settings memory tab exposes clear index and stop current index actions', (
 });
 
 test('settings save flow surfaces other-target index hint after target change', () => {
-  const settingsPage = readProjectFile('src/app/settings/page.tsx');
+  const saveHook = readProjectFile('src/hooks/settings/useSettingsSave.ts');
 
   // 换 model/dimension 保存后主动 GET /api/memory-index 判断是否有旧 target 残留
-  assert.ok(settingsPage.includes("backfillReason === 'target_changed'"));
-  assert.ok(settingsPage.includes("await fetch('/api/memory-index')"));
-  assert.ok(settingsPage.includes("t('settings.memoryIndexOtherTargetHint')"));
+  assert.ok(saveHook.includes("backfillReason === 'target_changed'"));
+  assert.ok(saveHook.includes("await fetch('/api/memory-index')"));
+  assert.ok(saveHook.includes("t('settings.memoryIndexOtherTargetHint')"));
   // 提示 toast 不应影响保存主流程
-  assert.match(settingsPage, /提示失败不阻塞保存主流程/);
+  assert.match(saveHook, /提示失败不阻塞保存主流程/);
 });
 
 test('settings memory tab exposes unindexed index action and profile version deletion', () => {
@@ -322,7 +322,7 @@ test('settings memory tab keeps shared privacy and management panels always acce
 
 test('character editor places memory mode beside its preset while settings has no global selector', () => {
   const memoryEngineSection = readProjectFile('src/components/settings/memory/MemoryEngineSection.tsx');
-  const characterEditor = readProjectFile('src/app/characters/[id]/page.tsx');
+  const characterEditor = readProjectFile('src/components/characters/CharacterPromptTab.tsx');
 
   const presetIndex = characterEditor.indexOf('<PresetSelectField');
   const modeIndex = characterEditor.indexOf('id="character-memory-chat-injection-mode"', presetIndex);
@@ -599,8 +599,8 @@ test('settings memory profile display and model fetch errors use i18n keys', () 
   const i18n = readProjectFile('src/lib/i18n.ts');
 
   for (const snippet of [
-    "setEmbeddingModelError(t('settings.memoryEmbeddingApiBaseRequired'))",
-    "setRerankerModelError(t('settings.memoryRerankerApiBaseRequired'))",
+    "embeddingModels.reset(t('settings.memoryEmbeddingApiBaseRequired'))",
+    "rerankerModels.reset(t('settings.memoryRerankerApiBaseRequired'))",
   ]) {
     assert.ok(settingsPage.includes(snippet), `missing localized settings snippet: ${snippet}`);
   }
@@ -675,7 +675,11 @@ test('settings memory diagnostics no longer owns AI review entry point', () => {
 });
 
 test('settings memory tab no longer exposes retired candidates and diagnostics panels', () => {
-  const settingsPage = readProjectFile('src/app/settings/page.tsx');
+  const settingsWiring = [
+    'src/app/settings/page.tsx',
+    'src/hooks/settings/useSettingsNavigation.ts',
+    'src/hooks/settings/useSettingsMemoryPanels.ts',
+  ].map(readProjectFile).join('\n');
 
   for (const relativePath of [
     'src/components/settings/memory/MemoryCandidatesPanel.tsx',
@@ -685,7 +689,7 @@ test('settings memory tab no longer exposes retired candidates and diagnostics p
     assert.equal(fs.existsSync(path.join(root, relativePath)), false, `retired file still exists: ${relativePath}`);
   }
   for (const snippet of ['MemoryCandidatesPanel', 'MemoryDiagnosticsPanel', 'loadMemoryDiagnostics', "key: 'candidates'"]) {
-    assert.equal(settingsPage.includes(snippet), false, `retired settings wiring still present: ${snippet}`);
+    assert.equal(settingsWiring.includes(snippet), false, `retired settings wiring still present: ${snippet}`);
   }
 });
 

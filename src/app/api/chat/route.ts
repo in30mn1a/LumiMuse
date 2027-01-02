@@ -11,23 +11,23 @@ import { getLlmRequestModel } from '@/lib/upstream-error';
 
 const EXTRACTING_SIGNAL = JSON.stringify({ status: 'extracting' });
 const STREAM_CLOSE_DELAY_MS = 100;
-const UNKNOWN_ERROR_LABEL = 'Unknown error';
+const UNKNOWN_ERROR_LABEL = '未知错误';
 
 export async function POST(request: NextRequest) {
   // 经 11 MiB 限流读取：请求超过 proxyClientMaxBodySize 或被 proxy 截断时明确返回 413，
-  // 不把半截 JSON 误报为 400 Invalid JSON body。
+  // 不把半截 JSON 误报为 400（请求体不是有效 JSON）。
   const rawBody = await readJsonValue(request, PROXY_MAX_BODY_BYTES);
   if (!rawBody.ok) {
     const errorBody = rawBody.response;
     if (errorBody.status === 413) return errorBody;
-    return new Response(JSON.stringify({ error: 'Invalid JSON body' }), { status: 400 });
+    return new Response(JSON.stringify({ error: '请求体不是有效 JSON' }), { status: 400 });
   }
   const parsedBody = rawBody.value;
 
   const parsed = chatBodySchema.safeParse(parsedBody);
   if (!parsed.success) {
     return new Response(
-      JSON.stringify({ error: 'Invalid request body', fieldErrors: formatZodFieldErrors(parsed.error) }),
+      JSON.stringify({ error: '请求体格式无效', fieldErrors: formatZodFieldErrors(parsed.error) }),
       { status: 400, headers: { 'Content-Type': 'application/json' } },
     );
   }
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
   } = parsed.data;
 
   if (!regenerate_assistant_id && !content && (!attachments || attachments.length === 0)) {
-    return new Response(JSON.stringify({ error: 'Missing conversation_id or content' }), { status: 400 });
+    return new Response(JSON.stringify({ error: '缺少 conversation_id 或 content' }), { status: 400 });
   }
 
   const attachmentLimitError = validateChatAttachmentTotals(attachments);

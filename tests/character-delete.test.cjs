@@ -211,13 +211,14 @@ test('character DELETE cascades the works catalog and its pending update tasks t
 
 test('character editor prevents duplicate deletes and exposes localized pending state', () => {
   const page = fs.readFileSync(path.join(root, 'src/app/characters/[id]/page.tsx'), 'utf8');
+  const actions = fs.readFileSync(path.join(root, 'src/hooks/characters/useCharacterEditorActions.ts'), 'utf8');
   const i18n = fs.readFileSync(path.join(root, 'src/lib/i18n.ts'), 'utf8');
 
-  assert.match(page, /const \[deleting, setDeleting\] = useState\(false\)/);
-  assert.match(page, /const deleteInFlightRef = useRef\(false\)/);
-  assert.match(page, /if \(deleteInFlightRef\.current\) return/);
-  assert.match(page, /deleteInFlightRef\.current = true/);
-  assert.match(page, /deleteInFlightRef\.current = false/);
+  assert.match(actions, /const \[deleting, setDeleting\] = useState\(false\)/);
+  assert.match(actions, /const deleteInFlightRef = useRef\(false\)/);
+  assert.match(actions, /if \(deleteInFlightRef\.current\) return/);
+  assert.match(actions, /deleteInFlightRef\.current = true/);
+  assert.match(actions, /deleteInFlightRef\.current = false/);
   assert.match(page, /onClick=\{handleDelete\}[^>]*disabled=\{deleting\}/);
   assert.match(page, /deleting \? t\('editor\.deleting'\) : t\('editor\.delete'\)/);
   assert.match(i18n, /'editor\.deleting': '正在删除\.\.\.'/);

@@ -31,32 +31,34 @@ try {
   Module._load = originalLoad;
 }
 
-function props(overrides = {}) {
+function props({ history, streaming } = {}) {
   return {
     visibleMessages: [],
-    hiddenMessageId: null,
-    streamingTargetId: null,
-    streamingInsertAfterUserId: null,
-    highlightedId: null,
-    activeScrollTargetId: null,
-    searchHighlight: null,
-    isStreamingHere: false,
-    hasOlderMessages: false,
-    loadingOlderMessages: false,
     showTimestamps: false,
     activeConvId: 'saved-empty-conversation',
-    streamingText: '',
     character: { id: 'character', name: 'Example' },
-    streamingBubble: null,
     versionInfoByMessageId: new Map(),
-    messagesEndRef: { current: null },
-    topSentinelRef: { current: null },
-    scrollContainerRef: { current: null },
-    generatingImageMessageIds: new Set(),
-    onLoadOlder() {}, onEdit() {}, onDelete() {}, onRegenerate() {},
-    onRegenerateFromHere() {}, onSwitchVersion() {}, onGenerateImage() {},
-    onDeleteImage() {}, onEditImagePrompt() {}, onSetPrimaryImage() {},
-    ...overrides,
+    history: { hasOlderMessages: false, loadingOlderMessages: false, onLoadOlder() {}, ...history },
+    streaming: {
+      isStreamingHere: false,
+      hiddenMessageId: null,
+      streamingTargetId: null,
+      streamingInsertAfterUserId: null,
+      ...streaming,
+    },
+    scroll: {
+      messagesEndRef: { current: null },
+      topSentinelRef: { current: null },
+      scrollContainerRef: { current: null },
+      highlightedId: null,
+      activeScrollTargetId: null,
+      searchHighlight: null,
+    },
+    actions: { onEdit() {}, onDelete() {}, onRegenerate() {}, onRegenerateFromHere() {}, onSwitchVersion() {} },
+    images: {
+      generatingImageMessageIds: new Set(),
+      onGenerateImage() {}, onDeleteImage() {}, onEditImagePrompt() {}, onSetPrimaryImage() {},
+    },
   };
 }
 
@@ -66,22 +68,22 @@ test.after(async () => {
 });
 
 test('saved empty conversation transitions from loading to a genuine empty state', () => {
-  const view = render(React.createElement(ChatMessageList, props({ loadingThread: true })));
+  const view = render(React.createElement(ChatMessageList, props({ history: { loadingThread: true } })));
   assert.ok(view.getByRole('status', { name: 'common.loading' }));
   assert.equal(view.queryByText('chat.emptyConversation'), null);
-  view.rerender(React.createElement(ChatMessageList, props({ loadingThread: false })));
+  view.rerender(React.createElement(ChatMessageList, props({ history: { loadingThread: false } })));
   assert.equal(view.queryByRole('status'), null);
   assert.ok(view.getByText('chat.emptyConversation'));
 });
 
 test('failed loading does not masquerade as either loading or an empty conversation', () => {
-  const view = render(React.createElement(ChatMessageList, props({ loadingThread: false, loadFailed: true })));
+  const view = render(React.createElement(ChatMessageList, props({ history: { loadingThread: false, loadFailed: true } })));
   assert.equal(view.queryByRole('status'), null);
   assert.equal(view.queryByText('chat.emptyConversation'), null);
 });
 
 test('a stream in an empty conversation never displays an empty-state hint', () => {
-  const view = render(React.createElement(ChatMessageList, props({ isStreamingHere: true, streamingText: 'Starting reply' })));
+  const view = render(React.createElement(ChatMessageList, props({ streaming: { isStreamingHere: true } })));
   assert.equal(view.queryByText('chat.emptyConversation'), null);
   assert.equal(view.queryByRole('status'), null);
 });

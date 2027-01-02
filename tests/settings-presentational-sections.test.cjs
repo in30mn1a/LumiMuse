@@ -238,6 +238,10 @@ function createPageHarness(options = {}) {
   try {
     const resolved = require.resolve('../src/app/settings/page.tsx');
     delete require.cache[resolved];
+    // 设置页的 hook 也会加载上面的替身，不清缓存就会沿用上一个用例的
+    for (const key of Object.keys(require.cache)) {
+      if (/[\\/]src[\\/]hooks[\\/]settings[\\/]/.test(key)) delete require.cache[key];
+    }
     const SettingsPage = require(resolved).default;
     return {
       SettingsPage,
@@ -674,4 +678,80 @@ test('DisplaySettingsSection exposes labeled font style and font size toggle gro
   assert.equal(smallBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(mediumBtn.getAttribute('aria-pressed'), 'false');
   assert.equal(largeBtn.getAttribute('aria-pressed'), 'false');
+});
+
+const MODEL_LIST_FIELDS = [
+  { name: 'chat', base: '#settings-api-base', key: '#settings-api-key', model: '#settings-model' },
+  { name: 'embedding', base: '#settings-memory-embedding-api-base', key: '#settings-memory-embedding-api-key', model: '#settings-memory-embedding-model' },
+  { name: 'reranker', base: '#settings-memory-reranker-api-base', key: '#settings-memory-reranker-api-key', model: '#settings-memory-reranker-model' },
+];
+
+/** 打开设置页，先把地址或密钥改成临时值再获取模型；pending 为 true 时响应由用例放行。 */
+async function renderWithTemporaryModels(fields, pending, changed = 'base') {
+  const { DEFAULT_MEMORY_ENGINE_SETTINGS } = require('../src/types/index.ts');
+  let release = () => {};
+  const gate = pending ? new Promise(resolve => { release = resolve; }) : Promise.resolve();
+  const harness = createPageHarness({
+    realMemorySection: true,
+    initialSettings: {
+      memory_engine: {
+        ...DEFAULT_MEMORY_ENGINE_SETTINGS,
+        embedding_api_base: 'https://embedding.example/v1',
+        reranker_enabled: true,
+        reranker_api_base: 'https://reranker.example/v1',
+      },
+    },
+    fetch: async url => {
+      if (url === '/api/models') await gate;
+    },
+  });
+  const view = render(React.createElement(harness.SettingsPage));
+  const find = selector => view.container.querySelector(selector);
+  await waitFor(() => assert.equal(find('#settings-api-base').value, 'https://initial.example/v1'));
+  const savedValue = find(fields[changed]).value;
+  fireEvent.change(find(fields[changed]), { target: { value: 'https://temporary.example/v1' } });
+  fireEvent.click(find(fields.model).parentElement.querySelector('button'));
+  await waitFor(() => assert.ok(harness.requests.some(request => request.url === '/api/models')));
+  if (!pending) await waitFor(() => assert.equal(find(fields.model).tagName, 'SELECT'));
+  const discard = async () => {
+    fireEvent.click(view.getByRole('button', { name: 'settings.discard' }));
+    const dialog = await view.findByRole('dialog');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.discard' })); });
+  };
+  return { find, savedValue, discard, release: () => act(async () => { release(); }) };
+}
+
+for (const fields of MODEL_LIST_FIELDS) {
+  for (const pending of [false, true]) {
+    const timing = pending ? 'in-flight' : 'loaded';
+
+    for (const field of ['base', 'key']) {
+      test(`editing the ${fields.name} API ${field} drops ${timing} models of the previous endpoint`, async () => {
+        const page = await renderWithTemporaryModels(fields, pending);
+        fireEvent.change(page.find(fields[field]), { target: { value: 'https://another.example/v1' } });
+        assert.equal(page.find(fields.model).tagName, 'INPUT');
+        await page.release();
+        assert.equal(page.find(fields.model).tagName, 'INPUT', 'a late response must not restore the old list');
+        assert.equal(page.find(fields.model).parentElement.querySelector('button').disabled, false);
+      });
+
+      test(`discarding a temporary ${fields.name} API ${field} drops its ${timing} models`, async () => {
+        const page = await renderWithTemporaryModels(fields, pending, field);
+        await page.discard();
+        assert.equal(page.find(fields[field]).value, page.savedValue);
+        assert.equal(page.find(fields.model).tagName, 'INPUT');
+        await page.release();
+        assert.equal(page.find(fields.model).tagName, 'INPUT', 'a late response must not restore the old list');
+      });
+    }
+  }
+}
+
+test('discarding unrelated drafts keeps model lists of unchanged endpoints', async () => {
+  const page = await renderWithTemporaryModels(MODEL_LIST_FIELDS[1], false);
+  fireEvent.click(page.find('#settings-model').parentElement.querySelector('button'));
+  await waitFor(() => assert.equal(page.find('#settings-model').tagName, 'SELECT'));
+  await page.discard();
+  assert.equal(page.find('#settings-memory-embedding-model').tagName, 'INPUT');
+  assert.equal(page.find('#settings-model').tagName, 'SELECT', 'the chat endpoint did not change');
 });

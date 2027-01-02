@@ -66,7 +66,7 @@ export async function POST(
 
   const parsedBody = resetExtractionBodySchema.safeParse(body.data);
   if (!parsedBody.success) {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    return NextResponse.json({ error: '请求体格式无效' }, { status: 400 });
   }
   const { messageIds, action = 'reset' } = parsedBody.data;
 
@@ -132,6 +132,6 @@ export async function POST(
     return NextResponse.json({ resetCount, action, unextractedCount });
   } catch (error) {
     console.error('[reset-extraction] Failed to update message metadata:', error);
-    return NextResponse.json({ error: 'Failed to reset extraction state' }, { status: 500 });
+    return NextResponse.json({ error: '更新消息的提取状态失败' }, { status: 500 });
   }
 }

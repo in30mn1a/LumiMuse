@@ -1231,13 +1231,13 @@ test('/api/export rejects invalid type and character export without id', async (
     nextUrl: new URL('http://test.local/api/export?type=everything'),
   });
   assert.equal(badType.status, 400);
-  assert.match((await badType.json()).error, /Invalid type/);
+  assert.match((await badType.json()).error, /type 无效/);
 
   const missingId = await route.GET({
     nextUrl: new URL('http://test.local/api/export?type=character'),
   });
   assert.equal(missingId.status, 400);
-  assert.match((await missingId.json()).error, /Missing id/);
+  assert.match((await missingId.json()).error, /缺少 id/);
 
   // 合法单角色导出仍应成功，不得误伤
   const ok = await route.GET({

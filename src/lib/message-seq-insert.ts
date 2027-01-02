@@ -50,7 +50,7 @@ export function allocateAssistantInsertAfterUser(
     segment => segment.conversationId === anchor.conversation_id,
   );
   if (anchorOwnerIndex < 0) {
-    throw new Error(`Insert anchor owner is outside conversation chain: ${anchor.conversation_id}`);
+    throw new Error(`要回复的消息不在当前对话中：${anchor.conversation_id}`);
   }
 
   // 当前选中分支在边界恰等于锚点时也要右移自身消息，为新回复腾出槽位。
@@ -77,12 +77,12 @@ export function allocateAssistantInsertAfterUser(
       if (typeof child.parent_seq_end !== 'number'
         || !Number.isInteger(child.parent_seq_end)
         || child.parent_seq_end < 0) {
-        throw new Error(`Invalid conversation chain link at: ${child.id}`);
+        throw new Error(`对话的引用关系无效：${child.id}`);
       }
       const inheritsShiftedRange = child.parent_seq_end > anchor.seq;
       if (!inheritsShiftedRange && !selectedPath.has(child.id)) continue;
       if (shiftedConversationIds.has(child.id)) {
-        throw new Error(`Conversation chain cycle detected at: ${child.id}`);
+        throw new Error(`对话的引用关系出现循环：${child.id}`);
       }
       shiftedConversationIds.add(child.id);
       queue.push(child.id);

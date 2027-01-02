@@ -94,7 +94,7 @@ export function runMemoryIndexCommand(db: Database, action: MemoryIndexAction, c
     return { ...scope, action, ...clearOtherTargetMemoryEmbeddings(characterId, target, db) };
   }
   if (action === 'index_unindexed' && !target.model) {
-    return { ok: false, queued: 0, error: 'embedding model is required' };
+    return { ok: false, queued: 0, error: '缺少 Embedding 模型' };
   }
   const queued = action === 'retry_failed' ? retryFailedMemoryEmbeddings(characterId, db, target)
     : action === 'index_unindexed' ? enqueueUnindexedMemoryEmbeddings(characterId, { ...target, db })

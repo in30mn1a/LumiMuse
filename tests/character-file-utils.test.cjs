@@ -106,7 +106,7 @@ test('targeted deletion and duplication never follow linked media directories', 
   for (const url of urls) {
     await assert.rejects(
       copyLocalAssetUrl(url, new Map(), { publicRoot, generatedCharacterId: 'linked' }),
-      /linked asset directory/,
+      /目标目录包含符号链接/,
     );
   }
   assert.deepEqual(fs.readdirSync(target), ['keep.png']);

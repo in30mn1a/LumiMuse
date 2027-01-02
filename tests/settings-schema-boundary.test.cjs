@@ -158,7 +158,7 @@ async function assertInvalidSettingsPut(body) {
   const payload = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(payload.error, 'Invalid request body');
+  assert.equal(payload.error, '请求体格式无效');
   assert.deepEqual(harness.settingsState, before);
   assert.deepEqual(harness.writes, []);
 }

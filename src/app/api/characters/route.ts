@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
     const missingPresetId = findMissingBindingPresetId(body.model_preset_bindings);
     if (missingPresetId) {
       return NextResponse.json(
-        { error: 'Invalid request body', fieldErrors: { model_preset_bindings: `preset not found: ${missingPresetId}` } },
+        { error: '请求体格式无效', fieldErrors: { model_preset_bindings: `preset not found: ${missingPresetId}` } },
         { status: 400 },
       );
     }

@@ -16,7 +16,7 @@ export async function DELETE(
   const searchId = searchParams.get('search_id');
   // 省略参数时兼容旧客户端；空参数表示点击时看到的是没有标识的旧资料。
   const result = clearReplyWebSearch(getDb(), id, conversationId, searchId === '' ? null : searchId ?? undefined);
-  if (!result) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  if (result.conflict) return NextResponse.json({ error: 'Search results changed' }, { status: 409 });
+  if (!result) return NextResponse.json({ error: '消息不存在' }, { status: 404 });
+  if (result.conflict) return NextResponse.json({ error: '联网结果已更新，请刷新会话后重试' }, { status: 409 });
   return NextResponse.json({ ok: true, ...result });
 }

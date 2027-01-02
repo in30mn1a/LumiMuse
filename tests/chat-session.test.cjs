@@ -58,15 +58,15 @@ test('搜索页加载后定位到图片，手动切换对话时清除定位和�
   }));
   await waitFor(() => assert.ok(image.scrollIntoView.mock.callCount()));
   assert.deepEqual(image.scrollIntoView.mock.calls[0].arguments, [{ behavior: 'instant', block: 'center' }]);
-  assert.equal(result.current.messageList.highlightedId, 'hit');
-  assert.deepEqual(result.current.messageList.searchHighlight, { messageId: 'hit', ranges });
+  assert.equal(result.current.messageList.scroll.highlightedId, 'hit');
+  assert.deepEqual(result.current.messageList.scroll.searchHighlight, { messageId: 'hit', ranges });
 
   await act(async () => result.current.navigation.onSelect('b'));
   assert.deepEqual(consumed, [7]);
   assert.equal(result.current.messageList.visibleMessages[0].id, 'other');
-  assert.equal(result.current.messageList.searchHighlight, null);
-  assert.equal(result.current.messageList.highlightedId, null);
-  assert.equal(result.current.messageList.activeScrollTargetId, null);
+  assert.equal(result.current.messageList.scroll.searchHighlight, null);
+  assert.equal(result.current.messageList.scroll.highlightedId, null);
+  assert.equal(result.current.messageList.scroll.activeScrollTargetId, null);
 });
 
 test('旧页和后台回复只更新原会话，切换后按当前对话和角色显示忙碌状态', async t => {
@@ -81,19 +81,19 @@ test('旧页和后台回复只更新原会话，切换后按当前对话和角�
   });
   const { result } = renderHook(() => useChatSession({ character, conversationId: 'a' }));
   await waitFor(() => assert.equal(result.current.activeConversation?.id, 'a'));
-  assert.equal(result.current.messageList.loadingThread, false);
+  assert.equal(result.current.messageList.history.loadingThread, false);
   act(() => {
     chatRuntimeStore.setCharFlag('char', 'duplicating', true);
     chatRuntimeStore.setConvFlag('a', 'summarizing', true);
-    result.current.messageList.onLoadOlder();
-    result.current.messageList.onLoadOlder();
+    result.current.messageList.history.onLoadOlder();
+    result.current.messageList.history.onLoadOlder();
   });
   assert.equal(requests, 1);
-  assert.equal(result.current.messageList.loadingOlderMessages, true);
+  assert.equal(result.current.messageList.history.loadingOlderMessages, true);
   assert.equal(result.current.status.summarizing, true);
 
   await act(async () => result.current.navigation.onSelect('b'));
-  assert.equal(result.current.messageList.loadingOlderMessages, false);
+  assert.equal(result.current.messageList.history.loadingOlderMessages, false);
   assert.equal(result.current.status.summarizing, false);
   assert.equal(result.current.status.duplicating, true);
   const current = result.current;
@@ -104,9 +104,9 @@ test('旧页和后台回复只更新原会话，切换后按当前对话和角�
   });
   assert.deepEqual(cachedMessages('a').map(m => m.id), ['old', 'a']);
   assert.deepEqual(result.current.messageList.visibleMessages.map(m => m.id), ['b']);
-  assert.equal(result.current.messageList.isStreamingHere, false);
+  assert.equal(result.current.messageList.streaming.isStreamingHere, false);
   await act(async () => result.current.navigation.onSelect('a'));
-  assert.equal(result.current.messageList.isStreamingHere, true);
-  assert.equal(result.current.messageList.loadingOlderMessages, false);
+  assert.equal(result.current.messageList.streaming.isStreamingHere, true);
+  assert.equal(result.current.messageList.history.loadingOlderMessages, false);
   assert.equal(result.current.status.summarizing, true);
 });

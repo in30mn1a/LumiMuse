@@ -230,7 +230,7 @@ async function prepareChatContext(
   // 目标不在本对话链内或不是 assistant 时，必须在调用 LLM 之前拒绝：
   // 否则会拿无上界的全量历史生成，落库时再覆盖别的消息或静默丢掉回复。
   if (options?.regenerateAssistantId && !regenerateTargetMessage) {
-    throw new ChatTargetMessageError('Regenerate target message not found');
+    throw new ChatTargetMessageError('要重新生成的回复不存在');
   }
 
   const insertAfterUserMessage = options?.insertAssistantAfterUserId
@@ -239,7 +239,7 @@ async function prepareChatContext(
     : undefined;
   // 同上：锚点失效时落库必然失败，不能先白跑一次无上界历史的 LLM 请求。
   if (options?.insertAssistantAfterUserId && !insertAfterUserMessage) {
-    throw new ChatTargetMessageError('Insert anchor user message not found');
+    throw new ChatTargetMessageError('要回复的用户消息不存在');
   }
 
   const historyUpperBound = regenerateTargetMessage
@@ -480,12 +480,12 @@ export async function runChat(
   const db = getDb();
   const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) as { character_id: string } | undefined;
   if (!conversation) {
-    callbacks.onError(new Error('Conversation not found'));
+    callbacks.onError(new Error('对话不存在'));
     return;
   }
   const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as Character | undefined;
   if (!character) {
-    callbacks.onError(new Error('Character not found'));
+    callbacks.onError(new Error('角色不存在'));
     return;
   }
 
@@ -579,7 +579,7 @@ export async function runChat(
       const existing = db.prepare(`SELECT content, token_count, metadata FROM messages WHERE id = ? AND ${saveScope.sql} AND role = ?`)
         .get(options.regenerateAssistantId, ...saveScope.params, 'assistant') as { content: string; token_count: number; metadata: string } | undefined;
       if (!existing) {
-        throw new Error('Regenerate target message not found');
+        throw new Error('要重新生成的回复不存在');
       }
       const meta = parseMessageMetadata(existing.metadata);
       const versions = meta.versions || [];
@@ -678,7 +678,7 @@ export async function runChat(
             options.insertAssistantAfterUserId!,
           );
           if (!insertSlot) {
-            throw new Error('Insert anchor user message not found');
+            throw new Error('要回复的用户消息不存在');
           }
           db.prepare(`
             INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)

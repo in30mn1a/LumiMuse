@@ -106,7 +106,7 @@ function loadImageGenDeleteRoute({
 
 test('/api/image-gen/delete returns 400 response when JSON body parsing fails', async () => {
   let deleteCalled = false;
-  const invalidJsonResponse = createJsonResponse({ error: 'Invalid JSON body' }, { status: 400 });
+  const invalidJsonResponse = createJsonResponse({ error: '请求体不是有效 JSON' }, { status: 400 });
   const route = loadImageGenDeleteRoute({
     readJsonObject: async () => ({ ok: false, response: invalidJsonResponse }),
     deleteUnreferencedLocalAssets: async () => {
@@ -119,7 +119,7 @@ test('/api/image-gen/delete returns 400 response when JSON body parsing fails', 
 
   assert.equal(response, invalidJsonResponse);
   assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await response.json(), { error: '请求体不是有效 JSON' });
   assert.equal(deleteCalled, false);
 });
 

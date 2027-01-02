@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
+import { useModelList } from '@/hooks/useModelList';
 import { useToast } from '@/components/ui/Toast';
 import InlineNotice from '@/components/ui/InlineNotice';
 import type { ReasoningEffort } from '@/types';
@@ -67,10 +68,9 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
   const [mainModel, setMainModel] = useState('');
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [models, setModels] = useState<string[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState('');
-  const modelRequestRef = useRef(0);
+  const {
+    models, loading: modelsLoading, error: modelsError, load: loadModels, reset: resetModels,
+  } = useModelList();
 
   const load = useCallback(async () => {
     const savedAtLoad = stateRef.current.saved;
@@ -112,42 +112,12 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
   }, [load]);
 
   const providerId = value?.agent_provider_id ?? null;
-  useLayoutEffect(() => {
-    // 接口变更及卸载立即使旧请求失效，包括它的错误和 loading 回写。
-    modelRequestRef.current += 1;
-    return () => { modelRequestRef.current += 1; };
-  }, [providerId]);
-  const loadModels = useCallback(async (refresh: boolean) => {
-    if (providerId === null) return;
-    const requestId = ++modelRequestRef.current;
-    setModels([]);
-    setModelsLoading(true);
-    setModelsError('');
-    try {
-      const body: Record<string, unknown> = { refresh };
-      if (providerId) body.provider_id = providerId;
-      const data = await parseJsonResponse<{ models?: string[]; error?: string | null }>(await fetch('/api/models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }));
-      if (requestId !== modelRequestRef.current) return;
-      setModels(Array.isArray(data.models) ? data.models : []);
-      if (data.error) setModelsError(data.error);
-    } catch (error) {
-      if (requestId !== modelRequestRef.current) return;
-      setModels([]);
-      setModelsError(getErrorMessage(error));
-    } finally {
-      if (requestId === modelRequestRef.current) setModelsLoading(false);
-    }
-  }, [providerId]);
-
   useEffect(() => {
-    // 换接口后重新拉模型列表；状态写入都在请求返回之后
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadModels(false);
-  }, [loadModels]);
+    if (providerId === null) return;
+    void loadModels({ refresh: false, providerId });
+    // 换接口或卸载时清空旧列表，并作废在途请求
+    return () => resetModels();
+  }, [loadModels, providerId, resetModels]);
 
   const modelOptions = useMemo(() => {
     const options = new Set(models);
@@ -244,14 +214,14 @@ export default function AgentModelSettings({ state, onStateChange, onSaved, savi
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={() => void loadModels(true)}
+            onClick={() => void loadModels({ refresh: true, providerId: value.agent_provider_id })}
             disabled={modelsLoading}
             className="soft-button soft-button-secondary min-h-9 px-3 text-xs disabled:cursor-not-allowed disabled:opacity-50"
           >
             {modelsLoading ? t('common.loading') : t('settings.fetchModels')}
           </button>
           <InlineNotice tone="error" as="p" className="min-w-0 text-xs text-danger [overflow-wrap:anywhere]">
-            {modelsError || null}
+            {modelsError}
           </InlineNotice>
         </div>
       </div>

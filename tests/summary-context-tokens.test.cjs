@@ -54,7 +54,7 @@ function renderTokenCount(messages, serverTotalTokens = null) {
       return { useChatSession: () => ({
         navigation: { activeConvId: 'conv', conversations: [] },
         status: { memorySummary: { count: 0, tokenEstimate: 0 }, serverTotalTokens },
-        messageList: { visibleMessages: messages },
+        messageList: { visibleMessages: messages, streaming: {} },
         pill: {},
         actions: {},
       }) };

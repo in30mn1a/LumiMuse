@@ -685,7 +685,7 @@ test('reply-suggestions 路由校验请求体大小、JSON 读取解析与字段
     { params: Promise.resolve({ id: 'conv-1' }) },
   );
   assert.equal(tooLargeRes.status, 413);
-  assert.deepEqual(await tooLargeRes.json(), { error: 'Request body too large' });
+  assert.deepEqual(await tooLargeRes.json(), { error: '请求体过大' });
 
   // 2. 请求体流读取失败 -> 400 Invalid JSON body
   const failingStream = new ReadableStream({
@@ -703,7 +703,7 @@ test('reply-suggestions 路由校验请求体大小、JSON 读取解析与字段
     { params: Promise.resolve({ id: 'conv-1' }) },
   );
   assert.equal(readErrorRes.status, 400);
-  assert.deepEqual(await readErrorRes.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await readErrorRes.json(), { error: '请求体不是有效 JSON' });
 
   // 3. 非法 JSON 文本 -> 400 Invalid JSON body
   const malformedJsonRes = await harness.POST(
@@ -715,7 +715,7 @@ test('reply-suggestions 路由校验请求体大小、JSON 读取解析与字段
     { params: Promise.resolve({ id: 'conv-1' }) },
   );
   assert.equal(malformedJsonRes.status, 400);
-  assert.deepEqual(await malformedJsonRes.json(), { error: 'Invalid JSON body' });
+  assert.deepEqual(await malformedJsonRes.json(), { error: '请求体不是有效 JSON' });
 
   // 4. Schema 校验失败（空 message_id 与越界 client_utc_offset_minutes）-> 400 + fieldErrors
   const invalidSchemaRes = await harness.POST(
@@ -731,7 +731,7 @@ test('reply-suggestions 路由校验请求体大小、JSON 读取解析与字段
   );
   assert.equal(invalidSchemaRes.status, 400);
   const invalidSchemaBody = await invalidSchemaRes.json();
-  assert.equal(invalidSchemaBody.error, 'Invalid request body');
+  assert.equal(invalidSchemaBody.error, '请求体格式无效');
   assert.ok(invalidSchemaBody.fieldErrors.message_id);
   assert.ok(invalidSchemaBody.fieldErrors.client_utc_offset_minutes);
 
@@ -891,7 +891,7 @@ test('reply-suggestions 路由区分 4xx/5xx RefreshError 日志并正确返回 
     { params: Promise.resolve({ id: 'conv-abort-signal' }) },
   );
   assert.equal(signalAbortRes.status, 499);
-  assert.deepEqual(await signalAbortRes.json(), { error: 'Request aborted' });
+  assert.deepEqual(await signalAbortRes.json(), { error: '请求已取消' });
   assert.equal(harness.logs.length, logCountBeforeAborts);
 
   // 5. 未触发 request.signal.aborted 但抛出 AbortError -> 499 Request aborted 且不记错误日志
@@ -907,6 +907,6 @@ test('reply-suggestions 路由区分 4xx/5xx RefreshError 日志并正确返回 
     { params: Promise.resolve({ id: 'conv-abort-err' }) },
   );
   assert.equal(errorAbortRes.status, 499);
-  assert.deepEqual(await errorAbortRes.json(), { error: 'Request aborted' });
+  assert.deepEqual(await errorAbortRes.json(), { error: '请求已取消' });
   assert.equal(harness.logs.length, logCountBeforeAborts);
 });

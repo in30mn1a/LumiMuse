@@ -22,7 +22,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
   const { id } = await params;
   const db = getDb();
   const session = getAgentSession(db, id);
-  if (!session) return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+  if (!session) return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   const rows = listAgentMessages(db, id);
   const running = isAgentRunActive(id);
   let context = null;
@@ -56,7 +56,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
   if (!parsed.ok) return parsed.response;
   const db = getDb();
   if (!renameAgentSession(db, id, parsed.data.title, new Date().toISOString())) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   }
   return NextResponse.json(getAgentSession(db, id));
 }
@@ -69,7 +69,7 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
   const db = getDb();
   const attachmentUrls = collectAgentAttachmentUrls(db, id);
   if (!deleteAgentSession(db, id, new Date().toISOString())) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   }
   const deletedUrls = await deleteUnreferencedLocalAssets(db, attachmentUrls);
   return NextResponse.json({ success: true, deletedUrls });

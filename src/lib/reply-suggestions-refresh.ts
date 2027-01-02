@@ -241,17 +241,17 @@ export async function refreshConversationReplySuggestions(
   const conversation = db.prepare('SELECT id, character_id FROM conversations WHERE id = ?')
     .get(conversationId) as { id: string; character_id: string } | undefined;
   if (!conversation) {
-    throw new ReplySuggestionRefreshError(404, 'Conversation not found');
+    throw new ReplySuggestionRefreshError(404, '对话不存在');
   }
 
   const character = db.prepare('SELECT * FROM characters WHERE id = ?')
     .get(conversation.character_id) as Character | undefined;
   if (!character) {
-    throw new ReplySuggestionRefreshError(404, 'Character not found');
+    throw new ReplySuggestionRefreshError(404, '角色不存在');
   }
 
   if (!character.reply_suggestions_enabled) {
-    throw new ReplySuggestionRefreshError(400, 'Reply suggestions are disabled for this character');
+    throw new ReplySuggestionRefreshError(400, '该角色未开启回复建议');
   }
 
   const task = prepareBackgroundTask(
@@ -259,7 +259,7 @@ export async function refreshConversationReplySuggestions(
     { chatCompletion: llm.chatCompletion },
   );
   if (!task) {
-    throw new ReplySuggestionRefreshError(400, 'LLM API is not configured');
+    throw new ReplySuggestionRefreshError(400, '请先配置 LLM API');
   }
 
   const chain = resolveConversationChain(db, conversationId);
@@ -272,11 +272,11 @@ export async function refreshConversationReplySuggestions(
 
   const latestNonSystem = allMessages.findLast(message => message.role !== 'system');
   if (!latestNonSystem || latestNonSystem.role !== 'assistant') {
-    throw new ReplySuggestionRefreshError(409, 'Latest message is not an assistant message');
+    throw new ReplySuggestionRefreshError(409, '最新一条消息不是角色回复');
   }
 
   if (options?.messageId && latestNonSystem.id !== options.messageId) {
-    throw new ReplySuggestionRefreshError(409, 'Target message is not the latest message');
+    throw new ReplySuggestionRefreshError(409, '这条回复已不是最新消息，请刷新后重试');
   }
 
   const activeHistory = selectActiveHistory(allMessages, latestNonSystem);
@@ -361,7 +361,7 @@ export async function refreshConversationReplySuggestions(
   }
 
   if (options?.signal?.aborted) {
-    throw new ReplySuggestionRefreshError(499, 'Request aborted');
+    throw new ReplySuggestionRefreshError(499, '请求已取消');
   }
 
   const refreshSystemPrompt = buildRefreshSystemPrompt(userName);
@@ -433,7 +433,7 @@ export async function refreshConversationReplySuggestions(
       engine: 'background',
       model: task.model,
     });
-    throw new ReplySuggestionRefreshError(422, 'Failed to parse reply suggestions');
+    throw new ReplySuggestionRefreshError(422, '无法解析模型返回的回复建议');
   }
 
   const version = typeof latestNonSystem.metadata.activeVersion === 'number'

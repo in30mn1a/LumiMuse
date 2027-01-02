@@ -213,7 +213,7 @@ test('/api/chat rejects aggregate attachment bytes before runChat', async () => 
   })));
 
   assert.equal(response.status, 413);
-  assert.equal((await responseJson(response)).error, 'Attachments too large');
+  assert.equal((await responseJson(response)).error, '附件总大小超过上限，请减少附件后再发');
   assert.equal(runChatCalls, 0);
 });
 
@@ -232,7 +232,7 @@ test('/api/chat rejects aggregate text attachment characters before runChat', as
   })));
 
   assert.equal(response.status, 413);
-  assert.equal((await responseJson(response)).error, 'Text attachments too large');
+  assert.equal((await responseJson(response)).error, `文本附件总长超过 ${MAX_TOTAL_TEXT_ATTACHMENT_CHARS} 字符，请拆分或精简后再发`);
   assert.equal(runChatCalls, 0);
 });
 

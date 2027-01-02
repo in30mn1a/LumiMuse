@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
 import { parseJsonResponse } from '@/lib/http';
+import { useModelList } from '@/hooks/useModelList';
 import {
   planModelReasoningSwitch,
   rememberReasoningEffortForModel,
@@ -48,11 +49,9 @@ interface Props {
 
 export default function CharacterTaskModelsField({ value, onChange, refreshKey = 0 }: Props) {
   const { t } = useTranslation();
-  const [models, setModels] = useState<string[]>([]);
+  const { models, loading, error, load: loadModels, reset: resetModels } = useModelList();
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [mainModel, setMainModel] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   // 系统提示词按模型全局共享：这里只缓存两套全局映射，编辑即写全局。
   const [promptMaps, setPromptMaps] = useState<PromptMaps>({ background: {}, image_prompt: {} });
   const [promptsStatus, setPromptsStatus] = useState<PromptLoadStatus>('loading');
@@ -196,16 +195,6 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
     }
   }, [flushPrompt]);
 
-  const loadModels = useCallback(async (refresh: boolean, selectedProviderId: string) => {
-    const body: Record<string, unknown> = { refresh };
-    if (selectedProviderId) body.provider_id = selectedProviderId;
-    return parseJsonResponse<{ models?: string[]; error?: string }>(await fetch('/api/models', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }));
-  }, []);
-
   // 主模型与供应商列表独立并行拉取，任一失败都不影响全局提示词加载。
   useEffect(() => {
     let cancelled = false;
@@ -231,37 +220,10 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
   }, [loadTaskPrompts, refreshKey]);
 
   useEffect(() => {
-    let cancelled = false;
-    void loadModels(false, providerId)
-      .then(data => {
-        if (cancelled) return;
-        if (data.error) setError(data.error);
-        setModels(Array.isArray(data.models) ? data.models : []);
-      })
-      .catch(err => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadModels, providerId]);
-
-  const refreshModels = () => {
-    setLoading(true);
-    setError('');
-    void loadModels(true, providerId)
-      .then(data => {
-        if (data.error) setError(data.error);
-        setModels(Array.isArray(data.models) ? data.models : []);
-      })
-      .catch(err => {
-        setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => setLoading(false));
-  };
+    void loadModels({ refresh: false, providerId });
+    // 换接口或卸载时清空旧列表，并作废在途请求
+    return () => resetModels();
+  }, [loadModels, providerId, resetModels]);
 
   const editPrompt = (kind: TaskPromptKind) => (model: string, text: string) => {
     if (!model || promptsStatus !== 'ready') return;
@@ -287,11 +249,7 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
         <select
           id="character-task-provider"
           value={providerId}
-          onChange={event => {
-            setLoading(true);
-            setError('');
-            onChange({ ...value, background_provider_id: event.target.value });
-          }}
+          onChange={event => onChange({ ...value, background_provider_id: event.target.value })}
           className="select-rich w-full"
         >
           <option value="">{t('editor.taskProviderInheritMain')}</option>
@@ -370,7 +328,7 @@ export default function CharacterTaskModelsField({ value, onChange, refreshKey =
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
           type="button"
-          onClick={refreshModels}
+          onClick={() => void loadModels({ refresh: true, providerId })}
           disabled={loading}
           className="soft-button soft-button-secondary disabled:cursor-not-allowed disabled:opacity-50"
         >

@@ -244,7 +244,7 @@ test('all 14 inline status and error locations adopt InlineNotice', () => {
     'src/components/settings/NaiAccountBalance.tsx',
     'src/components/memories/MemoryList.tsx',
     'src/app/characters/[id]/page.tsx',
-    'src/app/settings/page.tsx',
+    'src/components/settings/MaintenanceSection.tsx',
     'src/components/sidebar/Sidebar.tsx',
     'src/components/search/GlobalSearch.tsx',
   ];

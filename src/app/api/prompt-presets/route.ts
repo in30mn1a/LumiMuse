@@ -10,7 +10,7 @@ export async function GET() {
     return NextResponse.json({ presets });
   } catch (err) {
     console.error('[api/prompt-presets] GET 失败', err);
-    return NextResponse.json({ error: 'Failed to list presets' }, { status: 500 });
+    return NextResponse.json({ error: '读取预设列表失败' }, { status: 500 });
   }
 }
 
@@ -23,6 +23,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(preset, { status: 201 });
   } catch (err) {
     console.error('[api/prompt-presets] POST 失败', err);
-    return NextResponse.json({ error: 'Failed to create preset' }, { status: 500 });
+    return NextResponse.json({ error: '创建预设失败' }, { status: 500 });
   }
 }

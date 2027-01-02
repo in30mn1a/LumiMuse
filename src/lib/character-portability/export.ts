@@ -178,7 +178,7 @@ function buildConversations(db: Database, scope: 'all' | { id: string }) {
     const merged = chain.flatMap(({ conversationId, seqEnd }) => {
       // 跨角色的坏链不能被当作空历史，也不能把其他角色的消息混入备份。
       if (owners.get(conversationId) !== conv.character_id) {
-        throw new ConversationChainError(`Invalid conversation chain link at: ${conv.id}`);
+        throw new ConversationChainError(`对话的引用关系无效：${conv.id}`);
       }
       const bucket = messagesByConversation.get(conversationId) ?? [];
       return seqEnd === null ? bucket : bucket.filter(row => row.seq <= seqEnd);

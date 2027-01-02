@@ -11,7 +11,7 @@ export async function GET(
 ) {
   const { id } = await params;
   const preset = getPreset(id);
-  if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!preset) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
   const entries = listEntries(id).map(entry => ({
     ...entry,
     token_count: estimateTokens(entry.content),
@@ -30,7 +30,7 @@ export async function POST(
 ) {
   const { id } = await params;
   const preset = getPreset(id);
-  if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!preset) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
 
   const parsed = await parseJsonBody(request, promptPresetEntryUpsertSchema, { maxBytes: MEDIUM_JSON_MAX_BYTES });
   if (!parsed.ok) return parsed.response;

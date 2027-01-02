@@ -37,7 +37,7 @@ export async function POST(request: NextRequest) {
   }
   const db = getDb();
   if (!getAgentSession(db, sessionId)) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    return NextResponse.json({ error: '会话不存在' }, { status: 404 });
   }
   const run = startAgentRun(sessionId);
   if (!run) {

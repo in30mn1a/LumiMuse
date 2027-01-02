@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from '@/lib/i18n-context';
+import { getErrorMessage } from '@/lib/http';
+import { fetchModelList, type ModelListResult } from '@/lib/model-list-client';
 import type { CharacterModelPresetBinding } from '@/types';
 import { PlusIcon, TrashIcon, XIcon } from '@/components/ui/icons';
 
@@ -162,31 +164,18 @@ export default function ModelPresetBindingsField({ value, onChange, refreshKey =
       setError(null);
       setModelError(null);
       try {
-        const [presetRes, modelRes] = await Promise.all([
+        const [presetRes, modelList] = await Promise.all([
           fetch('/api/prompt-presets', { signal: controller.signal }),
-          fetch('/api/models', { signal: controller.signal }),
+          // 模型列表拉取失败不阻塞预设选择：已保存的模型标签与预设切换仍可用。
+          fetchModelList({}, controller.signal)
+            .catch((err): ModelListResult => ({ models: [], error: getErrorMessage(err) })),
         ]);
         if (!presetRes.ok) throw new Error(`HTTP ${presetRes.status}`);
         const presetData = await presetRes.json() as { presets?: PresetSummary[] };
-        // 模型列表拉取失败不阻塞预设选择：已保存的模型标签与预设切换仍可用。
-        let modelList: string[] = [];
-        let modelFailure: string | null = null;
-        try {
-          const modelData = await modelRes.json() as { models?: unknown[]; error?: string };
-          if (Array.isArray(modelData.models)) {
-            modelList = modelData.models
-              .filter(model => typeof model === 'string')
-              .map(model => model.trim())
-              .filter(Boolean);
-          }
-          if (modelData.error) modelFailure = modelData.error;
-        } catch {
-          modelFailure = `HTTP ${modelRes.status}`;
-        }
         if (!cancelled) {
           setPresets(Array.isArray(presetData.presets) ? presetData.presets : []);
-          setModels(modelList);
-          setModelError(modelList.length === 0 ? modelFailure : null);
+          setModels(modelList.models.map(model => model.trim()));
+          setModelError(modelList.models.length === 0 ? modelList.error : null);
         }
       } catch (err) {
         if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;

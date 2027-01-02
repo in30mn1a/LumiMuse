@@ -9,7 +9,7 @@ test('character task model list posts provider_id and settings no longer selects
   const characterField = fs.readFileSync(path.join(root, 'src/components/ui/CharacterTaskModelsField.tsx'), 'utf8');
 
   assert.equal(settingsPage.includes('memory_background_provider_id'), false);
-  assert.ok(characterField.includes('body.provider_id = selectedProviderId'));
+  assert.ok(characterField.includes('loadModels({ refresh: false, providerId })'));
 });
 
 test('memory settings exposes the configurable background timeout with explicit zero semantics', () => {

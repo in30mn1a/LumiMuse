@@ -79,7 +79,7 @@ test('both export scopes reject a conversation linked to another character', t =
       VALUES ('parent', 'b', NULL, NULL), ('child', 'a', 'parent', 1);
   `);
   for (const scope of ['all', { id: 'a' }]) {
-    assert.throws(() => exportBackup(db, scope, parts), /Invalid conversation chain link/);
+    assert.throws(() => exportBackup(db, scope, parts), /对话的引用关系无效/);
   }
 });
 

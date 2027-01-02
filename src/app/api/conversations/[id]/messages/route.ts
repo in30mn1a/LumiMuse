@@ -41,7 +41,7 @@ export async function POST(
   const db = getDb();
   const conversation = db.prepare('SELECT id FROM conversations WHERE id = ?').get(id);
   if (!conversation) {
-    return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+    return NextResponse.json({ error: '对话不存在' }, { status: 404 });
   }
 
   const msgId = crypto.randomUUID().slice(0, 12);

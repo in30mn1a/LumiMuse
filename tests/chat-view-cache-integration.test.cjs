@@ -474,12 +474,12 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
   act(() => {
     streamA.push('event: search\ndata: {"status":"searching"}\n\n');
   });
-  await waitFor(() => assert.equal(latestList.webSearching, true));
+  await waitFor(() => assert.equal(latestList.streaming.webSearching, true));
 
   act(() => { sidebarChat.onSelectConversation('conv-b'); });
   await waitFor(() => assert.equal(sidebarChat.activeConversationId, 'conv-b'));
   assert.equal(latestInput.isGenerating, false);
-  assert.equal(latestList.webSearching, false);
+  assert.equal(latestList.streaming.webSearching, false);
 
   act(() => { sendB = latestInput.onSend('hello b'); });
   assert.deepEqual(sends.map(s => s.id), ['conv-a', 'conv-b']);
@@ -508,7 +508,7 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
   assert.equal(latestInput.isGenerating, true);
   assert.equal(chatRuntimeStore.getStreamingText(latestList.activeConvId), 'late a');
   assert.equal(latestHeader.status.props.tokenCount, 101);
-  assert.equal(latestList.webSearching, true);
+  assert.equal(latestList.streaming.webSearching, true);
 
   act(() => {
     streamA.push('event: chunk\ndata: {"text":"reply a"}\n\n');
@@ -517,7 +517,7 @@ test('并发回复按对话隔离文本、用量、联网状态和停止操作�
   await act(async () => { await sendA; });
   assert.equal(latestInput.isGenerating, false);
   assert.equal(chatRuntimeStore.getStreamingText(latestList.activeConvId), '');
-  assert.equal(latestList.webSearching, false);
+  assert.equal(latestList.streaming.webSearching, false);
   assert.equal(latestHeader.status.props.tokenCount, 101);
 });
 
@@ -539,11 +539,11 @@ function renderSingleConversation(routes) {
 test('消息首屏加载失败时显示错误和提示，不能当成空对话', async () => {
   const gate = deferred();
   const view = renderSingleConversation({ '/api/messages': () => gate.promise });
-  assert.equal(latestList.loadingThread, true);
+  assert.equal(latestList.history.loadingThread, true);
   await act(async () => gate.resolve(json({ error: 'message offline' }, 503)));
   assert.match((await view.findByRole('alert')).textContent, /chat\.messageLoadFailed: message offline/);
-  await waitFor(() => assert.equal(latestList.loadingThread, false));
-  assert.equal(latestList.loadFailed, true);
+  await waitFor(() => assert.equal(latestList.history.loadingThread, false));
+  assert.equal(latestList.history.loadFailed, true);
   assert.deepEqual(toasts, [{ type: 'error', message: 'chat.messageLoadFailed: message offline' }]);
 });
 
@@ -559,7 +559,7 @@ test('对话与消息后台刷新失败时保留缓存内容并报告错误', as
   await waitFor(() => assert.deepEqual(toasts, [{ type: 'error', message: 'chat.messageLoadFailed: refresh offline' }]));
   assert.equal(latestHeader.activeConversation.title, 'cached');
   assert.deepEqual(latestList.visibleMessages.map(m => m.id), ['cached']);
-  assert.equal(latestList.loadFailed, true);
+  assert.equal(latestList.history.loadFailed, true);
 });
 
 test('回到聊天页时只提示真实的计数刷新失败，取消请求不报错', async () => {
@@ -614,7 +614,7 @@ test('发送完成后自动生图使用刷新后的助手回复，手动生图�
   assert.equal(id, 'conv');
   assert.deepEqual(fresh.map(m => m.id), ['previous', 'question', 'answer']);
   assert.deepEqual(options, { assistantMessageId: 'answer', retry: false });
-  latestList.onGenerateImage('previous', 'prompt', 'image');
+  latestList.images.onGenerateImage('previous', 'prompt', 'image');
   assert.deepEqual(manual.mock.calls[0].arguments, ['previous', 'prompt', 'image']);
 });
 
@@ -747,14 +747,14 @@ test('new chat greeting write is fenced from initial empty GET /api/messages ove
   act(() => { latestHeader.onNewChat(); });
   await waitFor(() => assert.equal(sidebarChat.activeConversationId, 'conv-greet-1'));
   assert.equal(latestHeader.creating, true);
-  assert.equal(latestList.loadingThread, true, '开场白尚未落库时应保持加载态');
+  assert.equal(latestList.history.loadingThread, true, '开场白尚未落库时应保持加载态');
   // While greeting POST is still pending, useMessagePaging must skip redundant empty GET
   assert.equal(emptyGetCallsForNewConv, 0, 'initial empty GET must be suppressed while seedingGreeting is active');
 
   await act(async () => greetingGate.resolve());
 
   await waitFor(() => assert.deepEqual(latestList.visibleMessages.map(m => m.id), ['msg-greet']));
-  assert.equal(latestList.loadingThread, false);
+  assert.equal(latestList.history.loadingThread, false);
   assert.deepEqual(readCachedMessages('conv-greet-1')?.messages.map(m => m.id), ['msg-greet']);
 });
 
@@ -915,7 +915,7 @@ test('scoped confirmation modals automatically close when switching conversation
 
   // Open single-message delete modal on conv-m2, then switch back to conv-m1 → must close automatically
   latestConfirmModals = [];
-  act(() => { latestList.onDelete('msg-conv-m2'); });
+  act(() => { latestList.actions.onDelete('msg-conv-m2'); });
   await waitFor(() => assert.equal(latestConfirmModals.some(m => m.open && m.title === 'message.deleteConfirmTitle'), true));
 
   latestConfirmModals = [];

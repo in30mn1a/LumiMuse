@@ -10,7 +10,7 @@ export async function GET(
 ) {
   const { id } = await params;
   const preset = getPreset(id);
-  if (!preset) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!preset) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
   return NextResponse.json(preset);
 }
 
@@ -23,7 +23,7 @@ export async function PATCH(
   const parsed = await parseJsonBody(request, promptPresetUpdateSchema);
   if (!parsed.ok) return parsed.response;
   const existing = getPreset(id);
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
   updatePreset(id, parsed.data);
   return NextResponse.json(getPreset(id));
 }
@@ -35,7 +35,7 @@ export async function DELETE(
 ) {
   const { id } = await params;
   const existing = getPreset(id);
-  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!existing) return NextResponse.json({ error: '预设不存在' }, { status: 404 });
   deletePreset(id);
   return NextResponse.json({ ok: true });
 }

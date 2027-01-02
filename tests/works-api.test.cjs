@@ -106,7 +106,7 @@ test('GET requires character_id and lists only that character, dismissed on requ
   setup(t);
   const missing = await listRoute.GET(request('/api/works'));
   assert.equal(missing.status, 400);
-  assert.equal(missing.body.error, 'character_id is required');
+  assert.equal(missing.body.error, '缺少 character_id');
 
   const her = await createOk({ work_type: 'movie', title: '她' });
   const kept = await createOk({ work_type: 'book', title: '三体' });
@@ -140,18 +140,18 @@ test('POST creates an entry with all optional fields and no evidence', async t =
 test('POST rejects invalid bodies without writing anything', async t => {
   const db = setup(t);
   const cases = [
-    [request('/api/works', new SyntaxError('bad json')), 'Invalid JSON body', null],
-    [request('/api/works', []), 'Invalid request body', null],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', status: 'watched' }), 'Invalid request body', 'title'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'music', title: 'x', status: 'watched' }), 'Invalid request body', 'work_type'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'seen' }), 'Invalid request body', 'status'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: '《》', status: 'watched' }), 'Invalid request body', 'title'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: '她'.repeat(101), status: 'watched' }), 'Invalid request body', 'title'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', note: '好'.repeat(61) }), 'Invalid request body', 'note'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', rating: '1'.repeat(17) }), 'Invalid request body', 'rating'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', progress: '集'.repeat(41) }), 'Invalid request body', 'progress'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', aliases: Array.from({ length: 9 }, (_, i) => `a${i}`) }), 'Invalid request body', 'aliases'],
-    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', aliases: ['名'.repeat(101)] }), 'Invalid request body', 'aliases'],
+    [request('/api/works', new SyntaxError('bad json')), '请求体不是有效 JSON', null],
+    [request('/api/works', []), '请求体格式无效', null],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', status: 'watched' }), '请求体格式无效', 'title'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'music', title: 'x', status: 'watched' }), '请求体格式无效', 'work_type'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'seen' }), '请求体格式无效', 'status'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: '《》', status: 'watched' }), '请求体格式无效', 'title'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: '她'.repeat(101), status: 'watched' }), '请求体格式无效', 'title'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', note: '好'.repeat(61) }), '请求体格式无效', 'note'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', rating: '1'.repeat(17) }), '请求体格式无效', 'rating'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', progress: '集'.repeat(41) }), '请求体格式无效', 'progress'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', aliases: Array.from({ length: 9 }, (_, i) => `a${i}`) }), '请求体格式无效', 'aliases'],
+    [request('/api/works', { character_id: 'char-a', work_type: 'movie', title: 'x', status: 'watched', aliases: ['名'.repeat(101)] }), '请求体格式无效', 'aliases'],
   ];
   for (const [req, error, field] of cases) {
     const response = await listRoute.POST(req);
@@ -176,7 +176,7 @@ test('POST returns 409 for a matching title or alias, telling the client to edit
   const byTitle = await post({ character_id: 'char-a', work_type: 'series', title: '《风骚律师》', status: 'want' });
   assert.equal(byTitle.status, 409);
   assert.equal(byTitle.body.code, 'work_exists');
-  assert.match(byTitle.body.error, /edit/);
+  assert.match(byTitle.body.error, /编辑/);
   assert.equal(byTitle.body.work.id, saul.id);
 
   const byAlias = await post({ character_id: 'char-a', work_type: 'series', title: 'better call saul', status: 'want' });
@@ -191,7 +191,7 @@ test('POST returns 409 for a matching title or alias, telling the client to edit
   const dismissed = await post({ character_id: 'char-a', work_type: 'movie', title: 'Her', status: 'want' });
   assert.equal(dismissed.status, 409);
   assert.equal(dismissed.body.code, 'work_dismissed');
-  assert.match(dismissed.body.error, /restore/);
+  assert.match(dismissed.body.error, /恢复/);
   assert.equal(dismissed.body.work.id, her.id);
 
   // 不同类型、不同角色不算重复
@@ -227,11 +227,11 @@ test('PUT validates the body and the claimed character before touching the entry
 
   const invalidJson = await itemRoute.PUT(request(`/api/works/${work.id}?character_id=char-a`, new SyntaxError('bad')), ctx(work.id));
   assert.equal(invalidJson.status, 400);
-  assert.equal(invalidJson.body.error, 'Invalid JSON body');
+  assert.equal(invalidJson.body.error, '请求体不是有效 JSON');
 
   const noFields = await put(work.id, {});
   assert.equal(noFields.status, 400);
-  assert.equal(noFields.body.error, 'No fields to update');
+  assert.equal(noFields.body.error, '没有可更新的字段');
 
   const unknownOnly = await put(work.id, { source_memory_ids: ['m1'] });
   assert.equal(unknownOnly.status, 400, 'evidence is not writable through the manual API');
@@ -249,7 +249,7 @@ test('PUT validates the body and the claimed character before touching the entry
 
   const noClaim = await put(work.id, { note: '改了' }, null);
   assert.equal(noClaim.status, 400);
-  assert.equal(noClaim.body.error, 'character_id is required');
+  assert.equal(noClaim.body.error, '缺少 character_id');
 
   const missing = await put('no-such-work', { note: '改了' });
   assert.equal(missing.status, 404);
@@ -370,7 +370,7 @@ test('an entry of character B can neither be read nor edited through character A
 
   const read = await getItem(bWork.id, { characterId: 'char-a', sources: true });
   assert.equal(read.status, 403);
-  assert.equal(read.body.error, 'Forbidden');
+  assert.equal(read.body.error, '片单条目不属于该角色');
   assert.equal(read.body.title, undefined);
   assert.equal(read.body.sources, undefined);
 

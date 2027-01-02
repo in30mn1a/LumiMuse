@@ -159,6 +159,25 @@ test('CI uses read-only permissions, disables persisted checkout credentials, an
   assert.match(verifyJob, /run:\s*npm audit --omit=dev --audit-level=high \|\| echo "::warning /);
 });
 
+test('Deploy always ships the newest green commit and ignores failed CI runs in its queue', () => {
+  const deploy = fs.readFileSync(path.join(root, '.github', 'workflows', 'deploy.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const buildJob = extractWorkflowJob(deploy, 'build-and-push');
+  const deployJob = extractWorkflowJob(deploy, 'deploy');
+
+  // 触发者的 SHA 只能作为候选之一，不能直接用于检出、构建或部署
+  const triggerShaLines = deploy.split('\n').filter(line => line.includes('workflow_run.head_sha'));
+  assert.deepEqual(triggerShaLines.map(line => line.trim()), ['TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}']);
+  assert.match(buildJob, /runs\?branch=master&event=push&status=success/);
+  assert.match(buildJob, /max_by\(\.run\)\.sha/);
+  assert.match(buildJob, /ref: \$\{\{ steps\.target\.outputs\.sha \}\}/);
+  assert.match(buildJob, /\n {10}SHA: \$\{\{ steps\.target\.outputs\.sha \}\}/);
+  assert.match(deployJob, /\n {6}SHA: \$\{\{ needs\.build-and-push\.outputs\.sha \}\}/);
+
+  // 已发布的镜像不重新构建；未通过 CI 的触发不占用部署队列
+  assert.ok(buildJob.indexOf('docker manifest inspect') < buildJob.indexOf('docker build '));
+  assert.match(deploy, /group: \$\{\{ github\.event\.workflow_run\.conclusion == 'success' && github\.event\.workflow_run\.event == 'push' && 'deploy-lumimuse' \|\| format\('deploy-skipped-\{0\}', github\.run_id\) \}\}/);
+});
+
 test('Deploy splits build-and-push from production-gated server deploy with least-privilege permissions', () => {
   const deploy = fs.readFileSync(path.join(root, '.github', 'workflows', 'deploy.yml'), 'utf8');
   const topLevel = deploy.slice(0, deploy.indexOf('\njobs:'));
@@ -166,7 +185,6 @@ test('Deploy splits build-and-push from production-gated server deploy with leas
   const deployJob = extractWorkflowJob(deploy, 'deploy');
 
   assert.match(topLevel, /^permissions:\s*\{\}\s*$/m);
-  assert.match(topLevel, /group:\s*deploy-lumimuse\b/);
   assert.match(topLevel, /cancel-in-progress:\s*false\b/);
 
   const actionReferences = [...deploy.matchAll(/^\s*uses:\s*([^\s@]+)@([^\s#]+).*$/gm)];
@@ -177,7 +195,7 @@ test('Deploy splits build-and-push from production-gated server deploy with leas
 
   assert.notEqual(buildJob, '', 'expected a build-and-push job in deploy.yml');
   assert.match(buildJob, /if:\s*github\.event\.workflow_run\.conclusion == 'success' && github\.event\.workflow_run\.event == 'push'/);
-  assert.match(buildJob, /permissions:\s*\n\s+contents:\s*read\s*\n\s+packages:\s*write\b/);
+  assert.match(buildJob, /permissions:\s*\n\s+contents:\s*read\s*\n\s+packages:\s*write\s*\n\s+actions:\s*read\b/);
   assert.match(buildJob, /persist-credentials:\s*false\b/);
   assert.match(buildJob, /docker push\b/);
 

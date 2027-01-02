@@ -130,7 +130,7 @@ test('/api/files generates, caches, and serves WebP thumbnails with ETag 304, al
   process.chdir(tmpDir);
   t.after(() => {
     process.chdir(origCwd);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const genDir = path.join(tmpDir, 'public', 'generated', 'char-a');

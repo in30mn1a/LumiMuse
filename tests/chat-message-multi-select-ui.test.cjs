@@ -66,6 +66,12 @@ Module._load = function loadWithMocks(request, parent, isMain) {
       ),
     };
   }
+  if (request === './StreamingMessageBubble') {
+    return {
+      __esModule: true,
+      default: () => React.createElement('div', { 'data-testid': 'streaming-bubble' }),
+    };
+  }
   return originalLoad.call(this, request, parent, isMain);
 };
 
@@ -154,6 +160,15 @@ test('outside select mode messages render as plain bubbles without checkboxes', 
   const view = render(React.createElement(ChatMessageList, listProps()));
   assert.ok(view.getByTestId('bubble-m1'));
   assert.equal(view.queryAllByRole('checkbox').length, 0);
+});
+
+test('a reply inserted after a user message has vertical separation from that bubble', () => {
+  const view = render(React.createElement(ChatMessageList, listProps({
+    isStreamingHere: true,
+    streamingInsertAfterUserId: 'm1',
+  })));
+  const streamingBubble = view.getByTestId('streaming-bubble');
+  assert.match(streamingBubble.parentElement.className, /\bpt-4\b/);
 });
 
 test('select mode turns every message into one checkbox and blocks the bubble actions', async () => {

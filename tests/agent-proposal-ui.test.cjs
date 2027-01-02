@@ -45,9 +45,11 @@ function useSearchParams() {
 
 // 用真实的中文文案渲染：带参数的文案能断言参数，漏写的键会原样露出来
 let zh = {};
+let i18nDict = null;
+let currentLang = 'zh';
 const mocks = {
   '@/components/ui/Toast': { useToast: () => ({ showToast: () => {} }) },
-  '@/lib/i18n-context': { useTranslation: () => ({ t: key => zh[key] ?? key }) },
+  '@/lib/i18n-context': { useTranslation: () => ({ t: key => (i18nDict[currentLang]?.[key] ?? zh[key] ?? key) }) },
   'next/navigation': { useRouter: () => router, useSearchParams },
   'next/link': {
     __esModule: true,
@@ -84,7 +86,8 @@ function loadTs(module, filename) {
 require.extensions['.ts'] = loadTs;
 require.extensions['.tsx'] = loadTs;
 
-zh = require('../src/lib/i18n.ts').default.zh;
+i18nDict = require('../src/lib/i18n.ts').default;
+zh = i18nDict.zh;
 const ProposalCard = require('../src/components/agent/ProposalCard.tsx').default;
 const AgentProposalHistory = require('../src/components/agent/AgentProposalHistory.tsx').default;
 const AgentSettingsDrawer = require('../src/components/agent/AgentSettingsDrawer.tsx').default;
@@ -802,6 +805,239 @@ test('预设提案卡片支持新增条目、删除条目、结构字段变化�
   assert.equal(structEl.querySelector('[data-preset-field="injection_depth"] ins').textContent, '2');
 });
 
+test('任务模型与全局模型系统提示词提案卡片渲染差异、共享提示与默认勾选策略', () => {
+  const emptyReasoning = { background_reasoning_by_model: {}, image_prompt_reasoning_by_model: {} };
+  const items = [
+    item(401, 'update', {
+      before: {
+        character_task_models: {
+          id: 'char-a',
+          name: '星野',
+          snapshot: {
+            background_provider_id: 'prov-old-12345678',
+            background_model: 'old-bg-model',
+            image_prompt_model: '',
+            background_reasoning_by_model: { 'old-bg-model': 'high', 'keep-model': 'low' },
+            image_prompt_reasoning_by_model: { 'img-keep': 'medium' },
+          },
+          provider_names: { 'prov-old-12345678': '旧接口', 'prov-new-12345678': '新接口' },
+        },
+      },
+      after: {
+        background_provider_id: 'prov-new-12345678',
+        background_model: '',
+        image_prompt_model: 'img-pro-model',
+        background_reasoning_by_model: { 'main-model': 'medium', 'old-bg-model': null },
+        image_prompt_reasoning_by_model: { 'img-pro-model': 'xhigh' },
+      },
+      evidence: { message_ids: ['msg-1'] },
+    }),
+    item(402, 'update', {
+      before: {
+        task_model_prompt: {
+          kind: 'background',
+          model: 'main-model',
+          existed: true,
+          content: '你是严谨的提取器，只输出 JSON。',
+          affected_characters: [{ id: 'char-a', name: '星野' }, { id: 'char-c', name: '白砂' }],
+        },
+      },
+      after: {
+        content: '你是温柔的提取器，只输出 JSON。',
+        edits: [{ old_text: '严谨', new_text: '温柔' }],
+      },
+      evidence: { message_ids: [], owner_quote: '把提取器提示词改温柔一点' },
+    }),
+    item(403, 'update', {
+      before: {
+        task_model_prompt: {
+          kind: 'image_prompt',
+          model: 'img-pro-model',
+          existed: true,
+          content: '旧的生图提示词模板',
+          affected_characters: [{ id: 'char-a', name: '星野' }],
+        },
+      },
+      after: { content: '' },
+      evidence: { message_ids: [], note: '无原文依据：清理过时提示词' },
+    }),
+    item(404, 'update', {
+      before: {
+        task_model_prompt: {
+          kind: 'background',
+          model: 'brand-new-model',
+          existed: false,
+          content: '',
+          affected_characters: [],
+        },
+      },
+      after: { content: '全新的后台提示词' },
+      evidence: { message_ids: [], owner_quote: '把提取器提示词改温柔一点' },
+    }),
+  ];
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ character_id: null, items, summary: '批量调整任务模型' }),
+  }));
+
+  assert.equal(checkbox(view.container, 401).checked, true, '角色任务模型修改带消息依据默认勾选');
+  assert.equal(checkbox(view.container, 402).checked, false, '全局共享系统提示词默认不勾选，需主人确认');
+  assert.equal(checkbox(view.container, 403).checked, false);
+  assert.equal(checkbox(view.container, 404).checked, false);
+
+  const charEl = itemElement(view.container, 401);
+  assert.ok(charEl.textContent.includes('修改角色任务模型'));
+  assert.ok(charEl.textContent.includes('角色：星野'));
+  assert.equal(charEl.querySelector('[data-task-model-field="background_provider_id"] del').textContent, '旧接口（prov-old-12345678）');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_provider_id"] ins').textContent, '新接口（prov-new-12345678）');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_model"] ins').textContent, '回退主聊天模型');
+  assert.equal(charEl.querySelector('[data-task-model-field="image_prompt_model"] del').textContent, '跟随后台任务模型');
+  assert.equal(charEl.querySelector('[data-task-model-field="image_prompt_model"] ins').textContent, 'img-pro-model');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_reasoning_by_model"] [data-reasoning-model="keep-model"]'), null, '未改动的模型不列');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_reasoning_by_model"] [data-reasoning-model="main-model"] ins').textContent, 'medium');
+  assert.equal(charEl.querySelector('[data-task-model-field="background_reasoning_by_model"] [data-reasoning-model="old-bg-model"] ins').textContent, '移除（恢复默认）');
+
+  const editPromptEl = itemElement(view.container, 402);
+  assert.ok(editPromptEl.textContent.includes('修改全局模型系统提示词'));
+  assert.ok(editPromptEl.textContent.includes('后台任务系统提示词'));
+  assert.ok(editPromptEl.textContent.includes('模型：main-model'));
+  // 「按模型全局共享」警告只由上方琥珀警告条展示一次，下方仅紧凑列出受影响角色，不套第二层琥珀框
+  assert.ok(editPromptEl.querySelector('[data-flag="global-task-prompt"]').textContent.includes('按模型全局共享'));
+  assert.equal(editPromptEl.querySelectorAll('[data-flag="global-task-prompt"]').length, 1);
+  assert.equal(editPromptEl.querySelector('[data-task-model-global-hint]'), null);
+  assert.ok(editPromptEl.querySelector('[data-task-model-affected]').textContent.includes('星野'));
+  assert.ok(editPromptEl.querySelector('[data-task-model-affected]').textContent.includes('白砂'));
+  assert.ok(!editPromptEl.querySelector('[data-task-model-affected]').textContent.includes('按模型全局共享'));
+  assert.equal(editPromptEl.querySelector('[data-preset-edit="1"] del').textContent, '严谨');
+  assert.equal(editPromptEl.querySelector('[data-preset-edit="1"] ins').textContent, '温柔');
+
+  const clearEl = itemElement(view.container, 403);
+  assert.ok(clearEl.textContent.includes('生图提示词系统提示词'));
+  assert.ok(clearEl.querySelector('[data-task-model-clear-hint]').textContent.includes('img-pro-model'));
+
+  const newEl = itemElement(view.container, 404);
+  assert.ok(newEl.textContent.includes('新提示词全文（当前未配置）'));
+  assert.ok(newEl.querySelector('[data-task-model-prompt] p').textContent.includes('brand-new-model'));
+  assert.ok(newEl.textContent.includes('全新的后台提示词'));
+
+  assert.ok(emptyReasoning);
+});
+
+test('全局提示词用 edits 删空全文时同样显示清空警告，只删片段时不显示', () => {
+  const promptEdit = (id, oldText, nextContent) => item(id, 'update', {
+    before: {
+      task_model_prompt: {
+        kind: 'background', model: 'main-model', existed: true, content: '只输出 JSON。', affected_characters: [],
+      },
+    },
+    after: { content: nextContent, edits: [{ old_text: oldText, new_text: '' }] },
+    evidence: { message_ids: [], owner_quote: '把提取器提示词清掉' },
+  });
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({
+      character_id: null,
+      items: [promptEdit(408, '只输出 JSON。', ''), promptEdit(409, '只', '输出 JSON。')],
+    }),
+  }));
+
+  const cleared = itemElement(view.container, 408);
+  assert.equal(cleared.querySelectorAll('[data-task-model-clear-hint]').length, 1);
+  assert.ok(cleared.querySelector('[data-task-model-clear-hint]').textContent.includes('main-model'));
+  assert.equal(cleared.querySelector('[data-preset-edit="1"] del').textContent, '只输出 JSON。', '仍显示定位替换的差异');
+  assert.equal(itemElement(view.container, 409).querySelector('[data-task-model-clear-hint]'), null);
+});
+
+test('任务模型卡片对原型链同名键（toString / valueOf / constructor）只查自有属性，不崩溃也不串值', () => {
+  const items = [
+    item(405, 'update', {
+      before: {
+        character_task_models: {
+          id: 'char-a',
+          name: '星野',
+          snapshot: {
+            background_provider_id: 'toString', // 不在 provider_names 自有键里，应原样显示 ID 而不是函数
+            background_model: 'old',
+            image_prompt_model: '',
+            background_reasoning_by_model: {}, // 不含 toString / valueOf / constructor
+            image_prompt_reasoning_by_model: {},
+          },
+          provider_names: {}, // 不含 toString
+        },
+      },
+      after: {
+        background_provider_id: 'valueOf',
+        background_reasoning_by_model: { toString: 'high', valueOf: null, constructor: 'low' },
+      },
+      evidence: { message_ids: ['msg-1'] },
+    }),
+  ];
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ character_id: 'char-a', items, summary: '测试原型链同名模型键' }),
+  }));
+  const el = itemElement(view.container, 405);
+  assert.equal(el.querySelector('[data-task-model-field="background_provider_id"] del').textContent, 'toString');
+  assert.equal(el.querySelector('[data-task-model-field="background_provider_id"] ins').textContent, 'valueOf');
+  assert.equal(el.querySelector('[data-reasoning-model="toString"] del').textContent, '未设置（默认 default）');
+  assert.equal(el.querySelector('[data-reasoning-model="toString"] ins').textContent, 'high');
+  assert.equal(el.querySelector('[data-reasoning-model="valueOf"] del').textContent, '未设置（默认 default）');
+  assert.equal(el.querySelector('[data-reasoning-model="constructor"] del').textContent, '未设置（默认 default）');
+});
+
+test('任务模型缓存刷新：角色任务模型项批准触发角色列表刷新，纯全局提示词项不触发', async () => {
+  // 1. 纯 task_model_prompt_update：批准后角色行没变，不应请求 /api/characters?include=groups
+  const promptOnly = item(406, 'update', {
+    before: {
+      task_model_prompt: {
+        kind: 'background', model: 'main-model', existed: true, content: '旧', affected_characters: [],
+      },
+    },
+    after: { content: '新' },
+    evidence: { message_ids: [], owner_quote: '帮我调整提示词' },
+  });
+  const pendingPromptOnly = proposalView({ character_id: null, items: [promptOnly] });
+  let currentItems = [promptOnly];
+  const calls1 = installFetch(call => {
+    if (call.url === '/api/characters?include=groups') return json([]);
+    assert.equal(call.url, '/api/agent/proposals/7');
+    currentItems = [{ ...promptOnly, state: 'applied' }];
+    return json({ ...pendingPromptOnly, status: 'decided', items: currentItems });
+  });
+  const view1 = render(React.createElement(ProposalCard, { proposalId: 7, initialView: pendingPromptOnly }));
+  assert.equal(checkbox(view1.container, 406).checked, false, '全局提示词项默认不勾选');
+  fireEvent.click(checkbox(view1.container, 406));
+  fireEvent.click(view1.getByRole('button', { name: '批准所选（1）' }));
+  await waitFor(() => assert.ok(itemElement(view1.container, 406).querySelector('[data-proposal-state="applied"]')));
+  assert.equal(calls1.filter(c => c.url === '/api/characters?include=groups').length, 0, '纯全局提示词修改不得触发角色列表刷新');
+  cleanup();
+
+  // 2. 同 target='task_model' 下的 character_task_models_update 会改角色行，批准必须刷新角色列表
+  const charModelItem = item(407, 'update', {
+    before: {
+      character_task_models: {
+        id: 'char-a', name: '星野',
+        snapshot: {
+          background_provider_id: '', background_model: 'old', image_prompt_model: '',
+          background_reasoning_by_model: {}, image_prompt_reasoning_by_model: {},
+        },
+        provider_names: {},
+      },
+    },
+    after: { background_model: 'new' },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const pendingCharModel = proposalView({ character_id: 'char-a', items: [charModelItem] });
+  const calls2 = installFetch(call => {
+    if (call.url === '/api/characters?include=groups') return json([{ id: 'char-a', name: '星野' }]);
+    assert.equal(call.url, '/api/agent/proposals/7');
+    return json({ ...pendingCharModel, status: 'decided', items: [{ ...charModelItem, state: 'applied' }] });
+  });
+  const view2 = render(React.createElement(ProposalCard, { proposalId: 7, initialView: pendingCharModel }));
+  fireEvent.click(view2.getByRole('button', { name: '批准所选（1）' }));
+  await waitFor(() => assert.equal(calls2.filter(c => c.url === '/api/characters?include=groups').length, 1, '角色任务模型修改生效后应刷新角色列表'));
+});
+
 // 会话流的提案工具名单是客户端里的字面量（不能 import 服务端工具表），新增提案工具时容易漏加：
 // 漏了卡片不出现在会话里，待决定的提案也拦不住「继续」和压缩。这里按真实工具表逐个核对。
 test('every proposal-creating write tool gets an inline card and counts as undecided', () => {
@@ -1497,4 +1733,610 @@ test('修改已归档或已总结记忆的提案卡片显示原状态标签，�
   const summBadge = itemElement(view.container, 3).querySelector('[data-memory-status="summarized"]');
   assert.ok(summBadge);
   assert.equal(summBadge.textContent, zh['memory.status.summarized']);
+});
+
+test('备用开场白修改与新建角色卡片逐条编号展示差异，空列表显示无', () => {
+  const updateItem = item(501, 'update', {
+    before: { character: { id: 'char-a', name: '星野', snapshot: { name: '星野', greeting: '主开场', alternate_greetings: ['旧开场A', '保留B'] } } },
+    after: { alternate_greetings: ['新开场A', '保留B', '新增C'] },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const emptyItem = item(502, 'update', {
+    before: { character: { id: 'char-b', snapshot: { name: '白砂', alternate_greetings: ['会被清空'] } } },
+    after: { alternate_greetings: [] },
+  });
+  const createItem = item(503, 'create', {
+    before: { character_creation: { id: 'ch-new-123' } },
+    after: { name: '新角色', alternate_greetings: ['新角备用一'] },
+    evidence: { message_ids: [], owner_quote: '创建新角色备用开场' },
+  });
+  const createEmptyItem = item(504, 'create', {
+    before: { character_creation: { id: 'ch-new-456' } },
+    after: { name: '空备用角色', alternate_greetings: [] },
+  });
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ items: [updateItem, emptyItem, createItem, createEmptyItem] }),
+  }));
+  const r501 = within(itemElement(view.container, 501));
+  const box501 = r501.getByText('备用开场白').parentElement;
+  assert.ok(box501.querySelector('[data-alternate-greetings]'));
+  assert.equal(box501.querySelector('[data-alt-greeting="1"] del').textContent, '旧开场A');
+  assert.equal(box501.querySelector('[data-alt-greeting="1"] ins').textContent, '新开场A');
+  assert.equal(box501.querySelector('[data-alt-greeting="2"] del'), null, '未变化的条目不高亮前后对比');
+  assert.match(box501.querySelector('[data-alt-greeting="2"]').textContent, /保留B/);
+  assert.match(box501.querySelector('[data-alt-greeting="3"] ins').textContent, /新增C/);
+
+  const r502 = within(itemElement(view.container, 502));
+  const box502 = r502.getByText('备用开场白').parentElement;
+  assert.equal(box502.querySelector('[data-alt-greeting="1"] del').textContent, '会被清空');
+  assert.equal(box502.querySelector('[data-alt-greeting="1"] ins').textContent, '无');
+
+  const r503 = within(itemElement(view.container, 503));
+  assert.match(r503.getByText('备用开场白').parentElement.querySelector('[data-alt-greeting="1"]').textContent, /新角备用一/);
+
+  const r504 = within(itemElement(view.container, 504));
+  assert.equal(r504.getByText('备用开场白').parentElement.textContent.replace(/\s+/g, ''), '备用开场白无');
+});
+
+test('预设基本信息与从零新建预设卡片完整展示字段与条目', () => {
+  const info = item(510, 'update', {
+    before: { preset_info: { preset_id: 'p-1', preset_name: '旧预设名', name: '旧预设名', description: '旧说明' } },
+    after: { name: '新预设名', description: '' },
+    evidence: { message_ids: [], owner_quote: '帮我把预设改名并清空说明' },
+  });
+  const infoEmpty = item(511, 'update', {
+    before: { preset_info: { preset_id: 'p-2', preset_name: 'P2', name: 'P2', description: '' } },
+    after: { description: '新写的说明' },
+  });
+  const create = item(512, 'create', {
+    before: { preset_creation: { id: 'p-new-1' } },
+    after: {
+      name: '深夜陪伴预设', description: '夜间专用', story_plot_strip: true, strip_tags: ['thought', '#ooc'],
+      entries: [
+        { name: '基础规则', role: 'system', content: '保持温柔。', enabled: true, is_marker: false, marker_key: null, injection_position: 0, injection_depth: 4, injection_order: 100, sort_order: 10 },
+        { name: '历史占位', role: 'system', content: '', enabled: false, is_marker: true, marker_key: 'chatHistory', injection_position: 0, injection_depth: 4, injection_order: 100, sort_order: 20 },
+      ],
+    },
+    evidence: { message_ids: [], owner_quote: '从零帮我做一个深夜预设' },
+  });
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7, initialView: proposalView({ items: [info, infoEmpty, create] }),
+  }));
+
+  const r510 = within(itemElement(view.container, 510));
+  assert.ok(r510.getByRole('checkbox', { name: '修改预设基本信息' }));
+  assert.equal(itemElement(view.container, 510).querySelector('[data-preset-field]') === null, true);
+  assert.equal(r510.getByText('新预设名').tagName, 'INS');
+  assert.match(r510.getByText('预设说明').parentElement.textContent, /旧说明→无/);
+
+  const r511 = within(itemElement(view.container, 511));
+  assert.match(r511.getByText('预设说明').parentElement.textContent, /无→新写的说明/);
+
+  const r512 = within(itemElement(view.container, 512));
+  assert.ok(r512.getByRole('checkbox', { name: '创建新预设' }));
+  assert.ok(r512.getByText('预设：深夜陪伴预设'));
+  assert.ok(r512.getByText('初始条目（2 条）'));
+  assert.ok(r512.getByText('1. 基础规则', { exact: false }));
+  assert.ok(r512.getByText('chatHistory', { exact: false }));
+});
+
+test('角色运行配置、分组重命名与布局、对话属性卡片渲染完整且默认勾选/警示合理', () => {
+  const cfg = item(520, 'update', {
+    before: {
+      character_config: {
+        id: 'char-a', name: '星野',
+        snapshot: {
+          active_preset_id: '__none__', model_preset_bindings: [{ model: 'gpt-old', preset_id: '__none__' }],
+          memory_chat_injection_mode: 'full', reply_suggestions_enabled: false,
+        },
+        preset_names: { 'preset-12345678': '夜间预设' },
+      },
+    },
+    after: {
+      active_preset_id: 'preset-12345678',
+      model_preset_bindings: [{ model: 'gpt-old', preset_id: 'preset-12345678' }, { model: 'claude-x', preset_id: '__none__' }],
+      memory_chat_injection_mode: 'hybrid', reply_suggestions_enabled: true,
+    },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const rename = item(521, 'update', {
+    before: { character_group_rename: { id: 'grp-1', name: '旧分组' } },
+    after: { name: '新分组' },
+    evidence: { message_ids: [], note: '无原文依据：整理分组命名' },
+  });
+  const layout = item(522, 'update', {
+    before: {
+      character_group_layout: {
+        layout: [{ type: 'group', id: 'grp-old', name: '被解散组', members: ['char-a'] }, { type: 'character', id: 'char-b' }],
+        character_names: { 'char-a': '星野', 'char-b': '白砂' },
+        summary_action: '新建分组「伙伴」并放入 2 个角色',
+      },
+    },
+    after: {
+      layout: [{ type: 'group', id: 'grp-new', name: '伙伴', members: ['char-a', 'char-b'] }],
+    },
+    evidence: { message_ids: [], owner_quote: '把星野和白砂放进一个分组' },
+  });
+  const conv = item(523, 'update', {
+    before: { conversation: { id: 'cv-1', character_id: 'char-a', character_name: '星野', title: '旧对话名', ignore_memory: false } },
+    after: { title: '新对话名', ignore_memory: true },
+    evidence: { message_ids: ['msg-1'] },
+  });
+
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7, initialView: proposalView({ items: [cfg, rename, layout, conv] }),
+  }));
+
+  const r520 = within(itemElement(view.container, 520));
+  assert.ok(r520.getByRole('checkbox', { name: '修改角色运行配置' }));
+  assert.match(itemElement(view.container, 520).querySelector('[data-workspace-field="active_preset_id"]').textContent, /不使用预设→夜间预设/);
+  assert.match(itemElement(view.container, 520).querySelector('[data-workspace-field="model_preset_bindings"]').textContent, /claude-x → 不使用预设/);
+  assert.match(itemElement(view.container, 520).querySelector('[data-workspace-field="memory_chat_injection_mode"]').textContent, /全量（Full）→混合召回（Hybrid）/);
+  assert.match(itemElement(view.container, 520).querySelector('[data-workspace-field="reply_suggestions_enabled"]').textContent, /关闭→开启/);
+
+  const r521 = within(itemElement(view.container, 521));
+  assert.ok(r521.getByRole('checkbox', { name: '重命名角色分组' }));
+  assert.equal(r521.getByRole('checkbox').checked, false, '无原文依据的项默认不勾选');
+  assert.ok(r521.getByText('分组：旧分组'));
+
+  const r522 = within(itemElement(view.container, 522));
+  assert.ok(r522.getByRole('checkbox', { name: '调整角色分组' }));
+  assert.ok(r522.getByText('新建分组「伙伴」并放入 2 个角色'));
+  assert.ok(itemElement(view.container, 522).querySelector('[data-layout-view="before"] [data-layout-group="grp-old"]'));
+  assert.ok(itemElement(view.container, 522).querySelector('[data-layout-view="after"] [data-layout-group="grp-new"]'));
+
+  const r523 = within(itemElement(view.container, 523));
+  assert.ok(r523.getByRole('checkbox', { name: '修改对话属性' }));
+  assert.match(itemElement(view.container, 523).querySelector('[data-workspace-field="title"]').textContent, /旧对话名→新对话名/);
+  assert.match(itemElement(view.container, 523).querySelector('[data-workspace-field="ignore_memory"]').textContent, /关闭→开启/);
+});
+
+test('批次 2 缓存刷新：character_config / 分组重命名 / 分组布局生效与撤销刷新角色列表，对话属性与预设新建不触发', async () => {
+  const refreshKinds = ['character_config_update', 'character_group_rename', 'character_group_layout'];
+  const noRefreshKinds = ['conversation_update', 'preset_info_update', 'preset_create'];
+
+  const beforeByKind = {
+    character_config_update: { character_config: { id: 'char-a', name: '星野', snapshot: { active_preset_id: '__none__', model_preset_bindings: [], memory_chat_injection_mode: 'full', reply_suggestions_enabled: false }, preset_names: {} } },
+    character_group_rename: { character_group_rename: { id: 'g-1', name: 'A' } },
+    character_group_layout: { character_group_layout: { layout: [{ type: 'character', id: 'char-a' }], character_names: { 'char-a': '星野' }, summary_action: '移动' } },
+    conversation_update: { conversation: { id: 'cv-1', character_id: 'char-a', character_name: '星野', title: 'T', ignore_memory: false } },
+    preset_info_update: { preset_info: { preset_id: 'p-1', preset_name: 'P', name: 'P', description: '' } },
+    preset_create: { preset_creation: { id: 'p-new' } },
+  };
+  const afterByKind = {
+    character_config_update: { reply_suggestions_enabled: true },
+    character_group_rename: { name: 'B' },
+    character_group_layout: { layout: [{ type: 'group', id: 'g-1', name: 'G', members: ['char-a'] }] },
+    conversation_update: { title: 'T2' },
+    preset_info_update: { name: 'P2' },
+    preset_create: { name: 'NewP', description: '', story_plot_strip: false, strip_tags: [], entries: [] },
+  };
+  const opByKind = { preset_create: 'create' };
+
+  for (const [index, kind] of [...refreshKinds, ...noRefreshKinds].entries()) {
+    const shouldRefresh = refreshKinds.includes(kind);
+    const entry = item(600 + index, opByKind[kind] ?? 'update', {
+      before: beforeByKind[kind], after: afterByKind[kind],
+      evidence: { message_ids: [], owner_quote: '请帮我修改这项设置' },
+    });
+    let state = 'pending';
+    const calls = installFetch(call => {
+      if (call.url === '/api/characters?include=groups') return json([]);
+      state = call.body.action === 'undo' ? 'undone' : 'applied';
+      return json({ ...proposalView({ items: [{ ...entry, state }] }), status: 'decided', items: [{ ...entry, state }] });
+    });
+    const view = render(React.createElement(ProposalCard, {
+      proposalId: 7, initialView: proposalView({ items: [entry] }),
+    }));
+    fireEvent.click(view.getByRole('button', { name: '批准所选（1）' }));
+    await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="applied"]')));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const afterApplyFetches = calls.filter(c => c.url === '/api/characters?include=groups').length;
+    assert.equal(afterApplyFetches > 0, shouldRefresh, `${kind} 批准后的列表刷新行为不符合预期`);
+
+    fireEvent.click(view.getByRole('button', { name: '撤销' }));
+    await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="undone"]')));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const afterUndoFetches = calls.filter(c => c.url === '/api/characters?include=groups').length;
+    assert.equal(afterUndoFetches > afterApplyFetches, shouldRefresh, `${kind} 撤销后的列表刷新行为不符合预期`);
+    cleanup();
+    resetCharacterListCache();
+  }
+});
+
+test('i18n：中英文 key 集合完全一致且新增卡片 key 无缺失', () => {
+  const i18n = require('../src/lib/i18n.ts').default;
+  const zhKeys = Object.keys(i18n.zh).sort();
+  const enKeys = Object.keys(i18n.en).sort();
+  assert.deepEqual(zhKeys, enKeys);
+  for (const key of [
+    'agent.proposal.field.alternate_greetings', 'agent.proposal.none', 'agent.proposal.presetDescription',
+    'agent.proposal.op.presetInfoUpdate', 'agent.proposal.op.presetCreate', 'agent.proposal.op.characterConfigUpdate',
+    'agent.proposal.op.characterGroupRename', 'agent.proposal.op.characterGroupLayout', 'agent.proposal.op.conversationUpdate',
+    'agent.proposal.config.activePreset', 'agent.proposal.config.layoutBefore', 'agent.proposal.conversationIgnoreMemory',
+    'agent.proposal.op.memoryProfileUpdate', 'agent.proposal.op.memoryProfileRollback',
+    'agent.proposal.op.behaviorPillCreate', 'agent.proposal.op.behaviorPillUpdate', 'agent.proposal.op.behaviorPillDelete',
+    'agent.proposal.op.artistStringCreate', 'agent.proposal.op.artistStringUpdate', 'agent.proposal.op.artistStringDelete',
+    'agent.proposal.profile.rollbackTarget', 'agent.proposal.creative.createHint',
+    'agent.proposal.profile.threadsReordered', 'agent.proposal.profile.threadsBeforeOrder',
+    'agent.proposal.profile.threadsAfterOrder', 'agent.proposal.creative.kindTitle',
+  ]) {
+    assert.ok(i18n.zh[key] && i18n.en[key], `缺少翻译：${key}`);
+  }
+});
+
+test('记忆画像编辑、回滚与行为药丸/画师串提案卡片渲染清晰差异且默认勾选合理', () => {
+  const snapA = { profile_name: '小星', relationship_state: '朋友', recent_story_state: '刚认识', emotional_baseline: '平静', open_threads: ['周末爬山', '旧话题'], user_profile_summary: '爱茶', pinned_summary: '置顶A' };
+  const profEdit = item(701, 'update', {
+    before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: snapA } },
+    after: { relationship_state: '恋人', open_threads: ['周末爬山', '看烟花'] },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const profInit = item(702, 'update', {
+    before: { memory_profile: { character_id: 'char-b', character_name: '白砂', existed: false, snapshot: null } },
+    after: { relationship_state: '初识', open_threads: ['第一次见面'] },
+    evidence: { message_ids: [], note: '无原文依据' },
+  });
+  const profRollback = item(703, 'update', {
+    before: {
+      memory_profile_rollback: {
+        character_id: 'char-a', character_name: '星野', current: { ...snapA, relationship_state: '恋人' },
+        target_version: { id: 9, version_number: 4, reason: '调整前', created_at: '2026-11-01T08:00:00.000Z', snapshot: snapA },
+      },
+    },
+    after: { version_id: 9 },
+    evidence: { message_ids: [], owner_quote: '回滚画像到第四版' },
+  });
+  const pillCreate = item(704, 'create', {
+    before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-new-1234' } },
+    after: { name: '温柔倾听', content: '今晚只听我说' },
+    evidence: { message_ids: [], owner_quote: '加一个温柔倾听药丸' },
+  });
+  const pillUpdate = item(705, 'update', {
+    before: { creative_item: { kind: 'behavior_pill', item: { id: 'pill-1', name: '旧药丸', content: '旧内容' } } },
+    after: { name: '新药丸', content: '新内容' },
+  });
+  const pillDelete = item(706, 'retire', {
+    before: { creative_item_deletion: { kind: 'behavior_pill', item: { id: 'pill-2', name: '删除药丸', content: '将被删掉' } } },
+    after: { deleted: true },
+  });
+  const artistUpdate = item(707, 'update', {
+    before: { creative_item: { kind: 'artist_string', item: { id: 'art-1', name: '厚涂', tags: 'oil painting' } } },
+    after: { tags: 'watercolor' },
+    evidence: { message_ids: [], owner_quote: '改一下画师串' },
+  });
+  const artistDelete = item(708, 'retire', {
+    before: { creative_item_deletion: { kind: 'artist_string', item: { id: 'art-2', name: '赛璐璐', tags: 'cel shading' } } },
+    after: { deleted: true },
+  });
+
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7,
+    initialView: proposalView({ items: [profEdit, profInit, profRollback, pillCreate, pillUpdate, pillDelete, artistUpdate, artistDelete] }),
+  }));
+
+  const r701 = within(itemElement(view.container, 701));
+  assert.ok(r701.getByRole('checkbox', { name: '修改记忆画像' }));
+  assert.equal(r701.getByRole('checkbox').checked, true);
+  assert.match(itemElement(view.container, 701).querySelector('[data-profile-field="relationship_state"]').textContent, /朋友.*恋人/s);
+  const threads701 = itemElement(view.container, 701).querySelector('[data-open-threads]');
+  assert.ok(threads701.querySelector('[data-thread-state="removed"]').textContent.includes('旧话题'));
+  assert.ok(threads701.querySelector('[data-thread-state="added"]').textContent.includes('看烟花'));
+
+  const r702 = within(itemElement(view.container, 702));
+  assert.ok(r702.getByRole('checkbox', { name: '修改记忆画像' }));
+  assert.equal(r702.getByRole('checkbox').checked, false, '无原文依据默认不勾选');
+  assert.ok(itemElement(view.container, 702).querySelector('[data-profile-init]'));
+
+  const r703 = within(itemElement(view.container, 703));
+  assert.ok(r703.getByRole('checkbox', { name: '回滚记忆画像' }));
+  assert.ok(r703.getByText('回滚到目标版本 v4（#9）', { exact: false }));
+  assert.match(itemElement(view.container, 703).querySelector('[data-profile-field="relationship_state"]').textContent, /恋人.*朋友/s);
+
+  const r704 = within(itemElement(view.container, 704));
+  assert.ok(r704.getByRole('checkbox', { name: '新增行为药丸' }));
+  assert.match(r704.getByText('行为药丸：温柔倾听').textContent, /温柔倾听/);
+
+  const r705 = within(itemElement(view.container, 705));
+  assert.ok(r705.getByRole('checkbox', { name: '修改行为药丸' }));
+  assert.match(itemElement(view.container, 705).querySelector('[data-creative-name]').textContent, /旧药丸→新药丸/);
+
+  const r706 = within(itemElement(view.container, 706));
+  assert.ok(r706.getByRole('checkbox', { name: '删除行为药丸' }));
+  assert.ok(r706.getByText('行为药丸：删除药丸'));
+
+  const r707 = within(itemElement(view.container, 707));
+  assert.ok(r707.getByRole('checkbox', { name: '修改画师串' }));
+
+  const r708 = within(itemElement(view.container, 708));
+  assert.ok(r708.getByRole('checkbox', { name: '删除画师串' }));
+  assert.ok(r708.getByText('画师串预设：赛璐璐'));
+});
+
+test('记忆画像/创作配置新项不触发侧边栏角色列表刷新', async () => {
+  const samples = [
+    item(711, 'update', {
+      before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: { profile_name: '', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '', open_threads: [], user_profile_summary: '', pinned_summary: '' } } },
+      after: { relationship_state: '恋人' },
+      evidence: { message_ids: [], owner_quote: '把关系改成恋人' },
+    }),
+    item(712, 'create', {
+      before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-new-5678' } },
+      after: { name: '新丸', content: '新内容' },
+      evidence: { message_ids: [], owner_quote: '加一个新药丸' },
+    }),
+  ];
+  for (const entry of samples) {
+    let state = 'pending';
+    const calls = installFetch(call => {
+      if (call.url === '/api/characters?include=groups') return json([]);
+      state = call.body.action === 'undo' ? 'undone' : 'applied';
+      return json({ ...proposalView({ items: [{ ...entry, state }] }), status: 'decided', items: [{ ...entry, state }] });
+    });
+    const view = render(React.createElement(ProposalCard, {
+      proposalId: 7, initialView: proposalView({ items: [entry] }),
+    }));
+    fireEvent.click(view.getByRole('button', { name: '批准所选（1）' }));
+    await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="applied"]')));
+    fireEvent.click(view.getByRole('button', { name: '撤销' }));
+    await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="undone"]')));
+    assert.equal(calls.filter(c => c.url === '/api/characters?include=groups').length, 0);
+    cleanup();
+    resetCharacterListCache();
+  }
+});
+
+test('R4：新建预设卡片展示注入位置，聊天中注入时额外展示深度与顺序，非默认参数渲染明显不同', () => {
+  const makeItem = (id, depth, order, pos = 1) => item(id, 'create', {
+    before: { preset_creation: { id: `p-${id}` } },
+    after: {
+      name: `预设${id}`, description: '', story_plot_strip: false, strip_tags: [],
+      entries: [
+        { name: '默认注入条目', role: 'system', content: '正文A', enabled: true, is_marker: false, marker_key: null, injection_position: 0, injection_depth: 4, injection_order: 100, sort_order: 10 },
+        { name: '聊天注入条目', role: 'user', content: '正文B', enabled: true, is_marker: false, marker_key: null, injection_position: pos, injection_depth: depth, injection_order: order, sort_order: 20 },
+      ],
+    },
+    evidence: { message_ids: [], owner_quote: '帮我建预设' },
+  });
+  const defaultItem = makeItem(701, 4, 100);
+  const customItem = makeItem(702, 0, 321);
+  const view = render(React.createElement(ProposalCard, {
+    proposalId: 7, initialView: proposalView({ items: [defaultItem, customItem] }),
+  }));
+
+  const r701 = itemElement(view.container, 701);
+  const r702 = itemElement(view.container, 702);
+  const e1Default = r701.querySelector('[data-preset-initial-entry="1"] [data-preset-entry-meta="1"]').textContent;
+  const e2Default = r701.querySelector('[data-preset-initial-entry="2"] [data-preset-entry-meta="2"]').textContent;
+  const e2Custom = r702.querySelector('[data-preset-initial-entry="2"] [data-preset-entry-meta="2"]').textContent;
+
+  assert.ok(e1Default.includes('注入位置：相对位置'), `相对位置条目必须展示注入位置：${e1Default}`);
+  assert.ok(!e1Default.includes('注入深度'), '非聊天中注入的条目不应展示深度');
+  assert.ok(!e1Default.includes('注入顺序'), '非聊天中注入的条目不应展示顺序');
+
+  assert.ok(e2Default.includes('注入位置：聊天中注入'));
+  assert.ok(e2Default.includes('注入深度：4'));
+  assert.ok(e2Default.includes('注入顺序：100'));
+
+  assert.ok(e2Custom.includes('注入位置：聊天中注入'));
+  assert.ok(e2Custom.includes('注入深度：0'));
+  assert.ok(e2Custom.includes('注入顺序：321'));
+  assert.notEqual(e2Custom, e2Default, '非默认注入参数渲染结果必须与默认注入参数明显不同');
+
+  // 仅改位置为相对位置时，同样隐藏深度与顺序
+  const pos0Item = makeItem(703, 9, 321, 0);
+  const view2 = render(React.createElement(ProposalCard, {
+    proposalId: 8, initialView: proposalView({ id: 8, items: [pos0Item] }),
+  }));
+  const e2Pos0 = itemElement(view2.container, 703).querySelector('[data-preset-initial-entry="2"] [data-preset-entry-meta="2"]').textContent;
+  assert.ok(e2Pos0.includes('注入位置：相对位置'));
+  assert.ok(!e2Pos0.includes('注入深度'));
+});
+
+test('对话属性批准与撤销定向同步 character-context-cache（不刷新角色列表、不清空消息缓存）', async () => {
+  const {
+    writeCharacterContext, readCharacterContext, characterContextStore,
+  } = require('../src/lib/character-context-cache.ts');
+  const { writeCachedMessages, readCachedMessages, chatMessageStore } = require('../src/lib/chat-message-cache.ts');
+  chatMessageStore.clear();
+  writeCachedMessages('cv-cache-1', { messages: [{ id: 'm-cache-1', conversation_id: 'cv-cache-1', role: 'user', content: '缓存消息', created_at: '2027-01-01' }], hasMore: false, oldestSeq: 1 });
+
+  const convCacheKey = 'char-cache-a';
+  writeCharacterContext(convCacheKey, {
+    conversations: [
+      { id: 'cv-cache-1', character_id: convCacheKey, title: '缓存原标题', ignore_memory: 0, sort_order: 0, created_at: '2027-01-01', updated_at: '2027-01-01' },
+      { id: 'cv-cache-other', character_id: convCacheKey, title: '别动我', ignore_memory: 1, sort_order: 1, created_at: '2027-01-01', updated_at: '2027-01-01' },
+    ],
+    memories: [],
+  });
+
+  const editItem = item(710, 'update', {
+    before: { conversation: { id: 'cv-cache-1', character_id: convCacheKey, character_name: '缓存角色', title: '缓存原标题', ignore_memory: false } },
+    after: { title: '批准后的新标题', ignore_memory: true },
+    evidence: { message_ids: ['msg-1'] },
+  });
+  const pending = proposalView({ character_id: convCacheKey, items: [editItem] });
+  let state = 'pending';
+  const calls = installFetch(call => {
+    if (call.url === '/api/characters?include=groups') return json([]);
+    state = call.body.action === 'undo' ? 'undone' : 'applied';
+    return json({ ...pending, status: 'decided', items: [{ ...editItem, state }] });
+  });
+
+  const view = render(React.createElement(ProposalCard, { proposalId: 7, initialView: pending }));
+  fireEvent.click(view.getByRole('button', { name: '批准所选（1）' }));
+  await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="applied"]')));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+
+  let snap = readCharacterContext(convCacheKey);
+  assert.equal(snap.conversations.find(c => c.id === 'cv-cache-1').title, '批准后的新标题', '批准后缓存 title 已同步');
+  assert.equal(snap.conversations.find(c => c.id === 'cv-cache-1').ignore_memory, 1, '批准后缓存 ignore_memory 已同步为 1');
+  assert.ok(readCachedMessages('cv-cache-1'), '批准后消息缓存未被清空');
+  assert.equal(snap.conversations.find(c => c.id === 'cv-cache-other').title, '别动我', '同角色其他对话不受影响');
+  assert.equal(calls.filter(c => c.url === '/api/characters?include=groups').length, 0, '对话属性变更不触发角色列表请求');
+
+  fireEvent.click(view.getByRole('button', { name: '撤销' }));
+  await waitFor(() => assert.ok(view.container.querySelector('[data-proposal-state="undone"]')));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+
+  snap = readCharacterContext(convCacheKey);
+  assert.equal(snap.conversations.find(c => c.id === 'cv-cache-1').title, '缓存原标题', '撤销后缓存 title 还原');
+  assert.equal(snap.conversations.find(c => c.id === 'cv-cache-1').ignore_memory, 0, '撤销后缓存 ignore_memory 还原为 0');
+  assert.ok(readCachedMessages('cv-cache-1'), '撤销后消息缓存未被清空');
+  assert.equal(calls.filter(c => c.url === '/api/characters?include=groups').length, 0, '撤销对话属性同样不触发角色列表请求');
+  characterContextStore.clear();
+  chatMessageStore.clear();
+});
+
+test('分组布局摘要优先按 action 用当前语言渲染（英文界面不输出中文摘要），前后布局显示全部友好角色名', () => {
+  const layoutItem = item(720, 'update', {
+    before: {
+      character_group_layout: {
+        layout: [
+          { type: 'group', id: 'g1', name: 'Daily', members: ['char-alpha', 'char-beta'] },
+          { type: 'character', id: 'char-gamma' },
+        ],
+        character_names: { 'char-alpha': 'Aster', 'char-beta': 'Briar', 'char-gamma': 'Cyan' },
+        moved_character_ids: ['char-alpha'],
+        action: { kind: 'move_to_group', count: 1, group_name: 'Night Owls' },
+        // 故意放一条中文 summary_action：前端有 action 时必须优先用 i18n 而不是这条中文
+        summary_action: '将 1 个角色移入分组「夜间组」（追加到组末尾）',
+      },
+    },
+    after: { layout: [{ type: 'group', id: 'g1', name: 'Daily', members: ['char-beta', 'char-alpha'] }] },
+    evidence: { message_ids: [], owner_quote: 'Move Aster into Night Owls' },
+  });
+
+  try {
+    // 1) 英文界面真实渲染组件：摘要必须为英文模板渲染结果，绝不输出中文 summary_action
+    currentLang = 'en';
+    const viewEn = render(React.createElement(ProposalCard, {
+      proposalId: 7, initialView: proposalView({ character_id: null, items: [layoutItem] }),
+    }));
+    const summaryEn = itemElement(viewEn.container, 720).querySelector('[data-layout-summary-action]').textContent;
+    assert.equal(summaryEn, 'Move 1 character(s) into group "Night Owls" (appended at the end)');
+    assert.ok(!/[\u4e00-\u9fff]/.test(summaryEn), `英文界面摘要不得含中文：${summaryEn}`);
+    cleanup();
+
+    // 2) 中文界面渲染：action 生效且布局预览中所有角色（含未移动的 char-beta/char-gamma）显示友好名
+    currentLang = 'zh';
+    const view = render(React.createElement(ProposalCard, {
+      proposalId: 7, initialView: proposalView({ character_id: null, items: [layoutItem] }),
+    }));
+    const row = itemElement(view.container, 720);
+    const summaryEl = row.querySelector('[data-layout-summary-action]');
+    assert.equal(summaryEl.textContent, '将 1 个角色移入分组「Night Owls」（追加到组末尾）', 'action 优先于旧中文 summary_action');
+    const beforeView = row.querySelector('[data-layout-view="before"]').textContent;
+    assert.ok(beforeView.includes('Aster') && beforeView.includes('Briar') && beforeView.includes('Cyan'), `所有角色都应显示友好名：${beforeView}`);
+    assert.ok(!beforeView.includes('char-beta'), '未移动角色也不显示原始 ID');
+    assert.ok(row.textContent.includes('涉及角色（1）：Aster'), '受影响角色行只列 moved_character_ids');
+
+    // 3) 旧数据只有 summary_action（无 action 字段）时向后兼容回退显示
+    const legacyBefore = { ...layoutItem.before.character_group_layout };
+    delete legacyBefore.action;
+    const legacyItem = item(721, 'update', {
+      before: { character_group_layout: legacyBefore },
+      after: layoutItem.after,
+      evidence: { message_ids: [], owner_quote: 'Move Aster into Night Owls' },
+    });
+    cleanup();
+    const viewLegacy = render(React.createElement(ProposalCard, {
+      proposalId: 9, initialView: proposalView({ id: 9, character_id: null, items: [legacyItem] }),
+    }));
+    assert.ok(itemElement(viewLegacy.container, 721).querySelector('[data-layout-summary-action]').textContent.includes('将 1 个角色移入分组'));
+  } finally {
+    currentLang = 'zh';
+  }
+});
+
+test('R7/O4：open_threads 重排同时展示调整前后真实顺序，SQLite UTC 时间正确解析，中英冒号符合语言', () => {
+  const baseSnap = {
+    profile_name: '小星', relationship_state: '朋友', recent_story_state: '', emotional_baseline: '',
+    open_threads: ['话题A', '话题B'], user_profile_summary: '', pinned_summary: '',
+  };
+  const updateReorder = item(731, 'update', {
+    before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: baseSnap } },
+    after: { open_threads: ['话题B', '话题A'] },
+  });
+  const rollbackReorder = item(732, 'update', {
+    before: {
+      memory_profile_rollback: {
+        character_id: 'char-a', character_name: '星野',
+        current: { ...baseSnap, open_threads: ['话题A', '话题B'] },
+        target_version: {
+          id: 31, version_number: 3, reason: '回到三版', created_at: '2026-11-01 08:00:00',
+          snapshot: { ...baseSnap, open_threads: ['话题B', '话题A'] },
+        },
+      },
+    },
+    after: { version_id: 31 },
+  });
+  const reorderWithAddRemove = item(733, 'update', {
+    before: { memory_profile: { character_id: 'char-a', character_name: '星野', existed: true, snapshot: { ...baseSnap, open_threads: ['话题X', '话题A', '话题Y'] } } },
+    after: { open_threads: ['话题A', '话题Z'] },
+  });
+
+  try {
+    const view = render(React.createElement(ProposalCard, {
+      proposalId: 7,
+      initialView: proposalView({ items: [updateReorder, rollbackReorder, reorderWithAddRemove] }),
+    }));
+
+    for (const id of [731, 732]) {
+      const row = itemElement(view.container, id);
+      const box = row.querySelector('[data-open-threads]');
+      assert.ok(box, `项 ${id} 应有 open_threads 区域`);
+      assert.equal(box.getAttribute('data-threads-reordered'), 'true', `[A,B]->[B,A] 必须识别为重排（项 ${id}）`);
+      assert.ok(box.querySelector('[data-threads-reorder-note]').textContent.includes('顺序已调整'));
+      const beforeItems = [...box.querySelectorAll('[data-threads-order="before"] li')].map(li => li.textContent.trim());
+      const afterItems = [...box.querySelectorAll('[data-threads-order="after"] li')].map(li => li.textContent.trim());
+      assert.deepEqual(beforeItems, ['话题A', '话题B'], `调整前顺序必须是 [A, B]（项 ${id}）：${beforeItems}`);
+      assert.deepEqual(afterItems, ['话题B', '话题A'], `调整后顺序必须是 [B, A]（项 ${id}）：${afterItems}`);
+    }
+
+    // SQLite UTC 时间字符串必须按 UTC 解析（而非本地时区）
+    const rbTimeP = itemElement(view.container, 732).querySelector('[data-profile-target-version]').parentElement.parentElement.querySelectorAll('p')[1];
+    const expectedUtc = new Date('2026-11-01T08:00:00Z').toLocaleString();
+    assert.ok(rbTimeP.textContent.includes(expectedUtc), `版本时间应为 ${expectedUtc}，实际为 ${rbTimeP.textContent}`);
+
+    // 普通增删也在调整后顺序中显示，删除项标 removed、新增项标 added
+    const mixBox = itemElement(view.container, 733).querySelector('[data-open-threads]');
+    const mixStates = [...mixBox.querySelectorAll('[data-threads-order="after"] li')].map(li => [li.getAttribute('data-thread-state'), li.textContent.replace(/^[+−]\s*/, '').trim()]);
+    assert.deepEqual(mixStates, [['kept', '话题A'], ['added', '话题Z'], ['removed', '话题X'], ['removed', '话题Y']]);
+
+    // 英文界面冒号用半角 ": "，中文用全角 "："，且无硬编码全角残留
+    currentLang = 'en';
+    cleanup();
+    const enPillCreate = item(734, 'create', {
+      before: { creative_item_creation: { kind: 'behavior_pill', id: 'pill-en-1' } },
+      after: { name: 'Gentle', content: 'Listen' },
+    });
+    const enPillUpdate = item(735, 'update', {
+      before: { creative_item: { kind: 'behavior_pill', item: { id: 'pill-en-2', name: 'Calm', content: 'Stay calm' } } },
+      after: { content: 'Stay very calm' },
+    });
+    const enArtistDelete = item(736, 'retire', {
+      before: { creative_item_deletion: { kind: 'artist_string', item: { id: 'art-en-1', name: 'Impasto', tags: 'oil' } } },
+      after: { deleted: true },
+    });
+    const viewEn = render(React.createElement(ProposalCard, {
+      proposalId: 8,
+      initialView: proposalView({ id: 8, items: [enPillCreate, enPillUpdate, enArtistDelete] }),
+    }));
+    assert.equal(itemElement(viewEn.container, 734).querySelector('[data-creative-title]').textContent, 'Behavior pill: Gentle');
+    assert.equal(itemElement(viewEn.container, 735).querySelector('[data-creative-title]').textContent, 'Behavior pill: Calm');
+    assert.equal(itemElement(viewEn.container, 736).querySelector('[data-creative-title]').textContent, 'Artist string preset: Impasto');
+
+    currentLang = 'zh';
+    cleanup();
+    const viewZh = render(React.createElement(ProposalCard, {
+      proposalId: 9, initialView: proposalView({ id: 9, items: [enPillCreate, enArtistDelete] }),
+    }));
+    assert.equal(itemElement(viewZh.container, 734).querySelector('[data-creative-title]').textContent, '行为药丸：Gentle');
+    assert.equal(itemElement(viewZh.container, 736).querySelector('[data-creative-title]').textContent, '画师串预设：Impasto');
+  } finally {
+    currentLang = 'zh';
+    cleanup();
+  }
 });

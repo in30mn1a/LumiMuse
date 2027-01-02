@@ -769,6 +769,7 @@ test('getMemorySystemStatus 返回三队列安全摘要且不暴露私有载荷'
     extraction: { pending: 1, processing: 0, failed: 1 },
     profile: { pending: 0, processing: 1, failed: 1 },
     embedding: { pending: 1, processing: 1, failed: 1 },
+    works: { pending: 0, processing: 0, failed: 0 },
   });
   assert.deepEqual(filteredPayload.candidates, { repairable: 1, ignored: 1 });
   assert.deepEqual(filteredPayload.profile, { exists: true, filled_fields: 1 });
@@ -782,6 +783,7 @@ test('getMemorySystemStatus 返回三队列安全摘要且不暴露私有载荷'
     extraction: { pending: 1, processing: 1, failed: 1 },
     profile: { pending: 1, processing: 1, failed: 1 },
     embedding: { pending: 2, processing: 1, failed: 1 },
+    works: { pending: 0, processing: 0, failed: 0 },
   });
 
   const serialized = JSON.stringify({ filteredPayload, globalPayload });

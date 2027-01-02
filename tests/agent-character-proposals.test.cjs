@@ -21,13 +21,13 @@ const CARD = {
   name: '星野', basic_info: '住在海边', personality: '安静温柔', scenario: '午后茶室',
   greeting: '欢迎回来。', example_dialogue: '你：你好\n星野：你好。', system_prompt: '保持角色设定',
   other_info: '有一只猫', image_tags: 'blue hair', user_image_tags: 'brown hair',
-  image_prompt_other_requirements: '完整保留画面要求',
+  image_prompt_other_requirements: '完整保留画面要求', alternate_greetings: [],
 };
 
 function insert(db, table, row) {
   const keys = Object.keys(row);
   db.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`)
-    .run(...keys.map(key => row[key]));
+    .run(...keys.map(key => (Array.isArray(row[key]) || (row[key] !== null && typeof row[key] === 'object') ? JSON.stringify(row[key]) : row[key])));
 }
 
 function setup(t) {
@@ -52,7 +52,12 @@ function setup(t) {
 }
 
 function character(db) { return db.prepare("SELECT * FROM characters WHERE id = 'char-a'").get(); }
-function card(row) { return Object.fromEntries(Object.keys(CARD).map(key => [key, row[key]])); }
+function card(row) {
+  return Object.fromEntries(Object.keys(CARD).map(key => [
+    key,
+    key === 'alternate_greetings' ? JSON.parse(row[key] || '[]') : row[key],
+  ]));
+}
 function untouched(db) {
   return JSON.stringify(['conversations', 'messages', 'memories', 'memory_revisions', 'memory_embedding_tasks', 'character_model_preset_bindings']
     .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
@@ -122,11 +127,12 @@ test('角色卡全部文本字段可修改，读取工具和撤销保留精确�
   for (const key of Object.keys(CARD)) {
     await t.test(key, async subtest => {
       const ctx = setup(subtest);
-      const proposal = propose(ctx, { [key]: `新的${key}\n第二行😀` });
+      const value = key === 'alternate_greetings' ? [`新的${key}\n第二行😀`] : `新的${key}\n第二行😀`;
+      const proposal = propose(ctx, { [key]: value });
       assert.equal(approve(ctx, proposal).items[0].state, 'applied');
       const read = await AGENT_TOOLS.find(entry => entry.name === 'get_character').execute({ character_id: 'char-a' }, ctx);
       assert.equal(read.ok, true, read.error);
-      assert.equal(read.character[key], `新的${key}\n第二行😀`);
+      assert.deepEqual(read.character[key], value);
       const outcome = undoProposalItem(ctx.db, proposal.id, proposal.itemId, T2);
       assert.equal(outcome.ok, true, outcome.error);
       assert.deepEqual(card(character(ctx.db)), CARD);

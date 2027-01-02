@@ -1,6 +1,11 @@
 import type { AgentReadTool, AgentTool, AgentWriteTool } from './types';
 import { getCharacterTool, listCharactersTool } from './character-tools';
-import { listConversationsTool, readMessagesTool, searchMessagesTool } from './conversation-tools';
+import {
+  listConversationsTool,
+  listGeneratedImagesTool,
+  readMessagesTool,
+  searchMessagesTool,
+} from './conversation-tools';
 import {
   getSystemStatusTool,
   listAppEventsTool,
@@ -14,10 +19,14 @@ import {
   searchMemoriesTool,
 } from './memory-tools';
 import {
-  createCharacterProposalTool, createCharacterTool, createMemoryProposalTool, createMessageProposalTool,
-  createPresetProposalTool, createWorksProposalTool,
+  createCharacterConfigProposalTool, createCharacterProposalTool, createCharacterTool,
+  createConversationProposalTool, createCreativeConfigProposalTool, createMemoryProfileProposalTool,
+  createMemoryProposalTool, createMessageProposalTool,
+  createPresetProposalTool, createPresetTool, createTaskModelProposalTool, createWorksProposalTool,
 } from './proposal-tools';
-import { getPresetTool, listPresetsTool, readPresetTextTool } from './preset-tools';
+import { getPresetTool, listPresetsTool, previewPresetTool, readPresetTextTool } from './preset-tools';
+import { listCachedModelsTool, listProvidersTool, readTaskModelPromptTool } from './task-model-tools';
+import { getAppSettingsTool } from './settings-tools';
 import { queryTableTool } from './query-table-tool';
 import { rememberTool } from './document-tools';
 import { loadSkillTool, prepareMemoryReviewTool, readReviewBatchTool } from './review-tools';
@@ -51,12 +60,21 @@ export const AGENT_READ_TOOLS: AgentReadTool[] = [
   listPresetsTool,
   getPresetTool,
   readPresetTextTool,
+  listProvidersTool,
+  readTaskModelPromptTool,
+  listCachedModelsTool,
+  getAppSettingsTool,
+  previewPresetTool,
+  listGeneratedImagesTool,
 ];
 
-/** 角色卡、记忆、聊天消息、作品片单与预设经提案、由主人批准后修改；其余工具只写 Agent 笔记与计划。 */
+/** 角色卡/运行配置/分组、对话属性、记忆、画像、创作配置、聊天消息、作品片单、预设与任务模型/提示词均经提案批准后修改；其余工具只写 Agent 笔记与计划。 */
 export const AGENT_WRITE_TOOLS: AgentWriteTool[] = [
   createMemoryProposalTool, createCharacterProposalTool, createCharacterTool, createMessageProposalTool,
-  createWorksProposalTool, createPresetProposalTool, rememberTool, updateTaskPlanTool,
+  createWorksProposalTool, createPresetProposalTool, createTaskModelProposalTool,
+  createPresetTool, createCharacterConfigProposalTool, createConversationProposalTool,
+  createMemoryProfileProposalTool, createCreativeConfigProposalTool,
+  rememberTool, updateTaskPlanTool,
 ];
 
 /** 交给 Agent 循环的完整工具表（不含由主人按轮打开的联网工具，见 agentToolsFor）。 */

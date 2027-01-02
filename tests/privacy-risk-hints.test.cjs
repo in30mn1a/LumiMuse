@@ -30,6 +30,6 @@ test('chat omits the input placeholder and remote Markdown image privacy notice'
   assert.doesNotMatch(chatInput, /t\('input\.remoteMarkdownImagePrivacy'\)/);
   assert.doesNotMatch(i18n, /'input\.placeholder':/);
   assert.doesNotMatch(i18n, /'input\.remoteMarkdownImagePrivacy':/);
-  assert.match(messageBubble, /<ReactMarkdown remarkPlugins=\{\[remarkGfm\]\} components=\{MD_COMPONENTS_(?:USER|ASSISTANT)\}>/);
-  assert.doesNotMatch(messageBubble, /\bimg\s*:\s*\(/);
+  assert.match(messageBubble, /<ReactMarkdown remarkPlugins=\{SUMMARY_REMARK_PLUGINS\} components=\{MD_COMPONENTS_(?:USER|ASSISTANT)\}>/);
+  assert.match(messageBubble, /\bimg\s*:\s*\(/);
 });

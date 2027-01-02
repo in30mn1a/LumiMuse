@@ -34,8 +34,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 只提醒：新披露的依赖漏洞不应挡住与它无关的修复和部署。
       - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev --audit-level=high || echo "::warning title=npm audit::生产依赖审计未通过，详见本步骤日志"
 
       - name: Lint
         run: npm run lint

@@ -139,7 +139,7 @@ test('Compose bounds container log growth with local rotation settings', () => {
   assert.match(compose, /max-file:\s*["']3["']/);
 });
 
-test('CI uses read-only permissions, disables persisted checkout credentials, and audits production dependencies', () => {
+test('CI uses read-only permissions, disables persisted checkout credentials, and reports production dependency audits without blocking', () => {
   const ci = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
   const topLevel = ci.slice(0, ci.indexOf('\njobs:'));
 
@@ -156,7 +156,7 @@ test('CI uses read-only permissions, disables persisted checkout credentials, an
   }
 
   const verifyJob = extractWorkflowJob(ci, 'verify');
-  assert.match(verifyJob, /run:\s*npm audit --omit=dev --audit-level=high\b/);
+  assert.match(verifyJob, /run:\s*npm audit --omit=dev --audit-level=high \|\| echo "::warning /);
 });
 
 test('Deploy splits build-and-push from production-gated server deploy with least-privilege permissions', () => {

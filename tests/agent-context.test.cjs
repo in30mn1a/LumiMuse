@@ -432,8 +432,9 @@ test('folding preserves failed writes, long errors and short successes verbatim'
     ],
   });
   const notes = [];
+  // 输入长度随内置提示词长度校准（稳定区间约 6820–7050）：超过阈值触发折叠，又足够小以免硬超限吃掉长错误。
   const result = await runAgentTurn({
-    db, sessionId, userContent: filler('input', 7300), tools: [rememberTool, failure, lookup],
+    db, sessionId, userContent: filler('input', 6970), tools: [rememberTool, failure, lookup],
     settings: SMALL, complete, now, events: { onNote: note => notes.push(note) },
   });
   assert.equal(result.status, 'done');
@@ -450,12 +451,14 @@ test('a successful remember stays successful when later calls push the request o
   const { complete, mainRequests } = fakeUpstream({
     main: [
       { toolCalls: [{ id: 'note', name: 'remember', arguments: JSON.stringify({ content }) }] },
-      { text: filler('finish', 700), toolCalls: [{ id: 'read', name: 'lookup', arguments: '{"a":2}' }] },
+      { text: filler('finish', 1500), toolCalls: [{ id: 'read', name: 'lookup', arguments: '{"a":2}' }] },
       { text: '好' },
     ],
   });
+  // 提示词扩充后固定开销变大：首轮总输入须落在压缩阈值（8000）以内、第二轮 note 已超过阈值时
+  // 能被折叠成简短回执（输入仍须低于硬上限 10000，避免整段压缩摘要）。
   await runAgentTurn({
-    db, sessionId, userContent: filler('input', 6000), tools: [rememberTool, lookup], settings: SMALL, complete, now,
+    db, sessionId, userContent: filler('input', 4600), tools: [rememberTool, lookup], settings: SMALL, complete, now,
   });
   const [original, folded] = mainRequests().slice(1).map(request =>
     JSON.parse(request.messages.find(message => message.tool_call_id === 'note').content));

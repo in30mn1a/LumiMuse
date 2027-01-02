@@ -1,8 +1,13 @@
+import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { getMemorySystemStatus } from '@/lib/memory-status';
 import { activeAgentIssueCount, activeAgentIssueSql } from '@/lib/agent/status-dismissals';
 import { defineReadTool } from './types';
 import { pageFromOverfetch, pagingShape, parseJsonColumn, runReadTool } from './shared';
+
+function hasTable(db: Database.Database, tableName: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName));
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATUS_TOP_EVENT_COUNT = 10;
@@ -12,7 +17,7 @@ const inactiveShape = {
 
 export const getSystemStatusTool = defineReadTool({
   name: 'get_system_status',
-  description: '查看记忆系统状态：向量索引进度、提取/画像/索引队列计数、待修复提取记录、画像是否存在、归档数量，以及最近 24 小时（全局）的错误与警告记录统计。可按角色过滤记忆系统部分。',
+  description: '查看记忆系统状态：向量索引进度、提取/画像/索引/片单队列计数、待修复提取记录、画像是否存在、归档数量，以及最近 24 小时（全局）的错误与警告记录统计。可按角色过滤记忆系统部分。',
   schema: z.object({
     character_id: z.string().min(1).optional().describe('只统计该角色的记忆系统'),
     ...inactiveShape,
@@ -24,7 +29,7 @@ export const getSystemStatusTool = defineReadTool({
       args.include_inactive ? undefined : alias => activeAgentIssueSql('embedding', alias),
     );
     if (!args.include_inactive) {
-      for (const kind of ['extraction', 'profile', 'embedding'] as const) {
+      for (const kind of ['extraction', 'profile', 'embedding', 'works'] as const) {
         memorySystem.queues[kind].failed = activeAgentIssueCount(ctx.db, kind, args.character_id);
       }
       memorySystem.candidates.repairable = activeAgentIssueCount(ctx.db, 'repairable', args.character_id);
@@ -108,10 +113,10 @@ export const listAppEventsTool = defineReadTool({
   }),
 });
 
-const TASK_KINDS = ['extraction', 'profile', 'embedding'] as const;
+const TASK_KINDS = ['extraction', 'profile', 'embedding', 'works'] as const;
 type TaskKind = typeof TASK_KINDS[number];
 
-/** 三张任务表对齐成同一组列；某表没有的列补 NULL。表名与列名都是常量。 */
+/** 四张任务表对齐成同一组列；某表没有的列补 NULL。表名与列名都是常量。 */
 const FAILED_TASK_SELECTS: Record<TaskKind, string> = {
   extraction: `
     SELECT 'extraction' AS kind, id, character_id, conversation_id, NULL AS memory_id, NULL AS reason,
@@ -125,19 +130,28 @@ const FAILED_TASK_SELECTS: Record<TaskKind, string> = {
     SELECT 'embedding' AS kind, id, character_id, NULL AS conversation_id, memory_id, reason,
       NULL AS message_ids, retry_count, error_message, created_at, updated_at
     FROM memory_embedding_tasks WHERE status = 'failed'`,
+  works: `
+    SELECT 'works' AS kind, id, character_id, conversation_id, NULL AS memory_id, NULL AS reason,
+      source_msg_ids AS message_ids, retry_count, error_message, created_at, updated_at
+    FROM character_works_update_tasks WHERE status = 'failed'`,
 };
 
 export const listFailedTasksTool = defineReadTool({
   name: 'list_failed_tasks',
-  description: '列出失败的后台任务及失败原因 error_message：记忆提取（extraction）、画像更新（profile）、向量索引（embedding）。最近更新的在前，可按角色和种类过滤。',
+  description: '列出失败的后台任务及失败原因 error_message：记忆提取（extraction）、画像更新（profile）、向量索引（embedding）、片单更新（works）。最近更新的在前，可按角色和种类过滤。',
   schema: z.object({
     ...inactiveShape,
-    kind: z.enum(TASK_KINDS).optional().describe('任务种类；省略则三种都看'),
+    kind: z.enum(TASK_KINDS).optional().describe('任务种类；省略则四种都看'),
     character_id: z.string().min(1).optional(),
     ...pagingShape,
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
-    const kinds = args.kind ? [args.kind] : [...TASK_KINDS];
+    // 老库或未迁移环境缺片单任务表时，只跳过 works 分支，不拖垮其余三类任务查询
+    const requested = args.kind ? [args.kind] : [...TASK_KINDS];
+    const kinds = requested.filter(kind => kind !== 'works' || hasTable(ctx.db, 'character_works_update_tasks'));
+    if (kinds.length === 0) {
+      return { ok: true, tasks: [], has_more: false, next_offset: null };
+    }
     const characterClause = args.character_id ? ' AND character_id = ?' : '';
     const parts = kinds.map(kind => `${FAILED_TASK_SELECTS[kind]}${characterClause}${args.include_inactive ? '' : ` AND ${activeAgentIssueSql(kind)}`}`);
     const params = args.character_id ? kinds.map(() => args.character_id as string) : [];

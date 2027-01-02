@@ -602,7 +602,7 @@ function ChatMessageList(
                   {isStreamingHere
                     && !streamingTargetId
                     && streamingInsertAfterUserId === message.id
-                    && streamingBubble}
+                    && <div className="pt-4">{streamingBubble}</div>}
                 </div>
               </div>
             );

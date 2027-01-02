@@ -9,13 +9,15 @@ import { LEGACY_CHARACTER_PROMPT_COLUMNS } from '@/lib/character-task-settings-m
 import {
   applyCharacterCardCreate,
   applyCharacterCardUpdate,
+  CHARACTER_CARD_COLUMNS,
   characterCardCreateSchema,
   characterCardUpdateSchema,
   completeCharacterCard,
   loadCharacterCard,
+  matchesCharacterCardSnapshot,
 } from '../character-card';
 import {
-  CHARACTER_CARD_FIELDS,
+  ALTERNATE_GREETINGS_FIELD,
   MAX_PROPOSAL_ITEMS,
   type CreatedCharacterSnapshot,
   type CreateProposalOutcome,
@@ -96,8 +98,14 @@ function prepareCharacterChange(
   }
   const reason = change.reason.trim();
   if (!reason) errors.push('缺少理由');
-  const changes = Object.fromEntries(CHARACTER_CARD_FIELDS
-    .filter(field => fields[field] !== undefined && fields[field] !== snapshot[field])
+  const changes = Object.fromEntries(CHARACTER_CARD_COLUMNS
+    .filter(field => {
+      if (fields[field] === undefined) return false;
+      if (field === ALTERNATE_GREETINGS_FIELD) {
+        return JSON.stringify(fields.alternate_greetings) !== JSON.stringify(snapshot.alternate_greetings ?? []);
+      }
+      return fields[field] !== snapshot[field];
+    })
     .map(field => [field, fields[field]]));
   if (Object.keys(changes).length === 0) errors.push(`对角色 ${id} 没有实际改动`);
   const resolvedEvidence = resolveEvidenceMessages(db, id, change.evidence, errors);
@@ -197,7 +205,7 @@ export function applyCharacterItem(
   const target = descriptor.character;
   const characterId = proposal.character_id ?? target.id;
   const current = loadCharacterCard(db, characterId);
-  if (target.id !== characterId || !current || JSON.stringify(current) !== JSON.stringify(target.snapshot)) {
+  if (target.id !== characterId || !current || !matchesCharacterCardSnapshot(current, target.snapshot)) {
     return { state: 'stale', detail: `角色卡 ${target.id} 在提案生成后已被改动或删除，没有修改` };
   }
   applyCharacterCardUpdate(db, characterId, descriptor.after, now);
@@ -241,12 +249,17 @@ export function undoCharacterItem(
   const applied = result.character;
   const current = loadCharacterCard(db, characterId);
   if (!applied || descriptor.character.id !== characterId || applied.id !== characterId
-    || !current || JSON.stringify(current) !== JSON.stringify(applied.snapshot)) {
+    || !current || !matchesCharacterCardSnapshot(current, applied.snapshot)) {
     throw new ProposalUndoConflict(`角色卡 ${characterId} 在批准后又被改动或删除，不能撤销`);
   }
-  const changedKeys = Object.keys(descriptor.after);
   const restore = Object.fromEntries(
-    changedKeys.map(key => [key, descriptor.character.snapshot[key as keyof ProposalCharacterFields]]),
-  );
+    Object.keys(descriptor.after).map(key => {
+      const field = key as keyof ProposalCharacterFields;
+      // 旧版快照没有 alternate_greetings：撤销时还原为该列未改动的原值（当前值在字段未改时未变）
+      const fallback = field === ALTERNATE_GREETINGS_FIELD ? (current.alternate_greetings ?? []) : current[field];
+      const original = descriptor.character.snapshot[field];
+      return [field, original !== undefined ? original : fallback];
+    }),
+  ) as ProposalCharacterFields;
   applyCharacterCardUpdate(db, characterId, restore, now);
 }

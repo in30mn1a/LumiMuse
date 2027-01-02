@@ -31,6 +31,11 @@ import { applyCharacterItem, undoCharacterItem } from './proposal-targets/charac
 import { applyMessageItem, undoMessageItem } from './proposal-targets/message';
 import { applyWorkItem, executeWithWorkMergeUnits, undoWorkItem } from './proposal-targets/works';
 import { applyPresetItem, undoPresetItem } from './proposal-targets/preset';
+import { applyTaskModelItem, undoTaskModelItem } from './proposal-targets/task-model';
+import { applyCharacterConfigItem, undoCharacterConfigItem } from './proposal-targets/character-config';
+import { applyConversationItem, undoConversationItem } from './proposal-targets/conversation';
+import { applyMemoryProfileItem, undoMemoryProfileItem } from './proposal-targets/memory-profile';
+import { applyCreativeConfigItem, executeWithCreativeBatchOrder, undoCreativeConfigItem } from './proposal-targets/creative-config';
 
 export type { ProposalApplyResult };
 
@@ -74,13 +79,29 @@ function applyItem(db: Database.Database, proposal: ProposalRow, item: ProposalI
     case 'works':
       return applyWorkItem(db, proposal, descriptor, evidence, now);
     case 'preset':
-      return applyPresetItem(db, descriptor, now);
+      return applyPresetItem(db, proposal, descriptor, now);
+    case 'task_model':
+      return applyTaskModelItem(db, proposal, descriptor, now);
+    case 'character_config':
+      return applyCharacterConfigItem(db, proposal, descriptor, now);
+    case 'conversation':
+      return applyConversationItem(db, proposal, descriptor, now);
+    case 'memory_profile':
+      return applyMemoryProfileItem(db, proposal, descriptor, now);
+    case 'creative_config':
+      return applyCreativeConfigItem(db, proposal, descriptor);
     default:
       return assertNever(descriptor);
   }
 }
 
-function undoItem(db: Database.Database, proposal: ProposalRow, item: ProposalItemRow, now: string): string[] {
+function undoItem(
+  db: Database.Database,
+  proposal: ProposalRow,
+  item: ProposalItemRow,
+  now: string,
+  onCommit: (fn: () => void) => void,
+): string[] {
   const result = JSON.parse(item.result_json!) as ProposalApplyResult;
   const { descriptor } = parseProposalItem(item);
   if (descriptor.kind === 'invalid') {
@@ -99,7 +120,22 @@ function undoItem(db: Database.Database, proposal: ProposalRow, item: ProposalIt
       undoWorkItem(db, proposal, item, descriptor, result, now);
       return [];
     case 'preset':
-      undoPresetItem(db, descriptor, result, now);
+      undoPresetItem(db, proposal, descriptor, result, now);
+      return [];
+    case 'task_model':
+      undoTaskModelItem(db, proposal, descriptor, result, now);
+      return [];
+    case 'character_config':
+      undoCharacterConfigItem(db, proposal, descriptor, result, now);
+      return [];
+    case 'conversation':
+      undoConversationItem(db, proposal, descriptor, result, now);
+      return [];
+    case 'memory_profile':
+      undoMemoryProfileItem(db, proposal, descriptor, result, onCommit);
+      return [];
+    case 'creative_config':
+      undoCreativeConfigItem(db, proposal, descriptor, result);
       return [];
     default:
       return assertNever(descriptor);
@@ -191,7 +227,9 @@ export function applyProposalDecision(
       }
     };
 
-    executeWithWorkMergeUnits(db, toApply, run, record);
+    executeWithCreativeBatchOrder(() => {
+      executeWithWorkMergeUnits(db, toApply, run, record);
+    });
     // 应用顺序可能与项序号不同，记录仍按序号排列
     decided.sort((a, b) => a.seq - b.seq);
 
@@ -221,6 +259,7 @@ export function undoProposalItem(
 ): UndoProposalOutcome {
   let characterId: string | null = null;
   let indexIds: string[] = [];
+  const postCommit: Array<() => void> = [];
   const outcome = db.transaction((): UndoProposalOutcome => {
     const proposal = db.prepare(`
       SELECT id, session_id, character_id, summary, status, created_at, decided_at FROM agent_proposals WHERE id = ?
@@ -235,8 +274,9 @@ export function undoProposalItem(
 
     try {
       // savepoint：冲突检查都在写入之前，这一层只是保证意外中断时不留下半截修改
-      indexIds = db.transaction(() => undoItem(db, proposal, item, now))();
+      indexIds = db.transaction(() => undoItem(db, proposal, item, now, fn => postCommit.push(fn)))();
     } catch (error) {
+      postCommit.length = 0;
       if (error instanceof ProposalUndoConflict) return { ok: false, status: 409, error: error.message };
       throw error;
     }
@@ -245,7 +285,10 @@ export function undoProposalItem(
       .run(JSON.stringify({ ...result, undone_at: now }), item.id);
     return { ok: true };
   })();
-  if (outcome.ok) queueIndexing(db, characterId, indexIds);
+  if (outcome.ok) {
+    for (const fn of postCommit) fn();
+    queueIndexing(db, characterId, indexIds);
+  }
   return outcome;
 }
 

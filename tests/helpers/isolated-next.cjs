@@ -264,7 +264,6 @@ async function prepareIsolatedProject(tmpRoot) {
     'tsconfig.json',
     'next.config.ts',
     'postcss.config.js',
-    'tailwind.config.ts',
   ]) {
     copyFile(tmpRoot, file);
   }

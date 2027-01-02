@@ -10,6 +10,8 @@ import {
   resolvePresetEntryId,
   resolvePresetId,
 } from '@/lib/agent/preset-edit';
+import { buildPresetPreview, type PresetPreviewFailure } from '@/lib/prompt-preset-preview';
+import { formatAmbiguousIdError, resolveIdPrefix } from '@/lib/agent/id-prefix';
 import { defineReadTool } from './types';
 import { runReadTool } from './shared';
 
@@ -189,6 +191,126 @@ export const readPresetTextTool = defineReadTool({
       total_length: totalLength,
       matches,
       truncated,
+    };
+  }),
+});
+
+const PREVIEW_MESSAGE_PREVIEW_LENGTH = 200;
+
+function previewFailureError(failure: PresetPreviewFailure, args: {
+  preset_id: string;
+  character_id: string;
+  conversation_id?: string;
+  regenerate_assistant_id?: string;
+}): string {
+  switch (failure.code) {
+    case 'preset_not_found':
+      return `预设不存在：${args.preset_id}`;
+    case 'character_not_found':
+      return `角色不存在：${args.character_id}`;
+    case 'conversation_not_found':
+      return `对话不存在：${args.conversation_id}`;
+    case 'conversation_character_mismatch':
+      return `对话 ${args.conversation_id} 不属于角色 ${args.character_id}`;
+    case 'regenerate_conversation_required':
+      return 'generation_type 为 regenerate 时必须提供 conversation_id';
+    case 'regenerate_target_not_found':
+      return `重新生成目标 assistant 消息不存在或不在该对话可见范围内：${args.regenerate_assistant_id}`;
+  }
+}
+
+export const previewPresetTool = defineReadTool({
+  name: 'preview_preset',
+  description: `只读干跑预览指定预设与角色的组装结果（不写库、不更新使用计数、不联网）。
+- 概览模式（省略 message_index）：返回 markers、totals 和每条组装消息的 index、role、token_count、length 与前 ${PREVIEW_MESSAGE_PREVIEW_LENGTH} 字 preview。
+- 单条读取模式（传 message_index）：读取第 message_index 条（从 0 起）完整正文，按 offset / limit 分段（limit 默认 ${DEFAULT_READ_LIMIT}、最大 ${MAX_READ_LIMIT}），next_offset 供翻页。
+preset_id、conversation_id、regenerate_assistant_id 均支持至少 8 位唯一前缀。`,
+  schema: z.object({
+    preset_id: z.string().min(1).describe('预设 ID，支持至少 8 位的唯一前缀'),
+    character_id: z.string().min(1).describe('角色 ID'),
+    conversation_id: z.string().min(1).optional().describe('对话 ID（支持至少 8 位唯一前缀）；不传则只用角色设定与条目组装，不带聊天历史'),
+    generation_type: z.enum(['normal', 'regenerate']).optional().describe('生成类型，默认 normal'),
+    regenerate_assistant_id: z.string().min(1).optional().describe('重新生成的目标 assistant 消息 ID（支持至少 8 位唯一前缀），仅 generation_type=regenerate 时使用'),
+    user_name: z.string().optional().describe('本次预览使用的用户称呼（替换 {{user}} 等宏）'),
+    message_index: z.number().int().min(0).optional().describe('要读取正文的组装消息序号（从 0 起）；省略时返回概览'),
+    offset: z.number().int().min(0).optional().describe('单条读取时的字符偏移量（UTF-16 下标），默认 0'),
+    limit: z.number().int().min(1).max(MAX_READ_LIMIT).optional().describe(`单条读取时的最大字符数，默认 ${DEFAULT_READ_LIMIT}、最大 ${MAX_READ_LIMIT}`),
+  }),
+  execute: async (args, ctx) => runReadTool(ctx, async () => {
+    const resolvedPreset = resolvePresetId(ctx.db, args.preset_id);
+    if (!resolvedPreset.ok) return { ok: false, error: resolvedPreset.error };
+
+    let conversationId: string | undefined;
+    if (args.conversation_id) {
+      const resolvedConv = resolveIdPrefix(ctx.db, { kind: 'conversations' }, args.conversation_id);
+      if (resolvedConv.status === 'ambiguous') return { ok: false, error: formatAmbiguousIdError('对话 ID', resolvedConv) };
+      if (resolvedConv.status === 'not_found') return { ok: false, error: `对话不存在：${args.conversation_id}` };
+      conversationId = resolvedConv.id;
+    }
+
+    let regenerateAssistantId: string | undefined;
+    if (args.regenerate_assistant_id) {
+      const resolvedMsg = resolveIdPrefix(ctx.db, { kind: 'messages', characterId: args.character_id }, args.regenerate_assistant_id);
+      if (resolvedMsg.status === 'ambiguous') return { ok: false, error: formatAmbiguousIdError('消息 ID', resolvedMsg) };
+      if (resolvedMsg.status === 'not_found') return { ok: false, error: `消息不存在：${args.regenerate_assistant_id}` };
+      regenerateAssistantId = resolvedMsg.id;
+    }
+
+    const generationType = args.generation_type ?? 'normal';
+    const result = await buildPresetPreview(ctx.db, ctx.settings, resolvedPreset.id, {
+      characterId: args.character_id,
+      conversationId,
+      generationType,
+      regenerateAssistantId,
+      userName: args.user_name,
+    });
+    if (!result.ok) return { ok: false, error: previewFailureError(result, args) };
+
+    const base = {
+      ok: true as const,
+      preset_id: result.presetId,
+      preset_name: result.presetName,
+      character_id: result.characterId,
+      conversation_id: result.conversationId,
+      generation_type: result.generationType,
+      totals: result.totals,
+    };
+
+    if (args.message_index === undefined) {
+      return {
+        ...base,
+        markers: result.markers,
+        messages: result.messages.map(message => ({
+          index: message.index,
+          role: message.role,
+          token_count: message.tokenCount,
+          length: message.content.length,
+          preview: message.content.slice(0, PREVIEW_MESSAGE_PREVIEW_LENGTH),
+        })),
+      };
+    }
+
+    const target = result.messages[args.message_index];
+    if (!target) {
+      return {
+        ok: false,
+        error: `message_index 越界：${args.message_index}（本次组装共 ${result.messages.length} 条消息，合法范围 0..${Math.max(0, result.messages.length - 1)}）`,
+      };
+    }
+    const totalLength = target.content.length;
+    const start = Math.min(args.offset ?? 0, totalLength);
+    const end = Math.min(start + (args.limit ?? DEFAULT_READ_LIMIT), totalLength);
+    return {
+      ...base,
+      message: {
+        index: target.index,
+        role: target.role,
+        token_count: target.tokenCount,
+        total_length: totalLength,
+        offset: start,
+        text: target.content.slice(start, end),
+        next_offset: end < totalLength ? end : null,
+      },
     };
   }),
 });

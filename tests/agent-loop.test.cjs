@@ -441,9 +441,10 @@ test('old tool results fold under context pressure, pairing stays intact and a r
     { text: '读完了' },
   ]);
   const notes = [];
-  // 窗口 20000：输入可用空间 10000、压缩阈值 8000。最新一页（约 7200 token）加固定开销超过阈值、
-  // 但装得下，所以原样保留；两页加起来装不下，旧的那页被折叠
-  const settings = { ...BASE_SETTINGS, agent_context_window: 20000 };
+  // 窗口 23000：输入可用空间 11500、压缩阈值 9200。系统提示与工具定义等固定开销约 2660 token，
+  // 单页工具结果约 7230 token，加对话消息合计约 10000 token：超过阈值、但低于输入可用空间（11500）装得下，所以原样保留；
+  // 两页合计约 17200 token 装不下，旧的那页被折叠
+  const settings = { ...BASE_SETTINGS, agent_context_window: 23000 };
   const result = await runAgentTurn({
     db, sessionId, userContent: '读两页', tools: [readPage], settings, complete, now, events: { onNote: note => notes.push(note) },
   });

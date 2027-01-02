@@ -2,7 +2,6 @@ import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile
 import path from 'path';
 import { randomUUID } from 'crypto';
 import type { Stats } from 'fs';
-import sharp from 'sharp';
 import {
   ALLOWED_THUMBNAIL_WIDTHS,
   isAllowedThumbnailWidth,
@@ -103,6 +102,8 @@ export async function getOrCreateWebpThumbnail(options: {
     // 缓存未命中，继续生成
   }
 
+  // 按需加载：原生库在当前平台不可用时只影响缩略图（调用方退回原图），不拖垮整个文件路由。
+  const { default: sharp } = await import('sharp');
   const sourceBuffer = await readFile(/* turbopackIgnore: true */ sourcePath);
   const webpBuffer = await sharp(sourceBuffer)
     .rotate()

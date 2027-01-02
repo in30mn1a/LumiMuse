@@ -130,6 +130,10 @@ jobs:
         run: |
           docker exec "$CONTAINER_NAME" node -e "if (process.getuid() !== 1001) process.exit(1); console.log(process.getuid())"
 
+      - name: Assert WebP thumbnails can be generated in the image
+        run: |
+          docker exec "$CONTAINER_NAME" node -e "require('sharp')({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).webp().toBuffer().then(buffer => console.log(buffer.length))"
+
       - name: Assert exact build SHA
         run: |
           curl --fail --silent --show-error 'http://127.0.0.1:3000/api/health?ready=1' |

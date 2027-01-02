@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readFile, stat } from 'fs/promises';
 import path from 'path';
+import { structuredLog } from '@/lib/structured-log';
 import { getOrCreateWebpThumbnail, parseThumbnailRequest } from '@/lib/thumbnail-cache';
 
 // 只允许访问这三个目录，防止路径穿越
@@ -115,8 +116,9 @@ export async function GET(
             'X-Thumbnail-Cache': cacheStatus,
           },
         });
-      } catch {
-        // 损坏或不支持的图片格式回退返回原图，避免图库卡片裂图
+      } catch (error) {
+        // 图片损坏、格式不支持或缩略图库不可用时返回原图，避免图库卡片裂图
+        structuredLog('warn', 'files.thumbnail_failed', { status: 'fallback' }, error);
       }
     }
 

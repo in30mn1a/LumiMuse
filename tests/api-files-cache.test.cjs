@@ -232,6 +232,26 @@ test('/api/files generates, caches, and serves WebP thumbnails with ETag 304, al
   assert.equal(fs.existsSync(orphanThumbPath), false);
 });
 
+test('/api/files still serves originals when the sharp native module cannot be loaded', async t => {
+  const thumbnailCachePath = require.resolve('../src/lib/thumbnail-cache.ts');
+  delete require.cache[thumbnailCachePath];
+  t.after(() => {
+    Module._load = originalLoad;
+    delete require.cache[thumbnailCachePath];
+  });
+  const route = loadFilesRoute();
+  Module._load = function loadWithoutSharp(request, parent, isMain) {
+    if (request === 'sharp') throw new Error('Could not load the "sharp" module');
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  const thumbnail = await getFileResponse(route, 'generated', 'sample.png', {}, '?w=384&fmt=webp');
+  assert.equal(thumbnail.status, 200);
+  assert.equal(thumbnail.headers.get('Content-Type'), 'image/png');
+  const original = await getFileResponse(route, 'generated', 'sample.png');
+  assert.equal(original.status, 200);
+});
+
 test('/api/files returns 404 when fewer than two path segments are provided', async () => {
   for (const segments of [['generated'], [], undefined]) {
     let statCalled = false;

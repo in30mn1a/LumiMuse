@@ -10,6 +10,8 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const nextCli = path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
 const SERVER_TIMEOUT_MS = Number(process.env.SMOKE_SERVER_TIMEOUT_MS || 120_000);
 const MAX_STARTUP_ATTEMPTS = 3;
+// 远大于单个测试的超时上限：更新的同名目录可能属于另一个正在运行的测试进程。
+const STALE_TEMP_DIR_MS = 60 * 60 * 1000;
 const activeChildren = new Set();
 let exitCleanupRegistered = false;
 
@@ -69,6 +71,7 @@ function removeDirIfExists(targetPath, {
 function pruneStaleTempDirs(scratch, prefix, {
   keepTmp = shouldKeepTmp(),
   excludePaths = [],
+  staleAfterMs = STALE_TEMP_DIR_MS,
   removeDir = removeDirIfExists,
   readdirSync = fs.readdirSync,
   existsSync = fs.existsSync,
@@ -84,6 +87,7 @@ function pruneStaleTempDirs(scratch, prefix, {
     if (excluded.has(path.resolve(fullPath))) continue;
     assertInsideWorkspace(fullPath);
     try {
+      if (Date.now() - fs.statSync(fullPath).mtimeMs < staleAfterMs) continue;
       const didRemove = removeDir(fullPath, { maxAttempts: 2, retryDelayMs: 50, warn });
       if (didRemove !== false) {
         removed.push(fullPath);

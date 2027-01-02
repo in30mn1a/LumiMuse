@@ -343,10 +343,13 @@ test('pruneStaleTempDirs removes matching stale directories and respects SMOKE_K
   const prefix = `prune-test-${process.pid}-${Date.now()}-`;
   const staleA = makeScratchDir(prefix);
   const staleB = makeScratchDir(prefix);
+  const inUse = makeScratchDir(prefix);
   const unrelated = makeScratchDir(`prune-other-${process.pid}-${Date.now()}-`);
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  for (const dir of [staleA, staleB, unrelated]) fs.utimesSync(dir, twoHoursAgo, twoHoursAgo);
 
   t.after(() => {
-    for (const dir of [staleA, staleB, unrelated]) {
+    for (const dir of [staleA, staleB, inUse, unrelated]) {
       if (fs.existsSync(dir)) {
         fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -374,5 +377,7 @@ test('pruneStaleTempDirs removes matching stale directories and respects SMOKE_K
   const removedSecond = pruneStaleTempDirs(scratchRoot, prefix, { keepTmp: false });
   assert.deepEqual(removedSecond, [staleB]);
   assert.equal(fs.existsSync(staleB), false);
+  // A fresh directory with the same prefix may belong to a concurrent run and must survive every sweep.
+  assert.equal(fs.existsSync(inUse), true);
   assert.equal(fs.existsSync(unrelated), true);
 });

@@ -42,6 +42,15 @@ import {
   TaskModelPromptProposalDiff,
   type TaskModelDiffShared,
 } from './TaskModelProposalDiff';
+import {
+  AlternateGreetingsDiff,
+  WorkspaceProposalDiff,
+  type WorkspaceDiffShared,
+} from './WorkspaceProposalDiff';
+import {
+  ProfileAndCreativeProposalDiff,
+  type ProfileAndCreativeDiffShared,
+} from './ProfileAndCreativeProposalDiff';
 import type { WorkEntry, WorkType } from '@/types';
 
 type WorkField = keyof ProposalWorkFields;
@@ -203,6 +212,9 @@ function UpdateDiff({ before, changes }: { before: MemoryLike; changes: MemoryLi
   );
 }
 
+const WORKSPACE_DIFF_SHARED: WorkspaceDiffShared = { Labeled, ContentDiff };
+const PROFILE_CREATIVE_DIFF_SHARED: ProfileAndCreativeDiffShared = { Labeled, ContentDiff };
+
 function CharacterUpdateDiff({ before, changes, id }: { before: CharacterCardSnapshot; changes: ProposalCharacterFields; id: string }) {
   const { t } = useTranslation();
   return (
@@ -213,6 +225,9 @@ function CharacterUpdateDiff({ before, changes, id }: { before: CharacterCardSna
           <ContentDiff before={before[field]} after={changes[field] ?? ''} />
         </Labeled>
       ))}
+      {changes.alternate_greetings !== undefined && (
+        <AlternateGreetingsDiff before={before.alternate_greetings ?? []} after={changes.alternate_greetings} shared={WORKSPACE_DIFF_SHARED} />
+      )}
     </div>
   );
 }
@@ -230,6 +245,7 @@ function CharacterCreation({ fields }: { fields: ProposalCharacterFields }) {
           </p>
         </Labeled>
       ))}
+      <AlternateGreetingsDiff after={fields.alternate_greetings ?? []} shared={WORKSPACE_DIFF_SHARED} />
     </div>
   );
 }
@@ -586,6 +602,19 @@ function ItemChange({ descriptor, item }: { descriptor: ProposalItemDescriptor; 
       return <CharacterTaskModelsProposalDiff before={descriptor.before} after={descriptor.after} shared={TASK_MODEL_DIFF_SHARED} />;
     case 'task_model_prompt_update':
       return <TaskModelPromptProposalDiff before={descriptor.before} after={descriptor.after} shared={TASK_MODEL_DIFF_SHARED} />;
+    case 'preset_info_update':
+    case 'preset_create':
+    case 'character_config_update':
+    case 'character_group_rename':
+    case 'character_group_layout':
+    case 'conversation_update':
+      return <WorkspaceProposalDiff descriptor={descriptor} shared={WORKSPACE_DIFF_SHARED} />;
+    case 'memory_profile_update':
+    case 'memory_profile_rollback':
+    case 'creative_item_create':
+    case 'creative_item_update':
+    case 'creative_item_delete':
+      return <ProfileAndCreativeProposalDiff descriptor={descriptor} shared={PROFILE_CREATIVE_DIFF_SHARED} />;
     case 'memory_create':
       return <Labeled label={t('agent.proposal.new')}><MemoryBox memory={descriptor.after} /></Labeled>;
     case 'memory_update':

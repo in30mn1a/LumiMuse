@@ -1,5 +1,5 @@
 /**
- * Agent 修改提案的对外入口：汇总 6 个垂直提案目标的创建入口，并提供提案视图读取与历史列表查询。
+ * Agent 修改提案的对外入口：汇总各垂直提案目标的创建入口，并提供提案视图读取与历史列表查询。
  *
  * 提案只写 agent_proposals / agent_proposal_items，不碰角色卡或记忆；批准与撤销见 proposal-apply.ts。
  * 各目标领域的创建校验、批准写入与冲突撤销分别聚在 ./proposal-targets/*。
@@ -56,12 +56,39 @@ import {
 } from './proposal-targets/character';
 import { createMessageProposal, createMessageProposalSchema, type CreateMessageProposalInput } from './proposal-targets/message';
 import { createWorksProposal, createWorksProposalSchema, type CreateWorksProposalInput } from './proposal-targets/works';
-import { createPresetProposal, createPresetProposalSchema, type CreatePresetProposalInput } from './proposal-targets/preset';
+import {
+  createPreset,
+  createPresetProposal,
+  createPresetProposalSchema,
+  createPresetSchema,
+  type CreatePresetInput,
+  type CreatePresetProposalInput,
+} from './proposal-targets/preset';
 import {
   createTaskModelProposal,
   createTaskModelProposalSchema,
   type CreateTaskModelProposalInput,
 } from './proposal-targets/task-model';
+import {
+  createCharacterConfigProposal,
+  createCharacterConfigProposalSchema,
+  type CreateCharacterConfigProposalInput,
+} from './proposal-targets/character-config';
+import {
+  createConversationProposal,
+  createConversationProposalSchema,
+  type CreateConversationProposalInput,
+} from './proposal-targets/conversation';
+import {
+  createMemoryProfileProposal,
+  createMemoryProfileProposalSchema,
+  type CreateMemoryProfileProposalInput,
+} from './proposal-targets/memory-profile';
+import {
+  createCreativeConfigProposal,
+  createCreativeConfigProposalSchema,
+  type CreateCreativeConfigProposalInput,
+} from './proposal-targets/creative-config';
 
 export {
   MAX_PROPOSAL_ITEMS,
@@ -69,15 +96,25 @@ export {
   PROPOSAL_ITEM_OPS,
   candidateTaskSucceeded,
   createCharacter,
+  createCharacterConfigProposal,
+  createCharacterConfigProposalSchema,
   createCharacterProposal,
   createCharacterProposalSchema,
   createCharacterSchema,
+  createConversationProposal,
+  createConversationProposalSchema,
+  createCreativeConfigProposal,
+  createCreativeConfigProposalSchema,
+  createMemoryProfileProposal,
+  createMemoryProfileProposalSchema,
   createMemoryProposal,
   createMemoryProposalSchema,
   createMessageProposal,
   createMessageProposalSchema,
+  createPreset,
   createPresetProposal,
   createPresetProposalSchema,
+  createPresetSchema,
   createTaskModelProposal,
   createTaskModelProposalSchema,
   createWorksProposal,
@@ -88,10 +125,15 @@ export {
 };
 
 export type {
+  CreateCharacterConfigProposalInput,
   CreateCharacterInput,
   CreateCharacterProposalInput,
+  CreateConversationProposalInput,
+  CreateCreativeConfigProposalInput,
+  CreateMemoryProfileProposalInput,
   CreateMemoryProposalInput,
   CreateMessageProposalInput,
+  CreatePresetInput,
   CreatePresetProposalInput,
   CreateProposalOutcome,
   CreateTaskModelProposalInput,
@@ -153,7 +195,11 @@ export function listProposalViews(
     WHERE ? IN (
       json_extract(before_json, '$.character_creation.id'),
       json_extract(before_json, '$.character.id'),
-      json_extract(before_json, '$.character_task_models.id')
+      json_extract(before_json, '$.character_task_models.id'),
+      json_extract(before_json, '$.character_config.id'),
+      json_extract(before_json, '$.conversation.character_id'),
+      json_extract(before_json, '$.memory_profile.character_id'),
+      json_extract(before_json, '$.memory_profile_rollback.character_id')
     )
   )`;
   const rows = db.prepare(`
@@ -196,6 +242,10 @@ function toProposalView(db: Database.Database, proposal: ProposalRow): ProposalV
       const descriptor = classifyProposalItem(item);
       if (descriptor.kind === 'character_update') return [descriptor.character.id];
       if (descriptor.kind === 'character_task_models_update') return [descriptor.before.id];
+      if (descriptor.kind === 'character_config_update') return [descriptor.before.id];
+      if (descriptor.kind === 'conversation_update') return [descriptor.before.character_id];
+      if (descriptor.kind === 'memory_profile_update') return [descriptor.before.character_id];
+      if (descriptor.kind === 'memory_profile_rollback') return [descriptor.before.character_id];
       return [];
     });
   const evidenceMessages = messageIds.length === 0 ? [] : db.prepare(`

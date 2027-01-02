@@ -376,8 +376,8 @@ export function loadCharacterModelPresetBindings(characterId: string): Character
 export function replaceCharacterModelPresetBindings(
   characterId: string,
   bindings: CharacterModelPresetBinding[],
+  db: Database.Database = getDb(),
 ): void {
-  const db = getDb();
   const now = nowIso();
   const insert = db.prepare(`
     INSERT INTO character_model_preset_bindings (

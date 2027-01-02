@@ -160,8 +160,8 @@ test('registry: invalid JSON says why and where, so a long argument can be fixed
 });
 
 test('registry: character writes require proposals and remember only adds Agent notes', () => {
-  assert.deepEqual(AGENT_WRITE_TOOLS.map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'remember', 'update_task_plan']);
-  assert.deepEqual(AGENT_TOOLS.filter(tool => tool.kind === 'write').map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'remember', 'update_task_plan']);
+  assert.deepEqual(AGENT_WRITE_TOOLS.map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'create_preset', 'create_character_config_proposal', 'create_conversation_proposal', 'create_memory_profile_proposal', 'create_creative_config_proposal', 'remember', 'update_task_plan']);
+  assert.deepEqual(AGENT_TOOLS.filter(tool => tool.kind === 'write').map(tool => tool.name), ['create_memory_proposal', 'create_character_proposal', 'create_character', 'create_message_proposal', 'create_works_proposal', 'create_preset_proposal', 'create_task_model_proposal', 'create_preset', 'create_character_config_proposal', 'create_conversation_proposal', 'create_memory_profile_proposal', 'create_creative_config_proposal', 'remember', 'update_task_plan']);
   assert.equal(new Set(AGENT_TOOLS.map(tool => tool.name)).size, AGENT_TOOLS.length);
   for (const definition of toolDefinitions(AGENT_TOOLS)) {
     assert.equal(definition.function.parameters.type, 'object');
@@ -715,4 +715,96 @@ test('update accepts archived and summarized memories while retire, merge, archi
     assert.equal(rejected.result.ok, false);
     assert.match(rejected.result.error, pattern);
   }
+});
+
+test('listProposalViews 支持按角色查到 character_config 与跨角色 conversation 提案及其依据消息', t => {
+  const { db, sessionId } = setup(t);
+  const { createCharacterConfigProposal, createConversationProposal, listProposalViews } = require('../src/lib/agent/proposals.ts');
+  insertRow(db, 'prompt_presets', {
+    id: 'preset-prop-1', name: '夜间预设', description: '', is_built_in: 0, story_plot_strip: 0,
+    strip_tags: '[]', import_warnings: '[]', extensions: '{}', created_at: T0, updated_at: T0,
+  });
+  const cfgA = createCharacterConfigProposal(db, {
+    summary: '调星野预设', items: [{
+      target: 'character_config', character_id: 'char-a', active_preset_id: 'preset-prop-1',
+      reason: '测试角色配置归属', confidence: 0.9, evidence: { message_ids: ['msg-a1'] },
+    }],
+  }, { sessionId, now: T0 });
+  assert.equal(cfgA.ok, true, cfgA.errors?.join('\n'));
+
+  const convMixed = createConversationProposal(db, {
+    summary: '跨角色改标题', items: [
+      { conversation_id: 'conv-a', title: '星野新标题', reason: 'r1', confidence: 0.9, evidence: { message_ids: ['msg-a1'] } },
+      { conversation_id: 'conv-b', title: '白砂新标题', reason: 'r2', confidence: 0.9, evidence: { message_ids: ['msg-b1'] } },
+    ],
+  }, { sessionId, now: T0 });
+  assert.equal(convMixed.ok, true, convMixed.errors?.join('\n'));
+
+  assert.ok(listProposalViews(db, 'char-a', 20, 0).proposals.some(p => p.id === cfgA.proposalId));
+  const convA = listProposalViews(db, 'char-a', 20, 0).proposals.find(p => p.id === convMixed.proposalId);
+  const convB = listProposalViews(db, 'char-b', 20, 0).proposals.find(p => p.id === convMixed.proposalId);
+  assert.ok(convA, '多角色对话提案应出现在 char-a 的修改历史里');
+  assert.ok(convB, '多角色对话提案应出现在 char-b 的修改历史里');
+  assert.equal(convA.character_id, null);
+  assert.deepEqual(convA.evidence_messages.map(m => m.id), ['msg-a1', 'msg-b1'], 'evidenceCharacterIds 应汇总各项 conversation.character_id');
+  assert.ok(listProposalViews(db, null, 20, 0).proposals.some(p => p.id === convMixed.proposalId));
+});
+
+test('listProposalViews 支持按角色查到跨角色 memory_profile 与 memory_profile_rollback 提案及其依据消息', t => {
+  const { db, sessionId } = setup(t);
+  const { createMemoryProfileProposal, listProposalViews } = require('../src/lib/agent/proposals.ts');
+  const { patchMemoryProfile, createMemoryProfileVersion } = require('../src/lib/memory-profile.ts');
+  patchMemoryProfile('char-a', { relationship_state: '朋友' }, db);
+  createMemoryProfileVersion('char-a', 'seed', undefined, db);
+  patchMemoryProfile('char-a', { relationship_state: '恋人' }, db);
+  const vA = db.prepare("SELECT id FROM character_memory_profile_versions WHERE character_id = 'char-a' ORDER BY version_number DESC LIMIT 1").get().id;
+
+  const mixed = createMemoryProfileProposal(db, {
+    summary: '跨角色画像调整',
+    items: [
+      { op: 'update', character_id: 'char-a', fields: { relationship_state: '密友' }, reason: 'r1', confidence: 0.9, evidence: { message_ids: ['msg-a1'] } },
+      { op: 'rollback', character_id: 'char-a', version_id: vA, reason: 'r1b', confidence: 0.9, evidence: { message_ids: ['msg-a1'] } },
+    ],
+  }, { sessionId, now: T0 });
+  assert.equal(mixed.ok, false, '同一角色在同一份画像提案里只能出现一次');
+
+  const cross = createMemoryProfileProposal(db, {
+    summary: '跨角色画像修改与回滚',
+    items: [
+      { op: 'update', character_id: 'char-a', fields: { relationship_state: '密友' }, reason: 'r1', confidence: 0.9, evidence: { message_ids: ['msg-a1'] } },
+    ],
+  }, { sessionId, now: T0 });
+  assert.equal(cross.ok, true, cross.errors?.join('\n'));
+  assert.equal(getProposalView(db, cross.proposalId).character_id, 'char-a');
+
+  patchMemoryProfile('char-b', { relationship_state: '陌生' }, db);
+  createMemoryProfileVersion('char-b', 'seed', undefined, db);
+  const vB = db.prepare("SELECT id FROM character_memory_profile_versions WHERE character_id = 'char-b' ORDER BY version_number DESC LIMIT 1").get().id;
+  patchMemoryProfile('char-b', { relationship_state: '熟人' }, db);
+
+  // 同一角色不能同提案两个项，但可以用不同角色的两类项拼成 character_id = null 的提案
+  const rollbackB = createMemoryProfileProposal(db, {
+    summary: '跨角色混合画像提案',
+    items: [
+      { op: 'rollback', character_id: 'char-b', version_id: vB, reason: 'rb', confidence: 0.9, evidence: { message_ids: ['msg-b1'] } },
+    ],
+  }, { sessionId, now: T0 });
+  assert.equal(rollbackB.ok, true, rollbackB.errors?.join('\n'));
+
+  const crossBoth = createMemoryProfileProposal(db, {
+    summary: '混合角色画像编辑与回滚',
+    items: [
+      { op: 'update', character_id: 'char-a', fields: { relationship_state: '挚友' }, reason: 'ua', confidence: 0.9, evidence: { message_ids: ['msg-a1'] } },
+      { op: 'rollback', character_id: 'char-b', version_id: vB, reason: 'rb', confidence: 0.9, evidence: { message_ids: ['msg-b1'] } },
+    ],
+  }, { sessionId, now: T0 });
+  assert.equal(crossBoth.ok, true, crossBoth.errors?.join('\n'));
+  assert.equal(getProposalView(db, crossBoth.proposalId).character_id, null);
+
+  assert.ok(listProposalViews(db, 'char-a', 20, 0).proposals.some(p => p.id === cross.proposalId));
+  const inA = listProposalViews(db, 'char-a', 20, 0).proposals.find(p => p.id === crossBoth.proposalId);
+  const inB = listProposalViews(db, 'char-b', 20, 0).proposals.find(p => p.id === crossBoth.proposalId);
+  assert.ok(inA, '跨角色画像提案应出现在 char-a 的修改历史里');
+  assert.ok(inB, '跨角色画像提案应出现在 char-b 的修改历史里');
+  assert.deepEqual(inA.evidence_messages.map(m => m.id).sort(), ['msg-a1', 'msg-b1'].sort());
 });

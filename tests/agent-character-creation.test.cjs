@@ -23,7 +23,7 @@ const CARD = {
   name: '青岚', basic_info: '海边书店的店主', personality: '温柔而有好奇心', scenario: '雨天的书店',
   greeting: '进来避避雨吧。', example_dialogue: '你：在看什么？\n青岚：一本航海日记。',
   system_prompt: '保持角色设定', other_info: '喜欢收集旧地图', image_tags: 'blue hair',
-  user_image_tags: '', image_prompt_other_requirements: '  保留完整画面要求😀\n'.repeat(1200),
+  user_image_tags: '', image_prompt_other_requirements: '  保留完整画面要求😀\n'.repeat(1200), alternate_greetings: [],
 };
 
 function setup(t) {
@@ -89,7 +89,7 @@ test('批准只创建一次且完整保留设定，默认配置与手动创建�
   assert.equal(applied.ok, true, applied.error);
   assert.equal(applied.items[0].state, 'applied');
   const created = ctx.db.prepare('SELECT * FROM characters WHERE id = ?').get(proposal.characterId);
-  assert.deepEqual(Object.fromEntries(Object.keys(CARD).map(key => [key, created[key]])), CARD);
+  assert.deepEqual(Object.fromEntries(Object.keys(CARD).map(key => [key, key === 'alternate_greetings' ? JSON.parse(created[key]) : created[key]])), CARD);
   for (const key of Object.keys(old).filter(key => !['id', ...Object.keys(CARD), 'sort_order', 'created_at', 'updated_at'].includes(key))) {
     assert.deepEqual(created[key], old[key], key);
   }
@@ -110,7 +110,7 @@ test('批准只创建一次且完整保留设定，默认配置与手动创建�
 test('未传可选文本补空；拒绝和待批会话删除均不创建角色', t => {
   const ctx = setup(t);
   const first = propose(ctx, { name: '青岚' });
-  assert.deepEqual(first.view.items[0].after, Object.fromEntries(Object.keys(CARD).map(key => [key, key === 'name' ? '青岚' : ''])));
+  assert.deepEqual(first.view.items[0].after, Object.fromEntries(Object.keys(CARD).map(key => [key, key === 'name' ? '青岚' : (key === 'alternate_greetings' ? [] : '')])));
   assert.equal(approve(ctx, first, false).items[0].state, 'rejected');
   const pending = propose(ctx, { name: '青岚' });
   assert.equal(deleteAgentSession(ctx.db, ctx.sessionId, T2), true);

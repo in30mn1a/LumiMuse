@@ -44,26 +44,11 @@ import { LEGACY_STORY_PLOT_TAGS, usesLegacyStoryPlotRules } from '@/lib/story-pl
 import { estimateClientTokens } from '@/lib/token-counter-client';
 import PresetCompatibilityReport from '@/components/ui/PresetCompatibilityReport';
 import AssemblyDebuggerPanel from '@/components/presets/AssemblyDebuggerPanel';
-import type { PromptPreset } from '@/types';
+import type { PresetEntry, PromptPreset } from '@/types';
 
-interface PresetEntry {
-  id: string;
-  preset_id: string;
-  name: string;
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-  is_marker: boolean;
-  marker_key: string | null;
-  is_system_prompt: boolean;
-  injection_position: 0 | 1;
-  injection_depth: number;
-  injection_order: number;
-  forbid_overrides: boolean;
-  injection_trigger?: string[];
-  enabled: boolean;
-  sort_order: number;
+type EditorPresetEntry = Omit<PresetEntry, 'created_at' | 'updated_at'> & {
   token_count?: number;
-}
+};
 
 const KNOWN_TRIGGERS = ['normal', 'regenerate'] as const;
 
@@ -75,14 +60,14 @@ interface Props {
   params: Promise<{ id: string }>;
 }
 
-function normalizeEntry(entry: PresetEntry): PresetEntry {
+function normalizeEntry(entry: EditorPresetEntry): EditorPresetEntry {
   return {
     ...entry,
     injection_trigger: Array.isArray(entry.injection_trigger) ? entry.injection_trigger : [],
   };
 }
 
-function getEntryTokenCount(entry: PresetEntry): number {
+function getEntryTokenCount(entry: EditorPresetEntry): number {
   if (typeof entry.token_count === 'number' && Number.isFinite(entry.token_count)) {
     return entry.token_count;
   }
@@ -90,7 +75,7 @@ function getEntryTokenCount(entry: PresetEntry): number {
 }
 
 function matchesEntryFilters(
-  entry: PresetEntry,
+  entry: EditorPresetEntry,
   query: string,
   roleFilter: RoleFilter,
   statusFilter: StatusFilter,
@@ -125,7 +110,7 @@ const ENTRY_DRAFT_FIELDS = [
   'sort_order',
 ] as const;
 
-function buildEntryDraft(entry: PresetEntry): Partial<PresetEntry> {
+function buildEntryDraft(entry: EditorPresetEntry): Partial<EditorPresetEntry> {
   return {
     name: entry.name,
     content: entry.content,
@@ -138,7 +123,7 @@ function buildEntryDraft(entry: PresetEntry): Partial<PresetEntry> {
   };
 }
 
-function isEntryDraftDirty(draft: Partial<PresetEntry>, initialDraft: Partial<PresetEntry> | null): boolean {
+function isEntryDraftDirty(draft: Partial<EditorPresetEntry>, initialDraft: Partial<EditorPresetEntry> | null): boolean {
   if (!initialDraft) return false;
   return ENTRY_DRAFT_FIELDS.some(field => {
     if (field === 'injection_trigger') {
@@ -162,14 +147,14 @@ function isStripTagEffective(tag: string, legacyMode: boolean): boolean {
 }
 
 interface EntryRowProps {
-  entry: PresetEntry;
+  entry: EditorPresetEntry;
   pending: boolean;
   dragDisabled: boolean;
   filterActive: boolean;
   t: ReturnType<typeof useTranslation>['t'];
-  onToggle: (entry: PresetEntry) => void;
-  onEdit: (entry: PresetEntry) => void;
-  onDelete: (entry: PresetEntry) => void;
+  onToggle: (entry: EditorPresetEntry) => void;
+  onEdit: (entry: EditorPresetEntry) => void;
+  onDelete: (entry: EditorPresetEntry) => void;
 }
 
 function EntryRow({
@@ -329,12 +314,12 @@ export default function PresetDetailPage({ params }: Props) {
   > | null>(null);
   useDocumentTitle('title.promptPresetDetail', preset?.name);
   const [newTagInput, setNewTagInput] = useState('');
-  const [entries, setEntries] = useState<PresetEntry[]>([]);
+  const [entries, setEntries] = useState<EditorPresetEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [editingEntry, setEditingEntry] = useState<PresetEntry | null>(null);
-  const [draft, setDraft] = useState<Partial<PresetEntry>>({});
-  const [initialDraft, setInitialDraft] = useState<Partial<PresetEntry> | null>(null);
+  const [editingEntry, setEditingEntry] = useState<EditorPresetEntry | null>(null);
+  const [draft, setDraft] = useState<Partial<EditorPresetEntry>>({});
+  const [initialDraft, setInitialDraft] = useState<Partial<EditorPresetEntry> | null>(null);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
 
@@ -490,7 +475,7 @@ export default function PresetDetailPage({ params }: Props) {
       });
       setEntries(
         Array.isArray(entriesData.entries)
-          ? (entriesData.entries as PresetEntry[]).map(normalizeEntry)
+          ? (entriesData.entries as EditorPresetEntry[]).map(normalizeEntry)
           : [],
       );
     } catch (err) {
@@ -517,7 +502,7 @@ export default function PresetDetailPage({ params }: Props) {
     };
   }, [load]);
 
-  const toggleEnabled = async (entry: PresetEntry) => {
+  const toggleEnabled = async (entry: EditorPresetEntry) => {
     if (!beginAction(`toggle:${entry.id}`)) return;
     try {
       const res = await fetch(`/api/prompt-presets/${id}/entries/${entry.id}`, {
@@ -534,7 +519,7 @@ export default function PresetDetailPage({ params }: Props) {
     }
   };
 
-  const handleEditClick = (entry: PresetEntry) => {
+  const handleEditClick = (entry: EditorPresetEntry) => {
     withScrollPreserved(() => {
       const nextDraft = buildEntryDraft(entry);
       setEditingEntry(entry);
@@ -601,7 +586,7 @@ export default function PresetDetailPage({ params }: Props) {
     });
   };
 
-  const handleDelete = async (entry: PresetEntry) => {
+  const handleDelete = async (entry: EditorPresetEntry) => {
     if (pendingActionRef.current) return;
     if (!window.confirm(formatTemplate(t('preset.confirmDeleteEntry'), { name: entry.name }))) return;
     if (!beginAction(`delete:${entry.id}`)) return;
@@ -687,7 +672,7 @@ export default function PresetDetailPage({ params }: Props) {
           const err = await res.json().catch(() => ({})) as { error?: unknown };
           throw new Error(typeof err.error === 'string' && err.error ? err.error : `HTTP ${res.status}`);
         }
-        const data = await res.json().catch(() => null) as { entries?: PresetEntry[] } | null;
+        const data = await res.json().catch(() => null) as { entries?: EditorPresetEntry[] } | null;
         if (data && Array.isArray(data.entries)) {
           setEntries(data.entries.map(normalizeEntry));
         }

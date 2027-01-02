@@ -516,6 +516,14 @@ test('/api/auth fails closed with 503 in production when ACCESS_PASSWORD is unse
   assert.equal(getPayload.misconfigured, true);
 });
 
+test('/api/auth POST explains an unusable signing secret instead of crashing', async () => {
+  setAuthEnv();
+  process.env.AUTH_SECRET = 'changeme';
+  const response = await loadAuthRoute().POST(jsonAuthRequest('POST', { password: 'correct-password' }));
+  assert.equal(response.status, 500);
+  assert.match((await jsonPayload(response)).error, /AUTH_SECRET/);
+});
+
 test('ALLOW_UNAUTHENTICATED_PRODUCTION=1 explicitly restores open access in production', async () => {
   clearAuthEnv();
   process.env.NODE_ENV = 'production';

@@ -12,6 +12,7 @@ process.env.AUTH_SECRET = SECRET;
 process.env.ACCESS_PASSWORD = 'auth-token-test-password';
 
 const {
+  assertAuthSigningSecret,
   issueAuthToken,
   verifyAuthToken,
   TOKEN_TTL_MS,
@@ -106,7 +107,7 @@ function withTempCwd(t) {
   return tmpDir;
 }
 
-test('when AUTH_SECRET is unset, generates and persists a 32-byte 0600 secret independent of ACCESS_PASSWORD', async t => {
+test('when AUTH_SECRET is unset, persists a random 32-byte 0600 secret and still revokes sessions on password change', async t => {
   const tmpDir = withTempCwd(t);
   delete process.env.AUTH_SECRET;
   process.env.ACCESS_PASSWORD = 'guessable-password-123';
@@ -139,10 +140,38 @@ test('when AUTH_SECRET is unset, generates and persists a 32-byte 0600 secret in
   assert.equal(await verifyAuthToken(token), true);
   assert.equal(fs.readFileSync(secretPath, 'utf8').trim(), persistedHex);
 
-  // Changing ACCESS_PASSWORD does not invalidate sessions signed with the persisted secret:
+  // Changing ACCESS_PASSWORD signs out sessions created with the old password without rewriting the file:
   process.env.ACCESS_PASSWORD = 'a-completely-different-password';
+  assert.equal(await verifyAuthToken(token), false);
+  assert.equal(await verifyAuthToken(await issueAuthToken()), true);
+  assert.equal(fs.readFileSync(secretPath, 'utf8').trim(), persistedHex);
+});
+
+test('filesystems without hard links publish the secret atomically and never leave an empty file', async t => {
+  const tmpDir = withTempCwd(t);
+  delete process.env.AUTH_SECRET;
+  __resetAuthSecretCacheForTests();
+  const secretPath = path.join(tmpDir, 'data', '.auth-secret');
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('unsupported'), { code: 'EPERM' }); });
+
+  const rename = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('interrupted'), { code: 'EIO' }); });
+  await assert.rejects(() => issueAuthToken(), /interrupted/);
+  assert.deepEqual(fs.readdirSync(path.join(tmpDir, 'data')), [], 'an interrupted publish must leave nothing behind');
+
+  rename.mock.restore();
+  const token = await issueAuthToken();
+  assert.match(fs.readFileSync(secretPath, 'utf8').trim(), /^[0-9a-f]{64}$/);
   __resetAuthSecretCacheForTests();
   assert.equal(await verifyAuthToken(token), true);
+});
+
+test('an empty persisted secret file fails the signing secret check', t => {
+  const tmpDir = withTempCwd(t);
+  delete process.env.AUTH_SECRET;
+  __resetAuthSecretCacheForTests();
+  fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'data', '.auth-secret'), '');
+  assert.throws(() => assertAuthSigningSecret(), /empty or invalid/);
 });
 
 test('explicit AUTH_SECRET overrides the persisted secret file and allows key rotation without changing ACCESS_PASSWORD', async t => {
@@ -158,6 +187,9 @@ test('explicit AUTH_SECRET overrides the persisted secret file and allows key ro
   process.env.AUTH_SECRET = 'explicit-override-secret-alpha-0123456789';
   const tokenFromEnvA = await issueAuthToken();
   assert.equal(await verifyAuthToken(tokenFromEnvA), true);
+  process.env.ACCESS_PASSWORD = 'changed-password';
+  assert.equal(await verifyAuthToken(tokenFromEnvA), true, 'an explicit AUTH_SECRET keeps sessions across password changes');
+  process.env.ACCESS_PASSWORD = 'unchanged-password';
   assert.equal(await verifyAuthToken(tokenFromFile), false, 'AUTH_SECRET must override the persisted secret');
   assert.equal(fs.readFileSync(secretPath, 'utf8').trim(), persistedBefore, 'persisted file must remain untouched');
 

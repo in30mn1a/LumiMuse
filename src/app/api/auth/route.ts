@@ -11,6 +11,7 @@ import {
 } from '@/lib/auth-token';
 import { readJsonObject } from '@/lib/request-json';
 import { bumpAuthMinIat, getAuthMinIat } from '@/lib/settings';
+import { structuredLog } from '@/lib/structured-log';
 
 // 登录请求体上限：4 KiB，防止未认证客户端发送超大 JSON 消耗内存。
 const MAX_AUTH_BODY_BYTES = 4 * 1024;
@@ -252,7 +253,16 @@ export async function POST(request: NextRequest) {
   if (ip) {
     clearAttempts(ip);
   }
-  const token = await issueAuthToken();
+  let token: string;
+  try {
+    token = await issueAuthToken();
+  } catch (error) {
+    structuredLog('error', 'auth.signing_secret_unavailable', { status: 'failed' }, error);
+    return NextResponse.json(
+      { error: '登录签名密钥不可用，请检查 AUTH_SECRET 或 data/.auth-secret' },
+      { status: 500 },
+    );
+  }
   const response = NextResponse.json({ ok: true });
   response.cookies.set(AUTH_COOKIE_NAME, token, {
     httpOnly: true,

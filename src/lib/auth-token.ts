@@ -13,9 +13,9 @@ import path from 'node:path';
  * payload = JSON.stringify({ v: 1, iat: <ms>, nonce: <random> })
  *
  * 设计要点：
- * - 签名密钥与 ACCESS_PASSWORD 彻底解耦，泄漏 cookie 无法用于离线猜解密码
- * - 未设置 AUTH_SECRET 时首次启动自动生成 32 字节随机密钥并持久化为 0600 文件
- * - 显式设置 AUTH_SECRET 会覆盖本地密钥文件，支持独立轮换与多实例共享
+ * - 未设置 AUTH_SECRET 时首次启动自动生成 32 字节随机密钥并持久化为 0600 文件，
+ *   泄漏 cookie 无法用于离线猜解密码；签名时同时混入 ACCESS_PASSWORD，改密码会让旧会话失效
+ * - 显式设置的 AUTH_SECRET 优先于本地密钥文件且不混入密码，支持独立轮换与多实例共享
  * - 服务端无需维护 session 表，重启不丢失会话（除非更换密钥）
  * - 验证使用常量时间比较，避免时序攻击
  */
@@ -177,23 +177,11 @@ function writeSecretFileAtomically(secretPath: string, generatedSecret: string):
         throw new Error('Failed to read existing auth signing secret after concurrent creation');
       }
       if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EXDEV' || code === 'ENOSYS') {
-        try {
-          fs.writeFileSync(secretPath, `${generatedSecret}\n`, {
-            encoding: 'utf8',
-            mode: 0o600,
-            flag: 'wx',
-          });
-          if (process.platform !== 'win32') {
-            fs.chmodSync(secretPath, 0o600);
-          }
-          return generatedSecret;
-        } catch (writeErr) {
-          if ((writeErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-            const winner = readExistingSecretFile(secretPath);
-            if (winner) return winner;
-          }
-          throw writeErr;
-        }
+        // 文件系统不支持硬链接时改用重命名发布：内容已完整写入临时文件，中断不会留下空密钥。
+        const winner = readExistingSecretFile(secretPath);
+        if (winner) return winner;
+        fs.renameSync(tmpPath, secretPath);
+        return generatedSecret;
       }
       throw linkErr;
     }
@@ -232,7 +220,13 @@ function resolveSigningSecret(): string {
     }
     return envSecret;
   }
-  return resolvePersistedSecret();
+  // 混入密码：改 ACCESS_PASSWORD 后，用旧密码登录的会话随之失效；随机密钥仍保证无法离线猜解密码。
+  return `${resolvePersistedSecret()}:${process.env.ACCESS_PASSWORD ?? ''}`;
+}
+
+/** 供就绪检查使用：签名密钥无法读取、创建或内容无效时抛错，避免到登录时才暴露。 */
+export function assertAuthSigningSecret(): void {
+  resolveSigningSecret();
 }
 
 /** 测试专用：清空内存中的密钥缓存。 */
@@ -246,7 +240,7 @@ export function __resetAuthSecretCacheForTests(): void {
  * 获取 HMAC 密钥。
  * 优先使用显式设置的 AUTH_SECRET（校验非空且非占位值）；
  * 未设置时在持久化数据目录（./data/.auth-secret）首次生成并复用 32 字节随机密钥，
- * 不再回退到 ACCESS_PASSWORD。
+ * 并与 ACCESS_PASSWORD 共同派生签名密钥。
  */
 async function getHmacKey(): Promise<CryptoKey> {
   const secret = resolveSigningSecret();

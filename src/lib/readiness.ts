@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
+import { assertAuthSigningSecret, getAuthMode, PRODUCTION_AUTH_MISCONFIGURED_ERROR } from '@/lib/auth-token';
 import { getDb } from '@/lib/db';
 import { structuredLog } from '@/lib/structured-log';
 
@@ -10,6 +11,7 @@ export interface ReadinessChecks {
   generated: boolean;
   avatars: boolean;
   attachments: boolean;
+  auth: boolean;
 }
 
 const PERSISTENT_DIRECTORIES = [
@@ -41,6 +43,7 @@ export async function checkReadiness(): Promise<ReadinessChecks> {
     generated: false,
     avatars: false,
     attachments: false,
+    auth: false,
   };
 
   try {
@@ -49,6 +52,15 @@ export async function checkReadiness(): Promise<ReadinessChecks> {
   } catch (error) {
     // 公开响应只暴露布尔结果；内部脱敏日志记录根因，便于容器诊断。
     logReadinessFailure('database', error);
+  }
+
+  try {
+    const authMode = getAuthMode();
+    if (authMode === 'misconfigured') throw new Error(PRODUCTION_AUTH_MISCONFIGURED_ERROR);
+    if (authMode === 'protected') assertAuthSigningSecret();
+    checks.auth = true;
+  } catch (error) {
+    logReadinessFailure('auth', error);
   }
 
   await Promise.all(PERSISTENT_DIRECTORIES.map(async ([name, directoryPath]) => {

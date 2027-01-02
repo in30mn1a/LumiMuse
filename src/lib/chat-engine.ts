@@ -13,11 +13,10 @@ import { createMemoryTimeCutoffFilter, type MemorySourceMessage } from '@/lib/me
 import { loadWorksCatalogText } from '@/lib/works-catalog';
 import { normalizeCharacterMemoryChatInjectionMode } from '@/lib/memory-runtime-policy';
 import { type ChatTimeContext, resolveCurrentTimeContext } from '@/lib/chat-time';
-import { serializeTypedMessages, parseMessageMetadata } from '@/lib/messages';
-import { getSummaryCoverageIds } from '@/lib/summary-context-tokens';
+import { parseMessageMetadata } from '@/lib/messages';
+import { loadSummaryAwareHistory } from '@/lib/conversation-history';
 import { extractInlinePrompt, stripInlinePrompt } from '@/lib/inline-image-prompt';
 import { extractReplySuggestions, hasReplySuggestionMarker, hideReplySuggestionTail, type ReplySuggestionParseStatus, type ReplySuggestions } from '@/lib/reply-suggestions';
-import type { ChatMessage } from '@/lib/api-client';
 import { stripGeneratedUndesiredContent } from '@/lib/nai-image';
 import {
   createMessageTokenCount,
@@ -143,21 +142,6 @@ export type ChatRunOptions = {
   behaviorPill?: string;
 };
 
-type AssembleOptions = {
-  /**
-   * 只组装真实聊天上下文供派生请求（如快捷回复刷新）使用：
-   * - 不插入 user 消息、不修复 token_count、不改任何 messages / 记忆 usage_count；
-   * - 不附带对话建议指令，只取回最终的 [REPLIES] 由调用方解析；
-   * - 复用历史、总结、记忆（不改 usage_count）、片单、预设与 SPreset 运行时。
-   */
-  ephemeralPrompt?: {
-    queryText?: string;
-    replyInstruction?: string;
-    /** 建议轮即使角色开启建议，也让预设的注入触发器按 normal 评估（刷新接在末尾回复之后）。 */
-    generationType?: 'normal' | 'regenerate';
-  };
-};
-
 type PreparedChatContext = {
   chatSettings: Settings;
   character: Character;
@@ -171,10 +155,7 @@ type PreparedChatContext = {
   webSearchId?: string;
 };
 
-/**
- * 组装真实聊天上下文：runChat 与快捷回复刷新共用同一份历史/总结/记忆/片单/预设组装。
- * persist=true 时与 master 的 runChat 前半段逐字节一致；persist=false 时绝不写库。
- */
+/** 组装本轮聊天上下文（写入用户消息、修复 token、联网搜索、检索记忆与片单、组装预设）。 */
 async function prepareChatContext(
   conversationId: string,
   character: Character,
@@ -183,8 +164,6 @@ async function prepareChatContext(
   settings: Settings,
   callbacks: Pick<ChatEngineCallbacks, 'onSearch'>,
   options: ChatRunOptions | undefined,
-  persist: boolean,
-  ephemeralPrompt?: NonNullable<AssembleOptions['ephemeralPrompt']>,
 ): Promise<PreparedChatContext | null> {
   const db = getDb();
 
@@ -208,7 +187,7 @@ async function prepareChatContext(
   // 而上下文是从 DB 重新读出来的，不从内存补回就永远到不了模型。
   let inlinePromptAttachments: { messageId: string; attachments: MessageAttachment[] } | undefined;
 
-  if (persist && !options?.regenerateAssistantId && !options?.skipUserInsert) {
+  if (!options?.regenerateAssistantId && !options?.skipUserInsert) {
     const userMsgId = crypto.randomUUID().slice(0, 12);
     const now = new Date().toISOString();
     const promptAttachments = options?.attachments || [];
@@ -268,77 +247,20 @@ async function prepareChatContext(
     : insertAfterUserMessage
       ? { seq: insertAfterUserMessage.seq, inclusive: true as const }
       : undefined;
-  const historyUpperSql = historyUpperBound
-    ? (historyUpperBound.inclusive ? 'AND seq <= ?' : 'AND seq < ?')
-    : '';
-  const summaryUpperSql = historyUpperBound
-    ? (historyUpperBound.inclusive ? 'AND seq <= ?' : 'AND seq < ?')
-    : '';
-
-  // 正常聊天定位全局最后一条 summary；分支生成则只取锚点之前的 summary，且不把锚点之后的消息送入上下文。
-  const summarySql = `
-    SELECT id, seq, metadata
-    FROM messages
-    WHERE ${scope.sql}
-      ${summaryUpperSql}
-      AND CASE WHEN json_valid(metadata)
-               THEN json_extract(metadata, '$.isSummary') = 1
-               ELSE 0 END
-    ORDER BY seq DESC
-    LIMIT 1
-  `;
-  const lastSummary = (historyUpperBound
-    ? db.prepare(summarySql).get(...scope.params, historyUpperBound.seq)
-    : db.prepare(summarySql).get(...scope.params)) as { id: string; seq: number; metadata: string } | undefined;
-  const coveredIds = lastSummary ? getSummaryCoverageIds(lastSummary.metadata) : undefined;
-  const historyFilterSql = lastSummary && coveredIds
-    ? `AND (
-        id = ?
-        OR (
-          COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.isSummary') END, 0) != 1
-          AND id NOT IN (SELECT value FROM json_each(?))
-        )
-      )`
-    : lastSummary
-      ? 'AND seq >= ?'
-      : '';
-  const historySql = [
-    `SELECT * FROM messages WHERE ${scope.sql}`,
-    historyFilterSql,
-    historyUpperSql,
-    `ORDER BY ${ascendingMessageOrder}`,
-  ].filter(Boolean).join(' ');
-  const historyParams: Array<string | number> = [...scope.params];
-  if (lastSummary && coveredIds) {
-    historyParams.push(lastSummary.id, JSON.stringify(coveredIds));
-  } else if (lastSummary) {
-    historyParams.push(lastSummary.seq);
-  }
-  if (historyUpperBound) historyParams.push(historyUpperBound.seq);
-  let history = serializeTypedMessages(
-    db.prepare(historySql).all(...historyParams) as Message[]
-  );
-  if (coveredIds && lastSummary) {
-    // 总结在等待期间可能被尾插；按实际覆盖ID保留并发消息，且把总结放在未覆盖历史之前。
-    const summary = history.find(message => message.id === lastSummary.id);
-    const uncovered = history.filter(message => message.id !== lastSummary.id && !message.metadata.isSummary);
-    history = summary ? [summary, ...uncovered] : uncovered;
-  }
+  const history = loadSummaryAwareHistory(db, scope, ascendingMessageOrder, historyUpperBound);
   const tokenRepairs: Array<{ id: string; tokenCount: number; metadataJson: string }> = [];
   const storedContextMessages = history.map(message => {
     const resolved = resolveMessageTokenCount(message);
     if (resolved.reused) return message;
     const metadata = metadataWithTokenCountProvenance(message.metadata, resolved.provenance);
-    if (persist) {
-      tokenRepairs.push({
-        id: message.id,
-        tokenCount: resolved.tokenCount,
-        metadataJson: JSON.stringify(metadata),
-      });
-    }
+    tokenRepairs.push({
+      id: message.id,
+      tokenCount: resolved.tokenCount,
+      metadataJson: JSON.stringify(metadata),
+    });
     return { ...message, token_count: resolved.tokenCount, metadata };
   });
-  if (persist && tokenRepairs.length > 0) {
+  if (tokenRepairs.length > 0) {
     const repairTokenCount = db.prepare(
       'UPDATE messages SET token_count = ?, metadata = ? WHERE id = ?',
     );
@@ -363,7 +285,7 @@ async function prepareChatContext(
 
   // 触发本轮回复的用户消息：新消息、或重新生成/插入回复所对应的那条。联网资料挂在它上面。
   const replyTargetUserId = contextMessages.findLast(message => message.role === 'user')?.id;
-  if (persist && options?.webSearch && replyTargetUserId) {
+  if (options?.webSearch && replyTargetUserId) {
     callbacks.onSearch?.({ status: 'searching' });
     try {
       // 惰性导入：未开启联网的聊天不加载搜索模块。
@@ -427,8 +349,7 @@ async function prepareChatContext(
     : undefined;
   if (chatSettings.memory_inject) {
     // 重新生成时 userContent 为空，改用最近几条消息内容作为相关性查询
-    const queryText = ephemeralPrompt?.queryText
-      || userContent
+    const queryText = userContent
       || contextMessages.slice(-4).map(m => m.content).join(' ');
     try {
       // 记忆包预算额外受当前 context_window 钳制:不超过「可用预算(context_window - max_tokens)」的一半,
@@ -446,7 +367,6 @@ async function prepareChatContext(
         settings: retrievalSettings,
         memoryFilter,
         profileCutoff: memoryCutoff && { ...memoryCutoff, lookupSourceMessage },
-        ...(persist ? {} : { deps: { markMemoriesUsed: () => {} } }),
       });
       if (workingMemoryPackage.mode === 'full' && memoryBudgetCap > 0 && workingMemoryPackage.tokenCount > memoryBudgetCap) {
         structuredLog('warn', 'memory.full_inject_oversize', {
@@ -514,13 +434,12 @@ async function prepareChatContext(
   const isLatestAssistant = !historicalMessage
     || !db.prepare(`SELECT 1 FROM messages WHERE ${scope.sql} AND seq > ? AND role IN ('user', 'assistant') LIMIT 1`)
       .get(...scope.params, historicalMessage.seq);
-  const requestSuggestions = !ephemeralPrompt
-    && Boolean(character.reply_suggestions_enabled)
+  const requestSuggestions = Boolean(character.reply_suggestions_enabled)
     && isLatestAssistant;
   const prompt = await assembleChatPrompt({
     character: {
       ...character,
-      reply_suggestions_enabled: ephemeralPrompt ? false : requestSuggestions,
+      reply_suggestions_enabled: requestSuggestions,
     },
     messages: contextMessages,
     settings: chatSettings,
@@ -529,9 +448,8 @@ async function prepareChatContext(
     timeContext: effectiveTimeContext,
     worksCatalogText,
     behaviorPill: options?.behaviorPill,
-    generationType: ephemeralPrompt?.generationType ?? (options?.regenerateAssistantId ? 'regenerate' : 'normal'),
+    generationType: options?.regenerateAssistantId ? 'regenerate' : 'normal',
     signal: options?.signal,
-    ...(ephemeralPrompt?.replyInstruction !== undefined ? { spresetReplyInstructionOverride: ephemeralPrompt.replyInstruction } : {}),
   });
   if (!prompt) return null;
 
@@ -550,92 +468,6 @@ async function prepareChatContext(
 }
 
 class ChatTargetMessageError extends Error {}
-
-/**
- * 非持久化的聊天上下文快照：与 runChat 共用历史、总结、记忆、片单、预设与 SPreset 组装，
- * 但不写入 user 消息、不修复 token_count、不改动记忆 usage_count、也不附加角色自带建议指令。
- * 仅供快捷回复刷新等派生请求使用。
- */
-export async function buildChatPromptSnapshot(
-  conversationId: string,
-  settings: Settings,
-  options?: { signal?: AbortSignal; timeContext?: ChatTimeContext; instruction?: string },
-): Promise<{
-  messages: ChatMessage[] | null;
-  runPlugin: NonNullable<Awaited<ReturnType<typeof assembleChatPrompt>>>['runPlugin'] | null;
-  chatSettings: Settings;
-  character: Character;
-  storyPlotStrip: boolean;
-  stripTags: string[];
-} | null> {
-  const db = getDb();
-  const conversation = db.prepare('SELECT character_id FROM conversations WHERE id = ?').get(conversationId) as { character_id: string } | undefined;
-  if (!conversation) return null;
-  const character = db.prepare('SELECT * FROM characters WHERE id = ?').get(conversation.character_id) as Character | undefined;
-  if (!character) return null;
-
-  const instruction = options?.instruction ?? '';
-  const prepared = await prepareChatContext(
-    conversationId,
-    character,
-    conversation.character_id,
-    '',
-    settings,
-    {},
-    { signal: options?.signal, timeContext: options?.timeContext },
-    false,
-    {
-      generationType: 'normal',
-      replyInstruction: instruction,
-    },
-  );
-  if (!prepared) return null;
-
-  const { prompt, contextMessages, chatSettings } = prepared;
-  if (prompt.runPlugin || !instruction) {
-    return {
-      messages: prompt.runPlugin ? null : prompt.messages,
-      runPlugin: prompt.runPlugin,
-      chatSettings,
-      character: prepared.character,
-      storyPlotStrip: prompt.storyPlotStrip,
-      stripTags: prompt.stripTags,
-    };
-  }
-
-  // 非 SPreset 运行时路径：对话末尾就是角色刚说完的台词时，紧接一条临时 user 发出建议指令，
-  // 避免把指令塞进更早的 user、中间隔一整段角色台词；若末尾是预设预填或工具序列，则走通用挂载保护协议结构。
-  const lastMessage = prompt.messages.at(-1);
-  const lastNonSystemHistory = contextMessages.findLast(message => message.role !== 'system');
-  const endsWithHistoryAssistant = Boolean(
-    lastMessage
-    && lastNonSystemHistory
-    && lastMessage.role === 'assistant'
-    && lastNonSystemHistory.role === 'assistant'
-    && typeof lastMessage.content === 'string'
-    && lastMessage.content.includes(lastNonSystemHistory.content),
-  );
-  let messages: ChatMessage[];
-  if (endsWithHistoryAssistant) {
-    messages = [...prompt.messages, { role: 'user', content: instruction }];
-  } else {
-    const { withReplyInstruction } = await import('@/lib/spreset/runtime');
-    const adjusted = withReplyInstruction({
-      request: { messages: prompt.messages.map(message => ({ ...message })) },
-      replyInstruction: instruction,
-    });
-    messages = Array.isArray(adjusted.messages) ? (adjusted.messages as ChatMessage[]) : prompt.messages;
-  }
-
-  return {
-    messages,
-    runPlugin: null,
-    chatSettings,
-    character: prepared.character,
-    storyPlotStrip: prompt.storyPlotStrip,
-    stripTags: prompt.stripTags,
-  };
-}
 
 export async function runChat(
   conversationId: string,
@@ -660,7 +492,7 @@ export async function runChat(
   let prepared: PreparedChatContext | null;
   try {
     prepared = await prepareChatContext(
-      conversationId, character, conversation.character_id, userContent, settings, callbacks, options, true,
+      conversationId, character, conversation.character_id, userContent, settings, callbacks, options,
     );
   } catch (error) {
     if (error instanceof ChatTargetMessageError) {
@@ -673,7 +505,6 @@ export async function runChat(
 
   const {
     prompt,
-    scope,
     requestSuggestions,
     lastMemoryInjection,
     lastWorksCatalogInjection,

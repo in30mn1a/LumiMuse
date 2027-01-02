@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -61,11 +62,10 @@ Module._load = function load(request, parent, isMain) {
 const ChatInput = require(path.join(root, 'src/components/chat/ChatInput.tsx')).default;
 const ChatMessageList = require(path.join(root, 'src/components/chat/ChatMessageList.tsx')).default;
 
-test.after(() => {
-  cleanup();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._load = originalLoad;
   Module._resolveFilename = originalResolveFilename;
-  restoreDom();
 });
 
 function baseListProps(overrides = {}) {

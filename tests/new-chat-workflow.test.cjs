@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,9 +102,8 @@ test.afterEach(() => {
   chatRuntimeStore.reset();
 });
 
-test.after(() => {
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
 });
 
 test('useNewChat validates the conversation shape before mutating visible state', async () => {

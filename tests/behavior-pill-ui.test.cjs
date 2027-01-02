@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 // 行为药丸前端（规格 .claude/specs/behavior-pill）：store、请求收尾、输入框、面板、ChatView 接线。
 // DOM 断言一律比较布尔值或字符串：assert.equal 直接比较节点失败时会吃掉几十 GB 内存。
@@ -172,11 +173,10 @@ test.afterEach(() => {
   console.error = originalConsoleError;
   require(path.join(root, 'src/lib/chat-runtime-store.ts')).chatRuntimeStore.reset();
 });
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 // ── store ────────────────────────────────────────────────────────────────

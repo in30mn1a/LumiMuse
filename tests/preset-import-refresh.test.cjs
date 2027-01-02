@@ -7,6 +7,7 @@ const ts = require('typescript');
 const React = require('react');
 const Database = require('better-sqlite3');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const { act, cleanup, render, fireEvent, waitFor } = require('@testing-library/react');
@@ -69,11 +70,10 @@ test.afterEach(async () => {
   delete global.fetch;
   navigation.length = 0;
 });
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolve;
   Module._load = originalLoad;
-  restoreDom();
-  delete global.IS_REACT_ACT_ENVIRONMENT;
 });
 
 test('v3 import refreshes both real editor preset fields without losing the editable draft', async context => {

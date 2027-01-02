@@ -98,6 +98,7 @@ function clearUiModules() {
   clearModules([
     LIGHTBOX_MODULE,
     GALLERY_MODULE,
+    'src/lib/image-zip-download.ts',
     INPUT_MODULE,
     CHATVIEW_MODULE,
     'src/components/chat/ImageGenCard.tsx',

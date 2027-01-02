@@ -1436,6 +1436,258 @@ test('real db migration backfills memory task diagnostic columns on legacy table
   assert.equal(row.started_at, '2026-06-05T00:01:00.000Z');
 });
 
+test('real db migration creates memory_task_scopes, indexes, triggers, and backfills existing tasks', t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-task-scopes-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const dataDir = path.join(tempDir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const legacyDb = new Database(path.join(dataDir, 'lumimuse.db'));
+  try {
+    legacyDb.exec(`
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        metadata TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        seq INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE memory_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        character_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        message_ids TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending',
+        merge_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO messages (id, conversation_id, role, content, seq)
+      VALUES
+        ('m-parent-1', 'conv-parent', 'user', 'hello', 1),
+        ('m-parent-2', 'conv-parent', 'assistant', 'hi', 2),
+        ('m-child-3', 'conv-child', 'user', 'branch', 3);
+      INSERT INTO memory_tasks (
+        character_id, conversation_id, message_ids, status, merge_count, created_at, updated_at
+      ) VALUES (
+        'char-a',
+        'conv-child',
+        '["m-parent-2","m-parent-1","m-child-3"]',
+        'done',
+        2,
+        '2026-06-05T00:00:00.000Z',
+        '2026-06-05T00:01:00.000Z'
+      );
+    `);
+  } finally {
+    legacyDb.close();
+  }
+
+  const db = loadRealDbInTempDir(tempDir);
+  try {
+    const indexes = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('memory_tasks', 'memory_task_scopes')"
+    ).all().map(row => row.name);
+    assert.ok(indexes.includes('idx_memory_tasks_conversation_updated'));
+    assert.ok(indexes.includes('idx_memory_tasks_conversation_active'));
+    assert.ok(indexes.includes('idx_memory_task_scopes_task'));
+    assert.ok(indexes.includes('idx_memory_task_scopes_cross'));
+
+    const triggers = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'memory_tasks'"
+    ).all().map(row => row.name);
+    assert.ok(triggers.includes('memory_tasks_scopes_ai'));
+    assert.ok(triggers.includes('memory_tasks_scopes_au'));
+    assert.ok(triggers.includes('memory_tasks_scopes_ad'));
+
+    const backfilled = db.prepare(
+      'SELECT task_id, conversation_id, min_seq, is_cross FROM memory_task_scopes ORDER BY conversation_id ASC'
+    ).all();
+    assert.deepEqual(backfilled, [
+      { task_id: 1, conversation_id: 'conv-child', min_seq: 3, is_cross: 0 },
+      { task_id: 1, conversation_id: 'conv-parent', min_seq: 1, is_cross: 1 },
+    ]);
+
+    // 验证触发器同步 INSERT / UPDATE OF message_ids / DELETE
+    const inserted = db.prepare(`
+      INSERT INTO memory_tasks (
+        character_id, conversation_id, message_ids, status, merge_count, created_at, updated_at
+      ) VALUES (
+        'char-a', 'conv-parent', '["m-parent-2"]', 'pending', 0,
+        '2026-06-05T00:02:00.000Z', '2026-06-05T00:02:00.000Z'
+      )
+    `).run();
+    const taskId = Number(inserted.lastInsertRowid);
+    assert.deepEqual(
+      db.prepare('SELECT conversation_id, min_seq, is_cross FROM memory_task_scopes WHERE task_id = ? ORDER BY conversation_id').all(taskId),
+      [{ conversation_id: 'conv-parent', min_seq: 2, is_cross: 0 }],
+    );
+
+    db.prepare('UPDATE memory_tasks SET message_ids = ? WHERE id = ?').run('["m-child-3"]', taskId);
+    assert.deepEqual(
+      db.prepare('SELECT conversation_id, min_seq, is_cross FROM memory_task_scopes WHERE task_id = ? ORDER BY conversation_id').all(taskId),
+      [{ conversation_id: 'conv-child', min_seq: 3, is_cross: 1 }],
+    );
+
+    db.prepare('DELETE FROM memory_tasks WHERE id = ?').run(taskId);
+    assert.deepEqual(
+      db.prepare('SELECT conversation_id, min_seq, is_cross FROM memory_task_scopes WHERE task_id = ?').all(taskId),
+      [],
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('/api/memory-tasks GET uses indexes without scanning memory_tasks and caches PRAGMA table_info', async t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-indexed-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const db = loadRealDbInTempDir(tempDir);
+  try {
+    db.prepare("INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝')").run();
+    db.prepare(`
+      INSERT INTO conversations (id, character_id, title, parent_id, parent_seq_end)
+      VALUES
+        ('conv-parent-idx', 'char-a', 'Parent', NULL, NULL),
+        ('conv-child-idx', 'char-a', 'Child', 'conv-parent-idx', 2),
+        ('conv-other-idx', 'char-a', 'Other', NULL, NULL)
+    `).run();
+    db.prepare(`
+      INSERT INTO messages (id, conversation_id, role, content, seq)
+      VALUES
+        ('idx-p1', 'conv-parent-idx', 'user', 'p1', 1),
+        ('idx-p2', 'conv-parent-idx', 'assistant', 'p2', 2),
+        ('idx-p3', 'conv-parent-idx', 'user', 'p3', 3),
+        ('idx-c3', 'conv-child-idx', 'user', 'c3', 3)
+    `).run();
+
+    const insertTask = db.prepare(`
+      INSERT INTO memory_tasks (
+        character_id, conversation_id, message_ids, status, merge_count,
+        started_at, created_at, updated_at
+      ) VALUES ('char-a', ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const parentVisibleTask = insertTask.run(
+      'conv-parent-idx',
+      JSON.stringify(['idx-p1', 'idx-p2']),
+      'processing',
+      4,
+      new Date().toISOString(),
+      '2026-08-23T00:00:02.000Z',
+      '2026-08-23T00:00:03.000Z',
+    );
+    insertTask.run(
+      'conv-child-idx',
+      JSON.stringify(['idx-c3']),
+      'done',
+      1,
+      null,
+      '2026-08-23T00:00:00.000Z',
+      '2026-08-23T00:00:01.000Z',
+    );
+    insertTask.run(
+      'conv-parent-idx',
+      JSON.stringify(['idx-p3']),
+      'processing',
+      99,
+      new Date().toISOString(),
+      '2026-08-23T00:00:04.000Z',
+      '2026-08-23T00:00:05.000Z',
+    );
+    insertTask.run(
+      'conv-other-idx',
+      JSON.stringify(['idx-c3']),
+      'done',
+      5,
+      null,
+      '2026-08-23T00:00:01.000Z',
+      '2026-08-23T00:00:02.000Z',
+    );
+
+    let pragmaCalls = 0;
+    const capturedQueries = [];
+    const recordingDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return sql => {
+            if (/PRAGMA\s+table_info\(memory_tasks\)/i.test(sql)) {
+              pragmaCalls += 1;
+            }
+            const stmt = target.prepare(sql);
+            if (/FROM\s+memory_tasks|FROM\s+memory_task_scopes|CROSS\s+JOIN\s+memory_tasks/i.test(sql)) {
+              return new Proxy(stmt, {
+                get(stmtTarget, stmtProp) {
+                  if (stmtProp === 'get' || stmtProp === 'all') {
+                    return (...params) => {
+                      capturedQueries.push({ sql, params });
+                      return stmtTarget[stmtProp](...params);
+                    };
+                  }
+                  const val = Reflect.get(stmtTarget, stmtProp);
+                  return typeof val === 'function' ? val.bind(stmtTarget) : val;
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const route = loadRoute(recordingDb);
+
+    // 1. 首次轮询：应命中祖先可见的 processing 任务，而不是未来的 p3 或旧的 child done 任务
+    const firstPayload = await (await route.GET(request(
+      'http://test.local/api/memory-tasks?conversation_id=conv-child-idx'
+    ))).json();
+    assert.equal(firstPayload.status, 'processing');
+    assert.equal(firstPayload.mergeCount, 4);
+
+    // 验证所有执行过的 memory_tasks / memory_task_scopes 查询都走了索引，无全表扫描
+    assert.ok(capturedQueries.length >= 3, 'should capture direct, scope, and candidate verification queries');
+    for (const { sql, params } of capturedQueries) {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(step => step.detail).join('\n');
+      assert.doesNotMatch(plan, /SCAN (?:task|memory_tasks|memory_task_scopes)\b/, `${sql}\n${plan}`);
+      assert.doesNotMatch(plan, /idx_messages_conversation/, `${sql}\n${plan}`);
+      if (/visible_message/.test(sql)) {
+        assert.match(plan, /SEARCH visible_message USING (?:INDEX sqlite_autoindex_messages_1|PRIMARY KEY) \(id=\?\)/, plan);
+      }
+    }
+
+    // 2. 再次轮询：PRAGMA table_info(memory_tasks) 仅应执行一次（WeakMap 缓存生效）
+    db.prepare(`
+      UPDATE memory_tasks
+      SET status = 'done', updated_at = '2026-08-23T00:00:06.000Z'
+      WHERE id = ?
+    `).run(parentVisibleTask.lastInsertRowid);
+
+    const secondPayload = await (await route.GET(request(
+      'http://test.local/api/memory-tasks?conversation_id=conv-child-idx'
+    ))).json();
+    assert.equal(secondPayload.status, 'done');
+    assert.equal(secondPayload.mergeCount, 4);
+    assert.equal(secondPayload.updatedAt, '2026-08-23T00:00:06.000Z');
+    assert.equal(pragmaCalls, 1, 'PRAGMA table_info(memory_tasks) must be cached across polls');
+
+    // 3. 删除祖先任务引用的消息后，visible_message 复核应过滤掉陈旧候选并回退到跨对话任务
+    db.prepare("DELETE FROM messages WHERE id IN ('idx-p1', 'idx-p2')").run();
+    const afterDeletePayload = await (await route.GET(request(
+      'http://test.local/api/memory-tasks?conversation_id=conv-child-idx'
+    ))).json();
+    assert.equal(afterDeletePayload.status, 'done');
+    assert.equal(afterDeletePayload.mergeCount, 5);
+    assert.equal(afterDeletePayload.updatedAt, '2026-08-23T00:00:02.000Z');
+    assert.equal(pragmaCalls, 1, 'PRAGMA table_info(memory_tasks) remains cached on subsequent polls');
+  } finally {
+    db.close();
+  }
+});
+
 test('memory-queue keeps legacy task rows usable when diagnostic columns are absent', async () => {
   // 旧库可无 retry_count/error_message/started_at，但 claim/lease 列由 migrate 保证存在；
   // 此处模拟「有 claim 列、无部分诊断列」的最小可用表。

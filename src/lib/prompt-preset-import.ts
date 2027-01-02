@@ -43,7 +43,7 @@ import {
   hasSpresetProtocol,
   planSpresetCompat,
 } from '@/lib/spreset-protocol';
-import { PresetImportReport, PresetImportWarning, PresetMarkerKey } from '@/types';
+import { PresetImportReport, PresetImportWarning, PresetMarkerKey, SerializedPresetEntry } from '@/types';
 
 /** 酒馆内建 marker → LumiMuse 核心 marker 的映射（Q3 + 扩展）。 */
 const CORE_MARKER_MAP: Record<string, PresetMarkerKey> = {
@@ -98,22 +98,7 @@ interface RawLumiMusePreset {
   entries: RawLumiMusePresetEntry[];
 }
 
-interface RawLumiMusePresetEntry {
-  id?: string;
-  name: string;
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-  is_marker: boolean;
-  marker_key: PresetMarkerKey | null;
-  is_system_prompt: boolean;
-  injection_position: 0 | 1;
-  injection_depth: number;
-  injection_order: number;
-  forbid_overrides: boolean;
-  injection_trigger: string[];
-  enabled: boolean;
-  sort_order: number;
-}
+type RawLumiMusePresetEntry = SerializedPresetEntry;
 
 /** 解析 role 字符串到 LumiMuse schema 三值；不识别时默认 user（酒馆原生条目米田多数是 user）。 */
 function normalizeRole(raw: unknown): 'system' | 'user' | 'assistant' {

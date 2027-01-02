@@ -109,15 +109,24 @@ function createArchiveRouteDb() {
   return db;
 }
 
-function insertMemory(db, id) {
+function insertMemory(db, id, options = {}) {
+  const {
+    characterId = 'char-a',
+    category = '话题历史',
+    content = `待归档记忆 ${id}`,
+    status = 'active',
+    metadata = {},
+    createdAt = '2026-06-04T00:00:00.000Z',
+    updatedAt = '2026-06-04T00:00:00.000Z',
+  } = options;
   db.prepare(`
     INSERT INTO memories (
       id, character_id, category, content, confidence, tags, source_msg_ids,
       memory_kind, importance, emotional_weight, status, pinned, last_used_at,
       usage_count, metadata, created_at, updated_at
     )
-    VALUES (?, 'char-a', '话题历史', ?, 0.8, '[]', '[]', 'general', 0.45, 0, 'active', 0, NULL, 0, '{}', ?, ?)
-  `).run(id, `待归档记忆 ${id}`, '2026-06-04T00:00:00.000Z', '2026-06-04T00:00:00.000Z');
+    VALUES (?, ?, ?, ?, 0.8, '[]', '[]', 'general', 0.45, 0, ?, 0, NULL, 0, ?, ?, ?)
+  `).run(id, characterId, category, content, status, JSON.stringify(metadata), createdAt, updatedAt);
 }
 
 function archiveRouteWithIndex(db, t) {
@@ -490,4 +499,318 @@ test('/api/memory-archive execute flags covered memories that can no longer be a
   assert.equal((await missing.json()).code, 'COVERED_NOT_ARCHIVABLE');
 
   assert.deepEqual(memoryStatuses(db), { 'mem-a': 'active', 'mem-b': 'superseded' });
+});
+
+test('/api/memory-archive cleanup_orphaned returns a no-op response when no orphaned archived summary exists', async t => {
+  const db = createArchiveRouteDb();
+  const { route } = archiveRouteWithIndex(db, t);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-b', '其他角色')").run();
+
+  insertMemory(db, 'active-regular');
+  insertMemory(db, 'active-summary', {
+    status: 'active',
+    metadata: { archiveRole: 'summary', archiveBatchId: 'batch-active' },
+  });
+  insertMemory(db, 'archived-covered', {
+    status: 'archived',
+    metadata: { archiveBatchId: 'batch-active', summarizedBy: 'active-summary' },
+  });
+  insertMemory(db, 'other-char-orphan', {
+    characterId: 'char-b',
+    status: 'archived',
+    metadata: { archiveRole: 'summary', archiveBatchId: 'batch-other' },
+  });
+
+  const before = memoryStatuses(db);
+  const response = await route.POST(jsonRequest({
+    action: 'cleanup_orphaned',
+    character_id: 'char-a',
+  }));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload, { ok: true, cleaned: 0, message: '没有残留的归档摘要' });
+  assert.deepEqual(memoryStatuses(db), before);
+});
+
+test('/api/memory-archive cleanup_orphaned transactionally deletes only archived summaries for the requested character', async t => {
+  const db = createArchiveRouteDb();
+  const { route } = archiveRouteWithIndex(db, t);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-b', '其他角色')").run();
+
+  insertMemory(db, 'orphan-a1', {
+    status: 'archived',
+    metadata: { archiveRole: 'summary', archiveBatchId: 'batch-orphan-1' },
+  });
+  insertMemory(db, 'orphan-a2', {
+    status: 'archived',
+    metadata: { archiveRole: 'summary', archiveBatchId: 'batch-orphan-2' },
+  });
+  insertMemory(db, 'active-summary-a', {
+    status: 'active',
+    metadata: { archiveRole: 'summary', archiveBatchId: 'batch-active' },
+  });
+  insertMemory(db, 'archived-covered-a', {
+    status: 'archived',
+    metadata: { archiveBatchId: 'batch-active', summarizedBy: 'active-summary-a' },
+  });
+  insertMemory(db, 'active-regular-a');
+  insertMemory(db, 'orphan-b1', {
+    characterId: 'char-b',
+    status: 'archived',
+    metadata: { archiveRole: 'summary', archiveBatchId: 'batch-orphan-b' },
+  });
+
+  const before = memoryStatuses(db);
+  db.exec(`
+    CREATE TRIGGER fail_orphan_delete BEFORE DELETE ON memories
+    WHEN OLD.id = 'orphan-a2'
+    BEGIN
+      SELECT RAISE(ABORT, 'orphan delete failed');
+    END;
+  `);
+
+  await assert.rejects(
+    () => route.POST(jsonRequest({ action: 'cleanup_orphaned', character_id: 'char-a' })),
+    /orphan delete failed/,
+  );
+  assert.deepEqual(memoryStatuses(db), before, 'failed transaction must roll back earlier deletions');
+
+  db.exec('DROP TRIGGER fail_orphan_delete');
+  const response = await route.POST(jsonRequest({
+    action: 'cleanup_orphaned',
+    character_id: 'char-a',
+  }));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload, { ok: true, cleaned: 2 });
+  assert.deepEqual(memoryStatuses(db), {
+    'active-regular-a': 'active',
+    'active-summary-a': 'active',
+    'archived-covered-a': 'archived',
+    'orphan-b1': 'archived',
+  });
+});
+
+test('/api/memory-archive batch_details validates required batch_id', async t => {
+  const db = createArchiveRouteDb();
+  const { route } = archiveRouteWithIndex(db, t);
+
+  for (const body of [
+    { action: 'batch_details', character_id: 'char-a' },
+    { action: 'batch_details', character_id: 'char-a', batch_id: '   ' },
+  ]) {
+    const response = await route.POST(jsonRequest(body));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'batch_id is required for batch_details' });
+  }
+});
+
+test('/api/memory-archive batch_details returns covered rows newest first, matching summary, and enforces batch and character isolation', async t => {
+  const db = createArchiveRouteDb();
+  const { route } = archiveRouteWithIndex(db, t);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-b', '其他角色')").run();
+
+  insertMemory(db, 'cov-oldest', {
+    status: 'archived',
+    updatedAt: '2026-06-04T01:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-1', summarizedBy: 'sum-1' },
+  });
+  insertMemory(db, 'cov-newest', {
+    category: '偏好习惯',
+    content: '最新覆盖记忆',
+    status: 'summarized',
+    updatedAt: '2026-06-04T03:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-1', summarizedBy: 'sum-1' },
+  });
+  insertMemory(db, 'cov-middle', {
+    status: 'archived',
+    updatedAt: '2026-06-04T02:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-1', summarizedBy: 'sum-1' },
+  });
+  insertMemory(db, 'missing-summarized-by', {
+    status: 'archived',
+    updatedAt: '2026-06-04T04:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-1' },
+  });
+  insertMemory(db, 'sum-1', {
+    status: 'active',
+    content: '批次1归档摘要',
+    metadata: { archiveBatchId: 'batch-1', archiveRole: 'summary' },
+  });
+
+  insertMemory(db, 'cov-other-batch', {
+    status: 'archived',
+    updatedAt: '2026-06-04T05:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-2', summarizedBy: 'sum-2' },
+  });
+  insertMemory(db, 'sum-2', {
+    status: 'active',
+    content: '批次2归档摘要',
+    metadata: { archiveBatchId: 'batch-2', archiveRole: 'summary' },
+  });
+
+  insertMemory(db, 'cov-other-char', {
+    characterId: 'char-b',
+    status: 'archived',
+    updatedAt: '2026-06-04T06:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-1', summarizedBy: 'sum-other-char' },
+  });
+  insertMemory(db, 'sum-other-char', {
+    characterId: 'char-b',
+    status: 'active',
+    content: '其他角色摘要',
+    metadata: { archiveBatchId: 'batch-1', archiveRole: 'summary' },
+  });
+
+  const response = await route.POST(jsonRequest({
+    action: 'batch_details',
+    character_id: 'char-a',
+    batch_id: 'batch-1',
+  }));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload, {
+    ok: true,
+    batch_id: 'batch-1',
+    covered: [
+      { id: 'cov-newest', category: '偏好习惯', content: '最新覆盖记忆', status: 'summarized' },
+      { id: 'cov-middle', category: '话题历史', content: '待归档记忆 cov-middle', status: 'archived' },
+      { id: 'cov-oldest', category: '话题历史', content: '待归档记忆 cov-oldest', status: 'archived' },
+    ],
+    summary: { id: 'sum-1', content: '批次1归档摘要' },
+  });
+});
+
+test('/api/memory-archive batch_details returns null summary when the batch has no summary row', async t => {
+  const db = createArchiveRouteDb();
+  const { route } = archiveRouteWithIndex(db, t);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-b', '其他角色')").run();
+
+  insertMemory(db, 'cov-no-summary', {
+    status: 'archived',
+    updatedAt: '2026-06-04T02:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-no-summary', summarizedBy: 'deleted-sum' },
+  });
+  insertMemory(db, 'other-char-summary', {
+    characterId: 'char-b',
+    status: 'active',
+    content: '其他角色同名批次摘要',
+    metadata: { archiveBatchId: 'batch-no-summary', archiveRole: 'summary' },
+  });
+
+  const response = await route.POST(jsonRequest({
+    action: 'batch_details',
+    character_id: 'char-a',
+    batch_id: 'batch-no-summary',
+  }));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload, {
+    ok: true,
+    batch_id: 'batch-no-summary',
+    covered: [
+      { id: 'cov-no-summary', category: '话题历史', content: '待归档记忆 cov-no-summary', status: 'archived' },
+    ],
+    summary: null,
+  });
+});
+
+test('/api/memory-archive GET validates character_id, lists character-scoped undoable batches, and sanitizes DB errors', async t => {
+  const db = createArchiveRouteDb();
+  const { route } = archiveRouteWithIndex(db, t);
+  db.prepare("INSERT INTO characters (id, name) VALUES ('char-b', '其他角色')").run();
+
+  for (const url of [
+    'http://test.local/api/memory-archive',
+    'http://test.local/api/memory-archive?character_id=%20%20',
+  ]) {
+    const missingRes = await route.GET(jsonRequest(null, url));
+    assert.equal(missingRes.status, 400);
+    assert.deepEqual(await missingRes.json(), { error: 'character_id is required' });
+  }
+
+  insertMemory(db, 'regular-a');
+  insertMemory(db, 'sum-old', {
+    content: '旧批次摘要',
+    metadata: { archiveBatchId: 'batch-old', archiveRole: 'summary' },
+  });
+  insertMemory(db, 'cov-old-1', {
+    status: 'archived',
+    updatedAt: '2026-06-04T01:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-old', summarizedBy: 'sum-old' },
+  });
+  insertMemory(db, 'sum-new', {
+    content: '新批次摘要',
+    metadata: { archiveBatchId: 'batch-new', archiveRole: 'summary' },
+  });
+  insertMemory(db, 'cov-new-1', {
+    status: 'archived',
+    updatedAt: '2026-06-04T02:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-new', summarizedBy: 'sum-new' },
+  });
+  insertMemory(db, 'cov-new-2', {
+    status: 'summarized',
+    updatedAt: '2026-06-04T03:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-new', summarizedBy: 'sum-new' },
+  });
+  insertMemory(db, 'sum-b', {
+    characterId: 'char-b',
+    content: '角色B摘要',
+    metadata: { archiveBatchId: 'batch-b', archiveRole: 'summary' },
+  });
+  insertMemory(db, 'cov-b-1', {
+    characterId: 'char-b',
+    status: 'archived',
+    updatedAt: '2026-06-04T04:00:00.000Z',
+    metadata: { archiveBatchId: 'batch-b', summarizedBy: 'sum-b' },
+  });
+
+  const charARes = await route.GET(jsonRequest(null, 'http://test.local/api/memory-archive?character_id=%20char-a%20'));
+  assert.equal(charARes.status, 200);
+  assert.deepEqual(await charARes.json(), {
+    ok: true,
+    batches: [
+      {
+        batch_id: 'batch-new',
+        summary_memory_id: 'sum-new',
+        summary_content: '新批次摘要',
+        covered_count: 2,
+        updated_at: '2026-06-04T03:00:00.000Z',
+      },
+      {
+        batch_id: 'batch-old',
+        summary_memory_id: 'sum-old',
+        summary_content: '旧批次摘要',
+        covered_count: 1,
+        updated_at: '2026-06-04T01:00:00.000Z',
+      },
+    ],
+  });
+
+  const charBRes = await route.GET(jsonRequest(null, 'http://test.local/api/memory-archive?character_id=char-b'));
+  assert.equal(charBRes.status, 200);
+  assert.deepEqual(await charBRes.json(), {
+    ok: true,
+    batches: [
+      {
+        batch_id: 'batch-b',
+        summary_memory_id: 'sum-b',
+        summary_content: '角色B摘要',
+        covered_count: 1,
+        updated_at: '2026-06-04T04:00:00.000Z',
+      },
+    ],
+  });
+
+  db.exec('DROP TABLE memories');
+  const errorRes = await route.GET(jsonRequest(null, 'http://test.local/api/memory-archive?character_id=char-a'));
+  assert.equal(errorRes.status, 500);
+  assert.deepEqual(await errorRes.json(), {
+    error: 'Failed to list memory archive batches',
+    detail: 'internal error',
+  });
 });

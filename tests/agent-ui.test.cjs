@@ -6,6 +6,7 @@ const Module = require('node:module');
 const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -191,11 +192,10 @@ test.afterEach(async () => {
   toasts.length = 0;
   forgottenBlobs.length = 0;
 });
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolve;
   Module._load = originalLoad;
-  delete global.IS_REACT_ACT_ENVIRONMENT;
-  restoreDom();
 });
 
 test('display items pair tool calls with results and keep events', () => {

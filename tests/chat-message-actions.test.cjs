@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
+const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -105,10 +106,9 @@ test.afterEach(() => {
   chatRuntimeStore.reset();
 });
 
-test.after(() => {
+test.after(async () => {
+  await cleanupReactDomTestEnvironment(restoreDom);
   Module._resolveFilename = originalResolveFilename;
-  restoreDom();
-  delete global.IS_REACT_ACT_ENVIRONMENT;
 });
 
 test('regenerate uses the latest translation after rerender when the network fails', async () => {

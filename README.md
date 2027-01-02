@@ -220,8 +220,8 @@ docker compose up -d --build
 | `ALLOW_UNAUTHENTICATED_PRODUCTION` | 仅在完全隔离的环境中使用：设为 `1` 可显式允许生产模式在未设置 `ACCESS_PASSWORD` 时开放访问 |
 | `AUTH_SECRET` | 会话签名密钥（与 `ACCESS_PASSWORD` 完全独立）。不设置时首次启动会自动生成 32 字节随机密钥并保存到 `data/.auth-secret`（`0600` 权限，独立于 SQLite 数据库），重启不丢失会话。显式设置 `AUTH_SECRET` 会覆盖本地密钥文件（拒绝占位值），用于独立轮换密钥或多实例共享 |
 | `ALLOW_LOCAL_NETWORK` | 设为 `1` 允许访问内网地址，接入本机的模型或生图服务时需要 |
-| `TRUST_PROXY` | 设为 `1` 信任反向代理传来的客户端 IP。只在代理会覆盖 `X-Forwarded-For` 时开启，且应用端口不得绕过代理直连 |
-| `TRUST_PROXY_HOPS` | 多级代理时的可信层数，默认 `1` |
+| `TRUST_PROXY` | 设为 `1` 信任反向代理传来的客户端 IP。生产环境的反向代理部署必须启用 `TRUST_PROXY=1` 并配置 `TRUST_PROXY_HOPS` 以实现按 IP 隔离登录限流；仅在代理会覆盖/追加 `X-Forwarded-For` 时开启，且应用端口不得绕过代理直连 |
+| `TRUST_PROXY_HOPS` | 可信反向代理层数，默认 `1`；生产多级代理部署必须与实际代理层数一致，以确保按真实客户端 IP 隔离限流 |
 | `LUMIMUSE_ENV_FILE` | 让 Compose 读取其他环境文件，默认 `.env.local` |
 
 ### 数据目录
@@ -266,6 +266,7 @@ sqlite3 data/lumimuse.db "VACUUM INTO 'backup.db'"
 
 - 角色、对话、记忆和图片都保存在你的机器上，应用不会把它们发往任何作者控制的服务器。
 - 向外发出的请求只有你自己配置的模型接口、Embedding 接口和生图接口。
+- 浏览器内容安全策略（CSP）将 `img-src` 限制为 `'self' data: blob:`，并阻止 Markdown 图片自动加载第三方地址；旧版导入角色卡中填写的远程 HTTPS 头像链接将不再加载，请将头像保存为本地文件。
 - 接口密钥在返回前端时会被掩码替换。
 - 部署到公网时，请设置访问密码、使用 HTTPS，并定期备份。
 

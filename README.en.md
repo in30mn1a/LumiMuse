@@ -220,8 +220,8 @@ Then open <http://localhost:3000>. In production mode the container refuses to s
 | `ALLOW_UNAUTHENTICATED_PRODUCTION` | Set to `1` only in an isolated environment to intentionally allow unauthenticated access when `NODE_ENV=production` and `ACCESS_PASSWORD` is unset |
 | `AUTH_SECRET` | Session signing secret (independent of `ACCESS_PASSWORD`). When unset, LumiMuse auto-generates 32 random bytes on first boot and persists them to `data/.auth-secret` (`0600`, outside SQLite) so sessions survive restarts. Set `AUTH_SECRET` explicitly to override the persisted file (rejects placeholders), rotate keys independently, or share one key across multiple instances |
 | `ALLOW_LOCAL_NETWORK` | Set to `1` to allow private network addresses, needed for a local model or image service |
-| `TRUST_PROXY` | Set to `1` to trust the client IP forwarded by a reverse proxy. Enable it only when the proxy overwrites `X-Forwarded-For`; the app port must not be reachable directly, bypassing the proxy |
-| `TRUST_PROXY_HOPS` | Number of trusted proxy hops, default `1` |
+| `TRUST_PROXY` | Set to `1` to trust the client IP forwarded by a reverse proxy. Production reverse-proxy deployments must set `TRUST_PROXY=1` and `TRUST_PROXY_HOPS` to enforce per-IP login rate-limit isolation; enable it only when the proxy overwrites/appends `X-Forwarded-For`, and the app port must not be reachable directly, bypassing the proxy |
+| `TRUST_PROXY_HOPS` | Number of trusted proxy hops, default `1`; production multi-hop reverse-proxy deployments must set this to match the proxy count to enforce per-IP isolation |
 | `LUMIMUSE_ENV_FILE` | Points Compose at a different env file; defaults to `.env.local` |
 
 ### Data directories
@@ -266,6 +266,7 @@ Migrations record their progress in SQLite's `user_version`. Before downgrading 
 
 - Characters, chats, memories and images are stored on your machine. The app never sends them to any server controlled by the author.
 - The only outbound requests go to the model, embedding and image endpoints you configure yourself.
+- The Content-Security-Policy restricts `img-src` to `'self' data: blob:` and Markdown images are never auto-loaded from third-party hosts; remote HTTPS avatar URLs from legacy imported character cards will stop loading unless those assets are saved locally.
 - API keys are masked before they are returned to the browser.
 - For a public deployment, set an access password, use HTTPS and back up regularly.
 

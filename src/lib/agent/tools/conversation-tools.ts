@@ -5,6 +5,12 @@ import { MEMORY_PROCESSED_SQL } from '@/lib/memory-extraction-scope';
 import { zonedDayRangeToUtc, zonedMinuteRangeToUtc } from '@/lib/chat-time';
 import { escapeLikePattern, parseDateRange } from '@/lib/message-search';
 import { formatAmbiguousIdError, resolveIdPrefix, resolveRequiredId } from '@/lib/agent/id-prefix';
+import { parseMessageMetadata } from '@/lib/messages';
+import {
+  collectUniqueGeneratedImageItems,
+  normalizeGeneratedImageVersions,
+  sanitizeGeneratedImages,
+} from '@/lib/generated-image-assets';
 import { defineReadTool } from './types';
 import {
   errorMessage,
@@ -143,15 +149,109 @@ export function loadNeighborMessages(
 }
 
 const MAX_NEIGHBOR_MESSAGES = 25;
+const VERSION_PREVIEW_LENGTH = 200;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function toSourceSummary(value: unknown): { title: string; url: string } {
+  const record = isPlainRecord(value) ? value : {};
+  return {
+    title: typeof record.title === 'string' ? record.title : '',
+    url: sanitizeImageUrl(record.url),
+  };
+}
+
+/** 导入备份不校验 url；若是 data: URL，原样返回会把几十万字符 base64 灌进上下文。 */
+function sanitizeImageUrl(url: unknown): string {
+  if (typeof url !== 'string') return '';
+  if (url.trim().toLowerCase().startsWith('data:')) {
+    return `[inline data URL omitted, ${url.length} chars]`;
+  }
+  return url;
+}
+
+/**
+ * 消息扩展元数据摘要：只取展示与诊断所需字段，绝不返回附件 base64/大文本 data 或旧版本全文。
+ * 没有对应数据时省略该字段，全部为空时是干净的 {}。
+ */
+function summarizeMessageMetadata(rawMetadata: unknown): Record<string, unknown> {
+  const meta = parseMessageMetadata(rawMetadata);
+  const summary: Record<string, unknown> = {};
+
+  if (Array.isArray(meta.versions) && meta.versions.length > 0) {
+    const versions = meta.versions.map((item, index) => {
+      const content = isPlainRecord(item) && typeof item.content === 'string' ? item.content : '';
+      return { index, length: content.length, preview: content.slice(0, VERSION_PREVIEW_LENGTH) };
+    });
+    summary.version_count = versions.length;
+    summary.active_version = typeof meta.activeVersion === 'number' ? meta.activeVersion : null;
+    summary.versions = versions;
+  }
+
+  if (Array.isArray(meta.attachments) && meta.attachments.length > 0) {
+    summary.attachments = meta.attachments
+      .filter(isPlainRecord)
+      .map(item => {
+        const dataLength = typeof item.data === 'string' ? item.data.length : undefined;
+        return {
+          type: typeof item.type === 'string' ? item.type : '',
+          name: typeof item.name === 'string' ? item.name : '',
+          mime_type: typeof item.mimeType === 'string' ? item.mimeType : '',
+          ...(typeof item.url === 'string' && item.url ? { url: sanitizeImageUrl(item.url) } : {}),
+          ...(dataLength !== undefined && item.type === 'text' ? { text_length: dataLength } : {}),
+        };
+      });
+  }
+
+  const generatedImages = sanitizeGeneratedImages(meta.generatedImages);
+  if (generatedImages.length > 0) {
+    summary.generated_images = generatedImages.map(image => ({
+      id: image.id,
+      url: image.url !== undefined ? sanitizeImageUrl(image.url) : null,
+      prompt: image.prompt,
+      status: image.status ?? null,
+      version_count: normalizeGeneratedImageVersions(image).length,
+      active_version: typeof image.activeVersion === 'number' ? image.activeVersion : null,
+    }));
+  }
+
+  if (typeof meta.inlineImagePrompt === 'string' && meta.inlineImagePrompt) {
+    summary.inline_image_prompt = meta.inlineImagePrompt;
+  }
+
+  if (isPlainRecord(meta.web_search)) {
+    const webSearch = meta.web_search;
+    summary.web_search = {
+      queries: Array.isArray(webSearch.queries) ? webSearch.queries.filter(q => typeof q === 'string') : [],
+      summary: typeof webSearch.summary === 'string' ? webSearch.summary : '',
+      sources: Array.isArray(webSearch.sources) ? webSearch.sources.map(toSourceSummary) : [],
+      searched_at: typeof webSearch.searched_at === 'string' ? webSearch.searched_at : '',
+    };
+  }
+
+  if (Array.isArray(meta.web_search_sources)) {
+    summary.web_search_sources = meta.web_search_sources.map(toSourceSummary);
+  }
+
+  return summary;
+}
+
+function toMessageViewWithOptionalMetadata(row: Record<string, unknown>, includeMetadata: boolean) {
+  const view = toMessageView(row);
+  return includeMetadata ? { ...view, metadata_summary: summarizeMessageMetadata(row.metadata) } : view;
+}
 
 export const readMessagesTool = defineReadTool({
   name: 'read_messages',
-  description: '读取一个对话的消息，正文完整。子对话会包含从父对话继承的消息。两种用法：传 conversation_id 按对话顺序（从最早开始）分页，返回 total，想看最新消息时可用 total 计算 offset；传 around_message_id 读这条消息及其前后文（适合接在 search_messages 的命中之后），返回的 anchor_offset 是它在对话里的位置，可接着用 offset 翻页。',
+  description: '读取一个对话的消息，正文完整。子对话会包含从父对话继承的消息。两种用法：传 conversation_id 按对话顺序（从最早开始）分页，返回 total，想看最新消息时可用 total 计算 offset；传 around_message_id 读这条消息及其前后文（适合接在 search_messages 的命中之后），返回的 anchor_offset 是它在对话里的位置，可接着用 offset 翻页。include_metadata=true 时额外返回 metadata_summary（历史版本摘要、附件信息不含原始内容、生图列表、内联生图提示词、联网搜索资料）。',
   schema: z.object({
     conversation_id: z.string().min(1).optional().describe('对话 ID；传了 around_message_id 时可省略'),
     around_message_id: z.string().min(1).optional().describe('以这条消息为中心读取，此时忽略 limit 和 offset'),
     before: z.number().int().min(0).max(MAX_NEIGHBOR_MESSAGES).default(3).describe('around_message_id 之前带几条，默认 3'),
     after: z.number().int().min(0).max(MAX_NEIGHBOR_MESSAGES).default(3).describe('around_message_id 之后带几条，默认 3'),
+    include_metadata: z.boolean().optional().describe('是否附带 metadata_summary 扩展元数据摘要（版本/附件/生图/联网搜索）；默认 false'),
     ...pagingShape,
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
@@ -218,9 +318,9 @@ export const readMessagesTool = defineReadTool({
         anchor_message_id: anchorId,
         anchor_offset: anchorOffset,
         messages: [
-          ...neighbors.before.map(row => ({ ...toMessageView(row), is_anchor: false })),
-          { ...toMessageView(anchor), is_anchor: true },
-          ...neighbors.after.map(row => ({ ...toMessageView(row), is_anchor: false })),
+          ...neighbors.before.map(row => ({ ...toMessageViewWithOptionalMetadata(row, Boolean(args.include_metadata)), is_anchor: false })),
+          { ...toMessageViewWithOptionalMetadata(anchor, Boolean(args.include_metadata)), is_anchor: true },
+          ...neighbors.after.map(row => ({ ...toMessageViewWithOptionalMetadata(row, Boolean(args.include_metadata)), is_anchor: false })),
         ],
         ...chainError,
       };
@@ -239,7 +339,7 @@ export const readMessagesTool = defineReadTool({
       ok: true,
       conversation: conversationView,
       total,
-      messages: page.items.map(toMessageView),
+      messages: page.items.map(row => toMessageViewWithOptionalMetadata(row, Boolean(args.include_metadata))),
       has_more: page.has_more,
       next_offset: page.next_offset,
       ...chainError,
@@ -425,6 +525,155 @@ export const searchMessagesTool = defineReadTool({
       ...(total === 0 && terms.length > 1
         ? { term_hits: terms.map(term => ({ term, hits: countHits([term]) })) }
         : {}),
+    };
+  }),
+});
+
+const SQLITE_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+/** 消息 created_at 可能是 ISO 或 SQLite datetime('now')（UTC、无时区后缀），统一解析成毫秒。 */
+function parseStoredTimestampMs(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const normalized = SQLITE_UTC_TIMESTAMP.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+interface GeneratedImageCandidateRow {
+  messageId: string;
+  createdAt: string;
+  metadata: string;
+  conversationId: string;
+  conversationTitle: string;
+  characterId: string;
+  characterName: string;
+  seq: number;
+}
+
+export const listGeneratedImagesTool = defineReadTool({
+  name: 'list_generated_images',
+  description: '检索历史生图记录与生图提示词（同一图片 URL 去重，含其历史版本与提示词）。可按角色、对话、提示词/对话标题关键词（大小写不敏感）、时间范围过滤并分页，最新的在前。只列已有图片文件记录，提示词还没出图的失败占位请到消息 metadata_summary 查看。',
+  schema: z.object({
+    character_id: z.string().min(1).optional().describe('只看该角色的生图'),
+    conversation_id: z.string().min(1).optional().describe('只看该对话的生图（支持至少 8 位唯一前缀；按消息所属对话精确匹配，不含父对话继承）'),
+    query: z.string().optional().describe('关键词，大小写不敏感子串匹配生图提示词 prompt 或对话标题'),
+    from: z.string().trim().min(1).optional().describe('起始时间，YYYY-MM-DD 或 YYYY-MM-DD HH:MM，主人的时区，含当刻'),
+    to: z.string().trim().min(1).optional().describe('结束时间，格式同 from；只写日期时含当天全天'),
+    ...pagingShape,
+  }),
+  execute: (args, ctx) => runReadTool(ctx, () => {
+    const timeZone = ctx.settings?.client_timezone || undefined;
+    const where = [
+      `m.role = 'assistant'`,
+      `m.metadata IS NOT NULL`,
+      `m.metadata LIKE '%"generatedImages"%'`,
+    ];
+    const params: string[] = [];
+
+    if (args.character_id) {
+      where.push('c.character_id = ?');
+      params.push(args.character_id);
+    }
+
+    if (args.conversation_id) {
+      const resolved = resolveIdPrefix(ctx.db, { kind: 'conversations' }, args.conversation_id);
+      if (resolved.status === 'ambiguous') return { ok: false, error: formatAmbiguousIdError('对话 ID', resolved) };
+      if (resolved.status === 'not_found') return { ok: false, error: `对话不存在：${args.conversation_id}` };
+      where.push('c.id = ?');
+      params.push(resolved.id);
+    }
+
+    let fromMs: number | null = null;
+    let toMs: number | null = null;
+    if (args.from) {
+      const bound = parseTimeBound(args.from, 'start', timeZone);
+      if (!bound) return { ok: false, error: `from 无法识别：${args.from}。${TIME_BOUND_FORMAT}` };
+      fromMs = Date.parse(bound);
+    }
+    if (args.to) {
+      const bound = parseTimeBound(args.to, 'end', timeZone);
+      if (!bound) return { ok: false, error: `to 无法识别：${args.to}。${TIME_BOUND_FORMAT}` };
+      toMs = Date.parse(bound);
+    }
+
+    const rawRows = ctx.db.prepare(`
+      SELECT
+        m.id AS messageId,
+        m.created_at AS createdAt,
+        m.metadata AS metadata,
+        c.id AS conversationId,
+        c.title AS conversationTitle,
+        c.character_id AS characterId,
+        ch.name AS characterName,
+        m.seq AS seq
+      FROM messages m
+      INNER JOIN conversations c ON c.id = m.conversation_id
+      INNER JOIN characters ch ON ch.id = c.character_id
+      WHERE ${where.join(' AND ')}
+    `).all(...params) as GeneratedImageCandidateRow[];
+
+    // created_at 混存 ISO 与 SQLite datetime('now')，不能按字符串排；统一解析成 UTC 毫秒后排序。
+    // 无法解析时间的行排在最早一端（升序靠前），且不会被带时间范围的查询命中。
+    const indexed = rawRows.map(row => ({ row, ms: parseStoredTimestampMs(row.createdAt) ?? Number.NEGATIVE_INFINITY }));
+    const compareId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    const ascending = [...indexed].sort((a, b) => (a.ms - b.ms) || (a.row.seq - b.row.seq) || compareId(a.row.messageId, b.row.messageId));
+
+    const ownerByConversation = new Map<string, { characterId: string; characterName: string }>();
+    for (const row of rawRows) {
+      if (!ownerByConversation.has(row.conversationId)) {
+        ownerByConversation.set(row.conversationId, { characterId: row.characterId, characterName: row.characterName });
+      }
+    }
+
+    // collectUniqueGeneratedImageItems 对同一 URL 保留首次出现的引用：按时间升序喂入可拿到首发生成时的 prompt 与时间，
+    // 再按解析后的毫秒倒序 + seq 倒序 + messageId 倒序输出，与图库一致且翻页稳定。
+    const seqByMessageId = new Map<string, number>(rawRows.map(row => [row.messageId, Number(row.seq)]));
+    const query = (args.query ?? '').trim().toLowerCase();
+    const filtered = collectUniqueGeneratedImageItems(ascending.map(entry => entry.row))
+      .map(item => ({ item, ms: parseStoredTimestampMs(item.createdAt), seq: seqByMessageId.get(item.messageId) ?? 0 }))
+      .filter(({ item, ms }) => {
+        if (query) {
+          const promptMatch = item.prompt.toLowerCase().includes(query);
+          const titleMatch = item.conversationTitle.toLowerCase().includes(query);
+          if (!promptMatch && !titleMatch) return false;
+        }
+        if (fromMs !== null || toMs !== null) {
+          if (ms === null) return false;
+          if (fromMs !== null && ms < fromMs) return false;
+          if (toMs !== null && ms > toMs) return false;
+        }
+        return true;
+      })
+      .sort((a, b) =>
+        ((b.ms ?? Number.NEGATIVE_INFINITY) - (a.ms ?? Number.NEGATIVE_INFINITY))
+        || (b.seq - a.seq)
+        || compareId(b.item.messageId, a.item.messageId));
+
+    const total = filtered.length;
+    const items = filtered.slice(args.offset, args.offset + args.limit).map(entry => entry.item);
+    const hasMore = args.offset + items.length < total;
+
+    return {
+      ok: true,
+      total,
+      images: items.map(item => {
+        const owner = ownerByConversation.get(item.conversationId);
+        return {
+          url: sanitizeImageUrl(item.url),
+          prompt: item.prompt,
+          message_id: item.messageId,
+          image_id: item.imageId,
+          version_id: item.versionId,
+          conversation_id: item.conversationId,
+          conversation_title: item.conversationTitle,
+          character_id: owner?.characterId ?? '',
+          character_name: owner?.characterName ?? '',
+          created_at: item.createdAt,
+        };
+      }),
+      has_more: hasMore,
+      next_offset: hasMore ? args.offset + args.limit : null,
     };
   }),
 });

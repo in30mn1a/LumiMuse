@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { installFakeTimers } = require('./helpers/fake-timers.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -136,7 +137,8 @@ test('recoverStaleTasks resets processing task with expired lease', () => {
   assert.equal(row.started_at, null);
 });
 
-test('boot recovery wakes again once an unexpired orphan lease expires', async () => {
+test('boot recovery wakes again once an unexpired orphan lease expires', async t => {
+  const fakeTimers = installFakeTimers(t);
   const db = memoryTasksDb();
   const { recoverStaleTasks } = requireFreshWithMocks('../src/lib/memory-queue.ts', {
     '@/lib/db': { getDb: () => db },
@@ -167,8 +169,10 @@ test('boot recovery wakes again once an unexpired orphan lease expires', async (
   assert.equal(db.prepare('SELECT status FROM memory_tasks WHERE id = 1').get().status, 'processing');
   assert.equal(triggers, 1);
 
+  // SQLite datetime('now') 读取系统时钟，先将测试夹具租约推进为已过期，再触发虚拟定时器
+  db.prepare(`UPDATE memory_tasks SET lease_expires_at = datetime('now', '-1 second') WHERE id = 1`).run();
   // 定时器最晚在 2 秒租约 + 1 秒宽限后触发
-  await new Promise(resolve => setTimeout(resolve, 3600));
+  fakeTimers.tick(3600);
 
   // 租约到期后必须自动补跑 recover + trigger，而不是闲置到下一次业务触发
   const row = db.prepare('SELECT status, claim_token FROM memory_tasks WHERE id = 1').get();
@@ -177,7 +181,8 @@ test('boot recovery wakes again once an unexpired orphan lease expires', async (
   assert.equal(triggers, 2);
 });
 
-test('boot recovery arms no wake timer when no unexpired lease is left', async () => {
+test('boot recovery arms no wake timer when no unexpired lease is left', async t => {
+  const fakeTimers = installFakeTimers(t);
   const db = memoryTasksDb();
   const stale = new Date(Date.now() - 400_000).toISOString();
   db.prepare(`
@@ -202,7 +207,7 @@ test('boot recovery arms no wake timer when no unexpired lease is left', async (
   }, error => { throw error; });
 
   assert.equal(db.prepare('SELECT status FROM memory_tasks WHERE id = 1').get().status, 'pending');
-  await new Promise(resolve => setTimeout(resolve, 1300));
+  fakeTimers.tick(1300);
   assert.equal(triggers, 1);
 });
 

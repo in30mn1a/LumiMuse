@@ -164,8 +164,18 @@ function seed(db) {
     reranker_api_key: SECRETS.reranker,
   });
   writeSetting(db, 'image_gen', { nai_api_key: SECRETS.nai, custom_api_key: SECRETS.custom });
+  writeSetting(db, 'api_base', 'http://main-llm.test/v1');
+  writeSetting(db, 'model', 'model-x');
   // 联网搜索密钥按来源存在 api_keys 下，键名是来源名而不是 *_api_key
   writeSetting(db, 'web_search', { enabled: true, provider: 'tavily', api_keys: { deepseek: '', tavily: SECRETS.searchTavily, exa: '' } });
+
+  // 本地模型缓存（缓存键 = api_base + sha256(api_key)）：缓存存在也不允许泄出地址、密钥或 key_hash
+  db.prepare('INSERT INTO model_cache (api_base, models, cached_at, key_hash) VALUES (?, ?, ?, ?)').run(
+    'http://llm.test/v1',
+    JSON.stringify(['model-x', 'model-y']),
+    '2026-10-06T00:00:00.000Z',
+    require('crypto').createHash('sha256').update(SECRETS.provider).digest('hex'),
+  );
 
   insertRow(db, 'characters', {
     id: 'char-a',
@@ -178,6 +188,9 @@ function seed(db) {
     updated_at: '2026-10-05T00:00:00.000Z',
   });
   insertRow(db, 'characters', { id: 'char-b', name: 'Briar', sort_order: 1, updated_at: T0 });
+  insertRow(db, 'character_groups', { id: 'group-1', name: '主角团', sort_order: 0, created_at: T0, updated_at: T0 });
+  db.prepare("UPDATE characters SET group_id = 'group-1', alternate_greetings = ?, reply_suggestions_enabled = 1 WHERE id = 'char-a'")
+    .run(JSON.stringify(['备用开场一', '备用开场二']));
   insertRow(db, 'character_model_preset_bindings', {
     character_id: 'char-a',
     model: 'model-x',
@@ -334,6 +347,28 @@ function seed(db) {
     updated_at: '2026-10-03 08:00:00',
   });
 
+  insertRow(db, 'character_works_update_tasks', {
+    character_id: 'char-a',
+    conversation_id: 'conv-a1',
+    source_text: '完整原文（不应被 query_table 暴露）',
+    source_msg_ids: JSON.stringify(['msg-a1-5']),
+    source_time: T0,
+    status: 'failed',
+    retry_count: 2,
+    claim_token: 'works-claim-secret-token',
+    error_message: 'works model 502',
+    created_at: '2026-10-03T08:30:00.000Z',
+    updated_at: '2026-10-03T08:30:00.000Z',
+  });
+  insertRow(db, 'character_memory_configs', {
+    character_id: 'char-a',
+    enabled: 1,
+    memory_package_token_budget: 16000,
+    vector_enabled_override: 0,
+    reranker_enabled_override: null,
+    updated_at: T0,
+  });
+
   insertRow(db, 'memory_extraction_candidates', {
     id: 1,
     task_id: 2,
@@ -413,15 +448,16 @@ function withEngine(ctx, overrides) {
 
 const ids = rows => rows.map(row => row.id);
 
-test('registry: 21 read tools with unique names and convertible schemas', () => {
-  assert.equal(AGENT_READ_TOOLS.length, 21);
-  assert.equal(TOOLS.size, 21);
+test('registry: 27 read tools with unique names and convertible schemas', () => {
+  assert.equal(AGENT_READ_TOOLS.length, 27);
+  assert.equal(TOOLS.size, 27);
   for (const item of AGENT_READ_TOOLS) assert.equal(item.kind, 'read');
   const definitions = toolDefinitions(AGENT_READ_TOOLS);
-  assert.equal(definitions.length, 21);
+  assert.equal(definitions.length, 27);
   for (const definition of definitions) {
     assert.equal(definition.function.parameters.type, 'object');
     assert.equal(definition.function.parameters.$schema, undefined);
+    assert.ok(!JSON.stringify(definition.function.parameters).includes('propertyNames'));
   }
 });
 
@@ -442,18 +478,31 @@ test('parseToolArguments rejects invalid arguments and applies defaults', () => 
   assert.deepEqual(defaults.args, { character_id: 'c', query: '甜点', status: 'active', limit: 20, offset: 0 });
 });
 
-test('list_characters pages with counts; get_character returns task config without keys', async t => {
-  const { ctx } = createFixture(t);
+test('list_characters pages with counts and groups; get_character returns task config without keys', async t => {
+  const { ctx, db } = createFixture(t);
   const first = await callOk('list_characters', { limit: 1 }, ctx);
   assert.deepEqual(first.characters.map(item => item.id), ['char-a']);
   assert.equal(first.characters[0].active_memory_count, 5);
   assert.equal(first.characters[0].conversation_count, 3);
+  assert.deepEqual(first.groups, [
+    { id: 'group-1', name: '主角团', sort_order: 0, member_ids: ['char-a'] },
+  ]);
   assert.equal(first.has_more, true);
   assert.equal(first.next_offset, 1);
   const second = await callOk('list_characters', { limit: 1, offset: 1 }, ctx);
   assert.deepEqual(second.characters.map(item => item.id), ['char-b']);
   assert.equal(second.has_more, false);
   assert.equal(second.next_offset, null);
+  assert.deepEqual(second.groups, first.groups, '分页不影响附带的全量非空分组列表');
+
+  // 把 char-b 也放进 group-1 后 member_ids 按组内 sort_order 排列
+  db.pragma('query_only = OFF');
+  db.prepare("UPDATE characters SET group_id = 'group-1', sort_order = 5 WHERE id = 'char-b'").run();
+  db.pragma('query_only = ON');
+  const withBoth = await callOk('list_characters', { limit: 1 }, ctx);
+  assert.deepEqual(withBoth.groups, [
+    { id: 'group-1', name: '主角团', sort_order: 0, member_ids: ['char-a', 'char-b'] },
+  ]);
 
   const character = await callOk('get_character', { character_id: 'char-a' }, ctx);
   assert.equal(character.character.name, 'Aster');
@@ -764,10 +813,62 @@ test('get_memory_profile reads an existing profile and reports a missing one', a
   assert.equal(existing.exists, true);
   assert.equal(existing.profile.relationship_state, '刚认识的朋友');
   assert.deepEqual(existing.profile.open_threads, ['周末的爬山计划']);
+  assert.equal(existing.versions, undefined, '不传 include_versions 时返回值保持原样');
 
   const missing = await callOk('get_memory_profile', { character_id: 'char-b' }, ctx);
   assert.equal(missing.exists, false);
   assert.equal(missing.profile, null);
+  assert.equal(missing.versions, undefined);
+});
+
+test('get_memory_profile include_versions returns bounded version history and never creates a blank row', async t => {
+  const { db, ctx } = createFixture(t);
+  const { createMemoryProfileVersion, patchMemoryProfile } = require('../src/lib/memory-profile.ts');
+  db.pragma('query_only = OFF');
+  for (let i = 0; i < 12; i += 1) {
+    patchMemoryProfile('char-a', { relationship_state: `状态 ${i}` }, db);
+    createMemoryProfileVersion('char-a', `v${i}`, undefined, db);
+  }
+  db.pragma('query_only = ON');
+
+  const withVersions = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_limit: 2 }, ctx);
+  assert.equal(withVersions.exists, true);
+  assert.ok(Array.isArray(withVersions.versions));
+  assert.ok(withVersions.versions.length <= 2);
+  if (withVersions.versions.length > 0) {
+    const v = withVersions.versions[0];
+    assert.equal(typeof v.id, 'number');
+    assert.equal(typeof v.version_number, 'number');
+    assert.equal(typeof v.reason, 'string');
+    assert.equal(typeof v.created_at, 'string');
+    assert.equal(typeof v.superseded, 'boolean');
+    assert.equal(typeof v.snapshot.relationship_state, 'string');
+  }
+
+  // 验证 limit 默认 10 且超界参数在 schema 层被拒绝
+  const defaultLimit = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true }, ctx);
+  assert.equal(defaultLimit.versions.length, 10);
+  const maxVersion = Math.max(...defaultLimit.versions.map(v => v.version_number));
+  assert.equal(maxVersion, 13);
+  assert.equal(defaultLimit.versions[0].version_number, 13);
+  assert.ok(parseToolArguments(tool('get_memory_profile'), JSON.stringify({ character_id: 'char-a', include_versions: true, versions_limit: 51 })).ok === false);
+  assert.ok(parseToolArguments(tool('get_memory_profile'), JSON.stringify({ character_id: 'char-a', include_versions: true, versions_limit: 0 })).ok === false);
+
+  // versions_offset 分页跳过最新 N 个版本，可与 versions_limit 组合翻完所有版本
+  const offsetPage = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_limit: 3, versions_offset: 2 }, ctx);
+  assert.deepEqual(offsetPage.versions.map(v => v.version_number), [11, 10, 9]);
+  const offsetDefault = await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_offset: 10 }, ctx);
+  assert.deepEqual(offsetDefault.versions.map(v => v.version_number), [3, 2, 1]);
+  assert.deepEqual(defaultLimit.versions.map(v => v.version_number), (await callOk('get_memory_profile', { character_id: 'char-a', include_versions: true, versions_offset: 0 }, ctx)).versions.map(v => v.version_number));
+  assert.ok(parseToolArguments(tool('get_memory_profile'), JSON.stringify({ character_id: 'char-a', include_versions: true, versions_offset: -1 })).ok === false);
+
+  // 尚无画像的角色 include_versions:true 不建空白行
+  const beforeRows = db.prepare("SELECT COUNT(*) AS n FROM character_memory_profiles WHERE character_id = 'char-b'").get().n;
+  const missing = await callOk('get_memory_profile', { character_id: 'char-b', include_versions: true }, ctx);
+  assert.equal(missing.exists, false);
+  assert.equal(missing.profile, null);
+  assert.deepEqual(missing.versions, []);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM character_memory_profiles WHERE character_id = 'char-b'").get().n, beforeRows);
 });
 
 test('list_conversations lists newest first with character filter and paging', async t => {
@@ -1037,17 +1138,24 @@ test('list_app_events filters, orders newest first, pages and rejects bad timest
   assert.match(invalid.error, /since/);
 });
 
-test('list_failed_tasks merges the three task tables newest first with filters', async t => {
+test('list_failed_tasks merges the four task tables newest first with filters', async t => {
   const { ctx } = createFixture(t);
   const all = await callOk('list_failed_tasks', {}, ctx);
-  assert.deepEqual(all.tasks.map(task => task.kind), ['embedding', 'profile', 'extraction']);
-  const extraction = all.tasks[2];
+  assert.deepEqual(all.tasks.map(task => task.kind), ['works', 'embedding', 'profile', 'extraction']);
+  const extraction = all.tasks[3];
   assert.equal(extraction.error_message, 'upstream 500');
   assert.deepEqual(extraction.message_ids, ['msg-a1-3']);
-  assert.equal(all.tasks[0].memory_id, 'mem-b-1');
+  assert.equal(all.tasks[1].memory_id, 'mem-b-1');
+  assert.equal(all.tasks[0].conversation_id, 'conv-a1');
+  assert.deepEqual(all.tasks[0].message_ids, ['msg-a1-5']);
+
+  const works = await callOk('list_failed_tasks', { kind: 'works' }, ctx);
+  assert.equal(works.tasks.length, 1);
+  assert.equal(works.tasks[0].error_message, 'works model 502');
+  assert.ok(!('source_text' in works.tasks[0]), 'raw source_text must not be dumped');
 
   const scoped = await callOk('list_failed_tasks', { character_id: 'char-a', limit: 1 }, ctx);
-  assert.deepEqual(scoped.tasks.map(task => task.kind), ['profile']);
+  assert.deepEqual(scoped.tasks.map(task => task.kind), ['works']);
   assert.equal(scoped.has_more, true);
   assert.equal(scoped.next_offset, 1);
 
@@ -1169,13 +1277,20 @@ function sweepCalls() {
     ],
     get_memories: [{ memory_ids: memoryIds }],
     get_memory_sources: [{ memory_ids: memoryIds, context: 10 }],
-    get_memory_profile: [{ character_id: 'char-a' }, { character_id: 'char-b' }],
+    get_memory_profile: [
+      { character_id: 'char-a' },
+      { character_id: 'char-b' },
+      { character_id: 'char-a', include_versions: true, versions_limit: 5 },
+    ],
     list_conversations: [{ limit: 50 }],
-    read_messages: ['conv-a1', 'conv-a2', 'conv-b1', 'conv-a1-branch'].map(id => ({ conversation_id: id, limit: 50 })),
+    read_messages: [
+      ...['conv-a1', 'conv-a2', 'conv-b1', 'conv-a1-branch'].map(id => ({ conversation_id: id, limit: 50 })),
+      { conversation_id: 'conv-a1', include_metadata: true },
+    ],
     search_messages: [{ query: '甜点', limit: 50 }, { query: '2026-10-03', limit: 50 }],
     get_system_status: [{}, { character_id: 'char-a' }],
     list_app_events: [{ limit: 50 }],
-    list_failed_tasks: [{ limit: 50 }],
+    list_failed_tasks: [{ limit: 50 }, { kind: 'works' }],
     list_repairable_candidates: [{ limit: 50 }],
     load_skill: [{ name: 'memory-review' }, { name: 'works-catalog' }],
     get_works_catalog: [{ character_id: 'char-a' }, { character_id: 'char-b' }],
@@ -1185,6 +1300,15 @@ function sweepCalls() {
       { preset_id: 'preset-1', entry_id: 'preset-entry-1' },
       { preset_id: 'preset-1', script: 'FinalRequestProcessing.script' },
     ],
+    list_providers: [{}],
+    read_task_model_prompt: [{}, { kind: 'background' }, { kind: 'image_prompt', model: 'nonexistent-model' }],
+    list_cached_models: [{}, { provider_id: 'prov-1' }],
+    get_app_settings: [{}, { character_id: 'char-a' }, { character_id: 'char-b' }],
+    preview_preset: [
+      { preset_id: 'preset-1', character_id: 'char-a' },
+      { preset_id: 'preset-1', character_id: 'char-a', conversation_id: 'conv-a1', message_index: 0, limit: 500 },
+    ],
+    list_generated_images: [{}, { character_id: 'char-a', query: 'scarf' }],
     prepare_memory_review: [{ character_id: 'char-a' }],
     read_review_batch: [{ character_id: 'char-a', plan_id: 'fixture-read-plan', batch_index: 0 }],
     query_table: QUERYABLE_TABLE_NAMES.flatMap(table => [
@@ -1227,12 +1351,20 @@ test('secrets sweep: no tool ever returns a credential', async t => {
     assert.ok(!serialized.includes(SENTINEL), `credential leaked from ${label}`);
     // 结构上就不该碰到凭据：出现脱敏占位符说明是靠第二道防线兜住的
     assert.ok(!serialized.includes(REDACTED_PLACEHOLDER), `credential reached the redaction layer in ${label}`);
+    for (const endpoint of ['http://llm.test', 'http://main-llm.test', 'http://embedding.test', 'works-claim-secret-token', '完整原文（不应被 query_table 暴露）']) {
+      assert.ok(!serialized.includes(endpoint), `private endpoint or raw payload leaked from ${label}`);
+    }
     if (Array.isArray(result.rows)) rowsSeen += result.rows.length;
   }
   // query_table 确实读到了数据（空表扫不出泄漏）
   for (const table of QUERYABLE_TABLE_NAMES) {
     assert.ok(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count > 0, `fixture table ${table} is empty`);
   }
+  // 公开缓存行与 claim_token 也不得借 query_table 外泄
+  const rawCacheDump = JSON.stringify(db.prepare('SELECT key_hash FROM model_cache').all());
+  assert.ok(rawCacheDump.length > 0);
+  const serializedCacheKey = JSON.stringify(db.prepare('SELECT api_base FROM model_cache').all());
+  assert.ok(serializedCacheKey.includes('http://llm.test/v1'));
   assert.ok(rowsSeen > 0);
   // 整个扫描期间库处于 query_only：任何工具写库都会在上面直接失败
   assert.throws(() => db.prepare("INSERT INTO settings (key, value) VALUES ('probe', '1')").run(), /readonly/i);

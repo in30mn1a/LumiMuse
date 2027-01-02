@@ -1526,3 +1526,146 @@ test('buildMemoryProfilePatchPrompt 明确说明 open_threads 的省略、保留
   assert.match(prompt, /剩余项/);
   assert.match(prompt, /"open_threads":\s*\[\]/);
 });
+
+test('ensureMemoryProfileTables memoizes schema setup per SQLite handle and skips repeated DDL/PRAGMA', () => {
+  const { ensureMemoryProfileTables } = requireFresh('../src/lib/db.ts');
+  const { readMemoryProfile } = requireFresh('../src/lib/memory-profile.ts');
+
+  const instrumentDb = (db) => {
+    const counts = { exec: 0, pragmaTableInfo: 0 };
+    const originalExec = db.exec.bind(db);
+    const originalPrepare = db.prepare.bind(db);
+    db.exec = (...args) => {
+      counts.exec += 1;
+      return originalExec(...args);
+    };
+    db.prepare = (sql, ...rest) => {
+      if (/PRAGMA\s+table_info/i.test(String(sql))) {
+        counts.pragmaTableInfo += 1;
+      }
+      return originalPrepare(sql, ...rest);
+    };
+    return counts;
+  };
+
+  const db1 = createCharacterDb();
+  const db2 = createCharacterDb();
+  try {
+    const counts1 = instrumentDb(db1);
+    ensureMemoryProfileTables(db1);
+    assert.equal(counts1.exec, 2);
+    assert.equal(counts1.pragmaTableInfo, 3);
+
+    // Repeated ensureMemoryProfileTables and readMemoryProfile on the same handle skip DDL/PRAGMA.
+    ensureMemoryProfileTables(db1);
+    readMemoryProfile('char-a', db1);
+    readMemoryProfile('char-a', db1);
+    assert.equal(counts1.exec, 2);
+    assert.equal(counts1.pragmaTableInfo, 3);
+
+    // A separate unmigrated handle still runs schema setup once on its first call.
+    const counts2 = instrumentDb(db2);
+    readMemoryProfile('char-a', db2);
+    assert.equal(counts2.exec, 2);
+    assert.equal(counts2.pragmaTableInfo, 3);
+
+    readMemoryProfile('char-a', db2);
+    assert.equal(counts2.exec, 2);
+    assert.equal(counts2.pragmaTableInfo, 3);
+  } finally {
+    db1.close();
+    db2.close();
+  }
+});
+
+test('migrated getDb handle runs zero DDL and PRAGMA queries across memory profile reads', () => {
+  withTempWorkspace(() => {
+    const originalSetImmediate = global.setImmediate;
+    global.setImmediate = () => 0;
+
+    try {
+      deleteModuleCache('../src/lib/db.ts');
+      deleteModuleCache('../src/lib/memory-profile.ts');
+      const { getDb } = requireFresh('../src/lib/db.ts');
+      const {
+        readMemoryProfile,
+        getMemoryProfileVersions,
+        getMemoryProfileTaskSummaries,
+      } = requireFresh('../src/lib/memory-profile.ts');
+
+      const db = getDb();
+      db.prepare("INSERT INTO characters (id, name) VALUES ('char-a', '艾莉丝')").run();
+
+      let execCount = 0;
+      let pragmaCount = 0;
+      const originalExec = db.exec.bind(db);
+      const originalPrepare = db.prepare.bind(db);
+      db.exec = (...args) => {
+        execCount += 1;
+        return originalExec(...args);
+      };
+      db.prepare = (sql, ...rest) => {
+        if (/PRAGMA\s+table_info/i.test(String(sql))) {
+          pragmaCount += 1;
+        }
+        return originalPrepare(sql, ...rest);
+      };
+
+      readMemoryProfile('char-a', db);
+      getMemoryProfileVersions('char-a', db);
+      getMemoryProfileTaskSummaries('char-a', db);
+
+      assert.equal(execCount, 0);
+      assert.equal(pragmaCount, 0);
+      db.close();
+    } finally {
+      global.setImmediate = originalSetImmediate;
+      deleteModuleCache('../src/lib/db.ts');
+      deleteModuleCache('../src/lib/memory-profile.ts');
+    }
+  });
+});
+
+test('failing ensureMemoryProfileTables call does not memoize the handle and retries on next call', () => {
+  const { ensureMemoryProfileTables } = requireFresh('../src/lib/db.ts');
+  const db = createCharacterDb();
+
+  try {
+    const originalExec = db.exec.bind(db);
+    const originalPrepare = db.prepare.bind(db);
+    let failFirstExec = true;
+    let execCount = 0;
+    let pragmaCount = 0;
+
+    db.exec = (...args) => {
+      execCount += 1;
+      if (failFirstExec) {
+        failFirstExec = false;
+        throw new Error('simulated DDL failure');
+      }
+      return originalExec(...args);
+    };
+    db.prepare = (sql, ...rest) => {
+      if (/PRAGMA\s+table_info/i.test(String(sql))) {
+        pragmaCount += 1;
+      }
+      return originalPrepare(sql, ...rest);
+    };
+
+    assert.throws(() => ensureMemoryProfileTables(db), /simulated DDL failure/);
+    assert.equal(execCount, 1);
+    assert.equal(pragmaCount, 0);
+
+    // Retry succeeds and completes schema setup.
+    ensureMemoryProfileTables(db);
+    assert.equal(execCount, 3);
+    assert.equal(pragmaCount, 3);
+
+    // Now memoized: subsequent call executes 0 DDL and 0 PRAGMA.
+    ensureMemoryProfileTables(db);
+    assert.equal(execCount, 3);
+    assert.equal(pragmaCount, 3);
+  } finally {
+    db.close();
+  }
+});

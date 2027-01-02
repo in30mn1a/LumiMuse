@@ -219,8 +219,8 @@ docker compose up -d --build
 | `ACCESS_PASSWORD` | 访问密码。不设置则无需登录，只适合本机使用 |
 | `AUTH_SECRET` | 会话签名密钥。不设置时由密码派生，改密码会让所有会话失效 |
 | `ALLOW_LOCAL_NETWORK` | 设为 `1` 允许访问内网地址，接入本机的模型或生图服务时需要 |
-| `TRUST_PROXY` | 设为 `1` 信任反向代理传来的客户端 IP。只在代理会覆盖 `X-Forwarded-For` 时开启，且应用端口不得绕过代理直连 |
-| `TRUST_PROXY_HOPS` | 多级代理时的可信层数，默认 `1` |
+| `TRUST_PROXY` | 设为 `1` 信任反向代理传来的客户端 IP。生产环境的反向代理部署必须启用 `TRUST_PROXY=1` 并配置 `TRUST_PROXY_HOPS` 以实现按 IP 隔离登录限流；仅在代理会覆盖/追加 `X-Forwarded-For` 时开启，且应用端口不得绕过代理直连 |
+| `TRUST_PROXY_HOPS` | 可信反向代理层数，默认 `1`；生产多级代理部署必须与实际代理层数一致，以确保按真实客户端 IP 隔离限流 |
 | `LUMIMUSE_ENV_FILE` | 让 Compose 读取其他环境文件，默认 `.env.local` |
 
 ### 数据目录

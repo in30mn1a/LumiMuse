@@ -219,8 +219,8 @@ Then open <http://localhost:3000>. In production mode the container refuses to s
 | `ACCESS_PASSWORD` | Access password. Without it there is no login, which is only suitable for local use |
 | `AUTH_SECRET` | Session signing secret. Derived from the password when unset, so changing the password signs everyone out |
 | `ALLOW_LOCAL_NETWORK` | Set to `1` to allow private network addresses, needed for a local model or image service |
-| `TRUST_PROXY` | Set to `1` to trust the client IP forwarded by a reverse proxy. Enable it only when the proxy overwrites `X-Forwarded-For`; the app port must not be reachable directly, bypassing the proxy |
-| `TRUST_PROXY_HOPS` | Number of trusted proxy hops, default `1` |
+| `TRUST_PROXY` | Set to `1` to trust the client IP forwarded by a reverse proxy. Production reverse-proxy deployments must set `TRUST_PROXY=1` and `TRUST_PROXY_HOPS` to enforce per-IP login rate-limit isolation; enable it only when the proxy overwrites/appends `X-Forwarded-For`, and the app port must not be reachable directly, bypassing the proxy |
+| `TRUST_PROXY_HOPS` | Number of trusted proxy hops, default `1`; production multi-hop reverse-proxy deployments must set this to match the proxy count to enforce per-IP isolation |
 | `LUMIMUSE_ENV_FILE` | Points Compose at a different env file; defaults to `.env.local` |
 
 ### Data directories

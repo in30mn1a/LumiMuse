@@ -21,6 +21,7 @@ const GENERATED_IMAGE_FOLDER_MIGRATION_KEY = 'migration_generated_images_by_char
 export const CURRENT_SCHEMA_VERSION = 3;
 
 let _db: Database.Database | null = null;
+const ensuredMemoryProfileDbs = new WeakSet<Database.Database>();
 
 function parsePersistedSetting(value: string | undefined): unknown {
   if (value === undefined) return undefined;
@@ -274,6 +275,8 @@ const BACKGROUND_QUEUE_BOOT: Array<{
 ];
 
 export function ensureMemoryProfileTables(db: Database.Database): void {
+  if (ensuredMemoryProfileDbs.has(db)) return;
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS character_memory_profiles (
       character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
@@ -368,6 +371,7 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       ON character_memory_profile_update_tasks(claim_token)
       WHERE claim_token IS NOT NULL;
   `);
+  ensuredMemoryProfileDbs.add(db);
 }
 
 /** 创建角色提案不需要已有角色；旧角色关联提案继续沿用级联删除语义。 */

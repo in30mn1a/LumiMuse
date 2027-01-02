@@ -435,7 +435,7 @@ test('status counts failures without calling the model', async t => {
     .run(now, now, '2020-01-01T00:00:00.000Z');
 
   const body = await (await statusRoute.GET()).json();
-  assert.deepEqual(body.failed_tasks, { extraction: 1, profile: 0, embedding: 0 });
+  assert.deepEqual(body.failed_tasks, { extraction: 1, profile: 0, embedding: 0, works: 0 });
   assert.equal(body.repairable_candidates, 1);
   assert.equal(body.recent_errors, 1);
   assert.deepEqual(body.agent, { configured: true, provider_name: null, model: 'agent-api-model' });

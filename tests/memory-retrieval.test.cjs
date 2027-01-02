@@ -769,6 +769,7 @@ test('getMemorySystemStatus 返回三队列安全摘要且不暴露私有载荷'
     extraction: { pending: 1, processing: 0, failed: 1 },
     profile: { pending: 0, processing: 1, failed: 1 },
     embedding: { pending: 1, processing: 1, failed: 1 },
+    works: { pending: 0, processing: 0, failed: 0 },
   });
   assert.deepEqual(filteredPayload.candidates, { repairable: 1, ignored: 1 });
   assert.deepEqual(filteredPayload.profile, { exists: true, filled_fields: 1 });
@@ -782,6 +783,7 @@ test('getMemorySystemStatus 返回三队列安全摘要且不暴露私有载荷'
     extraction: { pending: 1, processing: 1, failed: 1 },
     profile: { pending: 1, processing: 1, failed: 1 },
     embedding: { pending: 2, processing: 1, failed: 1 },
+    works: { pending: 0, processing: 0, failed: 0 },
   });
 
   const serialized = JSON.stringify({ filteredPayload, globalPayload });
@@ -4769,148 +4771,5 @@ test('resolveMemoryEngineConfig 继承 DEFAULT_MEMORY_ENGINE_SETTINGS 并保留�
   assert.equal(partialConfig.embedding_dimension, 1024);
   assert.equal(partialConfig.profile_token_budget, 1200);
   assert.equal(partialConfig.memory_package_token_budget, DEFAULT_MEMORY_ENGINE_SETTINGS.memory_package_token_budget);
-});
-
-test('retrieveWorkingMemoryPackage 外部 signal 取消时立即中止 addVectorCandidates 并清理超时定时器', async t => {
-  const controller = new AbortController();
-  let embedSignal = null;
-  let localCalled = false;
-  let rerankCalled = false;
-  let markUsedCalled = false;
-
-  const activeTimers = new Set();
-  const originalSetTimeout = global.setTimeout;
-  const originalClearTimeout = global.clearTimeout;
-  global.setTimeout = (...args) => {
-    const id = originalSetTimeout(...args);
-    activeTimers.add(id);
-    return id;
-  };
-  global.clearTimeout = id => {
-    activeTimers.delete(id);
-    return originalClearTimeout(id);
-  };
-  t.after(() => {
-    global.setTimeout = originalSetTimeout;
-    global.clearTimeout = originalClearTimeout;
-  });
-
-  let embedStartedResolve;
-  const embedStarted = new Promise(resolve => { embedStartedResolve = resolve; });
-
-  const promise = retrieveWorkingMemoryPackage({
-    characterId: 'char-a',
-    queryText: '测试取消向量检索',
-    signal: controller.signal,
-    settings: baseSettings({
-      memory_engine: {
-        chat_injection_mode: 'hybrid',
-        embedding_enabled: true,
-        reranker_enabled: true,
-        total_retrieval_timeout_ms: 60_000,
-      },
-    }),
-    deps: {
-      loadPriorityMemories: () => [],
-      loadMemoryProfile: () => null,
-      embedText: (_text, config) => {
-        embedSignal = config.signal;
-        embedStartedResolve();
-        return new Promise((_, reject) => {
-          config.signal.addEventListener('abort', () => reject(new Error('embed aborted')), { once: true });
-        });
-      },
-      localRetrieve: () => {
-        localCalled = true;
-        return [memory({ id: 'm-local', content: '不应回退' })];
-      },
-      rerank: async () => {
-        rerankCalled = true;
-        return [];
-      },
-      markMemoriesUsed: () => {
-        markUsedCalled = true;
-      },
-    },
-  });
-
-  await embedStarted;
-  assert.ok(embedSignal);
-  assert.equal(embedSignal.aborted, false);
-  assert.equal(activeTimers.size, 1);
-
-  controller.abort(new Error('user-stopped'));
-  await assert.rejects(promise, /user-stopped|embed aborted/);
-  assert.equal(embedSignal.aborted, true);
-  assert.equal(activeTimers.size, 0);
-  assert.equal(localCalled, false);
-  assert.equal(rerankCalled, false);
-  assert.equal(markUsedCalled, false);
-});
-
-test('retrieveWorkingMemoryPackage 外部 signal 取消时立即中止 applyReranker 并清理超时定时器', async t => {
-  const controller = new AbortController();
-  let rerankSignal = null;
-  let markUsedCalled = false;
-
-  const activeTimers = new Set();
-  const originalSetTimeout = global.setTimeout;
-  const originalClearTimeout = global.clearTimeout;
-  global.setTimeout = (...args) => {
-    const id = originalSetTimeout(...args);
-    activeTimers.add(id);
-    return id;
-  };
-  global.clearTimeout = id => {
-    activeTimers.delete(id);
-    return originalClearTimeout(id);
-  };
-  t.after(() => {
-    global.setTimeout = originalSetTimeout;
-    global.clearTimeout = originalClearTimeout;
-  });
-
-  let rerankStartedResolve;
-  const rerankStarted = new Promise(resolve => { rerankStartedResolve = resolve; });
-
-  const promise = retrieveWorkingMemoryPackage({
-    characterId: 'char-a',
-    queryText: '测试取消重排',
-    signal: controller.signal,
-    settings: baseSettings({
-      memory_engine: {
-        chat_injection_mode: 'local',
-        embedding_enabled: false,
-        reranker_enabled: true,
-        total_retrieval_timeout_ms: 60_000,
-      },
-    }),
-    deps: {
-      loadPriorityMemories: () => [],
-      loadMemoryProfile: () => null,
-      localRetrieve: () => [memory({ id: 'm1', content: '候选记忆' })],
-      rerank: (_query, _docs, config) => {
-        rerankSignal = config.signal;
-        rerankStartedResolve();
-        return new Promise((_, reject) => {
-          config.signal.addEventListener('abort', () => reject(new Error('rerank aborted')), { once: true });
-        });
-      },
-      markMemoriesUsed: () => {
-        markUsedCalled = true;
-      },
-    },
-  });
-
-  await rerankStarted;
-  assert.ok(rerankSignal);
-  assert.equal(rerankSignal.aborted, false);
-  assert.equal(activeTimers.size, 1);
-
-  controller.abort(new Error('user-stopped-rerank'));
-  await assert.rejects(promise, /user-stopped-rerank|rerank aborted/);
-  assert.equal(rerankSignal.aborted, true);
-  assert.equal(activeTimers.size, 0);
-  assert.equal(markUsedCalled, false);
 });
 

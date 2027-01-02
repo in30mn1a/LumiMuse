@@ -84,6 +84,8 @@ interface MdastNode {
   type: string;
   value?: string;
   url?: string;
+  alt?: string | null;
+  identifier?: string;
   lang?: string | null;
   meta?: string | null;
   ordered?: boolean | null;
@@ -97,18 +99,102 @@ const WEB_URL = /^(https?:\/\/|mailto:)/i;
 const CODE_LANGUAGE = /^[\w+#.-]*$/;
 const URL_END = new RegExp(`[${CJK_PUNCTUATION}]`);
 
+export function isSafeWebUrl(url: string | undefined): boolean {
+  return WEB_URL.test(url ?? '');
+}
+
+/** 按源码还原文字，去掉引用和列表的续行前缀。高亮按源码坐标对齐，所以要带上位置（行列号只需合法）。 */
+function textAt(source: string, from: number, to: number): MdastNode {
+  return {
+    type: 'text',
+    value: source.slice(from, to).replace(/(\r\n?|\n)[ \t>]*/g, '$1'),
+    position: { start: { line: 1, column: 1, offset: from }, end: { line: 1, column: 1, offset: to } },
+  };
+}
+
+/**
+ * 正文来自模型和联网内容，自动加载外部图片会把访问信息泄露给对方服务器：
+ * http/https/mailto 转为普通链接，其余（如 javascript:、相对路径）退回纯文本。
+ */
+function rewriteImageNode(node: MdastNode, source: string, inLink: boolean): MdastNode[] {
+  const start = node.position?.start.offset ?? 0;
+  const end = node.position?.end.offset ?? 0;
+  if (!isSafeWebUrl(node.url)) {
+    return [node.position ? textAt(source, start, end) : { type: 'text', value: node.alt ?? '' }];
+  }
+  // 说明取源码原文：alt 是去掉标记后的纯文字，里面再套图片语法会丢字
+  const labelEnd = start + source.slice(start, end).lastIndexOf('](');
+  const label = labelEnd > start + 2
+    ? textAt(source, start + 2, labelEnd)
+    : { type: 'text', value: node.alt || node.url };
+  return inLink ? [label] : [{ type: 'link', url: node.url, children: [label] }];
+}
+
+function collectDefinitions(node: MdastNode, definitions = new Map<string, string>()): Map<string, string> {
+  if (node.type === 'definition' && node.identifier && typeof node.url === 'string') {
+    const key = node.identifier.toLowerCase();
+    if (!definitions.has(key)) definitions.set(key, node.url);
+  }
+  for (const child of node.children ?? []) {
+    collectDefinitions(child, definitions);
+  }
+  return definitions;
+}
+
+function rewriteImageReferenceNode(
+  node: MdastNode,
+  source: string,
+  definitions: ReadonlyMap<string, string>,
+  inLink: boolean,
+): MdastNode[] {
+  const start = node.position?.start.offset ?? 0;
+  const end = node.position?.end.offset ?? 0;
+  const url = node.identifier ? definitions.get(node.identifier.toLowerCase()) : undefined;
+  if (!isSafeWebUrl(url)) {
+    return [node.position ? textAt(source, start, end) : { type: 'text', value: node.alt ?? '' }];
+  }
+  const label: MdastNode = { type: 'text', value: node.alt || url };
+  return inLink ? [label] : [{ type: 'link', url, children: [label] }];
+}
+
+function rewriteSafeImages(
+  parent: MdastNode,
+  source: string,
+  definitions: ReadonlyMap<string, string>,
+  inLink = false,
+): void {
+  parent.children = parent.children?.flatMap((node): MdastNode[] => {
+    const childInLink = inLink
+      || (node.type === 'link' && isSafeWebUrl(node.url))
+      || (node.type === 'linkReference' && isSafeWebUrl(node.identifier ? definitions.get(node.identifier.toLowerCase()) : undefined));
+
+    rewriteSafeImages(node, source, definitions, childInLink);
+
+    if (node.type === 'image') {
+      return rewriteImageNode(node, source, inLink);
+    }
+    if (node.type === 'imageReference') {
+      return rewriteImageReferenceNode(node, source, definitions, inLink);
+    }
+    return [node];
+  });
+}
+
+/** 将所有 Markdown 图片（含引用式图片）改写为安全链接或纯文本，避免自动发起外部请求。 */
+export function remarkSafeImages() {
+  return (tree: MdastNode, file: { value: unknown }) => {
+    const source = String(file.value);
+    const definitions = collectDefinitions(tree);
+    rewriteSafeImages(tree, source, definitions);
+  };
+}
+
 /** 把会被 Markdown 语法吞掉、改写的文字补回来。 */
 function restoreChatText(parent: MdastNode, source: string, inLink = false): void {
   parent.children = parent.children?.flatMap((node): MdastNode[] => {
     const start = node.position?.start.offset ?? 0;
     const end = node.position?.end.offset ?? 0;
-    // 按源码还原文字，去掉引用和列表的续行前缀。高亮按源码坐标对齐，所以要带上位置（行列号只需合法）
-    const textAt = (from: number, to: number): MdastNode => ({
-      type: 'text',
-      value: source.slice(from, to).replace(/(\r\n?|\n)[ \t>]*/g, '$1'),
-      position: { start: { line: 1, column: 1, offset: from }, end: { line: 1, column: 1, offset: to } },
-    });
-    const isWebUrl = WEB_URL.test(node.url ?? '');
+    const isWebUrl = isSafeWebUrl(node.url);
     const firstOffset = node.children?.[0]?.position?.start.offset;
     const lastOffset = node.children?.at(-1)?.position?.end.offset;
 
@@ -122,7 +208,7 @@ function restoreChatText(parent: MdastNode, source: string, inLink = false): voi
       }
     } else if (node.type === 'inlineCode') {
       // 隔行配对的反引号是颜文字 (´・ω・`)，不是代码
-      if (/[\r\n]/.test(source.slice(start, end))) return [textAt(start, end)];
+      if (/[\r\n]/.test(source.slice(start, end))) return [textAt(source, start, end)];
     } else if (node.type === 'table') {
       // 比表头多出来的单元格会被丢掉，并进最后一格
       for (const row of node.children ?? []) {
@@ -142,17 +228,12 @@ function restoreChatText(parent: MdastNode, source: string, inLink = false): voi
       // 默认缩进只够一位编号，「2024. 那一年」会画到气泡外面
       if (digits > 1) node.data = { hProperties: { style: `padding-left:${digits + 2}ch` } };
     } else if (node.type === 'image') {
-      // 正文来自模型和联网内容，自动加载外部图片会把访问信息泄露给对方服务器，只给链接
-      if (!isWebUrl) return [textAt(start, end)];
-      // 说明取源码原文：alt 是去掉标记后的纯文字，里面再套图片语法会丢字
-      const labelEnd = start + source.slice(start, end).lastIndexOf('](');
-      const label = labelEnd > start + 2 ? textAt(start + 2, labelEnd) : { type: 'text', value: node.url };
-      return inLink ? [label] : [{ type: 'link', url: node.url, children: [label] }];
+      return rewriteImageNode(node, source, inLink);
     } else if (node.type === 'link') {
       if (!isWebUrl) {
         // 「[旁白](她走了过来)」不是链接，括号里的话不能丢
-        if (firstOffset === undefined || lastOffset === undefined) return [textAt(start, end)];
-        return [textAt(start, firstOffset), ...(node.children ?? []), textAt(lastOffset, end)];
+        if (firstOffset === undefined || lastOffset === undefined) return [textAt(source, start, end)];
+        return [textAt(source, start, firstOffset), ...(node.children ?? []), textAt(source, lastOffset, end)];
       }
       if (inLink) return node.children ?? [];
       if (!node.children?.length) node.children = [{ type: 'text', value: node.url }];
@@ -163,7 +244,7 @@ function restoreChatText(parent: MdastNode, source: string, inLink = false): voi
         const trimmable = (url: string) => /[*_~"'.,:;!?]$/.test(url) || (url.endsWith(')') && url.split(')').length > url.split('(').length);
         while (trimmable(raw.slice(0, cut))) cut -= 1;
         const url = node.url?.slice(0, cut - raw.length);
-        return [{ ...node, url, children: [textAt(start, start + cut)] }, textAt(start + cut, end)];
+        return [{ ...node, url, children: [textAt(source, start, start + cut)] }, textAt(source, start + cut, end)];
       }
     }
     return [node];

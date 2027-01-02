@@ -6,7 +6,7 @@ import { formatTemplate } from '@/lib/i18n';
 import { getErrorMessage, parseJsonResponse } from '@/lib/http';
 
 interface AgentStatus {
-  failed_tasks: { extraction: number; profile: number; embedding: number };
+  failed_tasks: { extraction: number; profile: number; embedding: number; works?: number };
   repairable_candidates: number;
   recent_errors: number;
   recent_error_window_hours: number;
@@ -24,7 +24,7 @@ const CHIP = 'inline-flex min-h-7 shrink-0 items-center rounded-full border px-2
 const CHIP_OK = `${CHIP} border-border-light text-text-muted`;
 const CHIP_WARN = `${CHIP} border-danger/30 bg-danger/5 text-danger`;
 
-type CountKey = 'extraction' | 'profile' | 'embedding' | 'repairable' | 'errors';
+type CountKey = 'extraction' | 'profile' | 'embedding' | 'works' | 'repairable' | 'errors';
 
 /** 顶部状态条：读取活跃问题并保存忽略状态，不调用模型。 */
 export default function AgentStatusBar({ refreshKey }: Props) {
@@ -77,6 +77,7 @@ export default function AgentStatusBar({ refreshKey }: Props) {
     { key: 'extraction', label: t('agent.status.extractionFailed'), count: status.failed_tasks.extraction },
     { key: 'profile', label: t('agent.status.profileFailed'), count: status.failed_tasks.profile },
     { key: 'embedding', label: t('agent.status.embeddingFailed'), count: status.failed_tasks.embedding },
+    { key: 'works', label: t('agent.status.worksFailed'), count: status.failed_tasks.works ?? 0 },
     { key: 'repairable', label: t('agent.status.repairable'), count: status.repairable_candidates },
     {
       key: 'errors',

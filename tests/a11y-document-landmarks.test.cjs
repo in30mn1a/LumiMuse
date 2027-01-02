@@ -5,6 +5,7 @@ const path = require('node:path');
 const React = require('react');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
 const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
+const { installFakeTimers } = require('./helpers/fake-timers.cjs');
 require('./helpers/register-ts-loader.cjs').registerTsLoader({ jsx: true });
 require.extensions['.tsx'] = require.extensions['.ts'];
 
@@ -53,7 +54,8 @@ test('formatDocumentTitle formats static and dynamic route titles consistently',
   assert.equal(formatDocumentTitle('  编辑角色  ', ' 阿  丽丝\n'), '阿 丽丝 - 编辑角色 - LumiMuse');
 });
 
-test('useDocumentTitle does not loop on whitespace names or later <head> mutations', async () => {
+test('useDocumentTitle does not loop on whitespace names or later <head> mutations', async t => {
+  const fakeTimers = installFakeTimers(t);
   const originalFetch = global.fetch;
   global.fetch = async () => ({ ok: true, json: async () => ({ language: 'zh' }) });
 
@@ -99,7 +101,8 @@ test('useDocumentTitle does not loop on whitespace names or later <head> mutatio
     const expectedTitle = '阿 丽丝 小 姐 - 编辑角色 - LumiMuse';
 
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 60));
+      await Promise.resolve();
+      fakeTimers.tick(60);
     });
     assert.equal(document.title, expectedTitle);
     const writesAfterInitial = writes;
@@ -110,7 +113,7 @@ test('useDocumentTitle does not loop on whitespace names or later <head> mutatio
       meta.setAttribute('name', 'x-late-metadata');
       meta.setAttribute('content', '1');
       document.head.appendChild(meta);
-      await new Promise(resolve => setTimeout(resolve, 20));
+      fakeTimers.tick(20);
       meta.setAttribute('content', '2');
       const link = document.createElement('link');
       link.setAttribute('rel', 'stylesheet');
@@ -118,7 +121,7 @@ test('useDocumentTitle does not loop on whitespace names or later <head> mutatio
       view.rerender(
         React.createElement(I18nProvider, null, React.createElement(Harness, { entityName: '  阿  丽丝\n\t小  姐  ' })),
       );
-      await new Promise(resolve => setTimeout(resolve, 60));
+      fakeTimers.tick(60);
     });
 
     assert.equal(document.title, expectedTitle);
@@ -136,12 +139,11 @@ test('useDocumentTitle does not loop on whitespace names or later <head> mutatio
       view.rerender(React.createElement(I18nProvider, null, React.createElement(Harness, { entityName: '小夏' })));
       document.head.insertBefore(lateTitle, document.head.firstChild);
     });
-    // waitFor 自己会创建 MutationObserver，先记下组件创建的数量
     const observersFromHook = observersCreated;
-    await waitFor(
-      () => assert.equal(document.title, '小夏 - 编辑角色 - LumiMuse', '流式 metadata 插入 <title> 后应恢复页面标题'),
-      { timeout: 5000 },
-    );
+    act(() => {
+      fakeTimers.tick(100);
+    });
+    assert.equal(document.title, '小夏 - 编辑角色 - LumiMuse', '流式 metadata 插入 <title> 后应恢复页面标题');
     assert.ok(
       writes <= MAX_ALLOWED_WRITES,
       `包含流式 metadata 兜底在内写入次数仍应受限：writes=${writes}，上限=${MAX_ALLOWED_WRITES}`,
@@ -150,11 +152,12 @@ test('useDocumentTitle does not loop on whitespace names or later <head> mutatio
 
     cleanup();
     const writesAfterUnmount = writes;
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 400));
+    act(() => {
+      fakeTimers.tick(1000);
     });
     assert.equal(writes, writesAfterUnmount, '卸载后不应残留定时器继续写标题');
   } finally {
+    fakeTimers.restore();
     global.fetch = originalFetch;
     global.MutationObserver = NativeObserver;
     window.MutationObserver = NativeObserver;

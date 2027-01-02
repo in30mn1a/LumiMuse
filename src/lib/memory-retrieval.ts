@@ -100,8 +100,6 @@ export interface RetrieveWorkingMemoryOptions {
    * 正常聊天不传，读当前画像。
    */
   profileCutoff?: MemoryProfileCutoff;
-  /** 外部取消信号（如用户停止生成）；触发时会立即取消在途 embedding/reranker 请求并清理超时定时器。 */
-  signal?: AbortSignal;
 }
 
 function loadDefaultMemoryProfile(characterId: string, cutoff?: MemoryProfileCutoff): CharacterMemoryProfile | null {
@@ -237,7 +235,7 @@ function markDefaultMemoriesUsed(ids: string[]): void {
   `).run(new Date().toISOString(), ...uniqueIds);
 }
 
-export function markSelectedMemoriesUsed(memories: Memory[], deps: RetrievalDeps = {}): void {
+function markSelectedMemoriesUsed(memories: Memory[], deps: RetrievalDeps): void {
   const ids = [...new Set(memories.map(memory => memory.id).filter(Boolean))];
   if (ids.length === 0) return;
 
@@ -681,7 +679,6 @@ async function applyReranker(
       }
     }
   } catch (error) {
-    if (signal?.aborted) throw error;
     diagnostics.rerankerFailed = error instanceof Error ? error.message : String(error);
   }
 }
@@ -760,55 +757,19 @@ function maxSelectedMemoryCount(settings: Settings, config: MemoryEngineConfig):
   return Number.POSITIVE_INFINITY;
 }
 
-function createAbortError(signal?: AbortSignal): Error {
-  const reason = signal?.reason;
-  if (reason instanceof Error) return reason;
-  const error = new Error(typeof reason === 'string' && reason ? reason : 'The operation was aborted');
-  error.name = 'AbortError';
-  return error;
-}
-
-function withTotalTimeout<T>(
-  work: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number,
-  externalSignal?: AbortSignal,
-): Promise<T> {
-  if (externalSignal?.aborted) {
-    return Promise.reject(createAbortError(externalSignal));
-  }
-
+function withTotalTimeout<T>(work: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
-  let onExternalAbort: (() => void) | undefined;
-
-  const timeoutOrAbort = new Promise<never>((_, reject) => {
+  const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
       reject(new Error(`memory retrieval timed out after ${timeoutMs}ms`));
     }, timeoutMs);
-
-    if (externalSignal) {
-      onExternalAbort = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-        controller.abort(externalSignal.reason);
-        reject(createAbortError(externalSignal));
-      };
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
   });
 
   const result = Promise.resolve().then(() => work(controller.signal));
-  return Promise.race([result, timeoutOrAbort]).finally(() => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    if (externalSignal && onExternalAbort) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-    }
+  return Promise.race([result, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
   });
 }
 
@@ -951,16 +912,11 @@ async function buildWorkingMemoryPackage(
         ? 'vector'
         : candidates.size > priorityMemories.length ? 'vector' : 'hybrid';
     } catch (error) {
-      if (signal?.aborted) throw error;
       diagnostics.embeddingFailed = error instanceof Error ? error.message : String(error);
       usedFallback = true;
       mode = 'local';
       console.warn('[memory-retrieval] 向量检索失败，回退本地检索:', diagnostics.embeddingFailed);
     }
-  }
-
-  if (signal?.aborted) {
-    throw createAbortError(signal);
   }
 
   if (!policy.useEmbedding || policy.useLocalRecall || usedFallback) {
@@ -972,10 +928,6 @@ async function buildWorkingMemoryPackage(
       addCandidate(candidates, memory, relevance, 'local');
     });
     if (policy.useEmbedding && !usedFallback) mode = policy.chatInjectionMode === 'vector' ? 'vector' : 'hybrid';
-  }
-
-  if (signal?.aborted) {
-    throw createAbortError(signal);
   }
 
   await applyReranker(options.queryText, candidates, config, deps, diagnostics, signal);
@@ -1001,10 +953,6 @@ async function buildWorkingMemoryPackage(
 }
 
 export async function retrieveWorkingMemoryPackage(options: RetrieveWorkingMemoryOptions): Promise<WorkingMemoryPackage> {
-  if (options.signal?.aborted) {
-    throw createAbortError(options.signal);
-  }
-
   const config = resolveMemoryEngineConfig(options.settings);
   const deps = options.deps || {};
   const policy = resolveMemoryRuntimePolicy({
@@ -1026,10 +974,9 @@ export async function retrieveWorkingMemoryPackage(options: RetrieveWorkingMemor
     result = await withTotalTimeout(
       signal => buildWorkingMemoryPackage(options, config, signal),
       config.total_retrieval_timeout_ms,
-      options.signal,
     );
   } catch (error) {
-    if (options.signal?.aborted || !(error instanceof Error) || !/memory retrieval timed out/.test(error.message)) {
+    if (!(error instanceof Error) || !/memory retrieval timed out/.test(error.message)) {
       throw error;
     }
 
@@ -1037,10 +984,6 @@ export async function retrieveWorkingMemoryPackage(options: RetrieveWorkingMemor
       candidateCount: 0,
       totalRetrievalTimedOut: true,
     });
-  }
-
-  if (options.signal?.aborted) {
-    throw createAbortError(options.signal);
   }
 
   markSelectedMemoriesUsed(result.selectedMemories, deps);

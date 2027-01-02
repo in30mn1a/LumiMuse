@@ -8,7 +8,8 @@ export type IdPrefixScope =
   | { kind: 'messages'; characterId?: string }
   | { kind: 'conversations' }
   | { kind: 'presets' }
-  | { kind: 'preset_entries'; presetId: string };
+  | { kind: 'preset_entries'; presetId: string }
+  | { kind: 'api_providers' };
 
 export type AmbiguousIdPrefixResult = {
   status: 'ambiguous';
@@ -90,6 +91,9 @@ function queryExactMatch(db: Database.Database, scope: IdPrefixScope, rawId: str
       return Boolean(
         db.prepare('SELECT 1 FROM prompt_preset_entries WHERE preset_id = ? AND id = ?').get(scope.presetId, rawId),
       );
+    case 'api_providers':
+      // 只查存在性（SELECT 1），不读取 api_key / api_base
+      return Boolean(db.prepare('SELECT 1 FROM api_providers WHERE id = ?').get(rawId));
   }
 }
 
@@ -140,6 +144,11 @@ function queryPrefixMatches(
       rows = db.prepare(
         `SELECT id FROM prompt_preset_entries WHERE preset_id = ? AND ${rangeSql('id')} ORDER BY id ASC LIMIT ?`,
       ).all(scope.presetId, ...rangeParams, limit) as Array<{ id: string }>;
+      break;
+    case 'api_providers':
+      rows = db.prepare(
+        `SELECT id FROM api_providers WHERE ${rangeSql('id')} ORDER BY id ASC LIMIT ?`,
+      ).all(...rangeParams, limit) as Array<{ id: string }>;
       break;
   }
   return rows.map(row => row.id);

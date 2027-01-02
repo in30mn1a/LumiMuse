@@ -708,3 +708,47 @@ export function updatePresetExtensions(
     .run(JSON.stringify(extensions), now, presetId).changes;
   if (changes !== 1) throw new Error(`更新预设 ${presetId} extensions 失败`);
 }
+
+/** 只更新预设基本信息（name / description），并推进预设 updated_at。 */
+export function updatePresetInfo(
+  db: Database.Database,
+  presetId: string,
+  patch: { name?: string; description?: string },
+  now: string,
+): void {
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  if (patch.name !== undefined) { sets.push('name = ?'); values.push(patch.name); }
+  if (patch.description !== undefined) { sets.push('description = ?'); values.push(patch.description); }
+  if (sets.length === 0) throw new Error('预设基本信息没有可更新的字段');
+  sets.push('updated_at = ?');
+  values.push(now, presetId);
+  const changes = db.prepare(`UPDATE prompt_presets SET ${sets.join(', ')} WHERE id = ?`).run(...values).changes;
+  if (changes !== 1) throw new Error(`更新预设 ${presetId} 基本信息失败`);
+}
+
+/** 在显式 db 上插入新预设行（is_built_in=0，无导入警告与扩展），不碰 updated_at 以外的全局状态。 */
+export function insertPresetRecord(
+  db: Database.Database,
+  fields: { id: string; name: string; description: string; story_plot_strip: boolean; strip_tags: string[] },
+  now: string,
+): void {
+  const validated = stripTagRulesSchema.safeParse(fields.strip_tags);
+  if (!validated.success) {
+    throw new Error(`strip_tags 不合法：${validated.error.issues.map(issue => issue.message).join('；')}`);
+  }
+  db.prepare(`
+    INSERT INTO prompt_presets (
+      id, name, description, is_built_in, story_plot_strip,
+      strip_tags, import_warnings, extensions, created_at, updated_at
+    ) VALUES (?, ?, ?, 0, ?, ?, '[]', '{}', ?, ?)
+  `).run(
+    fields.id,
+    fields.name,
+    fields.description,
+    fields.story_plot_strip ? 1 : 0,
+    JSON.stringify(validated.data),
+    now,
+    now,
+  );
+}

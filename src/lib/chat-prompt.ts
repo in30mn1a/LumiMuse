@@ -32,11 +32,6 @@ interface ChatPromptInput {
   behaviorPill?: string;
   generationType: 'normal' | 'regenerate';
   signal?: AbortSignal;
-  /**
-   * 派生请求（如快捷回复刷新）覆盖 SPreset 的附加指令，并让预设正文组装不重复携带角色自带建议指令；
-   * 主聊天不传此字段，行为与之前逐字节一致。
-   */
-  spresetReplyInstructionOverride?: string;
 }
 
 /** 回合只提供原始上下文。预设选择、脚本指令及失败后的重新组装都在这里完成。 */
@@ -62,15 +57,12 @@ export async function assembleChatPrompt(input: ChatPromptInput) {
   const entries = listEntries(preset.id);
   const memoryText = resolveMemoryText(input.memories, settings);
   const useRuntime = hasSpresetRuntime(parseSpresetConfig(preset.extensions));
-  const replyInstructionOverride = input.spresetReplyInstructionOverride;
-  const replyInstruction = replyInstructionOverride !== undefined
-    ? (useRuntime ? replyInstructionOverride : '')
-    : useRuntime && character.reply_suggestions_enabled
-      ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
-      : '';
+  const replyInstruction = useRuntime && character.reply_suggestions_enabled
+    ? replySuggestionInstruction(Boolean(settings.image_gen?.enabled && settings.image_gen.inline_prompt))
+    : '';
   let staleUser: ChatMessage | undefined;
   const assemble = (ignoreRequestProcessor: boolean, deferredReplyInstruction = replyInstruction) => assemblePresetPrompt(
-    replyInstructionOverride !== undefined ? { ...character, reply_suggestions_enabled: false } : character,
+    character,
     messages, settings, memoryText, timeContext, preset, entries,
     {
       userName, generationType, ignoreRequestProcessor, worksCatalogText, behaviorPillText, deferredReplyInstruction,

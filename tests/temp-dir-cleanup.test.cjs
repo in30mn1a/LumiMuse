@@ -9,10 +9,14 @@ const { DEFAULT_RM_OPTIONS, removeTempDir } = require('./helpers/temp-dir-cleanu
 const repoRoot = path.resolve(__dirname, '..');
 const testsDir = path.join(repoRoot, 'tests');
 
-const ALLOWED_DIRECT_RMSYNC_FILES = new Set([
-  'tests/helpers/temp-dir-cleanup.cjs',
-  'tests/helpers/isolated-next.cjs',
-]);
+// isolated-next.cjs 自带重试循环与平台降级，单独豁免。
+const OWN_RETRY_FILES = new Set(['tests/helpers/isolated-next.cjs']);
+
+/** 找出没有设置 maxRetries 的递归删除：Windows 上文件句柄释放稍慢就会偶发 EBUSY / EPERM。 */
+function findUnretriedRemovals(source) {
+  return (source.match(/\brmSync\s*\([^;]*;/g) ?? [])
+    .filter(call => /recursive:\s*true/.test(call) && !/maxRetries/.test(call));
+}
 
 function collectTestFiles(dir) {
   const results = [];
@@ -109,21 +113,22 @@ test('CI verify-windows runs npm run regression between npm test and npm run bui
   }
 });
 
-test('test files do not call fs.rmSync directly outside approved cleanup helpers', () => {
-  const offenders = [];
-  for (const filePath of collectTestFiles(testsDir)) {
-    const relPath = path.relative(repoRoot, filePath).split(path.sep).join('/');
-    if (ALLOWED_DIRECT_RMSYNC_FILES.has(relPath)) continue;
+test('recursive removals in tests retry locked files on Windows', () => {
+  const call = options => `fs.rmSync(dir, ${options});`;
+  assert.equal(findUnretriedRemovals(call('{ recursive: true, force: true }')).length, 1);
+  assert.equal(findUnretriedRemovals(call('{ recursive: true, maxRetries: 5 }')).length, 0);
+  assert.equal(findUnretriedRemovals('fs.rmSync(file);').length, 0);
 
-    const content = fs.readFileSync(filePath, 'utf8');
-    if (/\brmSync\s*\(/.test(content)) {
-      offenders.push(relPath);
-    }
-  }
-
+  const offenders = collectTestFiles(testsDir)
+    .filter(filePath => filePath !== __filename)
+    .map(filePath => [path.relative(repoRoot, filePath).split(path.sep).join('/'), filePath])
+    .filter(([relPath, filePath]) => (
+      !OWN_RETRY_FILES.has(relPath) && findUnretriedRemovals(fs.readFileSync(filePath, 'utf8')).length > 0
+    ))
+    .map(([relPath]) => relPath);
   assert.deepEqual(
     offenders,
     [],
-    `Found direct rmSync calls in tests; use tests/helpers/temp-dir-cleanup.cjs instead: ${offenders.join(', ')}`,
+    `Use removeTempDir from tests/helpers/temp-dir-cleanup.cjs (or pass maxRetries): ${offenders.join(', ')}`,
   );
 });

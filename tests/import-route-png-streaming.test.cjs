@@ -18,6 +18,7 @@ const {
   embedPngCharacterCard,
 } = require('../src/lib/character-portability/png-card.ts');
 const { POST: importPost } = require('../src/app/api/import/route.ts');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const MAX_PNG_IMPORT_BYTES = 10 * 1024 * 1024;
 const AVATAR_URL_PATTERN = /^\/api\/files\/avatars\/([0-9a-f-]+\.png)$/;
@@ -41,7 +42,7 @@ function setupTestContext(t) {
   t.mock.method(routeAuth, 'requireAuth', async () => null);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-import-stream-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(tmpDir));
   t.mock.method(process, 'cwd', () => tmpDir);
 
   const avatarsDir = path.join(tmpDir, 'public', 'avatars');

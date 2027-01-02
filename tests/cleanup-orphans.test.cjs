@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const Database = require('better-sqlite3');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const {
   cleanupOrphans,
@@ -451,7 +452,7 @@ test('CLI exits non-zero without creating data/lumimuse.db when database file is
     assert.equal(fs.existsSync(expectedDbPath), false);
     assert.match(proc.stderr, /数据库文件不存在/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTempDir(tmpDir);
   }
 });
 
@@ -517,6 +518,6 @@ test('CLI executes --dry-run and actual cleanup against a temporary database fil
     assert.equal(repeatProc.status, 0, repeatProc.stderr);
     assert.match(repeatProc.stdout, /数据库干净，没有孤儿数据/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTempDir(tmpDir);
   }
 });

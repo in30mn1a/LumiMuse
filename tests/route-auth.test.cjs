@@ -446,3 +446,181 @@ test('/api/auth POST returns 400 for non-object JSON bodies instead of 500', asy
     assert.equal(body.error, '请求格式错误');
   }
 });
+
+test('/api/auth POST ignores malformed leftmost XFF entries when TRUST_PROXY=1 and TRUST_PROXY_HOPS=1', async () => {
+  setAuthEnv();
+  process.env.TRUST_PROXY = '1';
+  process.env.TRUST_PROXY_HOPS = '1';
+  const route = loadAuthRoute();
+
+  for (let i = 0; i < 10; i += 1) {
+    const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+      'x-forwarded-for': `invalid-value-${i}, 198.51.100.20`,
+    }));
+    assert.equal(res.status, 401);
+  }
+
+  // Same client IP with a malformed leftmost entry is rate-limited with Retry-After
+  const limited = await route.POST(jsonRequest('/api/auth', '', { password: 'correct-password' }, {
+    'x-forwarded-for': 'invalid-value, 198.51.100.20',
+  }));
+  const limitedPayload = await limited.json();
+  assert.equal(limited.status, 429);
+  assert.equal(limitedPayload.error, '尝试次数过多，请稍后再试');
+  const retryAfter = Number(limited.headers.get('retry-after'));
+  assert.ok(Number.isInteger(retryAfter) && retryAfter > 0, `expected positive integer Retry-After, got ${limited.headers.get('retry-after')}`);
+
+  // Unrelated valid client IP and the untrusted bucket are unaffected
+  const otherClient = await route.POST(jsonRequest('/api/auth', '', { password: 'correct-password' }, {
+    'x-forwarded-for': 'invalid-value, 198.51.100.21',
+  }));
+  assert.equal(otherClient.status, 200);
+
+  const untrusted = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+    'x-forwarded-for': 'not-an-ip',
+  }));
+  assert.equal(untrusted.status, 401);
+});
+
+test('/api/auth POST validates only rightmost 2 XFF entries when TRUST_PROXY_HOPS=2', async () => {
+  setAuthEnv();
+  process.env.TRUST_PROXY = '1';
+  process.env.TRUST_PROXY_HOPS = '2';
+  const route = loadAuthRoute();
+
+  for (let i = 0; i < 10; i += 1) {
+    const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+      'x-forwarded-for': `spoofed-garbage-${i}, 203.0.113.30, 198.51.100.40`,
+    }));
+    assert.equal(res.status, 401);
+  }
+
+  // Second entry from the right (203.0.113.30) is pinned and rate-limited
+  const limited = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+    'x-forwarded-for': 'also-garbage, 203.0.113.30, 198.51.100.99',
+  }));
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+
+  // Invalid entry inside the rightmost 2 entries falls back to FORWARDED_UNTRUSTED_BUCKET (not 203.0.113.30)
+  const fallback = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+    'x-forwarded-for': '203.0.113.30, invalid-proxy-hop',
+  }));
+  assert.equal(fallback.status, 401);
+});
+
+test('/api/auth POST normalizes IPv4-mapped IPv6 addresses to a single canonical bucket', async () => {
+  setAuthEnv();
+  process.env.TRUST_PROXY = '1';
+  const route = loadAuthRoute();
+
+  const variants = [
+    '::ffff:198.51.100.20',
+    '::FFFF:198.51.100.20',
+    '0:0:0:0:0:ffff:198.51.100.20',
+    '0000:0000:0000:0000:0000:ffff:198.51.100.20',
+    '::ffff:c633:6414',
+    '198.51.100.20',
+  ];
+
+  for (let i = 0; i < 10; i += 1) {
+    const ip = variants[i % variants.length];
+    const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+      'x-forwarded-for': ip,
+    }));
+    assert.equal(res.status, 401);
+  }
+
+  const limited = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+    'x-forwarded-for': '::ffff:198.51.100.20',
+  }));
+  assert.equal(limited.status, 429);
+  const retryAfter = Number(limited.headers.get('retry-after'));
+  assert.ok(Number.isInteger(retryAfter) && retryAfter > 0);
+});
+
+test('/api/auth POST applies progressive backoff with Retry-After on shared direct bucket instead of a 5-minute lockout', async () => {
+  setAuthEnv();
+  const realDateNow = Date.now;
+  let now = 1_750_000_000_000;
+  Date.now = () => now;
+
+  try {
+    const route = loadAuthRoute();
+
+    // 10 failed attempts trigger initial 5s backoff
+    for (let i = 0; i < 10; i += 1) {
+      const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }));
+      assert.equal(res.status, 401);
+    }
+
+    const blocked1 = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }));
+    assert.equal(blocked1.status, 429);
+    assert.equal(blocked1.headers.get('retry-after'), '5');
+    assert.equal((await blocked1.json()).error, '尝试次数过多，请稍后再试');
+
+    // Spoofed forwarding headers (x-forwarded-for / x-real-ip / forwarded) stay isolated from direct bucket
+    for (const header of [
+      { 'x-forwarded-for': '203.0.113.1' },
+      { 'x-real-ip': '203.0.113.2' },
+      { forwarded: 'for=203.0.113.3' },
+    ]) {
+      const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, header));
+      assert.equal(res.status, 401);
+    }
+
+    // After 5s cooldown, repeated failures escalate exponentially and cap at 60s (10 -> 20 -> 40 -> 60 -> 60)
+    const expectedSeconds = [10, 20, 40, 60, 60];
+    let lastWaitSeconds = 5;
+    for (const nextWaitSeconds of expectedSeconds) {
+      now += lastWaitSeconds * 1000;
+      const failRes = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }));
+      assert.equal(failRes.status, 401);
+
+      const blockedRes = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }));
+      assert.equal(blockedRes.status, 429);
+      assert.equal(blockedRes.headers.get('retry-after'), String(nextWaitSeconds));
+      lastWaitSeconds = nextWaitSeconds;
+    }
+
+    // Once the short cooldown expires, a legitimate direct user can sign in without waiting 5 minutes
+    now += lastWaitSeconds * 1000;
+    const successRes = await route.POST(jsonRequest('/api/auth', '', { password: 'correct-password' }));
+    assert.equal(successRes.status, 200);
+  } finally {
+    Date.now = realDateNow;
+  }
+});
+
+test('/api/auth POST clears only the resolved bucket on successful login without clearing unrelated buckets', async () => {
+  setAuthEnv();
+  process.env.TRUST_PROXY = '1';
+  const route = loadAuthRoute();
+
+  // Lock out client A
+  for (let i = 0; i < 10; i += 1) {
+    const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+      'x-forwarded-for': '198.51.100.10',
+    }));
+    assert.equal(res.status, 401);
+  }
+
+  // Client B has some failures then logs in successfully
+  for (let i = 0; i < 5; i += 1) {
+    const res = await route.POST(jsonRequest('/api/auth', '', { password: 'wrong-password' }, {
+      'x-forwarded-for': '198.51.100.11',
+    }));
+    assert.equal(res.status, 401);
+  }
+  const loginB = await route.POST(jsonRequest('/api/auth', '', { password: 'correct-password' }, {
+    'x-forwarded-for': '198.51.100.11',
+  }));
+  assert.equal(loginB.status, 200);
+
+  // Client A must still be rate-limited
+  const blockedA = await route.POST(jsonRequest('/api/auth', '', { password: 'correct-password' }, {
+    'x-forwarded-for': '198.51.100.10',
+  }));
+  assert.equal(blockedA.status, 429);
+  assert.ok(Number(blockedA.headers.get('retry-after')) > 0);
+});

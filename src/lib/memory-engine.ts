@@ -1,3 +1,4 @@
+import type Database from 'better-sqlite3';
 import { getDb } from '@/lib/db';
 import { Memory, MemoryCategory, MemoryKind, Settings, MEMORY_CATEGORIES, MEMORY_KINDS } from '@/types';
 import { prepareBackgroundTask, type BackgroundTask } from '@/lib/background-llm';
@@ -143,8 +144,8 @@ export function retrieveRelevantMemories(
   characterId: string,
   maxMemories: number = 30,
   filter?: (memory: Memory) => boolean,
+  db: Database.Database = getDb(),
 ): Memory[] {
-  const db = getDb();
   const allMemories = db.prepare(
     `SELECT * FROM memories
      WHERE character_id = ? AND status = 'active'

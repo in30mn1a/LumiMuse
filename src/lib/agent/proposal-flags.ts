@@ -69,6 +69,8 @@ export interface ProposalItemFlags {
   presetScript: boolean;
   /** 关闭了预设里的占位标记（marker）条目，会让对应内容不再进入请求 */
   disablesMarker: boolean;
+  /** 修改按模型全局共享的任务系统提示词：影响所有使用该模型的角色 */
+  globalTaskPrompt: boolean;
 }
 
 /** 同一份提案里矛盾报告涉及的记忆 ID。 */
@@ -130,11 +132,12 @@ export function proposalItemFlags(
   const currentTask = descriptor.kind === 'candidate_repair'
     ? (item.current_candidate_task === undefined ? descriptor.candidate.task : item.current_candidate_task)
     : null;
+  const messageIds = item.evidence.message_ids ?? [];
   const memoryIds = item.evidence.memory_ids ?? [];
   const evidenceMemories = context.evidenceMemories;
 
   return {
-    noEvidence: item.evidence.message_ids.length === 0 && memoryIds.length === 0
+    noEvidence: messageIds.length === 0 && memoryIds.length === 0
       && !item.evidence.owner_quote && declaresNoEvidence(item.evidence.note),
     lowConfidence: item.confidence < LOW_CONFIDENCE_THRESHOLD,
     duplicateRiskCount: descriptor.kind === 'candidate_repair' && candidateTaskSucceeded(currentTask)
@@ -148,6 +151,7 @@ export function proposalItemFlags(
       : [],
     presetScript: descriptor.kind === 'preset_script_update',
     disablesMarker: checksMarkerDisabled(descriptor),
+    globalTaskPrompt: descriptor.kind === 'task_model_prompt_update',
   };
 }
 
@@ -156,5 +160,5 @@ export function isCheckedByDefault(flags: ProposalItemFlags): boolean {
   return !flags.noEvidence && !flags.lowConfidence && flags.duplicateRiskCount === null
     && flags.missingQuotes.length === 0 && flags.unfamiliarChars.length === 0 && flags.shrink === null
     && !flags.conflictRetire && flags.invalidEvidenceMemoryIds.length === 0
-    && !flags.presetScript && !flags.disablesMarker;
+    && !flags.presetScript && !flags.disablesMarker && !flags.globalTaskPrompt;
 }

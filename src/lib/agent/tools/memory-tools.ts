@@ -4,7 +4,7 @@ import { MEMORY_CATEGORIES, MEMORY_STATUSES, type Memory, type MemoryCategory, t
 import { embedTexts, loadReadyMemoryEmbeddings } from '@/lib/memory-embeddings';
 import { tokenizeForRetrieval } from '@/lib/memory-engine';
 import { recallMemoriesByVector } from '@/lib/memory-extraction-reference';
-import { readMemoryProfile } from '@/lib/memory-profile';
+import { getMemoryProfileVersions, readMemoryProfile } from '@/lib/memory-profile';
 import { resolveMemoryEngineConfig } from '@/lib/memory-retrieval';
 import { estimateTokens } from '@/lib/token-counter';
 import { getMemorySourceAttribution } from '@/lib/metadata';
@@ -333,17 +333,41 @@ export const getMemorySourcesTool = defineReadTool({
 
 export const getMemoryProfileTool = defineReadTool({
   name: 'get_memory_profile',
-  description: '读取角色的记忆画像（关系状态、近期剧情、情感基线、未完话题、用户画像、置顶摘要）。',
+  description: '读取角色的记忆画像（关系状态、近期剧情、情感基线、未完话题、用户画像、置顶摘要）。传 include_versions: true 可同时读取历史版本列表（含 id、version_number、snapshot、superseded），供版本回滚提案使用；画像最多保留 100 个版本，可用 versions_offset 分页读取更早版本。',
   schema: z.object({
     character_id: z.string().min(1).describe('角色 ID'),
+    include_versions: z.boolean().optional().describe('是否附带历史版本列表，默认 false'),
+    versions_limit: z.number().int().min(1).max(50).optional().describe('历史版本返回条数（1..50，默认 10），仅 include_versions=true 时生效'),
+    versions_offset: z.number().int().min(0).optional().describe('历史版本分页偏移量（默认 0，跳过最新 N 条；画像最多保留 100 个版本），仅 include_versions=true 时生效'),
   }),
   execute: (args, ctx) => runReadTool(ctx, () => {
     const profile = readMemoryProfile(args.character_id, ctx.db);
+    if (args.include_versions !== true) {
+      return {
+        ok: true,
+        character_id: args.character_id,
+        exists: profile !== null,
+        profile,
+      };
+    }
+    const versions = getMemoryProfileVersions(args.character_id, ctx.db, {
+      limit: args.versions_limit ?? 10,
+      offset: args.versions_offset ?? 0,
+    }).map(version => ({
+      id: version.id,
+      version_number: version.version_number,
+      reason: version.reason,
+      created_at: version.created_at,
+      source_time: version.source_time,
+      superseded: Boolean(version.superseded),
+      snapshot: version.snapshot,
+    }));
     return {
       ok: true,
       character_id: args.character_id,
       exists: profile !== null,
       profile,
+      versions,
     };
   }),
 });

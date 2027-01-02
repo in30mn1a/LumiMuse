@@ -11,12 +11,27 @@ const MAX_AUTH_BODY_BYTES = 4 * 1024;
 // 同一 IP 在 RATE_LIMIT_WINDOW_MS 时间窗内最多允许 RATE_LIMIT_MAX 次失败
 const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 分钟
 const RATE_LIMIT_MAX = 10;
+// 共享兜底桶（直连 / 未信任转发头）采用渐进式指数退避，避免单客户端误操作导致全局 5 分钟锁定
+const SHARED_BACKOFF_BASE_MS = 5 * 1000; // 首次触发退避 5 秒
+const SHARED_BACKOFF_MAX_MS = 60 * 1000; // 退避上限 60 秒（5s -> 10s -> 20s -> 40s -> 60s）
 // 跟踪的 IP 上限，防止大量不同 IP 的失败尝试导致 Map 无界增长而 OOM
 const MAX_TRACKED_IPS = 10000;
 const DIRECT_RATE_LIMIT_BUCKET = '__direct__';
 /** 未启用 TRUST_PROXY 却携带转发头时，所有此类请求共享同一限流桶（防止逐请求伪造 IP 绕过限流） */
 const FORWARDED_UNTRUSTED_BUCKET = '__forwarded_untrusted__';
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+interface LoginAttemptRecord {
+  count: number;
+  resetAt: number;
+  blockedUntil: number;
+  backoffStep: number;
+}
+
+const loginAttempts = new Map<string, LoginAttemptRecord>();
+
+function isSharedFallbackBucket(bucket: string): boolean {
+  return bucket === DIRECT_RATE_LIMIT_BUCKET || bucket === FORWARDED_UNTRUSTED_BUCKET;
+}
 
 function isTrustProxyEnabled(): boolean {
   const value = process.env.TRUST_PROXY?.trim().toLowerCase();
@@ -34,11 +49,36 @@ function resolveTrustedProxyHops(): number | null {
   return Number.isSafeInteger(hops) ? hops : null;
 }
 
+function normalizeIp(ip: string): string {
+  if (net.isIPv4(ip)) {
+    return ip;
+  }
+  if (net.isIPv6(ip)) {
+    try {
+      const canonical = new URL(`http://[${ip}]`).hostname.slice(1, -1);
+      const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+      if (mapped) {
+        const high = parseInt(mapped[1], 16);
+        const low = parseInt(mapped[2], 16);
+        return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
+      }
+      return canonical;
+    } catch {
+      return ip.toLowerCase();
+    }
+  }
+  return ip;
+}
+
 function parseForwardedClientIp(forwarded: string | null, trustedHops: number): string | null {
   if (!forwarded) return null;
   const chain = forwarded.split(',').map(value => value.trim());
-  if (chain.length < trustedHops || chain.some(value => net.isIP(value) === 0)) return null;
-  return chain[chain.length - trustedHops] ?? null;
+  if (chain.length < trustedHops) return null;
+  // 仅校验最右侧 trustedHops 个由可信代理追加的条目，忽略客户端可伪造的左侧前缀
+  const trustedSlice = chain.slice(chain.length - trustedHops);
+  if (trustedSlice.some(value => !value || net.isIP(value) === 0)) return null;
+  const clientIp = trustedSlice[0];
+  return clientIp ? normalizeIp(clientIp) : null;
 }
 
 function hasUntrustedForwardingHeaders(request: NextRequest): boolean {
@@ -65,14 +105,14 @@ function getClientIp(request: NextRequest): string | null {
     : DIRECT_RATE_LIMIT_BUCKET;
 }
 
-function touchAttempt(ip: string, entry: { count: number; resetAt: number }): void {
+function touchAttempt(ip: string, entry: LoginAttemptRecord): void {
   loginAttempts.delete(ip);
   loginAttempts.set(ip, entry);
 }
 
 function sweepExpiredAttempts(now: number): void {
   for (const [key, value] of loginAttempts) {
-    if (value.resetAt <= now) {
+    if (value.resetAt <= now && value.blockedUntil <= now) {
       loginAttempts.delete(key);
     }
   }
@@ -85,26 +125,29 @@ function evictOldestAttempt(): void {
   }
 }
 
-// 检查是否被限流；返回 true 表示已超限，应该拒绝
-function isRateLimited(ip: string): boolean {
+// 检查是否被限流；被限流时返回应等待的整秒数（用于 Retry-After），否则返回 null
+function getRateLimitRetryAfterSeconds(ip: string): number | null {
   const now = Date.now();
   const entry = loginAttempts.get(ip);
   if (!entry) {
-    return false;
+    return null;
   }
-  if (entry.resetAt <= now) {
+  if (entry.resetAt <= now && entry.blockedUntil <= now) {
     loginAttempts.delete(ip);
-    return false;
+    return null;
   }
   touchAttempt(ip, entry);
-  return entry.count >= RATE_LIMIT_MAX;
+  if (entry.blockedUntil > now) {
+    return Math.max(1, Math.ceil((entry.blockedUntil - now) / 1000));
+  }
+  return null;
 }
 
 // 记录一次失败尝试
 function recordFailure(ip: string): void {
   const now = Date.now();
   const entry = loginAttempts.get(ip);
-  if (!entry || entry.resetAt <= now) {
+  if (!entry || (entry.resetAt <= now && entry.blockedUntil <= now)) {
     if (entry) {
       loginAttempts.delete(ip);
     }
@@ -115,9 +158,27 @@ function recordFailure(ip: string): void {
     while (loginAttempts.size >= MAX_TRACKED_IPS) {
       evictOldestAttempt();
     }
-    loginAttempts.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    loginAttempts.set(ip, {
+      count: 1,
+      resetAt: now + RATE_LIMIT_WINDOW_MS,
+      blockedUntil: 0,
+      backoffStep: 0,
+    });
   } else {
     entry.count += 1;
+    if (entry.count >= RATE_LIMIT_MAX) {
+      if (isSharedFallbackBucket(ip)) {
+        entry.backoffStep += 1;
+        const delayMs = Math.min(
+          SHARED_BACKOFF_BASE_MS * (2 ** (entry.backoffStep - 1)),
+          SHARED_BACKOFF_MAX_MS,
+        );
+        entry.blockedUntil = now + delayMs;
+        entry.resetAt = Math.max(entry.resetAt, entry.blockedUntil);
+      } else {
+        entry.blockedUntil = entry.resetAt;
+      }
+    }
     touchAttempt(ip, entry);
   }
 }
@@ -138,11 +199,15 @@ export async function POST(request: NextRequest) {
 
   const ip = getClientIp(request);
 
-  // 限流检查：超过阈值直接 429
-  if (ip && isRateLimited(ip)) {
+  // 限流检查：超过阈值直接 429 并返回 Retry-After（秒）
+  const retryAfterSeconds = ip ? getRateLimitRetryAfterSeconds(ip) : null;
+  if (retryAfterSeconds !== null) {
     return NextResponse.json(
       { error: '尝试次数过多，请稍后再试' },
-      { status: 429 }
+      {
+        status: 429,
+        headers: { 'Retry-After': String(retryAfterSeconds) },
+      }
     );
   }
 

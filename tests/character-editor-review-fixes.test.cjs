@@ -247,6 +247,7 @@ for (const failure of ['503', 'network']) test(`cleanup ${failure} failure prese
 test('unblurred tag drafts protect beforeunload and save includes the blur commit', async () => {
   const view = await mount();
   const user = userEvent.setup();
+  await user.click(view.getByRole('tab', { name: 'editor.tabImage' }));
   const input = view.getAllByPlaceholderText('1girl, silver hair, short hair, orange eyes, slender...').find(node => node.tagName === 'INPUT');
   await user.type(input, 'silver hair');
   const event = new window.Event('beforeunload', { cancelable: true });

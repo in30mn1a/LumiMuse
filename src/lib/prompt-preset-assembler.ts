@@ -353,7 +353,6 @@ export async function assemblePresetPrompt(
 ): Promise<ChatMessage[]> {
   const userNameSetting = options?.userName ?? settings.user_name;
   const userName = resolveUserName(userNameSetting);
-  const macro: MacroContext = { userName, charName: character.name };
   const timeZone = timeContext?.timeZone || settings.client_timezone || undefined;
   const seedBase = messages[0]?.conversation_id || character.id;
   const generationType = options?.generationType ?? 'normal';

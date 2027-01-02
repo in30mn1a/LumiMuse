@@ -6,7 +6,7 @@
 
 import { listEntries, getPreset } from '@/lib/prompt-presets';
 import { remapPresetExtensions } from '@/lib/preset-extensions';
-import type { PresetImportWarning } from '@/types';
+import type { PresetImportWarning, SerializedPresetEntry } from '@/types';
 
 /** LumiMuse native：完整保真（含 enabled/sort_order/story_plot_strip/strip_tags/MarkerKey/is_marker） */
 export interface LumiMusePresetExport {
@@ -21,23 +21,7 @@ export interface LumiMusePresetExport {
     /** 插件配置：有内容时才输出，保持旧导出文件的形状不变。 */
     extensions?: Record<string, unknown>;
   };
-  entries: Array<{
-    /** 源条目标识仅用于导入时重映射插件关联，不复用为新条目 ID。 */
-    id?: string;
-    name: string;
-    role: 'system' | 'user' | 'assistant';
-    content: string;
-    is_marker: boolean;
-    marker_key: string | null;
-    is_system_prompt: boolean;
-    injection_position: 0 | 1;
-    injection_depth: number;
-    injection_order: number;
-    forbid_overrides: boolean;
-    injection_trigger: string[];
-    enabled: boolean;
-    sort_order: number;
-  }>;
+  entries: SerializedPresetEntry[];
 }
 
 export function buildLumiMusePresetExport(presetId: string): LumiMusePresetExport | null {

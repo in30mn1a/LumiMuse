@@ -987,3 +987,114 @@ test('reorder keeps other sections relative order and slots so variable macro ev
   const textC = assembledC.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n');
   assert.ok(textC.includes('TRACE=R3,C2,R1,C1,R2,'), `unexpected macro trace after in-chat reorder:\n${textC}`);
 });
+
+test('preview filters v1 summary covered messages in SQL, matches chat-engine summary-first order, and preserves read-only token_count', async () => {
+  const preset = presetLib.createPreset({ name: 'Summary coverage preview' });
+  presetLib.upsertEntry({
+    preset_id: preset.id,
+    name: 'Chat history',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: 'chatHistory',
+    enabled: true,
+    sort_order: 10,
+  });
+  insertPreviewCharacterAndConversation('char-sum', 'conv-sum');
+
+  const insertZeroTokenMsg = (id, role, content, seq, metadata = '{}') => {
+    db.prepare(`
+      INSERT INTO messages (id, conversation_id, role, content, token_count, created_at, seq, metadata)
+      VALUES (?, 'conv-sum', ?, ?, 0, ?, ?, ?)
+    `).run(id, role, content, new Date(Date.UTC(2026, 0, 1, 0, 0, seq)).toISOString(), seq, metadata);
+  };
+
+  insertZeroTokenMsg('u1', 'user', 'COVERED_USER_ONE', 1);
+  insertZeroTokenMsg('old-sum', 'system', 'OLDER_SUMMARY_TEXT', 2, JSON.stringify({
+    isSummary: true,
+    summaryCoverageVersion: 1,
+    summarizedIds: ['u1'],
+  }));
+  insertZeroTokenMsg('a1', 'assistant', 'COVERED_ASSISTANT_ONE', 3);
+  insertZeroTokenMsg('u-uncovered-before', 'user', 'UNCOVERED_BEFORE_SUMMARY', 4);
+  insertZeroTokenMsg('latest-sum', 'system', 'LATEST_SUMMARY_TEXT', 5, JSON.stringify({
+    isSummary: true,
+    summaryCoverageVersion: 1,
+    summarizedIds: ['u1', 'old-sum', 'a1'],
+  }));
+  insertZeroTokenMsg('a-uncovered-after', 'assistant', 'UNCOVERED_AFTER_SUMMARY', 6);
+  insertZeroTokenMsg('u-uncovered-latest', 'user', 'UNCOVERED_LATEST_QUESTION', 7);
+
+  const historyQueries = [];
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = function patchedPrepare(sql) {
+    const stmt = originalPrepare(sql);
+    const normalized = sql.replace(/\s+/g, ' ').trim();
+    if (normalized.startsWith('SELECT * FROM messages WHERE')) {
+      const record = { sql: normalized, calls: [], rowCounts: [] };
+      historyQueries.push(record);
+      return new Proxy(stmt, {
+        get(target, prop, receiver) {
+          if (prop === 'all') {
+            return (...args) => {
+              record.calls.push(args);
+              const rows = target.all(...args);
+              record.rowCounts.push(rows.length);
+              return rows;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    }
+    return stmt;
+  };
+
+  try {
+    const res = await callPresetPreview(preset.id, {
+      characterId: 'char-sum',
+      conversationId: 'conv-sum',
+      generationType: 'normal',
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const contents = body.messages.map(m => m.content);
+
+    // SQLite json_each(?) must receive a JSON array of covered IDs (not "{}") and return only 4 rows
+    assert.equal(historyQueries.length, 1);
+    assert.match(historyQueries[0].sql, /json_each\(\?\)/);
+    assert.deepEqual(historyQueries[0].calls, [[
+      'conv-sum',
+      'latest-sum',
+      JSON.stringify(['u1', 'old-sum', 'a1']),
+    ]]);
+    assert.deepEqual(historyQueries[0].rowCounts, [4]);
+
+    // Covered messages and older summary are excluded
+    const joined = contents.join('\n');
+    assert.ok(!joined.includes('COVERED_USER_ONE'));
+    assert.ok(!joined.includes('OLDER_SUMMARY_TEXT'));
+    assert.ok(!joined.includes('COVERED_ASSISTANT_ONE'));
+
+    // Summary-first ordering matches chat-engine: latest summary -> uncovered before -> uncovered after -> latest
+    const summaryIdx = contents.findIndex(c => c.includes('LATEST_SUMMARY_TEXT'));
+    const beforeIdx = contents.findIndex(c => c.includes('UNCOVERED_BEFORE_SUMMARY'));
+    const afterIdx = contents.findIndex(c => c.includes('UNCOVERED_AFTER_SUMMARY'));
+    const latestIdx = contents.findIndex(c => c.includes('UNCOVERED_LATEST_QUESTION'));
+    assert.ok(summaryIdx >= 0, 'latest summary should be included');
+    assert.ok(beforeIdx > summaryIdx, 'uncovered message before summary seq should appear after summary');
+    assert.ok(afterIdx > beforeIdx, 'uncovered assistant message after summary seq should appear next');
+    assert.ok(latestIdx > afterIdx, 'latest user message should appear last');
+
+    // Strictly read-only: token_count (0) and metadata must not be repaired/persisted in DB
+    const storedRows = db.prepare(
+      "SELECT id, token_count, metadata FROM messages WHERE conversation_id = 'conv-sum' ORDER BY seq ASC",
+    ).all();
+    assert.ok(storedRows.every(row => row.token_count === 0), 'preview must not persist token_count repairs');
+    assert.equal(storedRows.find(row => row.id === 'u-uncovered-latest').metadata, '{}');
+  } finally {
+    db.prepare = originalPrepare;
+  }
+});
+

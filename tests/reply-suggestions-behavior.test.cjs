@@ -19,6 +19,7 @@ const {
 } = require('../src/lib/reply-suggestions-refresh.ts');
 const { REASONING_SAFE_MAX_TOKENS } = require('../src/lib/api-client.ts');
 const { BackgroundLlmTimeoutError } = require('../src/lib/background-llm-deadline.ts');
+const { DEFAULT_MAX_JSON_BYTES } = require('../src/lib/request-json.ts');
 const { setStructuredLogSink } = require('../src/lib/structured-log.ts');
 const { setTaskModelPrompt } = require('../src/lib/task-model-prompts.ts');
 const { estimateTokens } = require('../src/lib/token-counter.ts');
@@ -535,6 +536,62 @@ test('长对话刷新按后台 max_tokens 与全局后台系统提示词对齐�
   assert.ok(retainedTurns > 2, `expected multiple retained history turns in 16384 window, got ${retainedTurns}`);
 });
 
+function createReplySuggestionsRouteHarness(t, { settings = makeSettings(), refresh } = {}) {
+  const Module = require('node:module');
+  const routePath = path.join(root, 'src/app/api/conversations/[id]/reply-suggestions/route.ts');
+  const originalLoad = Module._load;
+  const logs = [];
+  const calls = [];
+  let refreshImpl = refresh ?? (async () => ({
+    messageId: 'latest-a',
+    suggestions: ['先去看看灯塔吧'],
+    updatedAt: '2026-06-06T12:00:00.000Z',
+  }));
+
+  t.after(() => {
+    Module._load = originalLoad;
+    delete require.cache[routePath];
+    setStructuredLogSink(null);
+  });
+
+  setStructuredLogSink(record => logs.push(record));
+  delete require.cache[routePath];
+  Module._load = function loadWithMocks(request, parent, isMain) {
+    if (request === '@/lib/settings') {
+      return { loadSettings: () => settings };
+    }
+    if (request === '@/lib/reply-suggestions-refresh') {
+      return {
+        ReplySuggestionRefreshError,
+        refreshConversationReplySuggestions: async (id, callSettings, options) => {
+          calls.push({ id, settings: callSettings, options });
+          return refreshImpl(id, callSettings, options);
+        },
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  const { POST } = require(routePath);
+  return {
+    POST,
+    logs,
+    calls,
+    settings,
+    setRefresh(fn) {
+      refreshImpl = fn;
+    },
+    setNextResult(result) {
+      refreshImpl = async () => result;
+    },
+    setNextError(error) {
+      refreshImpl = async () => {
+        throw error;
+      };
+    },
+  };
+}
+
 test('刷新支持真实后台超时、客户端取消及路由 504/502 结构化失败日志', async t => {
   const db = createDb(t);
   seedRichConversation(db, { totalTurns: 2, scenario: '简短场景' });
@@ -579,40 +636,10 @@ test('刷新支持真实后台超时、客户端取消及路由 504/502 结构�
   );
 
   // 3. 路由记录 504 超时与 502 上游错误结构化日志
-  const Module = require('node:module');
-  const routePath = path.join(root, 'src/app/api/conversations/[id]/reply-suggestions/route.ts');
-  const originalLoad = Module._load;
-  const logs = [];
-  setStructuredLogSink(record => logs.push(record));
-  t.after(() => {
-    setStructuredLogSink(null);
-  });
+  const harness = createReplySuggestionsRouteHarness(t);
 
-  let nextError = null;
-  delete require.cache[routePath];
-  Module._load = function loadWithMocks(request, parent, isMain) {
-    if (request === '@/lib/settings') {
-      return { loadSettings: () => makeSettings() };
-    }
-    if (request === '@/lib/reply-suggestions-refresh') {
-      return {
-        ReplySuggestionRefreshError,
-        refreshConversationReplySuggestions: async () => {
-          throw nextError;
-        },
-      };
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-  t.after(() => {
-    Module._load = originalLoad;
-    delete require.cache[routePath];
-  });
-
-  const { POST } = require(routePath);
-
-  nextError = new BackgroundLlmTimeoutError(1000);
-  const timeoutRes = await POST(
+  harness.setNextError(new BackgroundLlmTimeoutError(1000));
+  const timeoutRes = await harness.POST(
     new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-timeout' },
@@ -622,12 +649,12 @@ test('刷新支持真实后台超时、客户端取消及路由 504/502 结构�
   );
   assert.equal(timeoutRes.status, 504);
   assert.equal((await timeoutRes.json()).code, 'UPSTREAM_TIMEOUT');
-  const timeoutLog = logs.find(entry => entry.fields.requestId === 'req-timeout');
+  const timeoutLog = harness.logs.find(entry => entry.fields.requestId === 'req-timeout');
   assert.equal(timeoutLog?.event, 'chat.reply_suggestions.failed');
   assert.equal(timeoutLog?.fields.status, 'timeout');
 
-  nextError = withLlmRequestModel(new UpstreamApiError(401, 'API error 401: invalid key'), 'bg-model');
-  const authErrRes = await POST(
+  harness.setNextError(withLlmRequestModel(new UpstreamApiError(401, 'API error 401: invalid key'), 'bg-model'));
+  const authErrRes = await harness.POST(
     new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-auth-502' },
@@ -636,9 +663,250 @@ test('刷新支持真实后台超时、客户端取消及路由 504/502 结构�
     { params: Promise.resolve({ id: 'conv-1' }) },
   );
   assert.equal(authErrRes.status, 502);
-  const authLog = logs.find(entry => entry.fields.requestId === 'req-auth-502');
+  const authLog = harness.logs.find(entry => entry.fields.requestId === 'req-auth-502');
   assert.equal(authLog?.event, 'chat.reply_suggestions.failed');
   assert.equal(authLog?.fields.model, 'bg-model');
   assert.equal(authLog?.fields.errorCategory, 'auth');
   assert.equal(authLog?.fields.httpStatus, 401);
+});
+
+test('reply-suggestions 路由校验请求体大小、JSON 读取解析与字段 schema', async t => {
+  const harness = createReplySuggestionsRouteHarness(t);
+
+  // 1. Content-Length 超出 DEFAULT_MAX_JSON_BYTES -> 413
+  const tooLargeRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(DEFAULT_MAX_JSON_BYTES + 1),
+      },
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(tooLargeRes.status, 413);
+  assert.deepEqual(await tooLargeRes.json(), { error: 'Request body too large' });
+
+  // 2. 请求体流读取失败 -> 400 Invalid JSON body
+  const failingStream = new ReadableStream({
+    pull(controller) {
+      controller.error(new Error('stream read failed'));
+    },
+  });
+  const readErrorRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: failingStream,
+      duplex: 'half',
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(readErrorRes.status, 400);
+  assert.deepEqual(await readErrorRes.json(), { error: 'Invalid JSON body' });
+
+  // 3. 非法 JSON 文本 -> 400 Invalid JSON body
+  const malformedJsonRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(malformedJsonRes.status, 400);
+  assert.deepEqual(await malformedJsonRes.json(), { error: 'Invalid JSON body' });
+
+  // 4. Schema 校验失败（空 message_id 与越界 client_utc_offset_minutes）-> 400 + fieldErrors
+  const invalidSchemaRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-1/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message_id: '',
+        client_utc_offset_minutes: 1500,
+      }),
+    }),
+    { params: Promise.resolve({ id: 'conv-1' }) },
+  );
+  assert.equal(invalidSchemaRes.status, 400);
+  const invalidSchemaBody = await invalidSchemaRes.json();
+  assert.equal(invalidSchemaBody.error, 'Invalid request body');
+  assert.ok(invalidSchemaBody.fieldErrors.message_id);
+  assert.ok(invalidSchemaBody.fieldErrors.client_utc_offset_minutes);
+
+  assert.equal(harness.calls.length, 0);
+  assert.equal(harness.logs.length, 0);
+});
+
+test('reply-suggestions 路由返回 200 并正确透传默认空体与 timeContext/messageId/signal', async t => {
+  const expectedResult = {
+    messageId: 'latest-a',
+    suggestions: ['去灯塔看看日落吧', '先在海边吹会儿风'],
+    updatedAt: '2026-06-06T12:00:00.000Z',
+  };
+  const harness = createReplySuggestionsRouteHarness(t);
+  harness.setNextResult(expectedResult);
+
+  // 1. 空请求体默认 {}，timeContext 与 messageId 均为 undefined
+  const emptyReq = new Request('http://localhost/api/conversations/conv-empty/reply-suggestions', {
+    method: 'POST',
+  });
+  const emptyRes = await harness.POST(emptyReq, { params: Promise.resolve({ id: 'conv-empty' }) });
+  assert.equal(emptyRes.status, 200);
+  assert.deepEqual(await emptyRes.json(), expectedResult);
+  assert.equal(harness.calls.length, 1);
+  assert.equal(harness.calls[0].id, 'conv-empty');
+  assert.equal(harness.calls[0].settings, harness.settings);
+  assert.equal(harness.calls[0].options.messageId, undefined);
+  assert.equal(harness.calls[0].options.timeContext, undefined);
+  assert.equal(harness.calls[0].options.signal, emptyReq.signal);
+
+  // 2. 完整参数透传 messageId、timeContext 与 request.signal
+  const fullController = new AbortController();
+  const fullReq = new Request('http://localhost/api/conversations/conv-full/reply-suggestions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: fullController.signal,
+    body: JSON.stringify({
+      message_id: 'msg-42',
+      client_now_iso: '2026-06-06T20:30:00+08:00',
+      client_timezone: 'Asia/Shanghai',
+      client_utc_offset_minutes: 480,
+    }),
+  });
+  const fullRes = await harness.POST(fullReq, { params: Promise.resolve({ id: 'conv-full' }) });
+  assert.equal(fullRes.status, 200);
+  assert.deepEqual(await fullRes.json(), expectedResult);
+  assert.equal(harness.calls.length, 2);
+  assert.equal(harness.calls[1].id, 'conv-full');
+  assert.equal(harness.calls[1].options.messageId, 'msg-42');
+  assert.equal(harness.calls[1].options.signal, fullReq.signal);
+  assert.deepEqual(harness.calls[1].options.timeContext, {
+    clientNowIso: '2026-06-06T20:30:00+08:00',
+    timeZone: 'Asia/Shanghai',
+    utcOffsetMinutes: 480,
+  });
+
+  // 3. 仅传 client_timezone 时同样构造 timeContext
+  const tzOnlyReq = new Request('http://localhost/api/conversations/conv-tz/reply-suggestions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_timezone: 'UTC',
+    }),
+  });
+  const tzOnlyRes = await harness.POST(tzOnlyReq, { params: Promise.resolve({ id: 'conv-tz' }) });
+  assert.equal(tzOnlyRes.status, 200);
+  assert.deepEqual(harness.calls[2].options.timeContext, {
+    clientNowIso: undefined,
+    timeZone: 'UTC',
+    utcOffsetMinutes: undefined,
+  });
+  assert.equal(harness.logs.length, 0);
+});
+
+test('reply-suggestions 路由区分 4xx/5xx RefreshError 日志并正确返回 499 中止状态', async t => {
+  const harness = createReplySuggestionsRouteHarness(t);
+
+  // 1. 4xx ReplySuggestionRefreshError -> 透传状态码且不记录 chat.reply_suggestions.failed
+  harness.setNextError(new ReplySuggestionRefreshError(404, 'Conversation not found'));
+  const notFoundRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-404/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-404' },
+      body: JSON.stringify({ message_id: 'latest-a' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-404' }) },
+  );
+  assert.equal(notFoundRes.status, 404);
+  assert.deepEqual(await notFoundRes.json(), { error: 'Conversation not found' });
+  assert.equal(
+    harness.logs.filter(entry => entry.event === 'chat.reply_suggestions.failed').length,
+    0,
+  );
+
+  // 2. 5xx ReplySuggestionRefreshError（带 cause 模型元数据）-> 透传 5xx 并记录结构化错误日志
+  const upstreamCause = withLlmRequestModel(
+    new UpstreamApiError(503, 'API error 503: upstream unavailable'),
+    'bg-refresh-model',
+  );
+  harness.setNextError(
+    new ReplySuggestionRefreshError(503, 'Refresh service unavailable', { cause: upstreamCause }),
+  );
+  const serverErrRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-503/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-503' },
+      body: JSON.stringify({ message_id: 'msg-503' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-503' }) },
+  );
+  assert.equal(serverErrRes.status, 503);
+  assert.deepEqual(await serverErrRes.json(), { error: 'Refresh service unavailable' });
+  const serverErrLog = harness.logs.find(entry => entry.fields.requestId === 'req-503');
+  assert.equal(serverErrLog?.level, 'error');
+  assert.equal(serverErrLog?.event, 'chat.reply_suggestions.failed');
+  assert.equal(serverErrLog?.fields.conversationId, 'conv-503');
+  assert.equal(serverErrLog?.fields.messageId, 'msg-503');
+  assert.equal(serverErrLog?.fields.model, 'bg-refresh-model');
+  assert.equal(serverErrLog?.fields.operation, 'refresh');
+  assert.equal(serverErrLog?.fields.status, 'failed');
+  assert.equal(serverErrLog?.fields.httpStatus, 503);
+
+  // 3. 5xx ReplySuggestionRefreshError（无 cause 且无 x-request-id）-> 回退记录自身错误
+  harness.setNextError(new ReplySuggestionRefreshError(500, 'Internal refresh failure'));
+  const plain500Res = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-500/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: 'msg-500' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-500' }) },
+  );
+  assert.equal(plain500Res.status, 500);
+  assert.deepEqual(await plain500Res.json(), { error: 'Internal refresh failure' });
+  const plain500Log = harness.logs.find(entry => entry.fields.conversationId === 'conv-500');
+  assert.equal(plain500Log?.level, 'error');
+  assert.equal(plain500Log?.event, 'chat.reply_suggestions.failed');
+  assert.equal(plain500Log?.fields.requestId, undefined);
+  assert.equal(plain500Log?.fields.operation, 'refresh');
+  assert.equal(plain500Log?.fields.status, 'failed');
+
+  const logCountBeforeAborts = harness.logs.length;
+
+  // 4. AbortController 已中止 -> 499 Request aborted 且不记错误日志
+  const abortController = new AbortController();
+  harness.setRefresh(async () => {
+    abortController.abort();
+    throw new Error('client disconnected');
+  });
+  const signalAbortRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-abort-signal/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-abort-signal' },
+      signal: abortController.signal,
+      body: JSON.stringify({ message_id: 'latest-a' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-abort-signal' }) },
+  );
+  assert.equal(signalAbortRes.status, 499);
+  assert.deepEqual(await signalAbortRes.json(), { error: 'Request aborted' });
+  assert.equal(harness.logs.length, logCountBeforeAborts);
+
+  // 5. 未触发 request.signal.aborted 但抛出 AbortError -> 499 Request aborted 且不记错误日志
+  const abortError = new Error('Operation aborted');
+  abortError.name = 'AbortError';
+  harness.setNextError(abortError);
+  const errorAbortRes = await harness.POST(
+    new Request('http://localhost/api/conversations/conv-abort-err/reply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-request-id': 'req-abort-err' },
+      body: JSON.stringify({ message_id: 'latest-a' }),
+    }),
+    { params: Promise.resolve({ id: 'conv-abort-err' }) },
+  );
+  assert.equal(errorAbortRes.status, 499);
+  assert.deepEqual(await errorAbortRes.json(), { error: 'Request aborted' });
+  assert.equal(harness.logs.length, logCountBeforeAborts);
 });

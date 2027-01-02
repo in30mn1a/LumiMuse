@@ -90,6 +90,8 @@ function loadImageManagerModal(imageBlobCache, { useRealModal = false, images = 
   };
 
   try {
+    const zipHelperPath = '../src/lib/image-zip-download.ts';
+    delete require.cache[require.resolve(zipHelperPath)];
     const modulePath = '../src/components/chat/ImageManagerModal.tsx';
     delete require.cache[require.resolve(modulePath)];
     return require(modulePath).default;

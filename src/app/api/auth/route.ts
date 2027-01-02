@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import net from 'net';
-import { AUTH_COOKIE_NAME, issueAuthToken, timingSafeEqualString, TOKEN_TTL_MS, verifyAuthToken } from '@/lib/auth-token';
+import {
+  AUTH_COOKIE_NAME,
+  getAuthMode,
+  issueAuthToken,
+  PRODUCTION_AUTH_MISCONFIGURED_ERROR,
+  timingSafeEqualString,
+  TOKEN_TTL_MS,
+  verifyAuthToken,
+} from '@/lib/auth-token';
 import { readJsonObject } from '@/lib/request-json';
 import { bumpAuthMinIat, getAuthMinIat } from '@/lib/settings';
+import { structuredLog } from '@/lib/structured-log';
 
 // 登录请求体上限：4 KiB，防止未认证客户端发送超大 JSON 消耗内存。
 const MAX_AUTH_BODY_BYTES = 4 * 1024;
@@ -190,12 +199,16 @@ function clearAttempts(ip: string): void {
 
 // POST /api/auth — 验证访问密码，写入认证 cookie
 export async function POST(request: NextRequest) {
-  const password = process.env.ACCESS_PASSWORD;
-
-  // 未设置密码时直接返回成功（本地开发模式，无需限流）
-  if (!password) {
+  const authMode = getAuthMode();
+  if (authMode === 'misconfigured') {
+    return NextResponse.json({ error: PRODUCTION_AUTH_MISCONFIGURED_ERROR }, { status: 503 });
+  }
+  // 本地开发模式或显式 ALLOW_UNAUTHENTICATED_PRODUCTION=1 时直接返回成功（无需限流）
+  if (authMode === 'unauthenticated') {
     return NextResponse.json({ ok: true });
   }
+
+  const password = process.env.ACCESS_PASSWORD!;
 
   const ip = getClientIp(request);
 
@@ -240,7 +253,16 @@ export async function POST(request: NextRequest) {
   if (ip) {
     clearAttempts(ip);
   }
-  const token = await issueAuthToken();
+  let token: string;
+  try {
+    token = await issueAuthToken();
+  } catch (error) {
+    structuredLog('error', 'auth.signing_secret_unavailable', { status: 'failed' }, error);
+    return NextResponse.json(
+      { error: '登录签名密钥不可用，请检查 AUTH_SECRET 或 data/.auth-secret' },
+      { status: 500 },
+    );
+  }
   const response = NextResponse.json({ ok: true });
   response.cookies.set(AUTH_COOKIE_NAME, token, {
     httpOnly: true,
@@ -257,6 +279,11 @@ export async function POST(request: NextRequest) {
 
 // DELETE /api/auth — 退出登录，清除 cookie；只有有效会话才能推进全局撤销点
 export async function DELETE(request: NextRequest) {
+  const authMode = getAuthMode();
+  if (authMode === 'misconfigured') {
+    return NextResponse.json({ error: PRODUCTION_AUTH_MISCONFIGURED_ERROR }, { status: 503 });
+  }
+
   const response = NextResponse.json({ ok: true });
   // 清除 cookie 时也需要带上写入时的属性（secure / path），否则浏览器视作不同 cookie 而无法删除
   response.cookies.set(AUTH_COOKIE_NAME, '', {
@@ -267,7 +294,7 @@ export async function DELETE(request: NextRequest) {
     path: '/',
   });
 
-  if (!process.env.ACCESS_PASSWORD) {
+  if (authMode === 'unauthenticated') {
     return response;
   }
 
@@ -294,6 +321,12 @@ export async function DELETE(request: NextRequest) {
 
 // GET /api/auth — 返回当前认证状态（是否启用了密码保护）
 export async function GET() {
-  const password = process.env.ACCESS_PASSWORD;
-  return NextResponse.json({ authEnabled: !!password });
+  const authMode = getAuthMode();
+  if (authMode === 'misconfigured') {
+    return NextResponse.json(
+      { authEnabled: true, misconfigured: true, error: PRODUCTION_AUTH_MISCONFIGURED_ERROR },
+      { status: 503 },
+    );
+  }
+  return NextResponse.json({ authEnabled: authMode === 'protected' });
 }

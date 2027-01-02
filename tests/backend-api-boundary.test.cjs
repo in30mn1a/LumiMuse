@@ -1813,6 +1813,7 @@ test('/api/health?ready=1 checks SQLite and all persistent directories for writa
     generated: true,
     avatars: true,
     attachments: true,
+    auth: true,
   });
   assert.deepEqual(preparedSql, ['SELECT 1']);
   assert.equal(accessed.length, 4);
@@ -1821,6 +1822,31 @@ test('/api/health?ready=1 checks SQLite and all persistent directories for writa
     ['data', 'public/generated', 'public/avatars', 'public/attachments'],
   );
   assert.ok(accessed.every(entry => entry.mode === fs.constants.W_OK));
+});
+
+test('/api/health?ready=1 reports 503 when the auth signing secret is unusable', async t => {
+  const previous = { ACCESS_PASSWORD: process.env.ACCESS_PASSWORD, AUTH_SECRET: process.env.AUTH_SECRET };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.ACCESS_PASSWORD = 'readiness-password';
+  process.env.AUTH_SECRET = 'changeme';
+  const route = loadHealthRoute({
+    '@/lib/db': { getDb: () => ({ prepare: () => ({ get: () => ({ value: 1 }) }) }) },
+    'node:fs/promises': { access: async () => {} },
+  });
+
+  const response = await route.GET(requestFor('http://test.local/api/health?ready=1'));
+  const payload = await response.json();
+  assert.equal(response.status, 503);
+  assert.equal(payload.checks.auth, false);
+  assert.equal(payload.checks.database, true);
+
+  process.env.AUTH_SECRET = 'a-real-random-secret-0123456789abcdef';
+  assert.equal((await route.GET(requestFor('http://test.local/api/health?ready=1'))).status, 200);
 });
 
 test('/api/health?ready=1 returns a safe 503 when SQLite is unavailable', async () => {

@@ -11,6 +11,7 @@ const originalResolveFilename = Module._resolveFilename;
 const originalLoad = Module._load;
 const originalEnv = {
   ACCESS_PASSWORD: process.env.ACCESS_PASSWORD,
+  ALLOW_UNAUTHENTICATED_PRODUCTION: process.env.ALLOW_UNAUTHENTICATED_PRODUCTION,
   AUTH_SECRET: process.env.AUTH_SECRET,
   NODE_ENV: process.env.NODE_ENV,
   TRUST_PROXY: process.env.TRUST_PROXY,
@@ -52,6 +53,7 @@ function restoreEnv() {
 
 function setAuthEnv() {
   process.env.ACCESS_PASSWORD = 'correct-password';
+  delete process.env.ALLOW_UNAUTHENTICATED_PRODUCTION;
   process.env.AUTH_SECRET = 'proxy-auth-test-secret';
   process.env.NODE_ENV = 'test';
   delete process.env.TRUST_PROXY;
@@ -60,6 +62,7 @@ function setAuthEnv() {
 
 function clearAuthEnv() {
   delete process.env.ACCESS_PASSWORD;
+  delete process.env.ALLOW_UNAUTHENTICATED_PRODUCTION;
   process.env.AUTH_SECRET = 'proxy-auth-test-secret';
   process.env.NODE_ENV = 'test';
   delete process.env.TRUST_PROXY;
@@ -777,4 +780,75 @@ test('/api/auth POST isolates spoofed forwarding headers from direct users and u
   } finally {
     Date.now = realDateNow;
   }
+});
+
+test('proxy fails closed with 503 in production when ACCESS_PASSWORD is unset, while enforcing CSRF', async () => {
+  clearAuthEnv();
+  process.env.NODE_ENV = 'production';
+  const { proxy } = loadProxy();
+
+  const apiGet = await proxy(authRequest('/api/messages'));
+  assert.equal(apiGet.status, 503);
+  const apiPayload = await jsonPayload(apiGet);
+  assert.match(apiPayload.error, /ACCESS_PASSWORD/);
+
+  const pageGet = await proxy(authRequest('/'));
+  assert.equal(pageGet.status, 503);
+
+  const csrfBlocked = await proxy(authRequest('/api/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'message=hi',
+  }));
+  assert.equal(csrfBlocked.status, 415);
+
+  const healthGet = await proxy(authRequest('/api/health'));
+  assert.equal(healthGet.status, 200);
+  assert.equal(healthGet.headers.get('x-middleware-next'), '1');
+});
+
+test('/api/auth fails closed with 503 in production when ACCESS_PASSWORD is unset', async () => {
+  clearAuthEnv();
+  process.env.NODE_ENV = 'production';
+  const route = loadAuthRoute();
+
+  const postRes = await route.POST(jsonAuthRequest('POST', { password: 'anything' }));
+  assert.equal(postRes.status, 503);
+
+  const deleteRes = await route.DELETE(authRequest('/api/auth', { method: 'DELETE' }));
+  assert.equal(deleteRes.status, 503);
+
+  const getRes = await route.GET();
+  assert.equal(getRes.status, 503);
+  const getPayload = await jsonPayload(getRes);
+  assert.equal(getPayload.authEnabled, true);
+  assert.equal(getPayload.misconfigured, true);
+});
+
+test('/api/auth POST explains an unusable signing secret instead of crashing', async () => {
+  setAuthEnv();
+  process.env.AUTH_SECRET = 'changeme';
+  const response = await loadAuthRoute().POST(jsonAuthRequest('POST', { password: 'correct-password' }));
+  assert.equal(response.status, 500);
+  assert.match((await jsonPayload(response)).error, /AUTH_SECRET/);
+});
+
+test('ALLOW_UNAUTHENTICATED_PRODUCTION=1 explicitly restores open access in production', async () => {
+  clearAuthEnv();
+  process.env.NODE_ENV = 'production';
+  process.env.ALLOW_UNAUTHENTICATED_PRODUCTION = '1';
+
+  const { proxy } = loadProxy();
+  const proxyRes = await proxy(authRequest('/api/messages'));
+  assert.equal(proxyRes.status, 200);
+  assert.equal(proxyRes.headers.get('x-middleware-next'), '1');
+
+  const route = loadAuthRoute();
+  const postRes = await route.POST(jsonAuthRequest('POST', { password: '' }));
+  assert.equal(postRes.status, 200);
+  assert.equal((await jsonPayload(postRes)).ok, true);
+
+  const getRes = await route.GET();
+  assert.equal(getRes.status, 200);
+  assert.equal((await jsonPayload(getRes)).authEnabled, false);
 });

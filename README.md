@@ -216,8 +216,9 @@ docker compose up -d --build
 
 | 变量 | 说明 |
 |:--|:--|
-| `ACCESS_PASSWORD` | 访问密码。不设置则无需登录，只适合本机使用 |
-| `AUTH_SECRET` | 会话签名密钥。不设置时由密码派生，改密码会让所有会话失效 |
+| `ACCESS_PASSWORD` | 访问密码。生产模式（`NODE_ENV=production`）下必须配置：未设置时受保护路由与 API 默认 fail-closed 返回 HTTP 503（Docker 启动也会直接拒绝），除非显式设置 `ALLOW_UNAUTHENTICATED_PRODUCTION=1`。本地开发模式仍允许留空免登录 |
+| `ALLOW_UNAUTHENTICATED_PRODUCTION` | 仅在完全隔离的环境中使用：设为 `1` 可显式允许生产模式在未设置 `ACCESS_PASSWORD` 时开放访问 |
+| `AUTH_SECRET` | 会话签名密钥。不设置时首次启动自动生成 32 字节随机密钥并保存到 `data/.auth-secret`（`0600` 权限，不写入 SQLite），重启不掉线，改密码会让所有会话失效。显式设置后优先使用它（不改写本地文件，拒绝占位值），改密码不影响已登录的会话，可用于单独轮换密钥或多实例共享 |
 | `ALLOW_LOCAL_NETWORK` | 设为 `1` 允许访问内网地址，接入本机的模型或生图服务时需要 |
 | `TRUST_PROXY` | 设为 `1` 信任反向代理传来的客户端 IP。生产环境的反向代理部署必须启用 `TRUST_PROXY=1` 并配置 `TRUST_PROXY_HOPS` 以实现按 IP 隔离登录限流；仅在代理会覆盖/追加 `X-Forwarded-For` 时开启，且应用端口不得绕过代理直连 |
 | `TRUST_PROXY_HOPS` | 可信反向代理层数，默认 `1`；生产多级代理部署必须与实际代理层数一致，以确保按真实客户端 IP 隔离限流 |
@@ -245,7 +246,9 @@ git pull
 docker compose up -d --build
 ```
 
-数据库结构会在启动时自动升级。`/api/health` 返回进程存活状态，`/api/health?ready=1` 额外检查数据库和四个目录是否可写。健康响应里的 `build` 字段是构建时写入的 commit SHA，本地 Compose 默认为 `local`，自建镜像可以传入 `LUMIMUSE_BUILD_SHA=$(git rev-parse HEAD)`。
+从旧版本升级时注意两点：没有设置 `AUTH_SECRET` 的部署需要重新登录一次；生产模式（Docker、`npm start`、`npm run start:local`）没有设置 `ACCESS_PASSWORD` 时会返回 503，不再直接开放。
+
+数据库结构会在启动时自动升级。`/api/health` 返回进程存活状态，`/api/health?ready=1` 额外检查数据库、四个目录是否可写，以及登录签名密钥是否可用。健康响应里的 `build` 字段是构建时写入的 commit SHA，本地 Compose 默认为 `local`，自建镜像可以传入 `LUMIMUSE_BUILD_SHA=$(git rev-parse HEAD)`。
 
 ## 备份与迁移
 
@@ -258,6 +261,8 @@ sqlite3 data/lumimuse.db "VACUUM INTO 'backup.db'"
 ```
 
 或者先停掉应用，再复制整个 `data/` 目录和三个媒体目录。
+
+自动生成的 `data/.auth-secret` 不在数据库里。换机器恢复时没有带上它，只需要重新登录，数据不受影响。
 
 数据库迁移会写入 SQLite 的 `user_version`。降级到旧版本前请先停止应用并做完整备份，再用与旧版匹配的备份恢复；不要靠手动调低 `user_version` 来回滚。
 
@@ -322,6 +327,8 @@ sqlite3 data/lumimuse.db "VACUUM INTO 'backup.db'"
 <br/>
 
 `npm start`（即 `npm run start:standalone`）运行的是 `.next/standalone/server.js` 这份独立打包的应用，Docker 镜像里执行的 `node server.js` 就是它。它在自己的目录下读写 `data/` 和媒体文件，不包含工作区里的数据。想在源码目录检查生产构建，用 `npm run start:local`。
+
+两者都是生产模式，必须提供 `ACCESS_PASSWORD`。`npm run start:local` 会读取 `.env.local`；独立包不包含 `.env.local`，请用系统环境变量传入，或在构建前写进 `.env.production`。
 
 </details>
 

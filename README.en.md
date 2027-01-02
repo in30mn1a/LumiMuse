@@ -216,8 +216,9 @@ Then open <http://localhost:3000>. In production mode the container refuses to s
 
 | Variable | Purpose |
 |:--|:--|
-| `ACCESS_PASSWORD` | Access password. Without it there is no login, which is only suitable for local use |
-| `AUTH_SECRET` | Session signing secret. Derived from the password when unset, so changing the password signs everyone out |
+| `ACCESS_PASSWORD` | Access password. Required in production: when unset under `NODE_ENV=production`, protected routes and APIs fail closed with HTTP 503 (and Docker refuses startup) unless `ALLOW_UNAUTHENTICATED_PRODUCTION=1` is explicitly set. Unset is still allowed in local development |
+| `ALLOW_UNAUTHENTICATED_PRODUCTION` | Set to `1` only in an isolated environment to intentionally allow unauthenticated access when `NODE_ENV=production` and `ACCESS_PASSWORD` is unset |
+| `AUTH_SECRET` | Session signing secret. When unset, LumiMuse generates 32 random bytes on first boot and stores them in `data/.auth-secret` (`0600`, outside SQLite); sessions survive restarts and changing the password signs everyone out. When set, it takes precedence (the local file is left untouched and placeholders are rejected) and password changes keep existing sessions, which suits separate key rotation or multiple instances |
 | `ALLOW_LOCAL_NETWORK` | Set to `1` to allow private network addresses, needed for a local model or image service |
 | `TRUST_PROXY` | Set to `1` to trust the client IP forwarded by a reverse proxy. Production reverse-proxy deployments must set `TRUST_PROXY=1` and `TRUST_PROXY_HOPS` to enforce per-IP login rate-limit isolation; enable it only when the proxy overwrites/appends `X-Forwarded-For`, and the app port must not be reachable directly, bypassing the proxy |
 | `TRUST_PROXY_HOPS` | Number of trusted proxy hops, default `1`; production multi-hop reverse-proxy deployments must set this to match the proxy count to enforce per-IP isolation |
@@ -245,7 +246,9 @@ git pull
 docker compose up -d --build
 ```
 
-The database schema upgrades itself on startup. `/api/health` reports liveness, and `/api/health?ready=1` also checks that the database and the four directories are writable. The `build` field in the health response is the commit SHA recorded at build time; local Compose defaults to `local`, and your own images can pass `LUMIMUSE_BUILD_SHA=$(git rev-parse HEAD)`.
+Two things to know when upgrading from an older version: deployments without `AUTH_SECRET` need to sign in once more, and production mode (Docker, `npm start`, `npm run start:local`) now returns 503 instead of open access when `ACCESS_PASSWORD` is unset.
+
+The database schema upgrades itself on startup. `/api/health` reports liveness, and `/api/health?ready=1` also checks that the database and the four directories are writable and that the session signing secret is usable. The `build` field in the health response is the commit SHA recorded at build time; local Compose defaults to `local`, and your own images can pass `LUMIMUSE_BUILD_SHA=$(git rev-parse HEAD)`.
 
 ## Backup and migration
 
@@ -258,6 +261,8 @@ sqlite3 data/lumimuse.db "VACUUM INTO 'backup.db'"
 ```
 
 Or stop the app first, then copy the whole `data/` directory together with the three media directories.
+
+The generated `data/.auth-secret` is not part of the database. Restoring on another machine without it only means signing in again; your data is unaffected.
 
 Migrations record their progress in SQLite's `user_version`. Before downgrading to an older version, stop the app, take a full backup, and restore from a backup that matches that version. Do not roll back by lowering `user_version` by hand.
 
@@ -322,6 +327,8 @@ Yes: character cards in JSON or PNG, and prompt presets in JSON. Extension field
 <br/>
 
 `npm start` (that is, `npm run start:standalone`) runs the standalone bundle at `.next/standalone/server.js`, the same thing the Docker image starts with `node server.js`. It reads and writes `data/` and media inside its own directory and does not include your workspace data. To check a production build from the source tree, use `npm run start:local`.
+
+Both run in production mode and need `ACCESS_PASSWORD`. `npm run start:local` reads `.env.local`; the standalone bundle does not include `.env.local`, so pass the variable through the system environment or put it in `.env.production` before building.
 
 </details>
 

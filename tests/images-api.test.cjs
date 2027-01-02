@@ -6,6 +6,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader();
 
@@ -489,7 +490,7 @@ test('DELETE /api/images never deletes files still referenced by other messages,
     const scratchBase = path.resolve(__dirname, '../.tmp-tests');
     fs.mkdirSync(scratchBase, { recursive: true });
     const scratch = fs.mkdtempSync(path.join(scratchBase, 'gallery-api-'));
-    t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+    t.after(() => removeTempDir(scratch));
     fs.mkdirSync(path.join(scratch, 'generated'), { recursive: true });
     for (const name of files) {
       fs.writeFileSync(path.join(scratch, 'generated', name), `bytes-${name}`);

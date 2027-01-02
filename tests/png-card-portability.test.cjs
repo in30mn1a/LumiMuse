@@ -6,6 +6,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const Database = require('better-sqlite3');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader({ jsx: true });
 require.extensions['.tsx'] = require.extensions['.ts'];
@@ -214,7 +215,7 @@ test('POST /api/import imports PNG cards, persists avatar, and leaves zero orpha
   t.mock.method(routeAuth, 'requireAuth', async () => null);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-png-import-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(tmpDir));
   t.mock.method(process, 'cwd', () => tmpDir);
 
   const avatarsDir = path.join(tmpDir, 'public', 'avatars');
@@ -285,7 +286,7 @@ test('GET /api/export supports st_json and st_png with lossless round-trip and f
   t.mock.method(routeAuth, 'requireAuth', async () => null);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-png-export-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(tmpDir));
   t.mock.method(process, 'cwd', () => tmpDir);
 
   const avatarsDir = path.join(tmpDir, 'public', 'avatars');

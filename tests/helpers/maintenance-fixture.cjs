@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { registerTsLoader } = require('./register-ts-loader.cjs');
+const { removeTempDir } = require('./temp-dir-cleanup.cjs');
 
 registerTsLoader();
 
@@ -20,7 +21,7 @@ function maintenanceFixture(t, files) {
   const tempRoot = path.resolve(__dirname, '../../.tmp-tests');
   fs.mkdirSync(tempRoot, { recursive: true });
   const publicRoot = fs.mkdtempSync(path.join(tempRoot, 'maintenance-'));
-  t.after(() => fs.rmSync(publicRoot, { recursive: true, force: true }));
+  t.after(() => removeTempDir(publicRoot));
 
   // 让最后写入的文件刚好满 24 小时，避免宽限期掩盖引用漏判。
   let latestMtime = 0;

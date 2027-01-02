@@ -72,6 +72,9 @@ jobs:
         # 含 tests/start-script-contract.test.cjs（Start.bat / start 脚本契约）
         run: npm test
 
+      - name: Regression checks
+        run: npm run regression
+
       - name: Build
         run: npm run build
 

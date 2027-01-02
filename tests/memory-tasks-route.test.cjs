@@ -6,6 +6,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -1363,7 +1364,7 @@ function loadRealDbInTempDir(tempDir) {
 
 test('real db migration creates memory task diagnostic columns', t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-'));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => removeTempDir(tempDir));
 
   const db = loadRealDbInTempDir(tempDir);
   let columns;
@@ -1385,7 +1386,7 @@ test('real db migration creates memory task diagnostic columns', t => {
 
 test('real db migration backfills memory task diagnostic columns on legacy tables', t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-memory-tasks-legacy-'));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => removeTempDir(tempDir));
 
   const dataDir = path.join(tempDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });

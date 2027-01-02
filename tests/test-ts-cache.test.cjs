@@ -4,12 +4,13 @@ const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
 const { cachedTranspiler } = require('./helpers/cached-transpiler.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 test('test workers reuse emitted JS only for identical TypeScript inputs', t => {
   const root = path.resolve(__dirname, '../.tmp-tests');
   fs.mkdirSync(root, { recursive: true });
   const dir = fs.mkdtempSync(path.join(root, 'transpile-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(dir));
   const transpileModule = t.mock.fn(ts.transpileModule);
   const worker = (version = ts.version) => cachedTranspiler({ version, transpileModule }, dir);
   const source = 'export const value: number = 1;';

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 require('./helpers/register-ts-loader.cjs').registerTsLoader();
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const { buildHistoryMessages } = require('../src/lib/prompt-messages.ts');
 const { DEFAULT_SETTINGS } = require('../src/types/index.ts');
@@ -37,7 +38,7 @@ function withAttachmentsDir(t, files, outsideFiles = {}) {
   process.chdir(tempRoot);
   t.after(() => {
     process.chdir(previousCwd);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    removeTempDir(tempRoot);
   });
 }
 

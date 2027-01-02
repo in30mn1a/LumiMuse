@@ -8,6 +8,7 @@ const React = require('react');
 const ts = require('typescript');
 const { installDomTestEnvironment } = require('./helpers/dom-test-environment.cjs');
 const { cleanupReactDomTestEnvironment } = require('./helpers/react-dom-teardown.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const restoreDom = installDomTestEnvironment();
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -480,7 +481,7 @@ test('8. Non-ASCII and slash-escaped filenames referenced elsewhere are never de
   const scratchBase = path.join(root, '.tmp-tests');
   fs.mkdirSync(scratchBase, { recursive: true });
   const publicRoot = fs.mkdtempSync(path.join(scratchBase, 'gallery-unicode-'));
-  t.after(() => fs.rmSync(publicRoot, { recursive: true, force: true }));
+  t.after(() => removeTempDir(publicRoot));
   fs.mkdirSync(path.join(publicRoot, 'generated', 'char-1'), { recursive: true });
   for (const name of [unicodeName, slashName, orphanName]) {
     fs.writeFileSync(path.join(publicRoot, 'generated', 'char-1', name), `bytes-${name}`);

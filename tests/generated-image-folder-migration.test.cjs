@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -91,7 +92,7 @@ function removeWorkspace(workspace) {
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+      removeTempDir(workspace, { maxRetries: 8, retryDelay: 50 });
       return;
     } catch (error) {
       lastError = error;

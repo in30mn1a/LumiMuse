@@ -7,6 +7,7 @@ const zlib = require('node:zlib');
 const Database = require('better-sqlite3');
 const { NextRequest } = require('next/server');
 const { registerTsLoader } = require('./helpers/register-ts-loader.cjs');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 registerTsLoader({ jsx: true });
 require.extensions['.tsx'] = require.extensions['.ts'];
@@ -348,7 +349,7 @@ test('server export refuses to silently replace a non-PNG avatar with fallback a
   t.mock.method(routeAuth, 'requireAuth', async () => null);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumimuse-png-hardening-export-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(tmpDir));
   t.mock.method(process, 'cwd', () => tmpDir);
   const avatarsDir = path.join(tmpDir, 'public', 'avatars');
   fs.mkdirSync(avatarsDir, { recursive: true });

@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const Database = require('better-sqlite3');
+const { removeTempDir } = require('./helpers/temp-dir-cleanup.cjs');
 
 const root = path.resolve(__dirname, '..');
 const originalResolveFilename = Module._resolveFilename;
@@ -316,7 +317,7 @@ test.beforeEach(t => {
   const testRoot = path.join(root, '.tmp-tests');
   fs.mkdirSync(testRoot, { recursive: true });
   publicRoot = fs.mkdtempSync(path.join(testRoot, 'duplicate-'));
-  t.after(() => fs.rmSync(publicRoot, { recursive: true, force: true }));
+  t.after(() => removeTempDir(publicRoot));
   for (const [dir, file] of Object.entries(originals)) {
     fs.mkdirSync(path.join(publicRoot, dir), { recursive: true });
     fs.writeFileSync(path.join(publicRoot, dir, file), file);

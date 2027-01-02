@@ -211,3 +211,100 @@ test('已收到响应头时，向量请求仍能在读取正文期间超时', as
   await assert.rejects(embedText('测试', { api_base: RUNNABLE.embedding_api_base, model: 'test', timeout_ms: 42 }),
     /embedding request timed out after 42ms/);
 });
+
+test('批量提交在单事务中处理正常、过期、缺失和失锁任务', async t => {
+  const { db } = indexFixture(t, { ...RUNNABLE, index_enabled: false });
+  db.exec(`
+    INSERT INTO memories (id, character_id, category, content)
+    VALUES ('m3', 'a', '话题历史', '原文三'), ('m4', 'b', '话题历史', '原文四');
+  `);
+  runMemoryIndexCommand(db, 'rebuild');
+
+  let countingCommitTx = false;
+  let commitTxCount = 0;
+  const origTransaction = db.transaction.bind(db);
+  t.mock.method(db, 'transaction', fn => {
+    const wrapped = origTransaction(fn);
+    return (...args) => {
+      if (countingCommitTx) commitTxCount += 1;
+      return wrapped(...args);
+    };
+  });
+
+  const result = await processMemoryEmbeddingTasks({ model: 'test' }, {
+    db,
+    embedBatch: async texts => {
+      assert.equal(texts.length, 4);
+      db.exec("UPDATE memories SET content = '已修改' WHERE id = 'm2'");
+      db.exec("UPDATE memories SET status = 'archived' WHERE id = 'm3'");
+      db.exec("UPDATE memory_embedding_tasks SET claim_token = 'other-worker' WHERE memory_id = 'm4'");
+      countingCommitTx = true;
+      return texts.map(() => [1, 0]);
+    },
+  });
+
+  assert.equal(commitTxCount, 1);
+  assert.deepEqual(result, { processed: 2, failed: 0 });
+
+  const tasks = new Map(
+    db.prepare('SELECT memory_id, status, claim_token, error_message FROM memory_embedding_tasks').all()
+      .map(row => [row.memory_id, row]),
+  );
+  assert.equal(tasks.get('m1').status, 'done');
+  assert.equal(tasks.get('m2').status, 'pending');
+  assert.equal(tasks.get('m2').error_message, 'memory changed during embedding generation');
+  assert.equal(tasks.get('m3').status, 'done');
+  assert.equal(tasks.get('m4').status, 'processing');
+  assert.equal(tasks.get('m4').claim_token, 'other-worker');
+
+  const embeddedIds = db.prepare('SELECT memory_id FROM memory_embeddings ORDER BY memory_id').all()
+    .map(row => row.memory_id);
+  assert.deepEqual(embeddedIds, ['m1']);
+});
+
+test('批量提交遇到非有限向量时只有该条失败，其余正常入库', async t => {
+  const { db } = indexFixture(t, { ...RUNNABLE, index_enabled: false });
+  runMemoryIndexCommand(db, 'rebuild');
+
+  const result = await processMemoryEmbeddingTasks({ model: 'test' }, {
+    db,
+    embedBatch: async texts => texts.map((_, index) => (index === 0 ? [Number.NaN, 0] : [1, 0])),
+  });
+
+  assert.deepEqual(result, { processed: 1, failed: 1 });
+  const rows = db.prepare('SELECT memory_id, status, error_message FROM memory_embedding_tasks').all();
+  const bad = rows.find(row => row.status === 'failed');
+  const good = rows.find(row => row.status === 'done');
+  assert.match(bad.error_message, /non-finite/);
+  assert.deepEqual(
+    db.prepare('SELECT memory_id FROM memory_embeddings').all().map(row => row.memory_id),
+    [good.memory_id],
+  );
+});
+
+test('批量提交遇到数据库错误时整批回滚且不递增 processed', async t => {
+  const { db } = indexFixture(t, { ...RUNNABLE, index_enabled: false });
+  runMemoryIndexCommand(db, 'rebuild');
+  db.exec(`
+    CREATE TRIGGER reject_second_embedding BEFORE INSERT ON memory_embeddings
+    WHEN (SELECT COUNT(*) FROM memory_embeddings) >= 1
+    BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;
+  `);
+
+  const result = await processMemoryEmbeddingTasks({ model: 'test' }, {
+    db,
+    embedBatch: async texts => {
+      assert.equal(texts.length, 2);
+      return [[1, 0], [0, 1]];
+    },
+  });
+
+  assert.deepEqual(result, { processed: 0, failed: 2 });
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM memory_embeddings').get().count, 0);
+  const rows = db.prepare('SELECT status, error_message FROM memory_embedding_tasks ORDER BY memory_id').all();
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.status, 'failed');
+    assert.match(row.error_message, /simulated write failure/);
+  }
+});

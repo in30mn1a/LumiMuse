@@ -302,8 +302,6 @@ test('/api/import POST enforces Content-Type CSRF (415), auth (401), and x-reque
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      origin: 'http://test.local',
-      'sec-fetch-site': 'same-origin',
       cookie: `${AUTH_COOKIE_NAME}=${token}`,
       'content-length': String(200 * 1024 * 1024 + 1),
       'x-request-id': 'import-req-413',
@@ -540,25 +538,19 @@ test('proxy matcher exclusion only skips /api/import and never bypasses /api/imp
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM characters').get().n, 0);
 
   const badCookie = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)], {
-    origin: 'http://test.local',
-    'sec-fetch-site': 'same-origin',
     cookie: `${AUTH_COOKIE_NAME}=invalid.token.value`,
   }));
   assert.equal(badCookie.status, 401);
 
   const badContentType = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)], {
     'content-type': 'text/plain',
-    origin: 'http://test.local',
-    'sec-fetch-site': 'same-origin',
     cookie: `${AUTH_COOKIE_NAME}=${validToken}`,
   }));
   assert.equal(badContentType.status, 415);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM characters').get().n, 0);
 
-  // 合法 cookie + application/json + 同源头才能正常导入。
+  // 合法 cookie + application/json 才能正常导入。
   const authed = await route.POST(createRawStreamingRequest('http://test.local/api/import', [Buffer.from(body)], {
-    origin: 'http://test.local',
-    'sec-fetch-site': 'same-origin',
     cookie: `${AUTH_COOKIE_NAME}=${validToken}`,
   }));
   assert.equal(authed.status, 200);

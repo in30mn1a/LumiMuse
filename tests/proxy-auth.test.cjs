@@ -663,89 +663,53 @@ test('proxy uses Referer fallback only when Origin is absent', async () => {
   assert.equal(originWinsOverReferer.status, 403);
 });
 
-test('proxy rejects mutating requests missing Origin/Referer and Sec-Fetch-Site when auth cookie is present', async () => {
+test('proxy lets non-browser clients without Origin, Referer or Sec-Fetch-Site through to authentication', async () => {
   setAuthEnv();
   resetAuthModules();
   const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
   const token = await issueAuthToken();
   const { proxy } = loadProxy();
-
-  const withCookie = await proxy(authRequest('/api/upload', {
+  const post = headers => proxy(authRequest('/api/messages', {
     method: 'POST',
-    headers: {
-      'content-type': 'multipart/form-data; boundary=----test',
-      cookie: `${AUTH_COOKIE_NAME}=${token}`,
-    },
-    body: '------test--',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: '{}',
   }));
-  assert.equal(withCookie.status, 403);
 
-  const withoutCookie = await proxy(authRequest('/api/upload', {
-    method: 'POST',
-    headers: {
-      'content-type': 'multipart/form-data; boundary=----test',
-    },
-    body: '------test--',
-  }));
-  assert.equal(withoutCookie.status, 401);
+  assert.equal((await post({ cookie: `${AUTH_COOKIE_NAME}=${token}` })).status, 200);
+  assert.equal((await post({})).status, 401);
 });
 
-test('proxy honors X-Forwarded-Host and X-Forwarded-Proto only when TRUST_PROXY is enabled', async () => {
+test('proxy accepts same-origin writes behind reverse proxies without TRUST_PROXY and still blocks sibling sites', async () => {
   setAuthEnv();
   resetAuthModules();
   const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
   const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+  const origin = 'https://lumimuse.example.com';
+  const sibling = 'https://sibling.example.com';
 
-  // TRUST_PROXY disabled: spoofed forwarded headers must be ignored
-  const { proxy: directProxy } = loadProxy();
-  const spoofedRes = await directProxy(new NextRequest('http://127.0.0.1:3000/api/upload', {
-    method: 'POST',
-    headers: {
-      host: '127.0.0.1:3000',
-      'x-forwarded-host': 'evil.example.com',
-      'x-forwarded-proto': 'https',
-      origin: 'https://evil.example.com',
-      'sec-fetch-site': 'same-origin',
-      'content-type': 'multipart/form-data; boundary=----test',
-      cookie: `${AUTH_COOKIE_NAME}=${token}`,
-    },
-    body: '------test--',
-  }));
-  assert.equal(spoofedRes.status, 403);
-
-  // TRUST_PROXY enabled: public origin comes from X-Forwarded-Host + X-Forwarded-Proto
-  process.env.TRUST_PROXY = '1';
-  const { proxy: proxied } = loadProxy();
-  const validForwarded = await proxied(new NextRequest('http://127.0.0.1:3000/api/upload', {
-    method: 'POST',
-    headers: {
-      host: '127.0.0.1:3000',
-      'x-forwarded-host': 'lumimuse.example.com',
-      'x-forwarded-proto': 'https',
-      origin: 'https://lumimuse.example.com',
-      'sec-fetch-site': 'same-origin',
-      'content-type': 'multipart/form-data; boundary=----test',
-      cookie: `${AUTH_COOKIE_NAME}=${token}`,
-    },
-    body: '------test--',
-  }));
-  assert.equal(validForwarded.status, 200);
-  assert.equal(validForwarded.headers.get('x-middleware-next'), '1');
-
-  const siblingForwarded = await proxied(new NextRequest('http://127.0.0.1:3000/api/upload', {
-    method: 'POST',
-    headers: {
-      host: '127.0.0.1:3000',
-      'x-forwarded-host': 'lumimuse.example.com',
-      'x-forwarded-proto': 'https',
-      origin: 'https://sibling.example.com',
-      'sec-fetch-site': 'same-site',
-      'content-type': 'multipart/form-data; boundary=----test',
-      cookie: `${AUTH_COOKIE_NAME}=${token}`,
-    },
-    body: '------test--',
-  }));
-  assert.equal(siblingForwarded.status, 403);
+  const cases = [
+    ['代理改写 Host，现代浏览器', 200, { host: '127.0.0.1:3000', origin, 'sec-fetch-site': 'same-origin' }],
+    ['代理没有传协议，旧浏览器', 200, { host: 'lumimuse.example.com', origin }],
+    ['Host 显式带默认端口', 200, { host: 'lumimuse.example.com:443', origin }],
+    ['代理改写 Host 但传了 X-Forwarded-Host', 200, { host: '127.0.0.1:3000', 'x-forwarded-host': 'lumimuse.example.com, inner', origin }],
+    ['局域网 HTTP 直连', 200, { host: '192.168.1.20:3000', origin: 'http://192.168.1.20:3000' }],
+    ['同主机的其他端口', 403, { host: '192.168.1.20:3000', origin: 'http://192.168.1.20:8080' }],
+    ['同站子域，现代浏览器', 403, { host: '127.0.0.1:3000', origin: sibling, 'sec-fetch-site': 'same-site' }],
+    ['同站子域，旧浏览器', 403, { host: 'lumimuse.example.com', origin: sibling }],
+  ];
+  for (const [name, expected, headers] of cases) {
+    const response = await proxy(new NextRequest('http://127.0.0.1:3000/api/upload', {
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=----test',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+        ...headers,
+      },
+      body: '------test--',
+    }));
+    assert.equal(response.status, expected, name);
+  }
 });
 
 test('proxy skips same-origin CSRF checks when ACCESS_PASSWORD is unset', async () => {
@@ -802,57 +766,15 @@ test('/api/import POST rejects mismatched Origin or Sec-Fetch-Site: same-site wi
     assert.equal(req.bodyUsed, false, `${contentType} request body must remain unread`);
   }
 
-  // Missing Origin/Referer and Sec-Fetch-Site with auth cookie -> 403
-  const strippedRes = await importRoute.POST(new NextRequest('https://app.example.com/api/import', {
+  // 非浏览器客户端不带来源头：通过来源校验和鉴权，由内容校验拒绝
+  const nativeClientRes = await importRoute.POST(new NextRequest('https://app.example.com/api/import', {
     method: 'POST',
     headers: {
       host: 'app.example.com',
       'content-type': 'application/json',
       cookie: `${AUTH_COOKIE_NAME}=${token}`,
     },
-    body: '{}',
-  }));
-  assert.equal(strippedRes.status, 403);
-});
-
-test('/api/import POST honors TRUST_PROXY forwarded headers for same-origin checks and ignores spoofed headers when disabled', async () => {
-  setAuthEnv();
-  resetAuthModules();
-  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
-  const token = await issueAuthToken();
-
-  // Disabled TRUST_PROXY -> spoofed X-Forwarded-Host is ignored, request rejected with 403
-  const directImport = loadImportRoute();
-  const spoofedRes = await directImport.POST(new NextRequest('http://127.0.0.1:3000/api/import', {
-    method: 'POST',
-    headers: {
-      host: '127.0.0.1:3000',
-      'x-forwarded-host': 'evil.example.com',
-      'x-forwarded-proto': 'https',
-      origin: 'https://evil.example.com',
-      'sec-fetch-site': 'same-origin',
-      'content-type': 'application/json',
-      cookie: `${AUTH_COOKIE_NAME}=${token}`,
-    },
-    body: '{}',
-  }));
-  assert.equal(spoofedRes.status, 403);
-
-  // Enabled TRUST_PROXY -> matching forwarded origin passes CSRF + auth (reaches payload validation -> 400, not 403)
-  process.env.TRUST_PROXY = '1';
-  const proxiedImport = loadImportRoute();
-  const validRes = await proxiedImport.POST(new NextRequest('http://127.0.0.1:3000/api/import', {
-    method: 'POST',
-    headers: {
-      host: '127.0.0.1:3000',
-      'x-forwarded-host': 'lumimuse.example.com',
-      'x-forwarded-proto': 'https',
-      origin: 'https://lumimuse.example.com',
-      'sec-fetch-site': 'same-origin',
-      'content-type': 'application/json',
-      cookie: `${AUTH_COOKIE_NAME}=${token}`,
-    },
     body: '{invalid-json',
   }));
-  assert.equal(validRes.status, 400);
+  assert.equal(nativeClientRes.status, 400);
 });

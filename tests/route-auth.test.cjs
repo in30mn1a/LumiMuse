@@ -379,10 +379,7 @@ test('sensitive route-level auth rejects tokens issued before current min_iat', 
       id: '11111111-1111-4111-8111-111111111111',
     }))],
     ['maintenance GET', () => maintenance.GET(makeRequest('/api/maintenance', oldToken))],
-    ['import POST', () => importRoute.POST(jsonRequest('/api/import', oldToken, { version: 2 }, {
-      origin: 'http://test.local',
-      'sec-fetch-site': 'same-origin',
-    }))],
+    ['import POST', () => importRoute.POST(jsonRequest('/api/import', oldToken, { version: 2 }))],
     ['settings GET', () => settings.GET(makeRequest('/api/settings', oldToken))],
     ['export GET', () => exportRoute.GET(makeRequest('/api/export?type=all', oldToken))],
   ];

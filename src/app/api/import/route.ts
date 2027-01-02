@@ -4,6 +4,7 @@ import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { getDb } from '@/lib/db';
 import { requireAuth } from '@/lib/route-auth';
+import { validateSameOrigin } from '@/lib/csrf';
 import { importBackup } from '@/lib/character-portability/import';
 import {
   findDroppedSillyTavernCardFields,
@@ -166,6 +167,9 @@ export async function POST(request: NextRequest) {
   if (process.env.ACCESS_PASSWORD && !isAllowedImportContentType(request)) {
     return respond(NextResponse.json({ error: '请求 Content-Type 不被允许' }, { status: 415 }));
   }
+
+  const originBlock = validateSameOrigin(request);
+  if (originBlock) return respond(originBlock);
 
   const unauthorized = await requireAuth(request);
   if (unauthorized) return respond(unauthorized);

@@ -74,7 +74,9 @@ function deleteModuleCache(relativePath) {
 function resetAuthModules() {
   for (const relativePath of [
     'src/app/api/auth/route.ts',
+    'src/app/api/import/route.ts',
     'src/proxy.ts',
+    'src/lib/csrf.ts',
     'src/lib/auth-token.ts',
     'src/lib/settings.ts',
   ]) {
@@ -425,6 +427,313 @@ test('/api/auth POST ignores malformed leftmost XFF prefixes and returns Retry-A
   assert.equal(payload.error, '尝试次数过多，请稍后再试');
   const retryAfter = Number(limited.headers.get('retry-after'));
   assert.ok(Number.isInteger(retryAfter) && retryAfter > 0);
+});
+
+function loadImportRoute(overrides = {}) {
+  return requireFreshWithMocks('../src/app/api/import/route.ts', {
+    '@/lib/db': { getDb: () => { throw new Error('db should not be called'); } },
+    '@/lib/settings': makeSettingsMock(),
+    ...overrides,
+  });
+}
+
+test('proxy blocks POST /api/upload multipart requests from sibling subdomain (same-site or mismatched Origin) with 403', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+
+  const cases = [
+    {
+      name: 'Sec-Fetch-Site: same-site',
+      headers: {
+        host: 'app.example.com',
+        'content-type': 'multipart/form-data; boundary=----test',
+        'sec-fetch-site': 'same-site',
+        origin: 'https://evil.example.com',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+    },
+    {
+      name: 'sibling Origin without Sec-Fetch-Site',
+      headers: {
+        host: 'app.example.com',
+        'content-type': 'multipart/form-data; boundary=----test',
+        origin: 'https://sibling.example.com',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+    },
+    {
+      name: 'Sec-Fetch-Site: cross-site',
+      headers: {
+        host: 'app.example.com',
+        'content-type': 'multipart/form-data; boundary=----test',
+        'sec-fetch-site': 'cross-site',
+        origin: 'https://attacker.invalid',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+    },
+    {
+      name: 'Origin: null',
+      headers: {
+        host: 'app.example.com',
+        'content-type': 'multipart/form-data; boundary=----test',
+        origin: 'null',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+    },
+  ];
+
+  for (const testCase of cases) {
+    const response = await proxy(new NextRequest('https://app.example.com/api/upload', {
+      method: 'POST',
+      headers: testCase.headers,
+      body: '------test--',
+    }));
+    const payload = await jsonPayload(response);
+    assert.equal(response.status, 403, testCase.name);
+    assert.equal(payload.error, '跨站请求被拒绝', testCase.name);
+  }
+});
+
+test('proxy allows same-origin POST /api/upload, POST /api/auth, and DELETE /api/auth requests', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+
+  const uploadRes = await proxy(new NextRequest('https://app.example.com/api/upload', {
+    method: 'POST',
+    headers: {
+      host: 'app.example.com',
+      'content-type': 'multipart/form-data; boundary=----test',
+      origin: 'https://app.example.com',
+      'sec-fetch-site': 'same-origin',
+      cookie: `${AUTH_COOKIE_NAME}=${token}`,
+    },
+    body: '------test--',
+  }));
+  assert.equal(uploadRes.status, 200);
+  assert.equal(uploadRes.headers.get('x-middleware-next'), '1');
+
+  const loginRes = await proxy(new NextRequest('https://app.example.com/api/auth', {
+    method: 'POST',
+    headers: {
+      host: 'app.example.com',
+      'content-type': 'application/json',
+      origin: 'https://app.example.com',
+      'sec-fetch-site': 'same-origin',
+    },
+    body: JSON.stringify({ password: 'correct-password' }),
+  }));
+  assert.equal(loginRes.status, 200);
+  assert.equal(loginRes.headers.get('x-middleware-next'), '1');
+
+  const logoutRes = await proxy(new NextRequest('https://app.example.com/api/auth', {
+    method: 'DELETE',
+    headers: {
+      host: 'app.example.com',
+      'content-type': 'application/json',
+      origin: 'https://app.example.com',
+      'sec-fetch-site': 'same-origin',
+      cookie: `${AUTH_COOKIE_NAME}=${token}`,
+    },
+  }));
+  assert.equal(logoutRes.status, 200);
+  assert.equal(logoutRes.headers.get('x-middleware-next'), '1');
+});
+
+test('proxy enforces same-origin checks across POST, PUT, PATCH, and DELETE and supports Sec-Fetch-Site: none', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    const blocked = await proxy(authRequest('/api/messages', {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://evil.local',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+      body: method === 'DELETE' ? undefined : '{}',
+    }));
+    assert.equal(blocked.status, 403, `${method} with mismatched origin should be 403`);
+
+    const allowedNone = await proxy(authRequest('/api/messages', {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        'sec-fetch-site': 'none',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+      body: method === 'DELETE' ? undefined : '{}',
+    }));
+    assert.equal(allowedNone.status, 200, `${method} with Sec-Fetch-Site: none should be allowed`);
+  }
+});
+
+test('proxy uses Referer fallback only when Origin is absent', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+
+  const matchingReferer = await proxy(authRequest('/api/upload', {
+    method: 'POST',
+    headers: {
+      'content-type': 'multipart/form-data; boundary=----test',
+      referer: 'http://test.local/characters/1',
+      cookie: `${AUTH_COOKIE_NAME}=${token}`,
+    },
+    body: '------test--',
+  }));
+  assert.equal(matchingReferer.status, 200);
+  assert.equal(matchingReferer.headers.get('x-middleware-next'), '1');
+
+  const mismatchedReferer = await proxy(authRequest('/api/upload', {
+    method: 'POST',
+    headers: {
+      'content-type': 'multipart/form-data; boundary=----test',
+      referer: 'http://sibling.test.local/attack',
+      cookie: `${AUTH_COOKIE_NAME}=${token}`,
+    },
+    body: '------test--',
+  }));
+  assert.equal(mismatchedReferer.status, 403);
+
+  const originWinsOverReferer = await proxy(authRequest('/api/upload', {
+    method: 'POST',
+    headers: {
+      'content-type': 'multipart/form-data; boundary=----test',
+      origin: 'http://sibling.test.local',
+      referer: 'http://test.local/characters/1',
+      cookie: `${AUTH_COOKIE_NAME}=${token}`,
+    },
+    body: '------test--',
+  }));
+  assert.equal(originWinsOverReferer.status, 403);
+});
+
+test('proxy lets non-browser clients without Origin, Referer or Sec-Fetch-Site through to authentication', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+  const post = headers => proxy(authRequest('/api/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: '{}',
+  }));
+
+  assert.equal((await post({ cookie: `${AUTH_COOKIE_NAME}=${token}` })).status, 200);
+  assert.equal((await post({})).status, 401);
+});
+
+test('proxy accepts same-origin writes behind reverse proxies without TRUST_PROXY and still blocks sibling sites', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const { proxy } = loadProxy();
+  const origin = 'https://lumimuse.example.com';
+  const sibling = 'https://sibling.example.com';
+
+  const cases = [
+    ['代理改写 Host，现代浏览器', 200, { host: '127.0.0.1:3000', origin, 'sec-fetch-site': 'same-origin' }],
+    ['代理没有传协议，旧浏览器', 200, { host: 'lumimuse.example.com', origin }],
+    ['Host 显式带默认端口', 200, { host: 'lumimuse.example.com:443', origin }],
+    ['代理改写 Host 但传了 X-Forwarded-Host', 200, { host: '127.0.0.1:3000', 'x-forwarded-host': 'lumimuse.example.com, inner', origin }],
+    ['局域网 HTTP 直连', 200, { host: '192.168.1.20:3000', origin: 'http://192.168.1.20:3000' }],
+    ['同主机的其他端口', 403, { host: '192.168.1.20:3000', origin: 'http://192.168.1.20:8080' }],
+    ['同站子域，现代浏览器', 403, { host: '127.0.0.1:3000', origin: sibling, 'sec-fetch-site': 'same-site' }],
+    ['同站子域，旧浏览器', 403, { host: 'lumimuse.example.com', origin: sibling }],
+  ];
+  for (const [name, expected, headers] of cases) {
+    const response = await proxy(new NextRequest('http://127.0.0.1:3000/api/upload', {
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=----test',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+        ...headers,
+      },
+      body: '------test--',
+    }));
+    assert.equal(response.status, expected, name);
+  }
+});
+
+test('proxy skips same-origin CSRF checks when ACCESS_PASSWORD is unset', async () => {
+  clearAuthEnv();
+  const { proxy } = loadProxy();
+
+  const response = await proxy(authRequest('/api/upload', {
+    method: 'POST',
+    headers: {
+      'content-type': 'multipart/form-data; boundary=----test',
+      origin: 'https://evil.example.com',
+      'sec-fetch-site': 'cross-site',
+    },
+    body: '------test--',
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-middleware-next'), '1');
+});
+
+test('/api/import POST rejects mismatched Origin or Sec-Fetch-Site: same-site with 403 before parsing body', async () => {
+  setAuthEnv();
+  resetAuthModules();
+  const { issueAuthToken, AUTH_COOKIE_NAME } = require('../src/lib/auth-token.ts');
+  const token = await issueAuthToken();
+  const importRoute = loadImportRoute();
+
+  for (const contentType of ['application/json', 'image/png']) {
+    let bodyRead = false;
+    const body = new ReadableStream({
+      pull() {
+        bodyRead = true;
+        throw new Error('body should not be read when CSRF check fails');
+      },
+    }, { highWaterMark: 0 });
+    const req = new NextRequest('https://app.example.com/api/import', {
+      method: 'POST',
+      headers: {
+        host: 'app.example.com',
+        'content-type': contentType,
+        origin: 'https://sibling.example.com',
+        'sec-fetch-site': 'same-site',
+        'x-request-id': 'import-csrf-403',
+        cookie: `${AUTH_COOKIE_NAME}=${token}`,
+      },
+      body,
+      duplex: 'half',
+    });
+    const res = await importRoute.POST(req);
+    const payload = await jsonPayload(res);
+    assert.equal(res.status, 403, contentType);
+    assert.equal(payload.error, '跨站请求被拒绝', contentType);
+    assert.equal(res.headers.get('x-request-id'), 'import-csrf-403', contentType);
+    assert.equal(bodyRead, false, `${contentType} body must not be read`);
+    assert.equal(req.bodyUsed, false, `${contentType} request body must remain unread`);
+  }
+
+  // 非浏览器客户端不带来源头：通过来源校验和鉴权，由内容校验拒绝
+  const nativeClientRes = await importRoute.POST(new NextRequest('https://app.example.com/api/import', {
+    method: 'POST',
+    headers: {
+      host: 'app.example.com',
+      'content-type': 'application/json',
+      cookie: `${AUTH_COOKIE_NAME}=${token}`,
+    },
+    body: '{invalid-json',
+  }));
+  assert.equal(nativeClientRes.status, 400);
 });
 
 test('/api/auth POST isolates spoofed forwarding headers from direct users and uses progressive backoff', async () => {

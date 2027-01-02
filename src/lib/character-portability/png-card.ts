@@ -11,18 +11,52 @@ export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x
  */
 export const MAX_TEXT_CHUNK_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
 
+/**
+ * 单个 PNG 角色卡提取过程中所有压缩文本块累计解压后的字节上限：32 MiB。
+ * 防止攻击者通过多个低于单块上限的压缩块（或重复触发 ERR_BUFFER_TOO_LARGE 的炸弹块）
+ * 在单次请求内触发数百 MB 至数 GB 的同步 zlib 解压。
+ */
+export const MAX_TOTAL_TEXT_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+
+/**
+ * 单个 PNG 中允许参与解析的角色卡候选文本块（ccv3 + chara）数量上限。
+ */
+export const MAX_CARD_TEXT_CHUNKS = 16;
+
+interface DecompressionBudget {
+  remainingBytes: number;
+}
+
 /** PNG 标准允许的压缩文本块类型 */
 const TEXT_CHUNK_TYPES = new Set(['tEXt', 'iTXt', 'zTXt']);
 
 /** 解压 zlib 流并强制输出字节上限（iTXt 与 zTXt 共用）。 */
-function inflateBounded(compressed: Buffer): Buffer {
+function inflateBounded(compressed: Buffer, maxOutputLength: number = MAX_TEXT_CHUNK_DECOMPRESSED_BYTES): Buffer {
   try {
-    return zlib.inflateSync(compressed, { maxOutputLength: MAX_TEXT_CHUNK_DECOMPRESSED_BYTES });
+    return zlib.inflateSync(compressed, { maxOutputLength });
   } catch (error) {
     if (error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
-      throw new PngCardError(`PNG 文本块解压后超过大小上限（${MAX_TEXT_CHUNK_DECOMPRESSED_BYTES} 字节）`);
+      throw new PngCardError(`PNG 文本块解压后超过大小上限（${maxOutputLength} 字节）`);
     }
     throw new PngCardError('解压 PNG 压缩文本块失败');
+  }
+}
+
+/** 在共享累计解压预算内解压 zlib 流，成功扣除实际解压字节，超限扣除本次尝试上限。 */
+function inflateWithBudget(compressed: Buffer, budget: DecompressionBudget): Buffer {
+  if (budget.remainingBytes <= 0) {
+    throw new PngCardError(`PNG 文本块累计解压大小超过上限（${MAX_TOTAL_TEXT_DECOMPRESSED_BYTES} 字节）`);
+  }
+  const limit = Math.min(MAX_TEXT_CHUNK_DECOMPRESSED_BYTES, budget.remainingBytes);
+  try {
+    const inflated = inflateBounded(compressed, limit);
+    budget.remainingBytes -= inflated.length;
+    return inflated;
+  } catch (error) {
+    if (error instanceof PngCardError && /上限/.test(error.message)) {
+      budget.remainingBytes -= limit;
+    }
+    throw error;
   }
 }
 
@@ -150,7 +184,7 @@ export function encodePngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([lengthBuf, typeAndData, crcBuf]);
 }
 
-function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | null {
+function parseTextChunk(chunk: PngChunk, budget: DecompressionBudget): { keyword: string; text: string } | null {
   if (chunk.type === 'tEXt') {
     const sep = chunk.data.indexOf(0x00);
     if (sep <= 0) return null;
@@ -168,7 +202,7 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
     if (compressionMethod !== 0) {
       throw new PngCardError('不支持的 zTXt 压缩算法');
     }
-    const inflated = inflateBounded(chunk.data.subarray(sep + 2));
+    const inflated = inflateWithBudget(chunk.data.subarray(sep + 2), budget);
     return { keyword, text: inflated.toString('utf8') };
   }
 
@@ -188,7 +222,7 @@ function parseTextChunk(chunk: PngChunk): { keyword: string; text: string } | nu
       if (compressionMethod !== 0) {
         throw new PngCardError('不支持的 iTXt 压缩算法');
       }
-      const inflated = inflateBounded(rawText);
+      const inflated = inflateWithBudget(rawText, budget);
       return { keyword, text: inflated.toString('utf8') };
     }
     if (compressionFlag !== 0) {
@@ -317,19 +351,24 @@ export function extractPngCharacterCard(buffer: Buffer): Record<string, unknown>
     else if (keywordLower === 'chara') charaChunks.push(chunk);
   }
 
-  if (ccv3Chunks.length === 0 && charaChunks.length === 0) {
+  const totalCardChunks = ccv3Chunks.length + charaChunks.length;
+  if (totalCardChunks === 0) {
     throw new PngCardError('PNG 文件中未找到角色卡数据（chara 或 ccv3）');
+  }
+  if (totalCardChunks > MAX_CARD_TEXT_CHUNKS) {
+    throw new PngCardError(`PNG 角色卡文本块数量超过上限（最多 ${MAX_CARD_TEXT_CHUNKS} 个）`);
   }
 
   // 逐个候选块尝试：解压失败、格式非法或 Base64/JSON 损坏都只跳过该块继续尝试下一个；
   // 记录具体失败原因，若全部候选不可用则把最有诊断价值的原因报出来（优先解压超限）。
+  const decompressionBudget: DecompressionBudget = { remainingBytes: MAX_TOTAL_TEXT_DECOMPRESSED_BYTES };
   let firstError: string | null = null;
   let sizeLimitError: string | null = null;
 
   const tryChunk = (chunk: PngChunk): Record<string, unknown> | null => {
     const label = readChunkKeyword(chunk) === 'ccv3' ? 'ccv3' : 'chara';
     try {
-      const parsed = parseTextChunk(chunk);
+      const parsed = parseTextChunk(chunk, decompressionBudget);
       if (!parsed) {
         firstError ??= `PNG ${label} 文本块结构不完整`;
         return null;

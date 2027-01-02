@@ -231,3 +231,137 @@ test('/api/files generates, caches, and serves WebP thumbnails with ETag 304, al
   assert.equal(removedOrphans, 1);
   assert.equal(fs.existsSync(orphanThumbPath), false);
 });
+
+test('/api/files returns 404 when fewer than two path segments are provided', async () => {
+  for (const segments of [['generated'], [], undefined]) {
+    let statCalled = false;
+    let readFileCalled = false;
+    const route = loadFilesRoute({
+      stat: async () => {
+        statCalled = true;
+        return mockFileStat;
+      },
+      readFile: async () => {
+        readFileCalled = true;
+        return Buffer.alloc(0);
+      },
+    });
+
+    const response = await route.GET(
+      requestWithHeaders(),
+      { params: Promise.resolve({ path: segments }) },
+    );
+
+    assert.equal(response.status, 404);
+    assert.equal(response.body, 'Not found');
+    assert.equal(statCalled, false);
+    assert.equal(readFileCalled, false);
+  }
+});
+
+test('/api/files returns 403 for disallowed directories', async () => {
+  for (const segments of [['secrets', 'token.txt'], ['..', 'package.json'], ['public', 'index.html']]) {
+    let statCalled = false;
+    let readFileCalled = false;
+    const route = loadFilesRoute({
+      stat: async () => {
+        statCalled = true;
+        return mockFileStat;
+      },
+      readFile: async () => {
+        readFileCalled = true;
+        return Buffer.alloc(0);
+      },
+    });
+
+    const response = await route.GET(
+      requestWithHeaders(),
+      { params: Promise.resolve({ path: segments }) },
+    );
+
+    assert.equal(response.status, 403);
+    assert.equal(response.body, 'Forbidden');
+    assert.equal(statCalled, false);
+    assert.equal(readFileCalled, false);
+  }
+});
+
+test('/api/files returns 403 for path traversal escaping the allowed directory', async () => {
+  const traversalCases = [
+    ['generated', '..', 'avatars', 'avatar.png'],
+    ['generated', '..', '..', 'package.json'],
+    ['generated', 'char-a', '..', '..', 'secret.txt'],
+  ];
+
+  for (const segments of traversalCases) {
+    let statCalled = false;
+    let readFileCalled = false;
+    const route = loadFilesRoute({
+      stat: async () => {
+        statCalled = true;
+        return mockFileStat;
+      },
+      readFile: async () => {
+        readFileCalled = true;
+        return Buffer.alloc(0);
+      },
+    });
+
+    const response = await route.GET(
+      requestWithHeaders(),
+      { params: Promise.resolve({ path: segments }) },
+    );
+
+    assert.equal(response.status, 403);
+    assert.equal(response.body, 'Forbidden');
+    assert.equal(statCalled, false);
+    assert.equal(readFileCalled, false);
+  }
+});
+
+test('/api/files falls back to application/octet-stream for unknown or missing extensions', async () => {
+  const route = loadFilesRoute();
+
+  for (const filename of ['archive.bin', 'README']) {
+    const response = await getFileResponse(route, 'attachments', filename);
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Type'), 'application/octet-stream');
+  }
+});
+
+test('/api/files returns 404 when stat throws', async () => {
+  let readFileCalled = false;
+  const route = loadFilesRoute({
+    stat: async () => {
+      const err = new Error('ENOENT');
+      err.code = 'ENOENT';
+      throw err;
+    },
+    readFile: async () => {
+      readFileCalled = true;
+      return Buffer.alloc(0);
+    },
+  });
+
+  const response = await getFileResponse(route, 'generated', 'missing.png');
+
+  assert.equal(response.status, 404);
+  assert.equal(response.body, 'Not found');
+  assert.equal(readFileCalled, false);
+});
+
+test('/api/files returns 404 when readFile throws', async () => {
+  const route = loadFilesRoute({
+    readFile: async () => {
+      const err = new Error('EACCES');
+      err.code = 'EACCES';
+      throw err;
+    },
+  });
+
+  const response = await getFileResponse(route, 'generated', 'unreadable.png');
+
+  assert.equal(response.status, 404);
+  assert.equal(response.body, 'Not found');
+});

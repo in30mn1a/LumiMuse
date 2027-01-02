@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
+const { installMemoryOnlyTestGuard } = require('./helpers/memory-only-test-guard.cjs');
+
+installMemoryOnlyTestGuard(test);
 const Database = require('better-sqlite3');
 
 const root = path.resolve(__dirname, '..');
@@ -256,4 +259,162 @@ test('malformed backup extensions fail before any preset is restored', async () 
     assert.equal(response.status, 400);
     assert.equal(target.prepare('SELECT COUNT(*) AS count FROM prompt_presets').get().count, 0);
   }
+});
+
+function loadExportWithMocks(preset, entries) {
+  const mocks = {
+    '@/lib/prompt-presets': {
+      getPreset: () => preset,
+      listEntries: () => entries,
+    },
+  };
+  Module._load = function loadWithMocks(request, parent, isMain) {
+    return Object.hasOwn(mocks, request)
+      ? mocks[request]
+      : originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const filename = require.resolve('../src/lib/prompt-preset-export.ts');
+    delete require.cache[filename];
+    return require(filename);
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+test('preset exporters return null for unknown preset IDs', () => {
+  assert.equal(exportLib.buildLumiMusePresetExport('missing-preset-id'), null);
+  assert.equal(exportLib.buildSillyTavernPresetExport('missing-preset-id'), null);
+});
+
+test('preset exporters omit empty extensions, include non-empty extensions, and fall back to entry id for keyless markers', () => {
+  const minimal = presetLib.createPreset({
+    name: 'Minimal preset',
+    description: 'No extensions',
+    story_plot_strip: true,
+    strip_tags: ['thought'],
+    import_warnings: [],
+    extensions: {},
+  });
+  const markerEntry = presetLib.upsertEntry({
+    preset_id: minimal.id,
+    name: 'Keyless marker',
+    role: 'system',
+    content: '',
+    is_marker: true,
+    marker_key: null,
+    enabled: true,
+    sort_order: 1,
+  });
+  const textEntry = presetLib.upsertEntry({
+    preset_id: minimal.id,
+    name: 'Trigger entry',
+    role: 'user',
+    content: 'Hello',
+    is_marker: false,
+    injection_trigger: ['normal'],
+    enabled: false,
+    sort_order: 2,
+  });
+
+  const nativeMinimal = exportLib.buildLumiMusePresetExport(minimal.id);
+  assert.ok(nativeMinimal);
+  assert.equal(Object.hasOwn(nativeMinimal.preset, 'extensions'), false);
+  assert.deepEqual(nativeMinimal.preset.import_warnings, []);
+  assert.deepEqual(nativeMinimal.entries.map(entry => entry.injection_trigger), [[], ['normal']]);
+
+  const stMinimal = exportLib.buildSillyTavernPresetExport(minimal.id);
+  assert.ok(stMinimal);
+  assert.equal(Object.hasOwn(stMinimal, 'extensions'), false);
+  assert.deepEqual(stMinimal.lumimuse_import_warnings, []);
+  assert.deepEqual(
+    stMinimal.prompts.map(prompt => ({ identifier: prompt.identifier, marker: prompt.marker, trigger: prompt.injection_trigger })),
+    [
+      { identifier: markerEntry.id, marker: true, trigger: [] },
+      { identifier: textEntry.id, marker: false, trigger: ['normal'] },
+    ],
+  );
+  assert.deepEqual(stMinimal.prompt_order[0].order, [
+    { identifier: markerEntry.id, enabled: true },
+    { identifier: textEntry.id, enabled: false },
+  ]);
+
+  // Non-empty extensions are included in both export formats.
+  const rich = makeSource();
+  const nativeRich = exportLib.buildLumiMusePresetExport(rich.preset.id);
+  const stRich = exportLib.buildSillyTavernPresetExport(rich.preset.id);
+  assert.equal(Object.hasOwn(nativeRich.preset, 'extensions'), true);
+  assert.deepEqual(nativeRich.preset.extensions.otherPlugin, { retained: true });
+  assert.equal(Object.hasOwn(stRich, 'extensions'), true);
+  assert.deepEqual(stRich.extensions.otherPlugin, { retained: true });
+});
+
+test('preset exporters fall back to empty arrays when import_warnings, injection_trigger, or extensions are nullish', () => {
+  const mockedExport = loadExportWithMocks(
+    {
+      id: 'mock-preset',
+      name: 'Nullish preset',
+      description: '',
+      is_built_in: false,
+      story_plot_strip: false,
+      strip_tags: [],
+      import_warnings: undefined,
+      extensions: undefined,
+      created_at: '',
+      updated_at: '',
+    },
+    [
+      {
+        id: 'mock-entry-1',
+        preset_id: 'mock-preset',
+        name: 'Marker without key',
+        role: 'system',
+        content: '',
+        is_marker: true,
+        marker_key: null,
+        is_system_prompt: false,
+        injection_position: 0,
+        injection_depth: 4,
+        injection_order: 100,
+        forbid_overrides: false,
+        injection_trigger: undefined,
+        enabled: true,
+        sort_order: 1,
+        created_at: '',
+        updated_at: '',
+      },
+      {
+        id: 'mock-entry-2',
+        preset_id: 'mock-preset',
+        name: 'Entry with null trigger',
+        role: 'assistant',
+        content: 'Body',
+        is_marker: false,
+        marker_key: null,
+        is_system_prompt: true,
+        injection_position: 1,
+        injection_depth: 2,
+        injection_order: 50,
+        forbid_overrides: true,
+        injection_trigger: null,
+        enabled: false,
+        sort_order: 2,
+        created_at: '',
+        updated_at: '',
+      },
+    ],
+  );
+
+  const nativeExport = mockedExport.buildLumiMusePresetExport('mock-preset');
+  assert.ok(nativeExport);
+  assert.deepEqual(nativeExport.preset.import_warnings, []);
+  assert.equal(Object.hasOwn(nativeExport.preset, 'extensions'), false);
+  assert.deepEqual(nativeExport.entries.map(entry => entry.injection_trigger), [[], []]);
+
+  const stExport = mockedExport.buildSillyTavernPresetExport('mock-preset');
+  assert.ok(stExport);
+  assert.deepEqual(stExport.lumimuse_import_warnings, []);
+  assert.equal(Object.hasOwn(stExport, 'extensions'), false);
+  assert.deepEqual(stExport.prompts.map(prompt => prompt.identifier), ['mock-entry-1', 'mock-entry-2']);
+  assert.deepEqual(stExport.prompts.map(prompt => prompt.injection_trigger), [[], []]);
 });

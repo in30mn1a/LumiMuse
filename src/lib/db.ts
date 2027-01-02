@@ -22,6 +22,7 @@ const GENERATED_IMAGE_FOLDER_MIGRATION_KEY = 'migration_generated_images_by_char
 export const CURRENT_SCHEMA_VERSION = 3;
 
 let _db: Database.Database | null = null;
+const ensuredMemoryProfileDbs = new WeakSet<Database.Database>();
 
 function parsePersistedSetting(value: string | undefined): unknown {
   if (value === undefined) return undefined;
@@ -275,6 +276,8 @@ const BACKGROUND_QUEUE_BOOT: Array<{
 ];
 
 export function ensureMemoryProfileTables(db: Database.Database): void {
+  if (ensuredMemoryProfileDbs.has(db)) return;
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS character_memory_profiles (
       character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
@@ -369,6 +372,7 @@ export function ensureMemoryProfileTables(db: Database.Database): void {
       ON character_memory_profile_update_tasks(claim_token)
       WHERE claim_token IS NOT NULL;
   `);
+  ensuredMemoryProfileDbs.add(db);
 }
 
 /** 创建角色提案不需要已有角色；旧角色关联提案继续沿用级联删除语义。 */
@@ -816,6 +820,100 @@ function migrate(db: Database.Database): void {
     `);
   });
   migrateMemoryTaskStartedAt();
+
+  // 增量迁移：轮询 GET /api/memory-tasks 所需的复合索引、活跃任务部分索引与作用域索引表。
+  // 仅新增索引/表/触发器，不提升 CURRENT_SCHEMA_VERSION，旧镜像仍可兼容回滚。
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memory_tasks_conversation_updated
+      ON memory_tasks(conversation_id, updated_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_memory_tasks_conversation_active
+      ON memory_tasks(conversation_id, updated_at DESC, id DESC)
+      WHERE status IN ('pending', 'processing');
+  `);
+
+  const migrateMemoryTaskScopes = db.transaction(() => {
+    const scopesExisted = db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_task_scopes'"
+    ).get() !== undefined;
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_task_scopes (
+        task_id INTEGER NOT NULL,
+        conversation_id TEXT NOT NULL,
+        min_seq INTEGER NOT NULL,
+        is_cross INTEGER NOT NULL DEFAULT 0 CHECK(is_cross IN (0, 1)),
+        PRIMARY KEY (conversation_id, min_seq, task_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_task_scopes_task
+        ON memory_task_scopes(task_id);
+      CREATE INDEX IF NOT EXISTS idx_memory_task_scopes_cross
+        ON memory_task_scopes(conversation_id, task_id)
+        WHERE is_cross = 1;
+
+      CREATE TRIGGER IF NOT EXISTS memory_tasks_scopes_ai
+      AFTER INSERT ON memory_tasks
+      BEGIN
+        INSERT OR REPLACE INTO memory_task_scopes (task_id, conversation_id, min_seq, is_cross)
+        SELECT
+          NEW.id,
+          m.conversation_id,
+          MIN(m.seq),
+          CASE WHEN m.conversation_id != NEW.conversation_id THEN 1 ELSE 0 END
+        FROM json_each(
+          CASE WHEN json_valid(NEW.message_ids) THEN NEW.message_ids ELSE '[]' END
+        ) AS task_message
+        CROSS JOIN messages AS m
+        WHERE task_message.type = 'text'
+          AND m.id = task_message.value
+        GROUP BY m.conversation_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS memory_tasks_scopes_au
+      AFTER UPDATE OF conversation_id, message_ids ON memory_tasks
+      BEGIN
+        DELETE FROM memory_task_scopes WHERE task_id = OLD.id;
+        INSERT OR REPLACE INTO memory_task_scopes (task_id, conversation_id, min_seq, is_cross)
+        SELECT
+          NEW.id,
+          m.conversation_id,
+          MIN(m.seq),
+          CASE WHEN m.conversation_id != NEW.conversation_id THEN 1 ELSE 0 END
+        FROM json_each(
+          CASE WHEN json_valid(NEW.message_ids) THEN NEW.message_ids ELSE '[]' END
+        ) AS task_message
+        CROSS JOIN messages AS m
+        WHERE task_message.type = 'text'
+          AND m.id = task_message.value
+        GROUP BY m.conversation_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS memory_tasks_scopes_ad
+      AFTER DELETE ON memory_tasks
+      BEGIN
+        DELETE FROM memory_task_scopes WHERE task_id = OLD.id;
+      END;
+    `);
+
+    if (!scopesExisted) {
+      db.exec(`
+        INSERT OR REPLACE INTO memory_task_scopes (task_id, conversation_id, min_seq, is_cross)
+        SELECT
+          task.id,
+          m.conversation_id,
+          MIN(m.seq),
+          CASE WHEN m.conversation_id != task.conversation_id THEN 1 ELSE 0 END
+        FROM memory_tasks AS task
+        JOIN json_each(
+          CASE WHEN json_valid(task.message_ids) THEN task.message_ids ELSE '[]' END
+        ) AS task_message
+        CROSS JOIN messages AS m
+        WHERE task_message.type = 'text'
+          AND m.id = task_message.value
+        GROUP BY task.id, m.conversation_id
+      `);
+    }
+  });
+  migrateMemoryTaskScopes();
 
   // 增量迁移：模型列表缓存表
   db.exec(`

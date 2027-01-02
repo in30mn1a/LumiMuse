@@ -83,6 +83,181 @@ test('/api/image-gen/delete preserves the character directory while checking nes
   });
 });
 
+function createJsonResponse(body, init = {}) {
+  return { status: init.status ?? 200, json: async () => body };
+}
+
+function loadImageGenDeleteRoute({
+  db = {},
+  readJsonObject,
+  deleteUnreferencedLocalAssets,
+}) {
+  return requireFreshWithMocks('../src/app/api/image-gen/delete/route.ts', {
+    'next/server': {
+      NextResponse: {
+        json: createJsonResponse,
+      },
+    },
+    '@/lib/db': { getDb: () => db },
+    '@/lib/request-json': { readJsonObject },
+    '@/lib/local-asset-store': { deleteUnreferencedLocalAssets },
+  });
+}
+
+test('/api/image-gen/delete returns 400 response when JSON body parsing fails', async () => {
+  let deleteCalled = false;
+  const invalidJsonResponse = createJsonResponse({ error: 'Invalid JSON body' }, { status: 400 });
+  const route = loadImageGenDeleteRoute({
+    readJsonObject: async () => ({ ok: false, response: invalidJsonResponse }),
+    deleteUnreferencedLocalAssets: async () => {
+      deleteCalled = true;
+      return [];
+    },
+  });
+
+  const response = await route.POST({});
+
+  assert.equal(response, invalidJsonResponse);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'Invalid JSON body' });
+  assert.equal(deleteCalled, false);
+});
+
+test('/api/image-gen/delete rejects missing or non-string url values with 400', async () => {
+  for (const data of [{}, { url: '' }, { url: null }, { url: 123 }, { url: ['/generated/a.png'] }]) {
+    let deleteCalled = false;
+    const route = loadImageGenDeleteRoute({
+      readJsonObject: async () => ({ ok: true, data }),
+      deleteUnreferencedLocalAssets: async () => {
+        deleteCalled = true;
+        return [];
+      },
+    });
+
+    const response = await route.POST({});
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: '缺少 url' });
+    assert.equal(deleteCalled, false);
+  }
+});
+
+test('/api/image-gen/delete rejects disallowed URL prefixes with 403', async () => {
+  const disallowedUrls = [
+    '/avatars/avatar.png',
+    '/api/files/avatars/avatar.png',
+    '/attachments/note.png',
+    '/api/files/attachments/note.png',
+    'https://example.com/generated/image.png',
+    '/etc/passwd',
+  ];
+
+  for (const url of disallowedUrls) {
+    let deleteCalled = false;
+    const route = loadImageGenDeleteRoute({
+      readJsonObject: async () => ({ ok: true, data: { url } }),
+      deleteUnreferencedLocalAssets: async () => {
+        deleteCalled = true;
+        return [];
+      },
+    });
+
+    const response = await route.POST({});
+
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { error: '不允许删除该路径' });
+    assert.equal(deleteCalled, false);
+  }
+});
+
+test('/api/image-gen/delete rejects path traversal and malformed filenames with 400', async () => {
+  const malformedUrls = [
+    '/api/files/generated/../avatars/avatar.png',
+    '/generated/../../etc/passwd',
+    '/generated/char-a/nested/image.png',
+    '/api/files/generated/..%2favatars%2favatar.png',
+    '/generated/char%5ca/image.png',
+    '/generated/bad.dir/image.png',
+    '/generated/',
+  ];
+
+  for (const url of malformedUrls) {
+    let deleteCalled = false;
+    const route = loadImageGenDeleteRoute({
+      readJsonObject: async () => ({ ok: true, data: { url } }),
+      deleteUnreferencedLocalAssets: async () => {
+        deleteCalled = true;
+        return [];
+      },
+    });
+
+    const response = await route.POST({});
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: '非法文件名' });
+    assert.equal(deleteCalled, false);
+  }
+});
+
+test('/api/image-gen/delete accepts legacy /generated/ URLs', async () => {
+  for (const url of ['/generated/legacy.png', '/generated/char-a/legacy.png']) {
+    const db = {};
+    let checkedCandidates = null;
+    const route = loadImageGenDeleteRoute({
+      db,
+      readJsonObject: async () => ({ ok: true, data: { url } }),
+      deleteUnreferencedLocalAssets: async (receivedDb, candidates) => {
+        assert.equal(receivedDb, db);
+        checkedCandidates = [...candidates];
+        return checkedCandidates;
+      },
+    });
+
+    const response = await route.POST({});
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(checkedCandidates, [url]);
+    assert.deepEqual(await response.json(), {
+      ok: true,
+      deletedUrls: [url],
+    });
+  }
+});
+
+test('/api/image-gen/delete treats ENOENT as idempotent 200', async () => {
+  const route = loadImageGenDeleteRoute({
+    readJsonObject: async () => ({ ok: true, data: { url: '/generated/missing.png' } }),
+    deleteUnreferencedLocalAssets: async () => {
+      const err = new Error("ENOENT: no such file or directory, unlink '/app/public/generated/missing.png'");
+      err.code = 'ENOENT';
+      throw err;
+    },
+  });
+
+  const response = await route.POST({});
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, deletedUrls: [] });
+});
+
+test('/api/image-gen/delete redacts Node system errors as 500 via publicErrorMessage', async () => {
+  const route = loadImageGenDeleteRoute({
+    readJsonObject: async () => ({ ok: true, data: { url: '/api/files/generated/locked.png' } }),
+    deleteUnreferencedLocalAssets: async () => {
+      const err = new Error("EACCES: permission denied, unlink '/srv/internal/public/generated/locked.png'");
+      err.code = 'EACCES';
+      throw err;
+    },
+  });
+
+  const response = await route.POST({});
+
+  assert.equal(response.status, 500);
+  const body = await response.json();
+  assert.deepEqual(body, { error: '删除失败' });
+  assert.equal(body.error.includes('/srv/internal'), false);
+});
+
 test('/api/characters/[id]/images returns only URLs confirmed physically absent', async () => {
   const db = {
     prepare(sql) {

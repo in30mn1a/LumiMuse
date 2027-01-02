@@ -20,6 +20,21 @@ export const QUERYABLE_TABLES = {
     'background_provider_id', 'background_model', 'image_prompt_model',
     'background_reasoning_by_model', 'image_prompt_reasoning_by_model',
     'memory_chat_injection_mode', 'active_preset_id', 'sort_order', 'created_at', 'updated_at',
+    'alternate_greetings', 'reply_suggestions_enabled', 'group_id',
+  ],
+  character_groups: [
+    'id', 'name', 'sort_order', 'created_at', 'updated_at',
+  ],
+  character_works_update_tasks: [
+    'id', 'character_id', 'conversation_id', 'source_msg_ids', 'source_time', 'status',
+    'lease_expires_at', 'retry_count', 'error_message', 'created_at', 'updated_at',
+  ],
+  character_memory_configs: [
+    'character_id', 'enabled', 'memory_package_token_budget', 'profile_token_budget',
+    'pinned_token_budget', 'open_threads_token_budget', 'retrieval_token_budget',
+    'memory_max_inject_override', 'vector_enabled_override', 'reranker_enabled_override',
+    'vector_top_k_override', 'reranker_top_k_override', 'embedding_model_override',
+    'reranker_model_override', 'updated_at',
   ],
   conversations: [
     'id', 'character_id', 'title', 'parent_id', 'parent_seq_end', 'ignore_memory',

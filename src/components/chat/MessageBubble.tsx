@@ -4,6 +4,7 @@ import { Fragment, memo, useEffect, useId, useMemo, useRef, useState } from 'rea
 import type React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { isSafeWebUrl, remarkSafeImages } from '@/lib/message-markdown';
 import { Message } from '@/types';
 import { useTranslation } from '@/lib/i18n-context';
 import { formatTemplate } from '@/lib/i18n';
@@ -101,6 +102,7 @@ function CharacterAvatar({ avatarUrl, characterName, alt, className }: {
 
 /** 根据气泡颜色（用户/助手）返回对应的 markdown 组件样式映射（模块级缓存） */
 const MD_COMPONENTS_ASSISTANT = buildMarkdownComponents(false);
+const SUMMARY_REMARK_PLUGINS = [remarkGfm, remarkSafeImages];
 
 function buildMarkdownComponents(isUser: boolean): React.ComponentProps<typeof ReactMarkdown>['components'] {
   const text = isUser ? 'text-white' : 'text-text-primary';
@@ -135,6 +137,17 @@ function buildMarkdownComponents(isUser: boolean): React.ComponentProps<typeof R
     a: ({ href, children }) => (
       <a href={href} target="_blank" rel="noopener noreferrer" className={linkColor}>{children}</a>
     ),
+    img: ({ src, alt }) => {
+      const url = typeof src === 'string' ? src : '';
+      if (isSafeWebUrl(url)) {
+        return (
+          <a href={url} target="_blank" rel="noopener noreferrer" className={linkColor}>
+            {alt || url}
+          </a>
+        );
+      }
+      return <>{alt || url}</>;
+    },
     strong: ({ children }) => <strong className={`font-semibold ${text}`}>{children}</strong>,
     em: ({ children }) => <em className={`italic ${text}`}>{children}</em>,
     del: ({ children }) => <del className={`line-through ${muted}`}>{children}</del>,
@@ -257,7 +270,7 @@ function SummaryCard({
             className="prose-bubble prose-bubble-assistant text-sm"
             onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) handleSave(); if (e.key === 'Escape') handleCancel(); }}
           >
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS_ASSISTANT}>
+            <ReactMarkdown remarkPlugins={SUMMARY_REMARK_PLUGINS} components={MD_COMPONENTS_ASSISTANT}>
               {message.content}
             </ReactMarkdown>
           </div>
